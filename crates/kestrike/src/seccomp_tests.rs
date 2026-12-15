@@ -178,6 +178,26 @@ fn a_flag_word_that_holds_the_listeners_bit_beside_another_is_refused() {
 }
 
 #[test]
+fn a_plain_install_behind_a_filter_that_answers_seccomp_with_0_panics_and_adds_no_filter() {
+    let (before, refusal, after) = std::thread::spawn(|| {
+        let returns_0 = answering(&[(libc::SYS_seccomp, libc::SECCOMP_RET_ERRNO)]);
+        install(&returns_0, 0);
+        let before = filters();
+        let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+        let refused = panic::catch_unwind(|| install(&allow, 0))
+            .expect_err("the install refuses a 0 that adds no filter");
+        let text = refused.downcast_ref::<String>().cloned();
+        (before, text, filters())
+    })
+    .join()
+    .expect("the case's thread");
+    assert_eq!(after, before, "the refused install adds no filter");
+    let read = format!("filters Ok({before}) then Ok({before})");
+    let premise = format!("premise: this seccomp call adds one filter: {read}");
+    assert_eq!(refusal.as_deref(), Some(premise.as_str()));
+}
+
+#[test]
 fn a_count_is_read_beside_a_name_that_is_no_utf8_and_a_missing_or_malformed_count_is_an_error() {
     let count = |status: &[u8]| filter_count(status).map_err(|error| error.to_string());
     let status = b"Name:\tcase\xff\xfe\nSeccomp:\t2\nSeccomp_filters:\t3\nCpus_allowed:\tff\n";

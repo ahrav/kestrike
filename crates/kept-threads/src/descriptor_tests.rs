@@ -515,14 +515,13 @@ const MOUNTS: &str = "/proc/self/mountinfo";
 fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     opened_at(path, PREMISE_FLAGS)
         .and_then(|held| {
-            regular(held)?;
-            in_proc(held)?;
-            let bytes = bounded(held, limit)?;
             // SAFETY: `opened_at` must transfer exclusive ownership of an
             // open `held` to `premise_file` for `OwnedFd::from_raw_fd` to
             // take ownership.
-            drop(unsafe { OwnedFd::from_raw_fd(held) });
-            Ok(bytes)
+            let held = unsafe { OwnedFd::from_raw_fd(held) };
+            regular(held.as_raw_fd())?;
+            in_proc(held.as_raw_fd())?;
+            bounded(held.as_fd(), limit)
         })
         .map_err(|error| format!("premise: {path:?} is unread: {error}"))
 }
@@ -1183,7 +1182,7 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
             let name = CString::new(path.as_os_str().as_bytes()).unwrap();
             opened(&dir, &name).and_then(|file| {
                 regular(file.as_raw_fd())?;
-                bounded(file.as_raw_fd(), FDINFO_LIMIT)
+                bounded(file.as_fd(), FDINFO_LIMIT)
             })
         };
         let text = |error: io::Error| (error.kind(), error.to_string());
@@ -1290,7 +1289,7 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
             );
         }
         let kept = descriptor(&child).try_clone().unwrap();
-        send(kept.as_raw_fd(), 0).unwrap();
+        send(kept.as_fd(), 0).unwrap();
         waits(kept.as_raw_fd()).unwrap();
         let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
         let own = RawFd::try_from(own).unwrap();
@@ -1302,7 +1301,7 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
         // SAFETY: `own` is the new descriptor that the `pidfd_open` above
         // returned, and this value alone owns it.
         let own = unsafe { OwnedFd::from_raw_fd(own) };
-        send(own.as_raw_fd(), 0).unwrap();
+        send(own.as_fd(), 0).unwrap();
         let no_child = waits(own.as_raw_fd()).unwrap_err();
         assert_eq!(no_child.raw_os_error(), Some(libc::ECHILD), "{no_child}");
         let outcome = child.kill();
@@ -1316,7 +1315,7 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
             ),
             "{outcome:?}"
         );
-        let released = send(kept.as_raw_fd(), 0).unwrap_err();
+        let released = send(kept.as_fd(), 0).unwrap_err();
         assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
         let reaped = waits(kept.as_raw_fd()).unwrap_err();
         assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
@@ -1537,7 +1536,7 @@ fn a_bounded_read_repeats_an_interrupted_call() {
             write.write_all(b"whole").unwrap();
             sent
         });
-        let text = bounded(read.as_raw_fd(), 64).map_err(|error| error.kind());
+        let text = bounded(read.as_fd(), 64).map_err(|error| error.kind());
         assert_eq!(writer.join().unwrap(), 0, "premise: the signal is sent");
         assert_eq!(
             INTERRUPTS.load(Ordering::SeqCst),
@@ -1558,7 +1557,7 @@ fn a_bounded_read_goes_on_behind_a_short_read() {
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        let text = bounded(read.as_raw_fd(), limit).map_err(|error| error.to_string());
+        let text = bounded(read.as_fd(), limit).map_err(|error| error.to_string());
         drop(read);
         writer.join().unwrap();
         text
@@ -1579,7 +1578,7 @@ fn a_bounded_read_stops_one_byte_past_its_bound() {
     for limit in [5000_u64, 4096, 4095, 1] {
         let mut file = fs::File::open(&long).unwrap();
         let refused =
-            bounded(file.as_raw_fd(), limit).map_err(|error| (error.kind(), error.to_string()));
+            bounded(file.as_fd(), limit).map_err(|error| (error.kind(), error.to_string()));
         assert_eq!(
             refused,
             Err((
@@ -1993,7 +1992,7 @@ fn a_record_on_another_mount_is_refused() {
     );
     in_proc(by_path.as_raw_fd())
         .expect("premise: the mounted record is of the process file system");
-    let text = String::from_utf8(bounded(by_path.as_raw_fd(), FDINFO_LIMIT).unwrap()).unwrap();
+    let text = String::from_utf8(bounded(by_path.as_fd(), FDINFO_LIMIT).unwrap()).unwrap();
     assert!(
         names_pid(&text, pid),
         "premise: the mounted record names the child: {text}"

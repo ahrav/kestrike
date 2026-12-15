@@ -36,11 +36,12 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
+use std::io::Write;
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::panic;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -76,10 +77,22 @@ const ENTERED: &str = "the child entered the body of its case";
 /// case's own libtest name. A child still running at the deadline is
 /// killed and reaped before the panic.
 fn in_child(id: &str, body: impl FnOnce()) {
+    let Some((status, printed)) = ran_in_child(id, body) else {
+        return;
+    };
+    assert!(
+        status.is_some_and(|status| status.success())
+            && printed.contains(ENTERED)
+            && printed.contains("test result: ok. 1 passed; 0 failed"),
+        "{id} in a fresh child ended with {status:?} (`None`: killed at the deadline) and printed:\n{printed}"
+    );
+}
+
+fn ran_in_child(id: &str, body: impl FnOnce()) -> Option<(Option<ExitStatus>, String)> {
     if std::env::var_os(MARKER).is_some_and(|marker| marker == id) {
         println!("{ENTERED}");
         body();
-        return;
+        return None;
     }
     let log = scratch(&format!("child-{}", id.rsplit("::").next().unwrap_or(id)));
     let output = File::create(&log).unwrap();
@@ -105,12 +118,7 @@ fn in_child(id: &str, body: impl FnOnce()) {
     };
     let printed = fs::read_to_string(&log).unwrap_or_default();
     let _ = fs::remove_file(&log);
-    assert!(
-        status.is_some_and(|status| status.success())
-            && printed.contains(ENTERED)
-            && printed.contains("test result: ok. 1 passed; 0 failed"),
-        "{id} in a fresh child ended with {status:?} (`None`: killed at the deadline) and printed:\n{printed}"
-    );
+    Some((status, printed))
 }
 
 /// The seccomp listener of a thread that runs commands, and the thread's
@@ -145,6 +153,7 @@ fn watched() -> Watch {
         len: filter.len() as u16,
         filter: filter.as_mut_ptr(),
     };
+    let before = filters();
     // SAFETY: `PR_SET_NO_NEW_PRIVS` and `gettid` take no memory arguments,
     // and the kernel copies the filter `program` points at during the call.
     let (unprivileged, listener, caller) = unsafe {
@@ -163,9 +172,35 @@ fn watched() -> Watch {
         unprivileged == 0 && listener >= 0,
         "premise: this thread installs a seccomp filter with a listener"
     );
+    let listener = i32::try_from(listener).expect("a listener descriptor fits an i32");
+    let after = filters();
+    let named = fs::read_link(format!("/proc/thread-self/fd/{listener}"));
+    let added = matches!(
+        (&before, &after),
+        (Ok(before), Ok(after)) if before.checked_add(1) == Some(*after)
+    );
+    let notifies = matches!(&named, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify");
+    if !added || !notifies {
+        let premise = "premise: this seccomp call adds one filter and returns its listener";
+        let read =
+            format!("filters {before:?} then {after:?}, descriptor {listener} names {named:?}");
+        let _ = writeln!(std::io::stderr(), "{premise}: {read}");
+        // SAFETY: `_exit` accepts any `c_int` status.
+        unsafe { libc::_exit(libc::EXIT_FAILURE) };
+    }
     // SAFETY: a nonnegative result is a descriptor this process now owns.
-    let listener = unsafe { OwnedFd::from_raw_fd(listener as i32) };
+    let listener = unsafe { OwnedFd::from_raw_fd(listener) };
     (listener, caller as u32)
+}
+
+fn filters() -> std::io::Result<u64> {
+    let status = fs::read("/proc/thread-self/status")?;
+    let field = status
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Seccomp_filters:"));
+    let field = field.ok_or_else(|| std::io::Error::other("no Seccomp_filters field"))?;
+    let count = std::str::from_utf8(field).map_err(std::io::Error::other)?;
+    count.trim().parse().map_err(std::io::Error::other)
 }
 
 /// Answers the reports of the filter a running thread installed, letting
@@ -275,6 +310,72 @@ fn watching(calls: impl FnOnce(&AtomicUsize) + Send) {
 
 /// The runs one case makes.
 const RUNS: usize = 3;
+
+/// The parent uses this marker to detect whether [`watched`] returned a
+/// listener.
+const ADOPTED: &str = "the watch adopted a listener";
+
+#[test]
+fn a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a_listener() {
+    let id = "source::joined_tests::a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a_listener";
+    let Some((status, printed)) = ran_in_child(id, || {
+        answer_seccomp_with_0();
+        let (listener, _) = watched();
+        println!("{ADOPTED} at descriptor {}", listener.as_raw_fd());
+    }) else {
+        return;
+    };
+    let premise = "premise: this seccomp call adds one filter and returns its listener: filters";
+    assert!(
+        status.and_then(|status| status.code()) == Some(libc::EXIT_FAILURE)
+            && printed.contains(ENTERED)
+            && printed.contains(premise)
+            && !printed.contains(ADOPTED),
+        "{id} in a fresh child ended with {status:?} (`None`: killed at the deadline) and printed:\n{printed}"
+    );
+}
+
+fn answer_seccomp_with_0() {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        libc::sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+            jt: 1,
+            jf: 0,
+            k: libc::SYS_seccomp as u32,
+        },
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ERRNO),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory arguments, and the
+    // kernel copies the filter `program` points at during the call.
+    let (unprivileged, installed) = unsafe {
+        (
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &raw const program,
+            ),
+        )
+    };
+    assert_eq!(
+        (unprivileged, installed),
+        (0, 0),
+        "premise: this thread installs a seccomp filter"
+    );
+}
 
 /// Runs `source`'s command as a fetch does, short of parsing its output:
 /// the parse starts threads of its own, whose exits the filter would

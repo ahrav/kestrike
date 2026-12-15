@@ -62,7 +62,7 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -418,6 +418,18 @@ fn shows_process(read: &Record, fd: RawFd, pid: libc::pid_t, numbered: u64) -> i
 pub(crate) const FDINFO_LIMIT: u64 = 4 << 10;
 pub(crate) const STATUS_LIMIT: u64 = 1 << 20;
 
+/// `parented` checks that the calling process is the parent of process
+/// `pid`: `{pid}/status` beneath `root` stands on the device `numbered`
+/// of the caller's status and holds one `PPid:` line, which reads the
+/// caller's process ID. The kernel writes a traced process's real parent
+/// on that line.
+///
+/// # Errors
+///
+/// The error of a read that fails, `NotFound` once the kernel has
+/// released process `pid`; `InvalidData` for a record on another device
+/// and for zero `PPid:` lines, several, or one that names another
+/// process.
 pub(crate) fn parented(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
     let entry = format!("{pid}/status");
     let read = record(root, Path::new(&entry), STATUS_LIMIT).map_err(|error| {
@@ -610,7 +622,7 @@ pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record>
     identifies(read.as_raw_fd(), root.as_raw_fd(), &name, Some(&held))?;
     let device = regular(read.as_raw_fd())?;
     in_proc(read.as_raw_fd())?;
-    let bytes = bounded(read.as_raw_fd(), limit)?;
+    let bytes = bounded(read.as_fd(), limit)?;
     Ok(Record { bytes, device })
 }
 
@@ -746,7 +758,7 @@ pub(crate) fn regular(fd: RawFd) -> io::Result<u64> {
 
 /// `bounded` returns `InvalidData` if the read of the file at `fd` reaches
 /// `limit + 1` bytes. The read leaves `fd` open.
-pub(crate) fn bounded(fd: RawFd, limit: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn bounded(fd: BorrowedFd<'_>, limit: u64) -> io::Result<Vec<u8>> {
     let most = usize::try_from(limit.saturating_add(1)).map_err(io::Error::other)?;
     let mut bytes = Vec::new();
     let mut block = [0_u8; 4096];
@@ -754,13 +766,13 @@ pub(crate) fn bounded(fd: RawFd, limit: u64) -> io::Result<Vec<u8>> {
         let room = block.len().min(most - bytes.len());
         // SAFETY: `read` writes at most `room` bytes through the address
         // of `block`, which holds that many and lives through the call.
-        // The caller must keep `fd` open throughout `bounded` so every
-        // `read` uses the same open file description.
+        // `fd` borrows a descriptor that stays open for the borrow, so
+        // every `read` uses the same open file description.
         let read = unsafe {
             raw(
                 libc::SYS_read,
                 [
-                    Word::from(fd),
+                    Word::from(fd.as_raw_fd()),
                     block.as_mut_ptr() as usize as Word,
                     Word::try_from(room).map_err(io::Error::other)?,
                     0,

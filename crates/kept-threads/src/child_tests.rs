@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -953,8 +953,7 @@ fn a_start_succeeds_where_the_null_signal_is_refused() {
     run(id, DEADLINE, || {
         let stalled = control("stall");
         refuses_signal_zero();
-        let probed =
-            send(descriptor(&stalled).as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed = send(descriptor(&stalled).as_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -1264,7 +1263,7 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
 
         let (child, release) = held_as("chatter");
         let pid = child.id();
-        let probed = send(descriptor(&child).as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed = send(descriptor(&child).as_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -1418,7 +1417,7 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
 
         let (child, release) = held_child();
         let pid = child.id();
-        let probed = send(descriptor(&child).as_raw_fd(), libc::SIGKILL);
+        let probed = send(descriptor(&child).as_fd(), libc::SIGKILL);
         assert_eq!(
             probed.map_err(|error| error.raw_os_error()),
             Err(Some(libc::ESRCH)),
@@ -2108,7 +2107,7 @@ fn an_exit_record_gives_the_status_a_wait_by_process_id_gives() {
 fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
     let child = control("stall");
     let kept = descriptor(&child).try_clone().unwrap();
-    send(kept.as_raw_fd(), 0).unwrap();
+    send(kept.as_fd(), 0).unwrap();
     waits(kept.as_raw_fd()).unwrap();
     let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
     let own = RawFd::try_from(own).unwrap();
@@ -2120,7 +2119,7 @@ fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
     // SAFETY: `own` is the new descriptor that the `pidfd_open` above
     // returned, and this value alone owns it.
     let own = unsafe { OwnedFd::from_raw_fd(own) };
-    send(own.as_raw_fd(), 0).unwrap();
+    send(own.as_fd(), 0).unwrap();
     let no_child = waits(own.as_raw_fd()).unwrap_err();
     assert_eq!(no_child.raw_os_error(), Some(libc::ECHILD), "{no_child}");
     let outcome = child.kill();
@@ -2134,7 +2133,7 @@ fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
         ),
         "{outcome:?}"
     );
-    let released = send(kept.as_raw_fd(), 0).unwrap_err();
+    let released = send(kept.as_fd(), 0).unwrap_err();
     assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
     let reaped = waits(kept.as_raw_fd()).unwrap_err();
     assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
@@ -4350,8 +4349,7 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
         // wrote for the creation and that the refused start left unowned,
         // and this value alone owns it.
         let written = unsafe { OwnedFd::from_raw_fd(written) };
-        send(written.as_raw_fd(), libc::SIGKILL)
-            .expect("premise: the case kills the created child");
+        send(written.as_fd(), libc::SIGKILL).expect("premise: the case kills the created child");
         let mut left = Unreaped {
             case: id,
             pid: created,
@@ -5003,14 +5001,17 @@ fn a_launchers_call_that_returns_a_value_below_the_error_numbers_fails_with_its_
         let created = Launch::of("true").spawn();
         assert_eq!(created.map(|_| ()).map_err(told), Err(undecoded.clone()));
         stale();
-        assert_eq!(send(0, 0).map_err(told), Err(undecoded.clone()));
+        // SAFETY: The child must keep descriptor 0 open for the lifetime of
+        // `input`.
+        let input = unsafe { BorrowedFd::borrow_raw(0) };
+        assert_eq!(send(input, 0).map_err(told), Err(undecoded.clone()));
         piping.store(true, Ordering::SeqCst);
         stale();
         let piped = piped(&mut Vec::new());
         assert_eq!(piped.map(|_| ()).map_err(told), Err(undecoded));
         stale();
         assert_eq!(
-            send(0, libc::SIGUSR1).map_err(|error| error.raw_os_error()),
+            send(input, libc::SIGUSR1).map_err(|error| error.raw_os_error()),
             Err(Some(4095)),
             "a call that fails with the kernel's highest error number"
         );
@@ -6268,7 +6269,7 @@ fn unreported(id: &'static str, unset: bool) {
         // `execve`, so the released write can succeed and the child can
         // execute `cat`, which exits at the end of its input. The
         // `SIGKILL` can reach a child that has already exited.
-        let _ = send(written.as_raw_fd(), libc::SIGKILL);
+        let _ = send(written.as_fd(), libc::SIGKILL);
         let mut left = Unreaped {
             case: id,
             pid: created,

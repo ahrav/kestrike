@@ -598,8 +598,6 @@ impl ExactChild {
         !reap_unreaped(self.started.take())
     }
 
-    /// `signal` counts one attempt and sends `SIGKILL` through the child's
-    /// process descriptor.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
         let gone = sent

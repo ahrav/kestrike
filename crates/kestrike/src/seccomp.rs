@@ -2,15 +2,12 @@
 //! thread that thread starts afterwards, for the rest of each thread's life.
 //! The caller owns the listener descriptor for the newly installed filter.
 
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 /// Installs `filter` on the calling thread with `flags` and returns the
 /// listener if `flags` is `SECCOMP_FILTER_FLAG_NEW_LISTENER`.
-///
-/// A plain install returns `None` where `seccomp` returns 0. If an earlier
-/// filter answers `seccomp` with 0, the install returns `None` and the
-/// thread keeps the filters it had.
 ///
 /// A listener install checks that this call added `filter` and returned its
 /// listener: the thread's count of filters rises by one across the call, and
@@ -73,7 +70,8 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     let asked = flags as libc::c_long;
     let address = (&raw const program) as usize as libc::c_long;
     let zero: libc::c_long = 0;
-    let before = listening.then(filters);
+    let [first, second] = [STATUS, STATUS].map(File::open);
+    let before = first.and_then(counted);
     // SAFETY: `program` and the `program.len` statements it points at live
     // through the call, during which the kernel reads and copies both and
     // writes neither.
@@ -85,6 +83,11 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
             0,
             "premise: this thread installs a seccomp filter: {}",
             io::Error::last_os_error()
+        );
+        let after = second.and_then(counted);
+        assert!(
+            added(&before, &after),
+            "premise: this seccomp call adds one filter: filters {before:?} then {after:?}"
         );
         return None;
     }
@@ -99,13 +102,10 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     // can name a listener the process already holds. A call that installs
     // `filter` raises the thread's count of filters by one, and the link of
     // a listener's descriptor is `anon_inode:seccomp notify`.
-    let after = filters();
+    let after = second.and_then(counted);
     let named = std::fs::read_link(format!("/proc/thread-self/fd/{listener}"));
-    let added = matches!(
-        (&before, &after),
-        (Some(Ok(before)), Ok(after)) if before.checked_add(1) == Some(*after)
-    );
-    if !added || !matches!(&named, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify") {
+    let notifies = matches!(&named, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify");
+    if !added(&before, &after) || !notifies {
         let premise = "premise: this seccomp call adds one filter and returns its listener";
         let read =
             format!("filters {before:?} then {after:?}, descriptor {listener} names {named:?}");
@@ -120,15 +120,22 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     Some(unsafe { OwnedFd::from_raw_fd(listener) })
 }
 
-fn filters() -> io::Result<u64> {
-    filter_count(&std::fs::read("/proc/thread-self/status")?)
+const STATUS: &str = "/proc/thread-self/status";
+
+const STATUS_BYTES: u64 = 1 << 20;
+
+fn added(before: &io::Result<u64>, after: &io::Result<u64>) -> bool {
+    matches!((before, after), (Ok(before), Ok(after)) if before.checked_add(1) == Some(*after))
+}
+
+fn counted(status: File) -> io::Result<u64> {
+    let mut bytes = Vec::new();
+    status.take(STATUS_BYTES).read_to_end(&mut bytes)?;
+    filter_count(&bytes)
 }
 
 pub(crate) fn filter_count(status: &[u8]) -> io::Result<u64> {
-    let field = status
-        .split(|&byte| byte == b'\n')
-        .find_map(|line| line.strip_prefix(b"Seccomp_filters:"));
-    let count = field.ok_or_else(|| io::Error::other("the status has no Seccomp_filters field"))?;
-    let count = str::from_utf8(count).map_err(io::Error::other)?;
+    let count = crate::bind::Host::status_field(status, "Seccomp_filters:")
+        .ok_or_else(|| io::Error::other("the status has no Seccomp_filters field"))?;
     count.trim().parse().map_err(io::Error::other)
 }
