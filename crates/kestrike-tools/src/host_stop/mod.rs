@@ -17,7 +17,7 @@
 //! [`reply`] makes the one call through the [`Seam`] and reads its output as one strict JSON object;
 //! every other check reads files alone.
 
-pub(crate) mod calendar;
+mod calendar;
 mod call;
 mod checked;
 mod constants;
@@ -39,6 +39,7 @@ mod snapshot;
 mod words;
 
 pub use calendar::posix_seconds;
+pub(crate) use calendar::{civil_from_days, days_from_civil, days_in};
 pub use call::{CallError, reply};
 pub use constants::{
     ACTION, ALARM_NAME_MAX, BOUNDS, CALL_SECONDS, DETAIL_MAX, INSTANCE, ISO, LAUNCH, LIMIT_SECONDS,

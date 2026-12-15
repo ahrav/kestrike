@@ -36,17 +36,17 @@ fn a_calendar_second_is_its_posix_seconds_and_a_missing_day_is_none() {
 
 #[test]
 fn each_day_of_the_years_1_to_9999_converts_both_ways() {
-    let first = days_from_civil(1, 1, 1);
-    let last = days_from_civil(9999, 12, 31);
+    let first = days_from_civil(1, 1, 1).unwrap();
+    let last = days_from_civil(9999, 12, 31).unwrap();
     assert_eq!(
         (first, days_from_civil(1970, 1, 1), last),
-        (-719_162, 0, 2_932_896)
+        (-719_162, Some(0), 2_932_896)
     );
     let mut expected = (1, 1, 1);
     for day in first..=last {
         let date = civil_from_days(day);
         assert_eq!(date, expected, "day {day}");
-        assert_eq!(days_from_civil(date.0, date.1, date.2), day);
+        assert_eq!(days_from_civil(date.0, date.1, date.2), Some(day));
         let (year, month, of_month) = date;
         expected = if of_month < days_in(year, month).unwrap() {
             (year, month, of_month + 1)
@@ -56,4 +56,50 @@ fn each_day_of_the_years_1_to_9999_converts_both_ways() {
             (year + 1, 1, 1)
         };
     }
+}
+
+#[test]
+fn each_end_of_the_day_offsets_converts_both_ways_and_the_days_beyond_are_none() {
+    let ends = [
+        i64::MIN,
+        i64::MIN + 1,
+        i64::MIN / 86_400,
+        i64::MAX / 86_400,
+        i64::try_from(u64::MAX / 86_400).unwrap(),
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    for day in ends {
+        let (year, month, of_month) = civil_from_days(day);
+        assert!((1..=12).contains(&month), "day {day}");
+        assert!(
+            (1..=days_in(year, month).unwrap()).contains(&of_month),
+            "day {day}"
+        );
+        assert_eq!(
+            days_from_civil(year, month, of_month),
+            Some(day),
+            "day {day}"
+        );
+    }
+    let (year, month, day) = civil_from_days(i64::MAX);
+    let after = if day < days_in(year, month).unwrap() {
+        (year, month, day + 1)
+    } else if month < 12 {
+        (year, month + 1, 1)
+    } else {
+        (year + 1, 1, 1)
+    };
+    assert_eq!(days_from_civil(after.0, after.1, after.2), None);
+    let (year, month, day) = civil_from_days(i64::MIN);
+    let before = if day > 1 {
+        (year, month, day - 1)
+    } else if month > 1 {
+        (year, month - 1, days_in(year, month - 1).unwrap())
+    } else {
+        (year - 1, 12, 31)
+    };
+    assert_eq!(days_from_civil(before.0, before.1, before.2), None);
+    assert_eq!(days_from_civil(i64::MAX, 12, 31), None);
+    assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
 }

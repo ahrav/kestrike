@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::stop::{Fault, Stop};
-use crate::host_stop::calendar::civil_from_days;
+use crate::host_stop::civil_from_days;
 use crate::ownership::{PrivateError, make_private, real_uid};
 use crate::temp_dir::{self, TempDirError};
 use crate::text::text;

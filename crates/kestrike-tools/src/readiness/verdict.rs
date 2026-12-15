@@ -12,7 +12,7 @@ use super::{
     acceptance_stop, dated, dated_source, filled, same_person, worst,
 };
 use crate::hit_gate::Refusal;
-use crate::host_stop::calendar::{civil_from_days, days_from_civil};
+use crate::host_stop::{civil_from_days, days_from_civil};
 use crate::json::{Object, Value};
 use crate::measurement_frame::text as nonempty;
 use crate::python;
@@ -98,7 +98,7 @@ pub(super) fn day_number(date: &Text) -> Option<i64> {
     let date = date.to_str()?;
     let part = |at: std::ops::Range<usize>| date.get(at).and_then(|part| part.parse::<i64>().ok());
     let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
-    Some(days_from_civil(year, month, day) + EPOCH_DAY)
+    Some(days_from_civil(year, month, day)? + EPOCH_DAY)
 }
 
 /// `date_of` inverts [`day_number`], returning a `YYYY-MM-DD` date for `day` in `1..=LAST_DAY` and
