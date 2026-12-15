@@ -65,6 +65,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/test_run/supervise.rs", "start_session"),
     ("src/tools/lane_quarantine/host.rs", "defaulted"),
     ("src/tools/lane_supervise/supervise.rs", "launched"),
+    ("src/tools/reach_measure/hold.rs", "held"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
