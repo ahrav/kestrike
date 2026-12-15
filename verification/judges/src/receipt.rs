@@ -132,6 +132,20 @@ pub fn reserve(target: &Target) -> Judged<()> {
     }
     // SAFETY: `openat` returned a new descriptor, and this `File` is its only owner.
     let held = unsafe { File::from_raw_fd(fd) };
+    let made = held.metadata().and_then(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: Any process may call `geteuid` unconditionally.
+        let own = meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0;
+        let empty = std::fs::read_dir(format!("/proc/self/fd/{fd}"))?
+            .next()
+            .is_none();
+        Ok(own && empty)
+    });
+    if !made.map_err(fail)? {
+        return Err(refuse(format!(
+            "{shown} is not the empty private directory the judge made"
+        )));
+    }
     target.reserved.replace(Some(held));
     Ok(())
 }

@@ -484,7 +484,7 @@ fn decide(out: &str, err: &str, code: i32, stem: &str, path: &str) -> Result<Ver
             return Ok(Verdict::new(Outcome::Incomplete, detail));
         }
     }
-    let found = blocks(out, path, usize::MAX)?;
+    let found = blocks(out, path, total.saturating_add(1))?;
     if !out.is_empty() && !out.ends_with('\n') {
         return Err("libtest's output ends inside a line".to_owned());
     }

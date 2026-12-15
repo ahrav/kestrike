@@ -324,7 +324,9 @@ fn a_failure_with_several_panics_names_the_last_of_its_own_thread() {
         "two",
     );
     assert!(!verdict.detail.contains("caught"), "{}", verdict.detail);
-    let helper = PANIC.replace(&format!("thread '{PATH}'"), "thread 'helper'");
+    let helper = PANIC
+        .replace(&format!("thread '{PATH}'"), "thread 'helper'")
+        .replace("assertion `left == right` failed", "a helper's check");
     let verdict = judged(&out(&block_failed(&format!("{PANIC}{helper}"))), 101);
     expect(
         &verdict,
@@ -332,7 +334,8 @@ fn a_failure_with_several_panics_names_the_last_of_its_own_thread() {
         "geometry.rs:621:25: assertion",
         "helper after",
     );
-    let other = helper.replace("assertion `left == right` failed", "a second helper");
+    assert!(!verdict.detail.contains("helper"), "{}", verdict.detail);
+    let other = helper.replace("a helper's check", "a second helper");
     let verdict = judged(&out(&block_failed(&format!("{helper}{other}"))), 101);
     expect(
         &verdict,
@@ -840,4 +843,13 @@ fn a_long_capture_or_panic_message_is_read_without_an_entry_for_each_line() {
         failing.len()
     );
     assert!(verdict.detail.len() < 512, "{}", verdict.detail.len());
+    let many = EMPTY.repeat(1 << 16);
+    let one = format!("{FINISHED}{KESTRIKE}");
+    let (verdict, bytes) = crate::tests::allocated(|| libtest(&many, &one, 0, "kestrike", PATH));
+    assert_eq!(verdict.outcome, Outcome::ToolFailure, "{}", verdict.detail);
+    assert!(
+        bytes < many.len() / 8,
+        "{bytes} bytes for {} bytes",
+        many.len()
+    );
 }
