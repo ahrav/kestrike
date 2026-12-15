@@ -126,8 +126,6 @@ pub fn first_line(path: &Path) -> Judged<String> {
         .map_err(|_| refuse(format!("{shown} opens with no UTF-8 line")))
 }
 
-/// `package` returns the nearest directory above `start`'s resolved file that holds a
-/// `package.json`.
 pub fn package(start: &Path) -> Judged<PathBuf> {
     let shown = start.display();
     let resolved = start
@@ -136,18 +134,13 @@ pub fn package(start: &Path) -> Judged<PathBuf> {
     resolved
         .ancestors()
         .skip(1)
-        .find(|dir| dir.join("package.json").is_file())
+        .find(|dir| dir.file_name().is_some_and(|name| name == "node_modules"))
         .map(Path::to_path_buf)
-        .ok_or_else(|| {
-            refuse(format!(
-                "{shown} stands in no directory with a package.json"
-            ))
-        })
+        .ok_or_else(|| refuse(format!("{shown} stands in no node_modules directory")))
 }
 
 /// `tree` returns the hex sha256 of a listing with one line `<sha256>  <path>` for each file
-/// below `root`, the path relative to `root`, the lines in byte order of the paths. It requires
-/// every entry below `root` to be a regular file or a directory.
+/// below `root`, using root-relative paths in path-byte order.
 pub fn tree(root: &Path) -> Judged<String> {
     let mut files = Vec::new();
     let mut pending = vec![PathBuf::new()];
@@ -167,7 +160,11 @@ pub fn tree(root: &Path) -> Judged<String> {
                         "{root} holds a path that is not UTF-8 or holds a control character"
                     ))
                 })?;
-            if kind.is_dir() {
+            let npm = entry.file_name() == ".bin"
+                && dir.file_name().is_some_and(|name| name == "node_modules");
+            if kind.is_dir() && npm {
+                continue;
+            } else if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() {
                 files.push(shown.to_owned());

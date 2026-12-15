@@ -113,9 +113,12 @@ fn a_package_tree_is_the_digest_of_its_sorted_listing_and_refuses_links_and_cont
         tree(&root).expect("the tree"),
         crate::tree::sha256(listing.as_bytes())
     );
-    assert_eq!(
-        package(&root.join("dist/src/cli.js")).expect("the package"),
-        root.canonicalize().expect("its canonical path")
+    let detail = package(&root.join("dist/src/cli.js"))
+        .expect_err("a package outside node_modules")
+        .detail;
+    assert!(
+        detail.ends_with("stands in no node_modules directory"),
+        "{detail}"
     );
     fs::write(root.join("dist/a\nb"), "").expect("a file whose name holds a line feed");
     let detail = tree(&root).expect_err("a control character").detail;
@@ -128,6 +131,36 @@ fn a_package_tree_is_the_digest_of_its_sorted_listing_and_refuses_links_and_cont
     let detail = tree(&root).expect_err("a link").detail;
     assert!(
         detail.ends_with("holds dist/src/linked.js, a link or no regular file"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn an_install_digest_covers_every_package_of_node_modules_but_its_bin_links() {
+    let scratch = fresh();
+    let modules = scratch.path().join("node_modules");
+    let quint = modules.join("@informalsystems/quint");
+    fs::create_dir_all(quint.join("dist/src")).expect("the package");
+    fs::write(quint.join("dist/src/cli.js"), "cli\n").expect("the launcher");
+    let sibling = modules.join("lodash");
+    fs::create_dir_all(&sibling).expect("a dependency");
+    fs::write(sibling.join("index.js"), "one\n").expect("its file");
+    let nested = modules.join("@grpc/grpc-js/node_modules/.bin");
+    fs::create_dir_all(&nested).expect("a nested bin directory");
+    for bin in [modules.join(".bin"), nested] {
+        fs::create_dir_all(&bin).expect("a bin directory");
+        std::os::unix::fs::symlink("../x", bin.join("quint")).expect("a bin link");
+    }
+    let found = package(&quint.join("dist/src/cli.js")).expect("the install");
+    assert_eq!(found, modules.canonicalize().expect("its canonical path"));
+    let before = tree(&found).expect("the install's digest");
+    fs::write(sibling.join("index.js"), "two\n").expect("a changed dependency");
+    let after = tree(&found).expect("the install's digest");
+    assert_ne!(before, after, "a dependency beside the package is covered");
+    std::os::unix::fs::symlink("index.js", sibling.join("linked.js")).expect("a link");
+    let detail = tree(&found).expect_err("a link outside .bin").detail;
+    assert!(
+        detail.ends_with("holds lodash/linked.js, a link or no regular file"),
         "{detail}"
     );
 }

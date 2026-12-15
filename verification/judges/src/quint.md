@@ -83,7 +83,7 @@ at most N, or the run is a tool failure.
 | --- | --- | --- |
 | `node` | `node --version`, its one line less the leading `v` | `node` |
 | `quint` | `quint --version`, its one line, under the probed `node` | `quint` |
-| the installed Quint package | the sha256 of its tree, below | `quint-install` |
+| the Quint install, its `node_modules` | the sha256 of its tree, below | `quint-install` |
 
 Each probe parser returns the line it read, for the receipt, and the version it compares with
 the pin, in that order.
@@ -101,18 +101,18 @@ refused. The receipt records the sha256 of each, the file that `quint`'s link na
 
 A live run requires the first line of the `quint` file to be `#!/usr/bin/env node`, the line
 that starts the first `node` on the phase's `PATH`, the probed one; another first line is
-refused (2). It also takes the sha256 of the installed package's tree: the nearest directory
-above the file that `quint`'s link names that holds a `package.json` (the package
-`@informalsystems/quint`), every entry below it a regular file or a directory, a link or any
-other entry refused (2). The digest is the sha256 of a listing with one line
-`<sha256 of the file>  <path relative to the package's directory>` for each file, ending in a
-line feed, the lines in byte order of the paths, the form `sha256sum` prints. It must equal the
+refused (2). It also takes the sha256 of the whole install: the nearest directory named
+`node_modules` above the file that `quint`'s link names, which holds the package
+`@informalsystems/quint` and every package it loads, each directory `.bin` of a `node_modules`
+directory set aside, since npm fills it with links, and every other entry below it a regular
+file or a directory, a link or any other entry refused (2). The digest is the sha256 of a
+listing with one line `<sha256 of the file>  <path relative to node_modules>` for each file,
+ending in a line feed, the lines in byte order of the paths, the form `sha256sum` prints. On an
+aarch64 worker the pinned install held 4,679 such files, 42 MB. It must equal the
 `quint-install` pin of `verification/project.yaml`, an item `- quint-install <sha256>`, or the
 run is drift (2); a replay compares the recorded digest with the pin the same way, and the
-receipt's `tool` holds `quint-install` with its pin and the recorded digest. The digest covers
-the Quint package's own files; the packages it depends on, installed beside it under
-`node_modules`, stand outside it and outside every digest of the receipt. After
-the last phase the judge takes the sha256 of `node` and `quint` and of the package's tree again
+receipt's `tool` holds `quint-install` with its pin and the recorded digest. After
+the last phase the judge takes the sha256 of `node` and `quint` and of the install's tree again
 and refuses (2) one that changed. Limit: the tools stand in the grader's own prefix and are
 hashed by path before the first phase and after the last; a file replaced between the two
 hashes and put back before the second is not seen. Each Quint phase writes its streams straight into its

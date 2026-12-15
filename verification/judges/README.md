@@ -350,7 +350,7 @@ own.
 
 The `tlc` and `quint` lanes' pins are those of their documents: `java` and `tla2tools` (with the jar's sha256
 against `jar.sha256` of `verification/tlc/expected.json`), and `node`,
-`quint` and `quint-install`, the sha256 of the installed Quint package's tree.
+`quint` and `quint-install`, the sha256 of the Quint install's whole `node_modules` tree.
 A live run takes each tool's sha256 again after the last phase and refuses (2)
 a tool that changed. A bare tool name is refused (2) where the `PATH` the
 phases receive holds a relative or empty entry, which a phase would search

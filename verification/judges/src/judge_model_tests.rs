@@ -748,7 +748,7 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
     let found = started(&plan, None).expect("the starts on the plan's own PATH");
     assert_eq!(found[&quint], tree::sha256(b"#!/usr/bin/env node\n"));
     let listing = format!(
-        "{}  dist/cli.js\n{}  package.json\n",
+        "{}  quint/dist/cli.js\n{}  quint/package.json\n",
         tree::sha256(b"#!/usr/bin/env node\n"),
         tree::sha256(b"{}\n")
     );
@@ -766,7 +766,7 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
         .expect("a link in the package");
     let detail = started(&plan, None).expect_err("a linked entry").detail;
     assert!(
-        detail.ends_with("holds dist/linked.js, a link or no regular file"),
+        detail.ends_with("holds quint/dist/linked.js, a link or no regular file"),
         "{detail}"
     );
 }
