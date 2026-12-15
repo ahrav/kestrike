@@ -2,6 +2,18 @@
 //! checkpoint and closes, and its successor attaches the same media warm
 //! from the record that names that checkpoint.
 //!
+//! `WARM_LOADS` lists the `wl` histories below. `collision-behind-restart`
+//! stands outside it and in no catalog: it is the restart run of the
+//! boundary-collision case, and `stranger_behind_restart` builds its
+//! scenario for the tests of `net/world_tests/boundary`. Its tenure
+//! publishes a pass over key 1 alone and closes, and its successor loads
+//! that checkpoint warm, serves key 1 and passes the restore judgment of its
+//! `judge-warm` step. Client 1 then reads a key nothing was published
+//! under, and the world's read action judges that read by the rule "a hit
+//! of a version no linearized fill published", array `ORACLE` of
+//! `crates/kestrike/src/net/world_tests/narrate/rules.rs`, under
+//! `Obligation::History`.
+//!
 //! - `wl1-closed-pass-lost`: key 2 is filled and published, a capture pass
 //!   is published, the tenure's suffix opens, key 3 is filled and published,
 //!   the storage closes and drains, and a second pass is attempted after the
@@ -48,16 +60,6 @@
 //! loss", array `ORACLE` of
 //! `crates/kestrike/src/net/world_tests/narrate/rules.rs`, under
 //! `Obligation::Restart`.
-//!
-//! `collision-behind-restart` is the restart run of the boundary-collision
-//! case. `WARM_LOADS` omits it, so no catalog lists it, and
-//! `stranger_behind_restart` builds its scenario for the tests of
-//! `net/world_tests/boundary`. Its tenure publishes a pass over key 1 alone
-//! and closes, and its successor loads that checkpoint warm, serves key 1
-//! and passes the restore judgment of those closing steps. Client 1 then
-//! reads a key nothing was published under, and the world's read action
-//! judges that read by the rule "a hit of a version no linearized fill
-//! published" of the same array, under `Obligation::History`.
 //!
 //! The `wl3` histories judge the same rule text under `CAPPED`, whose entry
 //! cap of 3 lies below the eight slots of the `Geometry::Warm` pool. The

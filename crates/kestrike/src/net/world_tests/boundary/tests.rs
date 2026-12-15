@@ -4,6 +4,7 @@
 
 use crate::oracle::Obligation;
 use crate::sim::action::ActionKind;
+use crate::sim::choice::Chooser;
 use crate::sim::manifest::Manifest;
 use crate::sim::trace::{Event, Loaded, Outcome as Terminated, PAYLOAD, Terminal, load};
 use crate::sim::turn::End;
@@ -301,20 +302,31 @@ fn witnessed(ran: &Ran, label: &str) -> Result<(), String> {
 /// closes, its successor loads the checkpoint warm and serves the resident
 /// key its exact bytes, and the GET client then reads the stranger key.
 /// With `collide` false each index hashes every key apart. Returns the run,
-/// its first failure and the turn that completed its relaunch step.
-fn restart_ran(root: u64, collide: bool, plant: Plant) -> (Ran, Option<Failure>, Option<usize>) {
+/// its first failure and its [`premise_turns`].
+fn restart_ran(
+    root: u64,
+    collide: bool,
+    plant: Plant,
+) -> (Ran, Option<Failure>, [Option<usize>; 2]) {
     let (profile, plan, goal) = stranger_behind_restart(root, collide);
     let plan = super::super::Plan { plant, ..plan };
     let chooser = profile.recorder(&sites_for(&plan));
     let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
-    let relaunch = plan.script.iter().position(|step| step.name == "relaunch");
-    let relaunched = relaunch.and_then(|step| {
-        let completed = |turn: &crate::sim::turn::Turn| {
-            completed_step(&turn.event, turn.outcome) == Some(step as u32)
-        };
+    let premises = premise_turns(&ran, plan.script);
+    (ran, first, premises)
+}
+
+/// The turns of `ran` that completed the steps `relaunch` and `judge-warm`
+/// of `script`, in that order: the turn that started the successor and the
+/// turn that judged its restore of the resident key. A step that the
+/// script lacks or that never completed gives `None`.
+fn premise_turns(ran: &Ran, script: &[super::super::Step]) -> [Option<usize>; 2] {
+    ["relaunch", "judge-warm"].map(|name| {
+        let step = script.iter().position(|step| step.name == name)? as u32;
+        let completed =
+            |turn: &crate::sim::turn::Turn| completed_step(&turn.event, turn.outcome) == Some(step);
         ran.report.turns.iter().position(completed)
-    });
-    (ran, first, relaunched)
+    })
 }
 
 /// The read of the stranger key that `ran` collected.
@@ -322,23 +334,29 @@ fn stranger_read(ran: &Ran) -> Option<&super::super::Decided> {
     ran.decided.iter().find(|got| got.key == key(STRANGER))
 }
 
-/// `ran` witnesses a fingerprint collision behind a restart when the read
-/// of the stranger key was issued after the turn `relaunched`, which
-/// started the successor, and the false-positive count rose from zero to
-/// one ([`collision_turn`]) at or after that issue. The count is the living
-/// owner's, so the rise is the successor's. A successor whose index holds
-/// no entry on the stranger key's fingerprint, an empty one among them,
-/// answers `Missing` with no false positive and fails the witness.
+/// `ran` witnesses a fingerprint collision behind a restart when the
+/// relaunch, the restore judgment and the issue of the stranger key's read
+/// stand on turns in that order, the first two given as [`premise_turns`],
+/// and the false-positive count rose from zero to one ([`collision_turn`])
+/// at or after that issue. The count is the living owner's, so the rise is
+/// the successor's. A successor whose index holds no entry on the stranger
+/// key's fingerprint, an empty one among them, answers `Missing` with no
+/// false positive and fails the witness.
 ///
 /// # Errors
 ///
 /// Each error begins with `{label}: `.
-fn witnessed_behind(ran: &Ran, relaunched: Option<usize>, label: &str) -> Result<(), String> {
+fn witnessed_behind(
+    ran: &Ran,
+    [relaunched, judged]: [Option<usize>; 2],
+    label: &str,
+) -> Result<(), String> {
     let counted = counted(ran, label)?;
     let issued = stranger_read(ran).map(|got| got.issued);
-    if !matches!((relaunched, issued), (Some(relaunched), Some(issued)) if relaunched < issued) {
+    let turns = [relaunched, judged, issued];
+    if relaunched.is_none() || !turns.is_sorted_by(|before, after| before < after) {
         return Err(format!(
-            "{label}: the owner relaunched at turn {relaunched:?}, the read issued at turn {issued:?}"
+            "{label}: the owner relaunched at turn {relaunched:?}, the restore was judged at turn {judged:?}, the read issued at turn {issued:?}"
         ));
     }
     read_then_counted(issued, counted, label)
@@ -355,9 +373,9 @@ fn witnessed_behind(ran: &Ran, relaunched: Option<usize>, label: &str) -> Result
 /// Each error begins with `root {root} behind a restart: `.
 fn restart_run(root: u64, collide: bool, plant: Plant) -> Result<(), String> {
     let label = format!("root {root} behind a restart");
-    let (ran, first, relaunched) = restart_ran(root, collide, plant);
+    let (ran, first, premises) = restart_ran(root, collide, plant);
     let ran = tabled(ran, first.as_ref(), &label)?;
-    witnessed_behind(&ran, relaunched, &label)
+    witnessed_behind(&ran, premises, &label)
 }
 
 fn root_line(root: u64, plan: Option<super::super::Plan>) -> Result<String, String> {
@@ -383,10 +401,9 @@ fn apart_line(roots: usize, plan: super::super::Plan) -> Result<String, String> 
     ))
 }
 
-/// The line of each root of `roots` whose standing run and restart run
-/// both passed, in root order: `standing` returns a root's line and
-/// `restart` judges its restart run. The roots end once each form has
-/// failed.
+/// The lines of `roots`, in root order, once every root's standing run and
+/// restart run passed: `standing` returns a root's line and `restart`
+/// judges its restart run. The roots end once each form has failed.
 ///
 /// # Errors
 ///
@@ -422,7 +439,8 @@ fn root_lines(
 /// [`root_lines`] over the collision case's two runs of each root of
 /// `roots`, both under `plant`: the standing run, the `boundary-collision`
 /// scenario's one tenure with no restart, and the restart run
-/// ([`restart_run`]).
+/// ([`restart_run`]). An unplanted case runs the standing run under the
+/// catalog's own plan, which `collision_plan(true)` builds.
 fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<String>, String> {
     let planted = super::super::Plan {
         plant,
@@ -484,8 +502,8 @@ fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
 /// header and ends `Missing` with no byte, counted once as a false positive
 /// by the successor. The same run whose index hashes every key apart ends
 /// `Missing` too, with no false positive, as a miss from an owner that
-/// holds no entry for the read does, so it fails the witness. A root whose
-/// standing run and restart run both pass earns its line.
+/// holds no entry for the read does, so it fails the witness. A case of one
+/// root whose two runs pass returns that root's line.
 #[test]
 fn a_shared_fingerprint_behind_a_restart_is_counted_once_and_answers_missing() {
     assert_eq!(restart_run(ROOT, true, Plant::None), Ok(()));
@@ -503,37 +521,46 @@ fn a_shared_fingerprint_behind_a_restart_is_counted_once_and_answers_missing() {
     );
 }
 
-/// The restart witness needs the read of the stranger key collected and
-/// issued after the turn that relaunched the owner, and the false positive
-/// counted at or after the read's issue: a relaunch at the read's turn, a
-/// run with no relaunch turn, a count that rose on the turn before the
-/// issue and a run that collected no read of the stranger key each fail it.
+/// The restart witness needs the relaunch, the restore judgment and the
+/// issue of the stranger key's read on turns in that order, and the false
+/// positive counted at or after that issue. A judgment on the issue's turn,
+/// a run with no judgment turn, a judgment on the relaunch's turn, a run
+/// with no relaunch turn, a count that rose on the turn before the issue
+/// and a run that collected no read of the stranger key each fail it.
 #[test]
-fn a_stranger_read_not_issued_behind_the_relaunch_fails_the_restart_witness() {
+fn a_run_edited_out_of_the_restart_turn_order_fails_the_witness() {
     let label = format!("root {ROOT} behind a restart");
-    let (mut ran, first, relaunched) = restart_ran(ROOT, true, Plant::None);
+    let (mut ran, first, premises) = restart_ran(ROOT, true, Plant::None);
     assert_eq!(first, None);
-    assert_eq!(witnessed_behind(&ran, relaunched, &label), Ok(()));
+    assert_eq!(witnessed_behind(&ran, premises, &label), Ok(()));
+    let [relaunched, judged] = premises;
     let issued = stranger_read(&ran).map(|got| got.issued);
     let at = issued.expect("the run collected the stranger's read");
-    let order = |relaunched: Option<usize>, issued: Option<usize>| {
+    let order = |[relaunched, judged]: [Option<usize>; 2], issued: Option<usize>| {
         Err(format!(
-            "{label}: the owner relaunched at turn {relaunched:?}, the read issued at turn {issued:?}"
+            "{label}: the owner relaunched at turn {relaunched:?}, the restore was judged at turn {judged:?}, the read issued at turn {issued:?}"
         ))
     };
-    for unordered in [issued, None] {
+    for unordered in [
+        [relaunched, issued],
+        [relaunched, None],
+        [relaunched, relaunched],
+        [None, judged],
+    ] {
         assert_eq!(
             witnessed_behind(&ran, unordered, &label),
             order(unordered, issued)
         );
     }
+    // A count that rises on the turn that issued the read keeps the witness.
     for seen in &mut ran.seen[at..] {
         seen.false_positives = 1;
     }
-    assert_eq!(witnessed_behind(&ran, relaunched, &label), Ok(()));
+    assert_eq!(witnessed_behind(&ran, premises, &label), Ok(()));
+    // A count that rises one turn ahead of the issue fails it.
     ran.seen[at - 1].false_positives = 1;
     assert_eq!(
-        witnessed_behind(&ran, relaunched, &label),
+        witnessed_behind(&ran, premises, &label),
         Err(format!(
             "{label}: the false positive was counted at turn {}, the read issued at turn {issued:?}",
             at - 1
@@ -541,29 +568,36 @@ fn a_stranger_read_not_issued_behind_the_relaunch_fails_the_restart_witness() {
     );
     ran.decided.clear();
     assert_eq!(
-        witnessed_behind(&ran, relaunched, &label),
-        order(relaunched, None)
+        witnessed_behind(&ran, premises, &label),
+        order(premises, None)
     );
 }
 
-/// Two executions of the restart run under one root take the same turns:
-/// their per-turn records and their decision tapes are equal. Each warm
-/// load of the run that ends `Open` runs its busy shares on scoped
-/// workers, and no bundle records the run, so this comparison is the
-/// run's replay check.
+/// The restart run's tape replays every turn: an execution that reads each
+/// decision from the tape of the first takes the same turns and leaves the
+/// same state after each. Each warm load of the run that ends `Open` runs
+/// its busy shares on scoped workers, whose schedule is the host's and
+/// stands on no tape, so the two executions sample that schedule twice. No
+/// bundle records the run, so this replay in one process stands where a
+/// listed history has its recorded bundle's replay.
 #[test]
-fn the_restart_run_repeats_its_turns_and_its_tape_under_one_root() {
-    let (first, ..) = restart_ran(ROOT, true, Plant::None);
-    let (second, ..) = restart_ran(ROOT, true, Plant::None);
-    assert!(!first.seen.is_empty(), "the run recorded its turns");
-    assert_eq!(first.seen, second.seen);
-    assert_eq!(first.finish(), second.finish());
+fn the_restart_run_replays_its_tape_turn_for_turn() {
+    let (ran, first, _) = restart_ran(ROOT, true, Plant::None);
+    assert_eq!((first, ran.report.end), (None, End::Done));
+    let (turns, seen) = (ran.report.turns.clone(), ran.seen.clone());
+    let (profile, plan, goal) = stranger_behind_restart(ROOT, true);
+    let replay = Chooser::replay(&sites_for(&plan), ran.finish());
+    let (again, second, _) = mixed_run(replay, &profile, plan, goal, LIMITS, &mut ());
+    assert_eq!((second, again.report.end), (None, End::Done));
+    assert_eq!(again.report.turns, turns, "the tape replays every turn");
+    assert_eq!(again.seen, seen, "and each turn leaves the same state");
+    again.finish();
 }
 
-/// A root earns its line once its standing run and its restart run both
-/// passed, and the case reports the first failure of each form, so the
-/// standing run's failure does not hide the restart run's. Once each form
-/// has failed, no later root runs.
+/// The case returns its lines once every root's two runs passed, and it
+/// reports the first failure of each form, so the standing run's failure
+/// does not hide the restart run's. Once each form has failed, no later
+/// root runs.
 #[test]
 fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
     let line = |root: u64| Ok(format!("line {root}"));
@@ -574,9 +608,9 @@ fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
         1 => line(root),
         _ => Err(format!("root {root}: standing")),
     };
-    let ran = std::cell::RefCell::new(Vec::new());
+    let restarts = std::cell::RefCell::new(Vec::new());
     let restart = |root: u64| {
-        ran.borrow_mut().push(root);
+        restarts.borrow_mut().push(root);
         Err(format!("root {root} behind a restart: restarted"))
     };
     assert_eq!(
@@ -587,12 +621,12 @@ fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
         root_lines(1..=3, line, restart),
         Err("root 1 behind a restart: restarted".into())
     );
-    assert_eq!(ran.take(), [1, 2, 3]);
+    assert_eq!(restarts.take(), [1, 2, 3]);
     assert_eq!(
         root_lines(1..=3, standing, restart),
         Err("root 2: standing\nroot 1 behind a restart: restarted".into())
     );
-    assert_eq!(ran.take(), [1, 2]);
+    assert_eq!(restarts.take(), [1, 2]);
 }
 
 /// A collision requires at least one zero before the first one, and a
@@ -638,29 +672,33 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
 /// the stranger key, which its script issues behind the relaunch. The plant
 /// acts in the world's read action alone, and the script's look-up collects
 /// the resident key's read in its own step, so the stranger's read is the
-/// one read the plant reaches. The run ends in the unpublished-hit rule,
-/// and the case over planted runs reports the restart run's failure under
-/// its own label beside the standing run's.
+/// one read the plant reaches, and it stands behind the relaunch and the
+/// restore judgment. The run ends in the unpublished-hit rule, and the
+/// case over planted runs reports the restart run's failure under its own
+/// label beside the standing run's, each on the root it ran.
 #[test]
 fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
         Obligation::History,
         "a hit of a version no linearized fill published",
     );
-    let (ran, first, relaunched) = restart_ran(ROOT, true, Plant::UnpublishedHit);
+    let (ran, first, [relaunched, judged]) = restart_ran(ROOT, true, Plant::UnpublishedHit);
     assert_eq!(first.as_ref(), Some(&rule));
     let hit = stranger_read(&ran).expect("the run collected the stranger's read");
     assert_eq!(hit.outcome, Outcome::Complete);
+    let turns = [relaunched, judged, Some(hit.issued)];
     assert!(
-        relaunched.is_some_and(|relaunched| relaunched < hit.issued),
-        "the planted read was issued behind the relaunch"
+        relaunched.is_some() && turns.is_sorted_by(|before, after| before < after),
+        "{turns:?}: the planted read was issued behind the relaunch and the restore judgment"
     );
-    assert_eq!(
-        case_lines(1..=2, Plant::UnpublishedHit),
-        Err(format!(
-            "root 1: first failure {rule:?}\nroot 1 behind a restart: first failure {rule:?}"
-        ))
-    );
+    for root in [1, ROOT] {
+        assert_eq!(
+            case_lines(root..=root, Plant::UnpublishedHit),
+            Err(format!(
+                "root {root}: first failure {rule:?}\nroot {root} behind a restart: first failure {rule:?}"
+            ))
+        );
+    }
 }
 
 #[test]
