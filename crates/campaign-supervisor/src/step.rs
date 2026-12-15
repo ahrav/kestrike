@@ -113,6 +113,24 @@ pub(crate) fn changed(measured: (i64, i64)) -> (i64, i64) {
     measured
 }
 
+/// `limit` returns the soft and hard limits that this thread's test script
+/// sets for `_resource`, or `measured` where the script sets none.
+#[inline(always)]
+pub(crate) fn limit(_resource: u64, measured: (u64, u64)) -> (u64, u64) {
+    #[cfg(test)]
+    if let Some(pair) = SCRIPT.with(|cell| {
+        let script = cell.borrow();
+        let pairs = script.as_ref().map_or(&[][..], |script| &script.limits[..]);
+        pairs
+            .iter()
+            .find(|&&(scripted, _)| scripted == _resource)
+            .map(|&(_, pair)| pair)
+    }) {
+        return pair;
+    }
+    measured
+}
+
 /// Whether this thread's test script simulates an oversized buffer for
 /// each listing.
 #[inline(always)]
@@ -225,6 +243,9 @@ pub(crate) struct Script {
     /// The status-change time [`changed`] returns in place of the
     /// measured one.
     pub(crate) changed: Option<(i64, i64)>,
+    /// The soft and hard limits [`limit`] returns for each listed resource
+    /// in place of the measured pair.
+    pub(crate) limits: Vec<(u64, (u64, u64))>,
     /// Simulates an oversized buffer for each listing, whose actual
     /// buffer keeps its size.
     pub(crate) overlong_listing: bool,

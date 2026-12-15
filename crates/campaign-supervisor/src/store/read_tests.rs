@@ -129,6 +129,34 @@ fn resolution_errors_map_to_their_refusals() {
     assert!(matches!(unreadable(libc::ENOENT), Unreadable::Io(_)));
 }
 
+#[test]
+fn read_host_takes_the_open_s_enoent_alone_as_an_absent_file() {
+    let case = Case::new();
+    let path = case.root.join("file");
+    fs::write(&path, b"bytes").expect("the file is written");
+    let absent = super::read_host(&case.root.join("absent"), 64);
+    assert!(matches!(absent, Ok(None)), "{absent:?}");
+    let enoent = Outcome::Errno(libc::ENOENT);
+    let (opened, reached) = scripted([(0, enoent)], || super::read_host(&path, 64));
+    assert!(
+        matches!(opened, Some(Ok(None))),
+        "the open's ENOENT reads as an absent file: {opened:?}"
+    );
+    assert_eq!(reached, [Step::Open]);
+    let (status, reached) = scripted([(1, enoent)], || super::read_host(&path, 64));
+    assert!(
+        matches!(&status, Some(Err(Unreadable::Io(error)))
+            if error.raw_os_error() == Some(libc::ENOENT)),
+        "the status query's ENOENT is an error: {status:?}"
+    );
+    assert_eq!(reached, [Step::Open, Step::Stat]);
+    let (read, _) = scripted([], || super::read_host(&path, 64));
+    assert!(
+        matches!(&read, Some(Ok(Some(bytes))) if bytes == b"bytes"),
+        "{read:?}"
+    );
+}
+
 /// The confined open refuses a parent component, a mount crossing and a
 /// procfs magic link, each beneath a real directory handle.
 #[test]

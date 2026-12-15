@@ -253,23 +253,28 @@ pub(crate) fn hardware_markers(custody: &HardwareCustody) -> io::Result<bool> {
 /// # Errors
 ///
 /// [`Unreadable::NotRegular`] for another kind of file, and
-/// [`Unreadable::Io`] for a failed open, `NotFound` included.
+/// [`Unreadable::Io`] for a failed open, `NotFound` included, or a failed
+/// status query of the opened file.
 pub fn open_host(path: &Path) -> Result<Opened, Unreadable> {
-    let file = step::call(Step::Open, || {
+    Opened::new(host_file(path)?)
+}
+
+fn host_file(path: &Path) -> io::Result<fs::File> {
+    step::call(Step::Open, || {
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(path)
-    })?;
-    Opened::new(file)
+    })
 }
 
 /// The bytes of the regular file at host path `path` when it holds at most
-/// `bound`; `None` when no entry has the path.
+/// `bound`; `None` when the open returns `NotFound`.
 ///
 /// # Errors
 ///
-/// As [`open_host`], and [`Unreadable::Oversize`] past `bound`.
+/// As [`open_host`], and [`Unreadable::Oversize`] past `bound`. A
+/// `NotFound` of the opened file's status query is [`Unreadable::Io`].
 pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable> {
     read_host_sized(path, bound, 0)
 }
@@ -285,10 +290,11 @@ pub(super) fn read_host_sized(
     bound: u64,
     size: u64,
 ) -> Result<Option<Vec<u8>>, Unreadable> {
-    let opened = match open_host(path) {
-        Err(Unreadable::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        opened => opened?,
+    let file = match host_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
     };
+    let opened = Opened::new(file)?;
     let bytes = capped(&opened.file, bound, size)?.ok_or(Unreadable::Oversize)?;
     Ok(Some(bytes))
 }
@@ -1300,8 +1306,11 @@ impl HeldDir {
         })
     }
 
-    /// It returns `false` when `name` is vacant at its open, or when the
-    /// listing of `dir` ends with `ENOENT` and `name` is vacant then.
+    /// `empty_dir` walks `dir`, opened at `name`, with [`emptied`], and
+    /// returns `true` as soon as the walk reaches the end of the listing.
+    /// It returns `false` when `name` is vacant at its open. It reads `name`
+    /// again only when the listing of `dir` ends with `ENOENT`, and returns
+    /// `false` when `name` is vacant then.
     ///
     /// # Errors
     ///
