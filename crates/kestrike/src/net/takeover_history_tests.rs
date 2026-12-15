@@ -13,12 +13,17 @@
 //!
 //! One reservation table serves every host's card and every tenure's medium commands. A takeover's card preempts on it,
 //! and each tenure's device completes a read or a write with Reservation Conflict once that table holds no registration
-//! of the tenure's pair (the no-fence control alone clears that script), so a deposed tenure's medium commands end as
-//! an exclusive-access reservation ends them for a command issued after the preempt, NEW-EXCLUSION. A command that
-//! executed before the preempt keeps its bytes, and each test asserts that a tenure it keeps stepping holds no waiting
-//! command when a takeover preempts it, so no history relies on the reservation ending a command queued before the
-//! preempt, END. The device's Reservation Report is answered from a table of the tenure's own, which shows the tenure
-//! holding until the tenure is deposed and from then on takes the shared reservation's registrants at each owner turn.
+//! of the tenure's pair (the no-fence control and the control of `deposed_commands` alone clear that script), so a
+//! deposed tenure's medium commands end as an exclusive-access reservation ends them for a command issued after the
+//! preempt, NEW-EXCLUSION. A command that executed before the preempt keeps its bytes, and each test asserts that a
+//! tenure it keeps stepping holds no waiting command when a takeover preempts it, so no history relies on the
+//! reservation ending a command queued before the preempt, END. The one exception is the history of
+//! `deposed_commands`: its deposed tenure submits one write ahead of its successor's preempt, the device has not
+//! executed it when the fence lands, and the script ends it as it ends a command issued behind the preempt, since the
+//! simulated device draws no line between the two. That history names the premise the script stands for there,
+//! END-foreign, and establishes it no more than any other history does. The device's Reservation Report is answered
+//! from a table of the tenure's own, which shows the tenure holding until the tenure is deposed and from then on
+//! takes the shared reservation's registrants at each owner turn.
 //! Each tenure's serving clock reads the tenure's own true-time cell through the world's strategy. The cell advances
 //! `ROUND_US` for each round the tenure steps or pauses, and a nested tenure's rounds leave it unchanged, so the outer
 //! tenure's clock stands still until its next round. The strategy is `Frozen` under the fixture bounds by default: a
@@ -116,6 +121,7 @@ use super::requests::RequestId;
 
 mod alarm_histories;
 pub(crate) mod cycles;
+mod deposed_commands;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
@@ -1394,6 +1400,37 @@ fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
     }
 }
 
+/// The production serving duties of `host`'s single-shard tenure `serving`: an inline store lane over `client` and
+/// the tenure's storage, no attachment listing, the world's suffix bounds ([`suffix_bounds`]), `periods`, and the
+/// capture `policy` under an unlimited capture budget.
+///
+/// # Panics
+///
+/// When the duties refuse the capture policy.
+fn capturing_duties<'w, S: Store>(
+    serving: &Serving<'w>,
+    host: Host,
+    client: StoreClient<S, crate::storage::store::sim::MemLog>,
+    (periods, policy): (crate::host::duties::Periods, crate::storage::CapturePolicy),
+) -> crate::host::Duties<'w, S, crate::storage::store::sim::MemLog, TestPlatform> {
+    let duties = crate::host::Duties::new(
+        (
+            &crate::host::HostGate::qualified(),
+            crate::failover::reconcile::StandbyGate::qualified(),
+        ),
+        crate::host::Lane::inline(client, serving.storage),
+        crate::host::duties::tests::records_for(host),
+        None,
+        suffix_bounds(),
+        periods,
+    );
+    let budget = crate::storage::EngineBudget::unlimited();
+    let Ok(duties) = duties.capturing(policy, budget) else {
+        panic!("the duties take the capture policy");
+    };
+    duties
+}
+
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
 /// reservation with the tenure's pair.
 struct Serving<'w> {
@@ -1423,7 +1460,8 @@ struct Serving<'w> {
     unrouted: u32,
     /// The commands the deposed tenure's device completes with Reservation Conflict.
     conflicted: Vec<CommandToken>,
-    /// Whether a deposed tenure's waiting commands complete with Reservation Conflict; the no-fence control clears it.
+    /// Whether a deposed tenure's waiting commands complete with Reservation Conflict; the no-fence control and the
+    /// control of `deposed_commands` clear it.
     scripts_conflict: bool,
     /// The world's ownership-step list.
     steps: Rc<RefCell<Steps>>,
