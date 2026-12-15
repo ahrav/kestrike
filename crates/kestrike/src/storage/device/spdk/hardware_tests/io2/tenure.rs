@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::super::cell::ops::{Local, Op, Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, OpenRecord, Storages, Tenure, open, stop, zero};
 use super::super::cell::phases::Plan;
-use super::super::cell::samples::Samples;
+use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, forward, run};
 use super::pass::{Flight, GAP_S, Pass};
@@ -51,6 +51,10 @@ pub(crate) struct Spanned {
     pub(crate) phase: &'static str,
     pub(crate) length_us: u64,
     pub(crate) flight: Flight,
+    /// The requests the span completed: the rows it sampled.
+    pub(crate) completed: u64,
+    /// The serving thread's processor microseconds between the span's opening reading and its closing one, where the thread's processor clock could be read at both.
+    pub(crate) cpu_us: Option<u64>,
 }
 
 impl Spanned {
@@ -69,6 +73,8 @@ pub(crate) struct Captured {
     pub(crate) spans: Vec<Spanned>,
     pub(crate) units: u32,
     pub(crate) pace_us: u64,
+    /// The microseconds of the poll that encoded the cut: from that poll's clock reading to the next poll's.
+    pub(crate) encode_us: Option<u64>,
     /// The pass ran to its end with its cut proven intact.
     pub(crate) intact: bool,
     /// The step that ended the tenure early, or what ended the pass early.
@@ -86,7 +92,26 @@ impl Captured {
     }
 }
 
-/// The rig of a capture span: each step runs the stand's rig and then one step of the pass over the same volume, at the span's last clock reading.
+/// The calling thread's processor time in microseconds, or `None` where its clock cannot be read. The timed loop polls its rig on the thread that calls it, so read on that thread this is the serving thread's.
+pub(crate) fn thread_cpu_us() -> Option<u64> {
+    let mut spent = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes one `timespec` through the pointer, which names a live local of that type, and keeps no pointer.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spent) };
+    let (seconds, nanos) = (
+        u64::try_from(spent.tv_sec).ok()?,
+        u64::try_from(spent.tv_nsec).ok()?,
+    );
+    (read == 0).then(|| {
+        seconds
+            .saturating_mul(SECOND_US)
+            .saturating_add(nanos / 1_000)
+    })
+}
+
+/// The rig of the tenure while its pass runs, in a capture span and at the pass's unpaced end: each step makes one step of the pass over the volume, at the tenure clock's last reading, and then runs the stand's rig. The pass's step stands ahead of the rig's, so the loop's reading behind a step follows the device's poll with no work of the pass between the two, and the reading behind the step that encodes the cut closes that poll's interval.
 pub(super) struct Paced<'p, 's, R> {
     pub(super) rig: &'p mut R,
     pub(super) pass: &'p RefCell<Pass<'s>>,
@@ -107,8 +132,8 @@ impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, R> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        self.rig.step(volume, out);
         self.pass.borrow_mut().step(volume, self.read_us.get());
+        self.rig.step(volume, out);
     }
 
     fn read_failure(&self) -> Option<String> {
@@ -210,14 +235,14 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         })
     }
 
-    /// Runs `rows` through the timed loop over `rig` and returns the span's end. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue.
+    /// Runs `rows` through the timed loop over `rig` and returns the span's end with the count of rows it sampled. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue. A cut span writes the rows it staged ahead of its cut.
     fn timed<'a, G: Rig<'a>>(
         &mut self,
         rig: &mut G,
         tenure: &mut Tenure<'_, 'a, G::Disk>,
         (rows, mode): (&[Row], Mode),
         phase: &'static str,
-    ) -> Result<u64, Cut> {
+    ) -> Result<(u64, u64), Cut> {
         let (plan, seed) = (self.plan, self.tape.header().seed);
         let classes = &plan.shape.classes;
         let mut ops = Local::new(rig, tenure, seed, classes).ok_or_else(|| Cut::new("reader"))?;
@@ -230,23 +255,27 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             filling: load,
             ends: Ends::AtPoll,
         };
-        let samples = &mut self.left.samples;
+        let (samples, mut sampled) = (&mut self.left.samples, 0u64);
         let mut take = |sample: Sample| match (load, sample.op, sample.outcome) {
             (true, ..) => Ok(()),
             (false, Op::Get, Outcome::Miss) => Err(Cut::new(format!(
                 "{phase}: the get of key {} missed, and a capture span sends no fill",
                 sample.key
             ))),
-            (false, ..) => samples.take(sample),
+            (false, ..) => {
+                sampled += 1;
+                samples.take(sample)
+            }
         };
         let rows = (rows, classes.as_slice());
-        let end_us = run(&mut ops, &mut self.clock, rows, mode, bounds, &mut take)?;
-        match ops.drained().hit {
-            0 => Ok(end_us),
+        let ran = run(&mut ops, &mut self.clock, rows, mode, bounds, &mut take);
+        let ended = ran.and_then(|end_us| match ops.drained().hit {
+            0 => Ok((end_us, sampled)),
             hits => Err(Cut::new(format!(
                 "{phase}: {hits} of its hits reported from the draining state"
             ))),
-        }
+        });
+        ended.map_err(|cut| unwritten(cut, self.left.samples.rows()))
     }
 
     fn loaded<'a, R: CellRig<'a>>(
@@ -256,7 +285,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     ) -> Result<(), Cut> {
         let begin_us = self.now()?;
         self.left.samples.begin("load", begin_us, None)?;
-        let end_us = self.timed(rig, tenure, (self.tape.load(), Mode::Closed), "load")?;
+        let end_us = self
+            .timed(rig, tenure, (self.tape.load(), Mode::Closed), "load")?
+            .0;
         self.left.samples.end(end_us)
     }
 
@@ -274,6 +305,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let pass = pass.into_inner();
         let left = &mut self.left;
         (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
+        left.encode_us = pass.encode_us();
         left.cut = pass.ended_early().cloned();
         ended
     }
@@ -285,12 +317,15 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         pass: &RefCell<Pass<'s>>,
     ) -> Result<(), Cut> {
         let (tape, plan) = (self.tape, self.plan);
-        let open = tape.open();
-        let count = usize::try_from(plan.rate.saturating_mul(plan.steady_s)).unwrap_or(usize::MAX);
         let hits = |row: &&Row| row.request.key < plan.population;
-        let steady: Vec<Row> = (open[..count.min(open.len())].iter().filter(hits))
-            .copied()
-            .collect();
+        let prefix = (usize::try_from(plan.rate.saturating_mul(plan.steady_s)).ok())
+            .and_then(|count| tape.open().get(..count))
+            .ok_or_else(|| Cut::new("tape"))?;
+        let mut steady: Vec<Row> = Vec::new();
+        steady
+            .try_reserve_exact(prefix.iter().filter(hits).count())
+            .map_err(|_| Cut::new("capture-steady: no memory for the steady rows"))?;
+        steady.extend(prefix.iter().filter(hits).copied());
         let begin_us = self.now()?;
         self.left.samples.begin("steady", begin_us, None)?;
         pass.borrow_mut().start(begin_us)?;
@@ -299,15 +334,16 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             until_us: None,
         };
         self.spanned(rig, tenure, pass, (&steady, replay), ("steady", begin_us))?;
+        drop(steady);
 
         let begin_us = self.now()?;
         let until_us = after(begin_us, plan.saturation_s)?;
         self.left.samples.begin("saturation", begin_us, None)?;
         let cycle = Mode::Cycle { until_us };
         let rows = (tape.saturation(), cycle);
-        self.spanned(rig, tenure, pass, rows, ("saturation", begin_us))?;
+        let closed_us = self.spanned(rig, tenure, pass, rows, ("saturation", begin_us))?;
 
-        self.finished(rig, tenure, pass)?;
+        self.finished(rig, tenure, pass, closed_us)?;
         let at = self.now()?;
         for phase in ["restart", "refill"] {
             self.left.samples.begin(phase, at, Some(at))?;
@@ -316,7 +352,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         Ok(())
     }
 
-    /// One capture span: the timed loop over the paced rig, between the pass's open and close of the span.
+    /// One capture span: the timed loop over the paced rig, between the pass's open and close of the span. Returns the span's end.
     fn spanned<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -324,33 +360,38 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         pass: &RefCell<Pass<'s>>,
         rows: (&[Row], Mode),
         (phase, begin_us): (&'static str, u64),
-    ) -> Result<(), Cut> {
+    ) -> Result<u64, Cut> {
         pass.borrow_mut().open(begin_us);
+        let cpu_begin = thread_cpu_us();
         let mut paced = Paced {
             rig,
             pass,
             read_us: self.read_us,
         };
-        let end_us = self.timed(&mut paced, tenure, rows, phase)?;
+        let (end_us, completed) = self.timed(&mut paced, tenure, rows, phase)?;
+        let cpu_us = (cpu_begin.zip(thread_cpu_us())).map(|(begin, end)| end.saturating_sub(begin));
         let flight = pass.borrow_mut().close(end_us);
         self.left.samples.end(end_us)?;
         self.left.spans.push(Spanned {
             phase,
             length_us: end_us.saturating_sub(begin_us),
             flight,
+            completed,
+            cpu_us,
         });
-        Ok(())
+        Ok(end_us)
     }
 
-    /// Runs the pass to its end with no pace, behind the capture `saturation`'s close: each turn reads the clock inside the run's limit and steps the owner's loop once. The pace leaves about the gap's worth of unit writes behind that close, less what the time between the two spans took, and unpaced they are staged back to back. Where a unit's write and read-back take less than one pace they end inside [`GAP_S`], so a pass that has not ended by then is cut with its turn, ahead of the run's limit.
+    /// Runs the pass to its end with no pace, behind the capture `saturation`'s close at `closed_us`: each turn reads the clock inside the run's limit and steps the owner's loop once. The pace leaves about the gap's worth of unit writes behind that close, less what the time between the two spans took, and unpaced they are staged back to back. Where a unit's write and read-back take less than one pace they end inside [`GAP_S`], so a pass that has not ended at the first reading [`GAP_S`] or more behind `closed_us` is cut with its turn, ahead of the run's limit.
     fn finished<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
         tenure: &mut Tenure<'s, 'a, R::Disk>,
         pass: &RefCell<Pass<'s>>,
+        closed_us: u64,
     ) -> Result<(), Cut> {
         pass.borrow_mut().unpace();
-        let until_us = after(self.now()?, GAP_S)?;
+        let until_us = after(closed_us, GAP_S)?;
         let (plan, read_us) = (self.plan, self.read_us);
         let mut paced = Paced { rig, pass, read_us };
         let seed = self.tape.header().seed;
@@ -374,17 +415,28 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     }
 }
 
+/// Whether `tape` is the tape of `plan`'s workload as far as the capture tenure plays it: the plan's rate, a load of the plan's population, and an open section that holds the steady rows the plan's rate and `steady_s` take.
+fn fits(plan: &Plan, tape: &Tape) -> bool {
+    let steady = plan.rate.checked_mul(plan.steady_s);
+    tape.rate() == plan.rate
+        && tape.load().len() as u64 == plan.population
+        && steady.is_some_and(|rows| rows <= tape.open().len() as u64)
+}
+
 fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     stand: &mut S,
     arm: &mut Arm<'_, C>,
 ) -> Result<(), Cut> {
+    if !fits(arm.plan, arm.tape) {
+        return Err(Cut::new("tape"));
+    }
     arm.dir = stand.admits(&arm.dir)?;
     stand.over(arm, Stretch::Zero)?;
     stand.draw()?;
     stand.over(arm, Stretch::Serve)
 }
 
-/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
+/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload: a tape with another rate, a load of another count than the plan's population or an open section short of the plan's steady rows cuts the tenure with `tape` ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
 pub(crate) fn captured<'a, S: Stand<'a>>(
     stand: &mut S,
     dir: &Path,
@@ -408,6 +460,7 @@ pub(crate) fn captured<'a, S: Stand<'a>>(
             spans: Vec::new(),
             units: 0,
             pace_us: 0,
+            encode_us: None,
             intact: false,
             cut: None,
         },
