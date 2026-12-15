@@ -12,7 +12,7 @@ use super::super::cell::commands::{
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
 use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time};
-use super::super::cell::inputs::Base;
+use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
 };
@@ -21,6 +21,8 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
+use super::hold::{Header, WRITES, Writes};
+use super::instant::{self, Armed, Instant};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
 use crate::failover::record::Binding;
@@ -38,10 +40,32 @@ pub(super) fn usage(why: &str) -> i32 {
     2
 }
 
-pub(crate) struct Cased(pub(crate) Binder);
+/// The network-disk kind's owner object, with what its command's words arm.
+pub(crate) struct Cased(pub(crate) Binder, pub(crate) Armed);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
-    Ok(Box::new(Cased(binder)))
+    Ok(Box::new(Cased(binder, Armed::Nothing)))
+}
+
+/// `armed` reads what the command's words arm in the state directory `dir`, on the network-disk kind: its write
+/// path writes the activation record where a kind without one lands a second root slot, so that state is no point
+/// of it.
+pub(super) fn armed(var: Var<'_>, dir: &Path, base: &Base) -> Result<Armed, String> {
+    let armed = instant::armed(var, dir, (&base.run, base.cycle))?;
+    match armed.instant() {
+        Some(Instant::RootSlotLanded) => {
+            let rule = "root-slot-landed is no point of the network-disk kind";
+            Err(instant::refused(instant::INSTANT, rule))
+        }
+        _ => Ok(armed),
+    }
+}
+
+/// `worded` is [`ebs`] with what the words of `var` arm in the binder's state directory.
+pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
+    let base = Reader(var).base()?;
+    let armed = armed(var, binder.state_dir(), &base)?;
+    Ok(Box::new(Cased(binder, armed)))
 }
 
 impl Reads for Cased {
@@ -116,11 +140,15 @@ impl Owner for Cased {
     }
 
     fn passed(&self) -> Vec<(String, String)> {
-        Owner::passed(&self.0)
+        let mut passed = Owner::passed(&self.0);
+        passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
+        passed
     }
 
     fn read_names(&self) -> Vec<String> {
-        Owner::read_names(&self.0)
+        let mut names = Owner::read_names(&self.0);
+        names.extend(instant::read_names());
+        names
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -239,7 +267,10 @@ pub(crate) fn owner_under(
     records: &Records<'_>,
 ) -> i32 {
     commands::owner_by(var, caller, kind, |exercise, given, binder| {
-        served(exercise, given, binder, records)
+        match armed(var, &exercise.base.state, &exercise.base) {
+            Ok(armed) => served(exercise, given, binder, records, armed),
+            Err(why) => usage(&why),
+        }
     })
 }
 
@@ -248,6 +279,7 @@ pub(crate) fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
     records: &Records<'_>,
+    armed: Armed,
 ) -> i32 {
     let pattern = match carried(exercise, loaded.1) {
         Ok(pattern) => pattern,
@@ -265,11 +297,32 @@ pub(crate) fn served(
             (shape, pattern),
             binder,
             records,
+            armed,
         )
     });
     drop(held);
     drop(serving);
     exit
+}
+
+/// `recorded` begins the writes record of the cycle's first tenure under an instant. Every other tenure has none
+/// and runs the base's composition.
+pub(super) fn recorded(base: &Base, ordinal: u64, armed: Armed) -> Result<Option<Writes>, Refused> {
+    let Armed::First(instant) = armed else {
+        return Ok(None);
+    };
+    let header = Header {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ordinal,
+        instant,
+    };
+    Writes::begin(&base.state, &header)
+        .map(Some)
+        .map_err(|error| {
+            told(format_args!("{WRITES}: {:?}", error.kind()));
+            Refused::new("writes")
+        })
 }
 
 fn tenure(
@@ -279,6 +332,7 @@ fn tenure(
     (shape, pattern): (&Shape, Pattern),
     binder: &dyn Owner,
     records: &Records<'_>,
+    armed: Armed,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
@@ -325,8 +379,9 @@ fn tenure(
         return false;
     }
     let placed = arena(shape, TestPlatform::linux())
-        .and_then(|arena| limits().map(|limits| (arena, (Direct::new(limits), limits))));
-    let (arena, (mut direct, limits)) = match placed {
+        .and_then(|arena| limits().map(|limits| (arena, (Direct::new(limits), limits))))
+        .and_then(|placed| recorded(base, ordinal, armed).map(|writes| (placed, writes)));
+    let ((arena, (mut direct, limits)), writes) = match placed {
         Ok(placed) => placed,
         Err(refused) => {
             noted(&refusal(&refused.code));
@@ -406,7 +461,10 @@ fn tenure(
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
-    let tenured = super::owner::tenure(&mut rig, &mut direct, gated);
+    let (tenured, latched) = match writes {
+        Some(writes) => super::hold::tenured(&mut rig, direct, writes, gated),
+        None => (super::owner::tenure(&mut rig, &mut direct, gated), false),
+    };
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
     }
@@ -441,7 +499,10 @@ fn tenure(
         None if accepted => told(format_args!("the tenure wrote no ready record")),
         None => {}
     }
-    parted && served
+    if latched {
+        told(format_args!("{WRITES} latched: the record lacks a line"));
+    }
+    parted && served && !latched
 }
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
@@ -603,7 +664,7 @@ pub(crate) fn tenure_served(
 }
 
 fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &ebs)
+    start_of(var, &|binder, _| worded(var, binder))
 }
 
 pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {

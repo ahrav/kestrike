@@ -19,7 +19,7 @@ use super::super::cell::rules::{
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{BOUNDS, SERVICING, Tenured};
+use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
 use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -32,11 +32,11 @@ const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
 const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
-fn acts() -> Acts {
+pub(super) fn acts() -> Acts {
     Acts::new(SEED, KEYS, shape().classes.clone(), &[3, 1]).unwrap()
 }
 
-fn header() -> Header {
+pub(super) fn header() -> Header {
     Header::new(RUN, CYCLE, SEED, KEYS)
 }
 
@@ -105,7 +105,11 @@ impl Held {
     fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
         let attached = Rc::new(RefCell::new(None::<SimControl>));
         let watched = Rc::clone(&attached);
+        let mut before = rig.watch.take();
         rig.watch = Some(Box::new(move |control| {
+            if let Some(before) = before.as_mut() {
+                before(control);
+            }
             *watched.borrow_mut() = control.cloned();
         }));
         let held = self.clone();
@@ -142,13 +146,18 @@ fn invalidations(acts: &Acts) -> Vec<Act> {
         .collect()
 }
 
-struct Killed {
-    tenured: Tenured,
-    filled: Result<(), String>,
-    page: Vec<u8>,
+pub(super) struct Killed {
+    pub(super) tenured: Tenured,
+    pub(super) filled: Result<(), String>,
+    pub(super) page: Vec<u8>,
 }
 
-fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool) -> Killed {
+pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
+    setup: &Setup,
+    rig: &mut Sim<'a>,
+    doubled: &mut W,
+    shrinks: bool,
+) -> Killed {
     let acts = acts();
     let pattern = super::commands::counted(&acts);
     let layout = sizing::sized(&shape(), pattern, &BOUNDS).unwrap().layout;
@@ -1871,6 +1880,19 @@ pub(super) mod custody {
             Reader(&self.var()).base().unwrap()
         }
 
+        /// `manifested` writes a write-combining manifest a start admits at the cycle's `WC_MANIFEST` path.
+        pub(in super::super) fn manifested(&self) {
+            let manifest = format!(
+                "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+                 module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+                "aa".repeat(32),
+                "bb".repeat(32)
+            );
+            let wc = self.root.join("wc");
+            std::fs::write(&wc, manifest).unwrap();
+            std::fs::set_permissions(&wc, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
         pub(in super::super) fn started(&mut self, ordinal: u64) {
             let base = self.base();
             let boot = crate::bind::mappings_tests::sample(None).boot;
@@ -2100,10 +2122,10 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
     }
 }
 
-struct Lingering {
-    ran: Vec<Vec<String>>,
-    stopped: Vec<String>,
-    unit: String,
+pub(super) struct Lingering {
+    pub(super) ran: Vec<Vec<String>>,
+    pub(super) stopped: Vec<String>,
+    pub(super) unit: String,
 }
 
 impl super::super::cell::units::Units for Lingering {
@@ -2149,10 +2171,10 @@ impl super::super::cell::units::Runner for Lingering {
 fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_and_releases() {
     let cycle = custody::Cycle::new();
     let base = cycle.base();
-    let binder = super::commands::Cased(super::super::cell::binding::Binder::new(
-        cycle.host.clone(),
-        cycle.state.clone(),
-    ));
+    let binder = super::commands::Cased(
+        super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone()),
+        super::instant::Armed::Nothing,
+    );
     let unit = super::super::cell::units::unit_name(&base, 1);
     let mut units = Lingering {
         ran: Vec::new(),
@@ -2206,15 +2228,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         return;
     }
     let mut cycle = custody::Cycle::new();
-    let manifest = format!(
-        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
-         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
-        "aa".repeat(32),
-        "bb".repeat(32)
-    );
-    let wc = cycle.root.join("wc");
-    std::fs::write(&wc, manifest).unwrap();
-    std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    cycle.manifested();
     let large = String::from_utf8(custody::WORKLOAD.to_vec())
         .unwrap()
         .replace("200000", "300000");
