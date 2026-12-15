@@ -273,8 +273,9 @@ fn program(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
 ///
 /// # Errors
 ///
-/// `place` returns the path and the error of a parent or an entry it cannot create, and refuses a
-/// spec of another form and a `mode` or `text` member of another kind.
+/// `place` returns the path and the error of a parent or an entry it cannot create, of a file's
+/// write and mode and of the stand-in writer, and refuses a spec of another form and a `mode` or
+/// `text` member of another kind.
 fn place(path: &Path, spec: &Value, top: &str) -> Result<(), String> {
     let parent = path.parent().expect("a placed entry has a parent");
     DirBuilder::new()

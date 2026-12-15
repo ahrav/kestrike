@@ -1,5 +1,6 @@
-//! [`read`] reads `\r\n` and `\r` as `\n`, as Python reads a file opened as text, and the readers break
-//! lines and strip whitespace by the rules of Python's `str`.
+//! [`read`] reads `\r\n` and `\r` as `\n`, as Python reads a file opened as text. The readers other
+//! than [`run_values`] break lines by the rules of Python's `str`, and every reader strips whitespace
+//! by them; [`run_values`] breaks lines at line feeds alone.
 
 use std::sync::LazyLock;
 
@@ -226,9 +227,10 @@ pub fn workflow_jobs(text: &str) -> Keyed {
 /// of its form.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunValue {
-    /// A plain value as it stands behind its key, joined by one space to the stripped lines that
-    /// continue it; a folded block's lines, stripped by Python's rules and with the blank ones
-    /// dropped, joined by one space; a literal block's stripped lines joined by line feeds.
+    /// A plain value with the spaces and tabs around it dropped, joined by one space to the
+    /// stripped lines that continue it; a folded block's lines, stripped by Python's rules and with
+    /// the blank ones dropped, joined by one space; a literal block's stripped lines joined by line
+    /// feeds; the text behind a step or a `steps:` key of a form the reader refuses to place.
     pub text: String,
     /// Why the reader refuses the value's form, or `None` for a sound value.
     pub refusal: Option<&'static str>,
@@ -243,10 +245,30 @@ impl RunValue {
     pub fn command(&self) -> Result<&str, &'static str> {
         self.refusal.map_or(Ok(self.text.as_str()), Err)
     }
+
+    /// `placed` holds for a value of a `run` key, and fails for the text of a step or of a
+    /// `steps:` value that the reader refuses to place.
+    pub fn placed(&self) -> bool {
+        !self
+            .refusal
+            .is_some_and(|refusal| UNPLACED.contains(&refusal))
+    }
 }
 
-/// The characters that open a YAML scalar of another kind than a plain one.
-const INDICATORS: [char; 10] = ['"', '\'', '!', '&', '*', '{', '[', '%', '@', '`'];
+/// A step written as a flow collection or as an alias.
+const FLOW_STEP: &str = "a step of a flow or alias form";
+
+/// A `steps:` key whose value stands on its own line: an anchor, an alias, a tag or a flow sequence.
+const OTHER_STEPS: &str = "a steps value of another form than a block sequence";
+
+/// The refusals of a text whose run keys the reader cannot find.
+const UNPLACED: [&str; 2] = [FLOW_STEP, OTHER_STEPS];
+
+/// The characters that open a plain value's text where YAML reads a quoted scalar, a tag, an
+/// anchor, an alias, a flow collection, a comment or a reserved indicator.
+const INDICATORS: [char; 14] = [
+    '"', '\'', '!', '&', '*', '{', '[', '%', '@', '`', '#', ',', ']', '}',
+];
 
 /// The `steps` sequence that [`run_values`] reads: the column of its `steps:` key, the column of
 /// its items' dashes, which the first item fixes, and the column of the keys of the item it read
@@ -258,20 +280,28 @@ struct Sequence {
 }
 
 impl Sequence {
-    /// `holds` tells whether the line at `indent` with `rest` behind its spaces stays inside the
-    /// sequence: a line deeper than the key, or an item at the key's own column.
-    fn holds(&self, indent: usize, rest: &str) -> bool {
-        indent > self.key
-            || (indent == self.key
-                && item(rest).is_some()
-                && self.dash.is_none_or(|dash| dash == indent))
+    /// `admits` holds where an item of the sequence may stand at `indent`: any column before the
+    /// first item, the column of the first item's dash behind it.
+    fn admits(&self, indent: usize) -> bool {
+        self.dash.is_none_or(|dash| dash == indent)
+    }
+
+    /// `holds` tells whether a line at `indent` stays inside the sequence: a line deeper than the
+    /// key, or an item at the key's own column where the sequence [`admits`](Self::admits) one.
+    fn holds(&self, indent: usize, entry: Option<&str>) -> bool {
+        indent > self.key || (indent == self.key && entry.is_some() && self.admits(indent))
     }
 
     /// `entry` returns the column and the text of a key of the sequence's own item on the line:
     /// the key behind an item's dash, or a key at the column of the open item's keys.
-    fn entry<'a>(&mut self, indent: usize, rest: &'a str) -> Option<(usize, &'a str)> {
-        if let Some(entry) = item(rest) {
-            if self.dash.is_some_and(|dash| dash != indent) {
+    fn entry<'a>(
+        &mut self,
+        indent: usize,
+        rest: &'a str,
+        item: Option<&'a str>,
+    ) -> Option<(usize, &'a str)> {
+        if let Some(entry) = item {
+            if !self.admits(indent) {
                 return None;
             }
             self.dash = Some(indent);
@@ -295,31 +325,32 @@ fn item(rest: &str) -> Option<&str> {
         .map(|behind| behind.trim_start_matches(' '))
 }
 
-/// `keyed` returns the value behind `name` spelled plain, in single or in double quotes, and a
-/// colon, where white space or the line's end follows the colon.
-fn keyed<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
+/// `behind_key` returns the value behind `name` spelled plain, in single or in double quotes, with
+/// spaces ahead of its colon, where a space, a tab or the line's end follows the colon. The value
+/// keeps no space or tab ahead of its text.
+fn behind_key<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
     let behind = [name.to_owned(), format!("'{name}'"), format!("\"{name}\"")]
         .iter()
         .find_map(|key| entry.strip_prefix(key.as_str()))?
+        .trim_start_matches(' ')
         .strip_prefix(':')?;
-    if behind.is_empty() {
-        return Some(behind);
-    }
-    behind.strip_prefix([' ', '\t'])
+    let value = behind.trim_start_matches([' ', '\t']);
+    (value.len() < behind.len() || behind.is_empty()).then_some(value)
 }
 
 /// `run_values` returns, in line order, the value of each `run` key of an item of a `steps` sequence:
 /// the key behind the item's dash, or on a line at the column of the item's keys, spelled plain or
 /// quoted. A `steps:` line opens the sequence, and the next line indented no deeper than its key
-/// closes it, unless that line is an item at the key's column; blank and comment lines leave it
-/// open. A `run` key at another column, as one under a step's `env`, belongs to no step. The reader
-/// splits `text` at line feeds alone, so every other line break stays inside its line.
+/// closes it, unless that line is an item at the key's column that the sequence admits; blank and
+/// comment lines leave it open. A `run` key at another column, as one under a step's `env`, belongs
+/// to no step. A step written as a flow collection or an alias, and a `steps:` key whose value
+/// stands on its own line, give a value whose refusal says so. The reader splits `text` at line
+/// feeds alone, so every other line break stays inside its line.
 ///
 /// A sound value is a plain value on its key's line, or a `>-` block whose lines share the indentation
-/// of its first line, hold no blank line, and open with no white space behind that indentation. A line
-/// of a sound value starts and ends with a character other than white space outside ASCII: of white
-/// space, Bash splits words at a space, a tab and a line feed alone, so a no-break space at an edge
-/// joins its word.
+/// of its first line, hold no blank line, and open with no white space behind that indentation. No
+/// line of a sound value holds white space outside ASCII: of white space, Bash splits words at a
+/// space, a tab and a line feed alone, so a no-break space joins the words beside it.
 pub fn run_values(text: &str) -> Vec<RunValue> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut values = Vec::new();
@@ -330,24 +361,40 @@ pub fn run_values(text: &str) -> Vec<RunValue> {
         if strip_str(rest).is_empty() || rest.starts_with('#') {
             continue;
         }
-        if let Some(open) = sequence.as_mut().filter(|open| open.holds(indent, rest)) {
-            let found = open
-                .entry(indent, rest)
-                .and_then(|(column, entry)| Some((column, keyed(entry, "run")?)));
-            if let Some((column, value)) = found {
+        let item = item(rest);
+        if let Some(open) = sequence.as_mut().filter(|open| open.holds(indent, item)) {
+            let Some((column, entry)) = open.entry(indent, rest, item) else {
+                continue;
+            };
+            if item.is_some() && entry.starts_with(['{', '[', '*']) {
+                values.push(refused(entry, FLOW_STEP));
+            } else if let Some(value) = behind_key(entry, "run") {
                 values.push(run_value(&lines[index + 1..], column, value));
             }
             continue;
         }
-        let opened = keyed(rest, "steps")
-            .is_some_and(|tail| strip_str(tail).is_empty() || tail.trim_start().starts_with('#'));
-        sequence = opened.then_some(Sequence {
-            key: indent,
-            dash: None,
-            keys: None,
-        });
+        sequence = None;
+        let Some(tail) = behind_key(rest, "steps") else {
+            continue;
+        };
+        if tail.is_empty() || tail.starts_with('#') {
+            sequence = Some(Sequence {
+                key: indent,
+                dash: None,
+                keys: None,
+            });
+        } else {
+            values.push(refused(tail, OTHER_STEPS));
+        }
     }
     values
+}
+
+fn refused(text: &str, refusal: &'static str) -> RunValue {
+    RunValue {
+        text: text.to_owned(),
+        refusal: Some(refusal),
+    }
 }
 
 /// `run_value` reads the value that follows a `run` key at `column`: `value` on the key's line and
@@ -362,6 +409,7 @@ fn run_value(below: &[&str], column: usize, value: &str) -> RunValue {
     while body.last().is_some_and(|line| strip_str(line).is_empty()) {
         body.pop();
     }
+    let value = value.trim_end_matches([' ', '\t']);
     let words: Vec<&str> = body.iter().map(|line| strip_str(line)).collect();
     let style = value
         .chars()
@@ -377,17 +425,20 @@ fn run_value(below: &[&str], column: usize, value: &str) -> RunValue {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let marked = value.starts_with(INDICATORS)
+        || ["-", "?", ":"].iter().any(|mark| {
+            value
+                .strip_prefix(mark)
+                .is_some_and(|behind| behind.is_empty() || behind.starts_with([' ', '\t']))
+        });
+    let outside = |line: &str| line.chars().any(|c| !c.is_ascii() && is_python_space(c));
     let first = body.first().map_or(0, |line| spaces(line));
     let refusal = if style.is_none() && !body.is_empty() {
         Some("the run value continues on a deeper line")
+    } else if style.is_none() && marked {
+        Some("the run value opens with a YAML indicator")
     } else if style.is_some() && value != ">-" {
         Some("the run block is no `>-` block")
-    } else if style.is_none()
-        && value
-            .trim_start_matches([' ', '\t'])
-            .starts_with(INDICATORS)
-    {
-        Some("the run value opens with a YAML indicator")
     } else if words.iter().any(|word| word.is_empty()) {
         Some("a blank line stands inside the run block")
     } else if body.iter().any(|line| spaces(line) != first) {
@@ -397,20 +448,12 @@ fn run_value(below: &[&str], column: usize, value: &str) -> RunValue {
         .any(|line| line[spaces(line)..].starts_with(is_python_space))
     {
         Some("a content line opens with whitespace behind the block's spaces")
-    } else if edged(value) || body.iter().any(|line| edged(line)) {
-        Some("a line of the run value starts or ends with white space outside ASCII")
+    } else if outside(value) || body.iter().any(|line| outside(line)) {
+        Some("a line of the run value holds white space outside ASCII")
     } else {
         None
     };
     RunValue { text, refusal }
-}
-
-/// `edged` holds for a line whose content between its ASCII spaces and tabs starts or ends with
-/// white space outside ASCII.
-fn edged(line: &str) -> bool {
-    let outside = |c: char| !c.is_ascii() && is_python_space(c);
-    let content = line.trim_matches([' ', '\t']);
-    content.starts_with(outside) || content.ends_with(outside)
 }
 
 /// `spaces` counts the ASCII spaces that open `line`.
@@ -440,7 +483,7 @@ pub(crate) fn receipt_credit(job: &str) -> String {
 
 pub fn lane_calls(text: &str) -> impl Iterator<Item = &str> {
     static LANE: LazyLock<Regex> =
-        LazyLock::new(|| compiled(&format!(r"scripts/rust-lane\.sh ({NAME}+)")));
+        LazyLock::new(|| compiled(&format!(r"scripts/rust-lane\.sh[ \t]+({NAME}+)")));
     LANE.captures_iter(text)
         .map(|found| found.get(1).expect("the pattern has one group").as_str())
 }
@@ -450,11 +493,18 @@ pub fn lane_calls(text: &str) -> impl Iterator<Item = &str> {
 ///
 /// # Errors
 ///
-/// `lane_commands` refuses a lane whose step's value [`run_values`] refuses, with the reason, a lane
-/// that two values start, and a value that calls a lane behind its first call of the lane script.
+/// `lane_commands` refuses a step that [`run_values`] cannot place, a lane whose step's value
+/// [`run_values`] refuses, with the reason, a lane that two values start, and a value that calls a
+/// lane behind its first call of the lane script.
 pub fn lane_commands(text: &str) -> Result<Keyed, String> {
     let mut commands = Keyed::default();
     for value in run_values(text) {
+        if let Some(refusal) = value.refusal.filter(|_| !value.placed()) {
+            return Err(format!(
+                "a step the run reader cannot place, {refusal}: {}",
+                value.text
+            ));
+        }
         let mut calls = lane_calls(&value.text);
         let first = calls.next();
         if let Some(behind) = calls.find(|call| LANES.contains(call)) {
@@ -481,7 +531,8 @@ pub fn lane_commands(text: &str) -> Result<Keyed, String> {
 ///
 /// # Panics
 ///
-/// `checkout_lane_commands` panics with the refusal where [`lane_commands`] refuses the two files.
+/// `checkout_lane_commands` panics with the refusal where [`lane_commands`] refuses the two files,
+/// and where [`read`] panics on either file.
 #[track_caller]
 pub fn checkout_lane_commands() -> Keyed {
     match lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW))) {

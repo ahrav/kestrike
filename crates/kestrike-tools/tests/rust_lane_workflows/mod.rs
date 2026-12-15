@@ -1984,6 +1984,9 @@ fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_ref
     let quoted = format!("        run: \"{FOLDED}\"");
     let single = format!("        run: '{FOLDED}'");
     let tagged = format!("        run: !!str {FOLDED}");
+    let commented = format!("        run: # {FOLDED}");
+    let spaced = format!("        run:  \"{FOLDED}\"");
+    let dashed = format!("        run: - {FOLDED}");
     for (refused, refusal) in [
         (
             &[OPEN, FIRST, "", SECOND][..],
@@ -2048,6 +2051,9 @@ fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_ref
         (&[&quoted], "the run value opens with a YAML indicator"),
         (&[&single], "the run value opens with a YAML indicator"),
         (&[&tagged], "the run value opens with a YAML indicator"),
+        (&[&commented], "the run value opens with a YAML indicator"),
+        (&[&spaced], "the run value opens with a YAML indicator"),
+        (&[&dashed], "the run value opens with a YAML indicator"),
     ] {
         assert_eq!(
             fis(refused),
@@ -2123,10 +2129,65 @@ fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_asc
             "a comment line between two steps",
             "    steps:\n      - name: one\n  # note\n      - run: bash scripts/rust-lane.sh fis\n",
         ),
+        (
+            "a quoted steps key",
+            "    \"steps\":\n      - run: bash scripts/rust-lane.sh fis\n",
+        ),
     ] {
         assert_eq!(fis_of(text), command, "{form}");
     }
-    let edge = "a line of the run value starts or ends with white space outside ASCII";
+    let closed = "    steps:\n      - name: one\n    - run: bash scripts/rust-lane.sh fis\n";
+    assert_eq!(fis_of(closed), None);
+    let second = "two run values start the lane fis";
+    let behind = "a run value calls the lane fis behind its first call";
+    for (line, refusal) in [
+        (
+            "      - run : bash scripts/rust-lane.sh fis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run:\tbash scripts/rust-lane.sh fis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run: bash scripts/rust-lane.sh  fis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run: bash scripts/rust-lane.sh\tfis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh  fis",
+            behind.to_owned(),
+        ),
+        (
+            "      - {run: bash scripts/rust-lane.sh fis --planted}",
+            "a step the run reader cannot place, a step of a flow or alias form: \
+             {run: bash scripts/rust-lane.sh fis --planted}"
+                .to_owned(),
+        ),
+        (
+            "      - *first",
+            "a step the run reader cannot place, a step of a flow or alias form: *first".to_owned(),
+        ),
+    ] {
+        assert_eq!(fis(&[OPEN, FIRST, SECOND, line]), Err(refusal), "{line:?}");
+    }
+    let unread =
+        "a step the run reader cannot place, a steps value of another form than a block sequence";
+    for (tail, below) in [
+        ("&steps", "\n      - run: bash scripts/rust-lane.sh fis"),
+        ("!!seq", "\n      - run: bash scripts/rust-lane.sh fis"),
+        ("[{run: bash scripts/rust-lane.sh fis}]", ""),
+    ] {
+        assert_eq!(
+            lane_commands(&format!("    steps: {tail}{below}\n")).err(),
+            Some(format!("{unread}: {tail}")),
+            "{tail}"
+        );
+    }
+    let edge = "a line of the run value holds white space outside ASCII";
     for refused in [
         &[OPEN, FIRST, "          bash scripts/rust-lane.sh fis\u{a0}"][..],
         &[
@@ -2154,6 +2215,12 @@ fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_asc
         &[&format!("        run: {FOLDED}\u{85}")],
         &[&format!("        run: \u{a0}{FOLDED}")],
         &[&format!("        run:  \u{a0}{FOLDED}")],
+        &[&format!("        run: {FOLDED}\u{a0}--planted")],
+        &[
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{a0}--planted",
+        ],
     ] {
         assert_eq!(
             fis(refused),

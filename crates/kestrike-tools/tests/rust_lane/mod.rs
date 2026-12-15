@@ -528,8 +528,8 @@ pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
 ///
 /// # Panics
 ///
-/// `workflow_step` panics when a workflow file is unreadable, when [`lane_commands`] refuses the
-/// workflows' lane steps or reads no lane command for `job`, or when `step.sh` already exists.
+/// `workflow_step` panics where [`checkout_lane_commands`] panics, where the workflows hold no lane
+/// command for `job`, and where `step.sh` already exists.
 pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
     let commands = checkout_lane_commands();
     let script = lane.path("step.sh");

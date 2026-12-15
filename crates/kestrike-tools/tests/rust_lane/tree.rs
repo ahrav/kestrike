@@ -459,40 +459,37 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let lane = Lane::new();
         let tree = lane.tree();
-        assert!(
-            tree.optional_executable(Path::new("missing"), 4)
-                .unwrap()
-                .is_none()
-        );
-        for (mode, read) in [
-            (0o644, false),
-            (0o655, false),
-            (0o500, true),
-            (0o700, true),
-            (0o755, true),
-        ] {
-            let name = format!("mode-{mode:o}");
-            let file = tree.create_held(Path::new(&name), b"1234").unwrap();
+        let read = |name: &str| {
+            tree.optional_executable(Path::new(name), 4)
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(read("missing"), Ok(None));
+        let unexecutable = "the file gives its owner no execute permission";
+        let made = |name: &str, bytes: &[u8], mode: u32| {
+            let file = tree.create_held(Path::new(name), bytes).unwrap();
             file.set_permissions(fs::Permissions::from_mode(mode))
                 .unwrap();
-            let got = tree.optional_executable(Path::new(&name), 4);
-            match got {
-                Ok(bytes) => assert!(read && bytes.as_deref() == Some(&b"1234"[..]), "{mode:o}"),
-                Err(error) => assert_eq!(
-                    (read, error.to_string().as_str()),
-                    (false, "the file gives its owner no execute permission"),
-                    "{mode:o}"
-                ),
-            }
+        };
+        for (mode, expected) in [
+            (0o644, Err(unexecutable.to_owned())),
+            (0o655, Err(unexecutable.to_owned())),
+            (0o500, Ok(Some(b"1234".to_vec()))),
+            (0o700, Ok(Some(b"1234".to_vec()))),
+            (0o755, Ok(Some(b"1234".to_vec()))),
+        ] {
+            let name = format!("mode-{mode:o}");
+            made(&name, b"1234", mode);
+            assert_eq!(read(&name), expected, "{mode:o}");
         }
-        let long = tree.create_held(Path::new("long"), b"12345").unwrap();
-        long.set_permissions(fs::Permissions::from_mode(0o755))
-            .unwrap();
-        let refused = tree.optional_executable(Path::new("long"), 4).err();
+        made("long", b"12345", 0o644);
         assert_eq!(
-            refused.map(|error| error.to_string()).as_deref(),
-            Some("expected a bounded regular file")
+            read("long"),
+            Err("expected a bounded regular file".to_owned())
         );
+        tree.symlink(&lane.path("mode-644"), Path::new("linked"))
+            .unwrap();
+        let linked = read("linked").expect_err("a link is refused");
+        assert!(linked.contains("(os error 40)"), "{linked}");
     }
 
     #[test]

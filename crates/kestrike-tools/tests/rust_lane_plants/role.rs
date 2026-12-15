@@ -97,7 +97,8 @@ fn handoff(tree: &Tree, root: &Path) -> io::Result<PathBuf> {
 
 /// `held_tree` opens the tree that `STUB_TREE` holds and checks it against `STUB_TREE_ID` and the
 /// role token, then checks that `STUB_FIXTURE` names that same directory by device and inode. Each
-/// role writes through the returned tree and compares its operands with the returned path.
+/// role writes through the returned tree, and a role that takes an operand reads it against the
+/// returned path.
 fn held_tree() -> io::Result<(Tree, PathBuf)> {
     let identity = required("STUB_TREE_ID")?;
     let tree = Tree::from_parent_fd(Path::new(&required("STUB_TREE")?), &identity)?;

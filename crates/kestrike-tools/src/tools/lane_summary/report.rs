@@ -76,13 +76,14 @@ pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, S
     captured(&shown, child)
 }
 
-/// `captured` waits for `child` through `git::communicated` and returns its exit code and both of
-/// its streams as text, with `\r\n` and `\r` read as `\n`. `communicated` sets `status` to `None`
-/// where the wait failed with `ECHILD`, as under an ignored SIGCHLD, and `captured` reports that
-/// child's exit as 0.
+/// `captured` waits for `child` through `git::communicated` and returns its return code, the exit
+/// code or minus the number of the signal that ended it, and both of its streams as text, with
+/// `\r\n` and `\r` read as `\n`. `communicated` sets `status` to `None` where the wait failed with
+/// `ECHILD`, as under an ignored SIGCHLD, and `captured` reports that child's code as 0.
 ///
-/// The caller defers spawning other children of this process until `captured` returns, as
-/// `communicated` requires of its caller where SIGCHLD is ignored or has `SA_NOCLDWAIT` set.
+/// The caller starts no other child of this process from the spawn of `child` until `captured`
+/// returns, as `communicated` requires of its caller where SIGCHLD is ignored or has `SA_NOCLDWAIT`
+/// set.
 ///
 /// # Errors
 ///

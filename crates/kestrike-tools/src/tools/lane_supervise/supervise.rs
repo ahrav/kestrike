@@ -1,8 +1,10 @@
 //! The run of the tool `lane-supervise`. `supervised` starts one command and polls it for up to
 //! `request.limit`. Where [`settled`] reads the limit, a recorded signal or a failed state reading,
 //! `supervised` clears the group through [`stopped`], and under `request.drain` it clears the group
-//! behind the command's exit through [`clear`]. It reaps the command behind its last signal, and
-//! exits 125 for a command another waiter reaped or one the wait behind the KILL finds unreaped.
+//! behind the command's exit through [`clear`]. It reaps the command behind its last signal. It
+//! exits 125 where the probe of the state reading fails, where a reading of the command's state
+//! fails, where a clearing or the wait behind it is incomplete, where another waiter or no wait
+//! reaps the command, and where it cuts the launch at its bound.
 //!
 //! Invariant: [`sent`] calls `kernel.signal(group, signal)` only where `kernel.held(pid)` has just
 //! answered `Held::Running` or `Held::Ended`: the leader is unreaped, so `pid` names its group.

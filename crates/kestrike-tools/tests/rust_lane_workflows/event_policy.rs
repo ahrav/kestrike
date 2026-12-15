@@ -211,6 +211,12 @@ fn workflow_defaults(workflow: &str) -> Result<(), String> {
     Ok(())
 }
 
+const SPELLINGS: [&str; 3] = [
+    "continue-on-error",
+    "'continue-on-error'",
+    "\"continue-on-error\"",
+];
+
 #[track_caller]
 fn planted(gate: &str, from: &str, to: &str) -> String {
     assert_eq!(gate.matches(from).count(), 1, "{from:?} in {gate}");
@@ -230,11 +236,7 @@ fn a_refusal_step_that_tolerates_its_failure_under_a_quoted_key_is_refused() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
     let run = "        run: exit 1\n";
-    for key in [
-        "continue-on-error",
-        "'continue-on-error'",
-        "\"continue-on-error\"",
-    ] {
+    for key in SPELLINGS {
         let tolerant = planted(gate, run, &format!("{run}        {key}: true\n"));
         assert_eq!(
             fork_refusal(&tolerant),
@@ -263,7 +265,13 @@ fn a_refusal_step_that_tolerates_its_failure_under_a_quoted_key_is_refused() {
 #[test]
 fn a_step_behind_the_refusal_that_tolerates_its_failure_is_refused() {
     let jobs = workflow_jobs(&read(WORKFLOW));
-    let gate = jobs.get("rust-gate");
+    let last = "        run: bash scripts/tool.sh judge-verus reconcile";
+    assert!(
+        jobs.get("rust-gate").ends_with(last),
+        "the Verus reconcile is the gate's last step"
+    );
+    let gate = format!("{}\n", jobs.get("rust-gate"));
+    assert_eq!(fork_refusal(&gate), Ok(()));
     for (behind, step) in [
         ("          persist-credentials: false\n", 2),
         (
@@ -272,13 +280,13 @@ fn a_step_behind_the_refusal_that_tolerates_its_failure_is_refused() {
         ),
         ("          path: lanes\n", 5),
         ("          --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n", 6),
+        (
+            "        run: bash scripts/tool.sh judge-verus reconcile\n",
+            7,
+        ),
     ] {
-        for key in [
-            "continue-on-error",
-            "'continue-on-error'",
-            "\"continue-on-error\"",
-        ] {
-            let tolerant = planted(gate, behind, &format!("{behind}        {key}: true\n"));
+        for key in SPELLINGS {
+            let tolerant = planted(&gate, behind, &format!("{behind}        {key}: true\n"));
             assert_eq!(
                 fork_refusal(&tolerant),
                 Err(format!("the step {step} holds continue-on-error")),
@@ -286,26 +294,9 @@ fn a_step_behind_the_refusal_that_tolerates_its_failure_is_refused() {
             );
         }
     }
-    let last = "        run: bash scripts/tool.sh judge-verus reconcile";
-    assert!(
-        gate.ends_with(last),
-        "the Verus reconcile is the gate's last step"
-    );
-    for key in [
-        "continue-on-error",
-        "'continue-on-error'",
-        "\"continue-on-error\"",
-    ] {
-        let tolerant = format!("{gate}\n        {key}: true");
-        assert_eq!(
-            fork_refusal(&tolerant),
-            Err("the step 7 holds continue-on-error".into()),
-            "{key} behind the last step"
-        );
-    }
     let verifier = "          --action \"$EVENT_ACTION\"\n";
     let tolerant = planted(
-        gate,
+        &gate,
         verifier,
         &format!("{verifier}        continue-on-error: true\n"),
     );
