@@ -286,8 +286,6 @@ build() (
   of=${BASH_REMATCH[1]} judged=${BASH_REMATCH[2]}
   [[ -z $part || $part =~ ^0x[0123456789abcdef]{2}\ 0x[0123456789abcdef]{3}$ ]] \
     || die "native-install arm-part answered \`$part\`, which is neither empty nor a pair as \`$NEOVERSE_V3\`"
-  # The installed headers embed the prefix spelling passed to configure, so that spelling affects the recorded
-  # header digest.
   prefix=$resolved
   [[ $spelled/ == *//* || $spelled/ == */./* || $spelled/ == */../* ]] || prefix=$spelled
   for variable in "${MAKE_VARIABLES[@]}"; do

@@ -1896,16 +1896,14 @@ fn under_a_stand_in_launcher(root: &Path) -> PathBuf {
 fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_clones() {
     let tree = Tree::new("install-answers");
     let root = &tree.0;
-    if !in_list(root) {
-        return;
-    }
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
     let called = recording_git(&stub);
     let copy = under_a_stand_in_launcher(root);
     let replies = root.join("replies");
     std::fs::create_dir(&replies).unwrap();
-    let prefix = root.join("prefix");
+    // The stand-in launcher answers for a path of listed bytes, whatever bytes the scratch root holds.
+    let prefix = Path::new("/kestrike-stand-in/prefix");
     let path = std::format!("{}\nparent 2049 131\n", prefix.display());
     let answered = |path: &str, part: &str| {
         std::fs::write(replies.join("prefix"), path).unwrap();
@@ -1913,7 +1911,7 @@ fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_cl
         let output = bash(&stub)
             .arg(&copy)
             .arg("build")
-            .arg(&prefix)
+            .arg(prefix)
             .env("REPLIES", &replies)
             .output()
             .unwrap();
@@ -2188,13 +2186,7 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
     let startup = root.join("startup.sh");
     let restored = std::format!("export DESTDIR={}\n", elsewhere.display());
     std::fs::write(&startup, restored).unwrap();
-    let kept = kept_variables();
-    assert_eq!(
-        kept,
-        ["CC", "CFLAGS", "HOME", "LDFLAGS", "PATH", "TMPDIR"]
-            .map(ToString::to_string)
-            .into()
-    );
+    let mut failed = Vec::new();
     for (case, name, value) in [
         ("destdir", "DESTDIR", elsewhere.as_os_str()),
         ("prefix", "prefix", elsewhere.as_os_str()),
@@ -2229,16 +2221,17 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
         if unlisted(root, &built.stderr) {
             return;
         }
-        assert!(
-            std::fs::read_dir(&elsewhere).unwrap().next().is_none(),
-            "{case}: the build wrote under the destination of {name}: {}",
-            built.stderr
-        );
-        assert!(
-            built.prefix.join("lib/libspdk_stub.a").is_file(),
-            "{case}: {}",
-            built.stderr
-        );
+        let written = entries(&elsewhere);
+        if !written.is_empty() {
+            failed.push(std::format!(
+                "{case}: the build wrote {written:?} under the destination of {name}"
+            ));
+            std::fs::remove_dir_all(&elsewhere).unwrap();
+            std::fs::create_dir(&elsewhere).unwrap();
+        }
+        if !built.prefix.join("lib/libspdk_stub.a").is_file() {
+            failed.push(std::format!("{case}: PREFIX holds no archive"));
+        }
         let reached: BTreeSet<String> = read_if_present(&dir.join("reached"))
             .unwrap_or_default()
             .lines()
@@ -2248,13 +2241,20 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
         let expected: BTreeSet<String> = ["CFLAGS", "HOME", "PATH", "TMPDIR"]
             .map(ToString::to_string)
             .into();
-        assert_eq!(reached, expected, "{case}: {name} is exported");
+        if reached != expected {
+            let beside: Vec<&String> = reached.difference(&expected).collect();
+            failed.push(std::format!(
+                "{case}: configure and make started under {beside:?} beside {expected:?}"
+            ));
+        }
         let inputs = built.inputs.unwrap_or_default();
-        assert!(
-            inputs.contains("\ncc stub cc 1.0\nenv CC= CFLAGS=-O1 LDFLAGS=\n"),
-            "{case}: {inputs}"
-        );
+        if !inputs.contains("\ncc stub cc 1.0\nenv CC= CFLAGS=-O1 LDFLAGS=\n") {
+            failed.push(std::format!("{case}: the inputs read {inputs:?}"));
+        }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
+    let kept: Vec<String> = kept_variables().into_iter().collect();
+    assert_eq!(kept, ["CC", "CFLAGS", "HOME", "LDFLAGS", "PATH", "TMPDIR"]);
 }
 
 /// `native/install.sh record` checks the controlled build's `build.txt` for exactly one `Source`
