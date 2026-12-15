@@ -1676,6 +1676,8 @@ fn a_caller_s_startup_file_changes_no_start_of_the_build_s_shell() {
         "declare -n entry=PATH\n",
         "declare -n fields=PATH\n",
         "declare -A fields\n",
+        "declare -Ax CARGO_HOME=([0]=/value)\n",
+        "declare -i POSIXLY_CORRECT\ny='a[$(. \"@INNER@\")0]'\n",
         "declare -a x=()\nZ=0\ndeclare -n CARGO_HOME='x[${Z#${fields[20]:=BASH_ENV=@INNER@}}]'\n",
     ]
     .map(str::to_owned)
@@ -1969,6 +1971,22 @@ fn a_caller_s_variables_reach_the_build_as_listed_names() {
     );
     built_with(&tree, &caller, &rustc, WRAPPER);
     started_clean(&tree, "each listed name and others", &caller, None);
+
+    let caller = [(
+        "SHELLOPTS",
+        "braceexpand:hashall:interactive-comments:nounset",
+    )];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &caller,
+        &["x"],
+    );
+    ran("nounset with PATH alone", &output, 17);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 17));
+    built_with(&tree, &caller, &rustc, WRAPPER);
+    started_clean(&tree, "nounset with PATH alone", &[], None);
 }
 
 /// The launcher's preparation reads no byte of the caller's standard input, so the binary receives every
@@ -2535,7 +2553,7 @@ fn a_caller_s_function_or_alias_of_a_start_word_changes_no_start() {
          shopt -s expand_aliases\n"
     ));
     for word in [
-        "builtin", "exec", "unset", "set", "exit", "env", "launch", "allowed", "refuse",
+        "builtin", "exec", "unset", "set", "exit", "env", "export", "launch", "allowed", "refuse",
     ] {
         planted.push_str(&format!(
             "alias {word}='printf \"alias {word}\\n\" >> \"{marks}\"; {word}'\n"
@@ -2571,14 +2589,14 @@ fn a_caller_s_function_or_alias_of_a_start_word_changes_no_start() {
         ),
         ("exported functions", String::new(), &exported, &[]),
         (
-            "an exported function and an exported POSIXLY_CORRECT",
+            "an exported POSIXLY_CORRECT given back to the binary",
             String::new(),
             &posix,
             &[],
         ),
         (
             "a startup file that exports POSIXLY_CORRECT at its end",
-            format!("{planted}export POSIXLY_CORRECT=\"caller's value\"\n"),
+            format!("{planted}declare -x POSIXLY_CORRECT=\"caller's value\"\n"),
             &startup,
             &[("POSIXLY_CORRECT", "caller's value")],
         ),
@@ -2876,6 +2894,122 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(tree.take_log(), Vec::<String>::new(), "a readonly launch");
 
+    let returning = "exit() { :; }\nset() { :; }\n";
+    for (startup, status) in [
+        ("declare -n POSIXLY_CORRECT=OTHER\n".to_owned(), true),
+        (
+            "declare -a x=()\ndeclare -n POSIXLY_CORRECT='x[$(. \"@MARKS@\")0]'\n".to_owned(),
+            true,
+        ),
+        (
+            "readonly fields\nshopt -s expand_aliases\nalias exit='. \"@MARKS@\"; exit'\n"
+                .to_owned(),
+            true,
+        ),
+        (format!("readonly fields\n{returning}"), true),
+        (
+            format!("declare -n POSIXLY_CORRECT=OTHER\n{returning}"),
+            false,
+        ),
+        (format!("readonly POSIXLY_CORRECT\n{returning}"), false),
+    ] {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let marks = tree.at("marks.sh").display().to_string();
+        let root = tree.root.display().to_string();
+        fs::write(&marks, format!("echo ran >> '{root}/marks'\n")).expect("written");
+        fs::write(tree.at("startup.sh"), startup.replace("@MARKS@", &marks))
+            .expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("BASH_ENV", file.as_str())],
+            &["scan-weakened-tests"],
+        );
+        assert_eq!(text(&output.stderr), UNPROVEN, "{startup:?}");
+        assert!(output.stdout.is_empty(), "{startup:?}: {output:?}");
+        assert_eq!(tree.take_log(), Vec::<String>::new(), "{startup:?}");
+        assert!(
+            !tree.at("marks").exists(),
+            "{startup:?}: a planted word ran"
+        );
+        if status {
+            assert_eq!(output.status.code(), Some(126), "{startup:?}: {output:?}");
+        }
+    }
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    fs::write(
+        tree.at("startup.sh"),
+        format!("launch() {{ echo the caller\\'s launch; }}\nreadonly -f launch\n{returning}"),
+    )
+    .expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let caller = [("BASH_ENV", file.as_str()), ("RUSTFLAGS", "caller's value")];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &caller,
+        &["scan-weakened-tests"],
+    );
+    assert_eq!(text(&output.stdout), "the caller's launch\n", "{output:?}");
+    let mut log = tree.resolved(PIN, ("unset", "unset"), 0);
+    log.pop();
+    assert_eq!(
+        tree.take_log(),
+        log,
+        "one build, in the build's shell, under a readonly launch and a returning exit"
+    );
+    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+    built_with(&tree, &caller, &rustc, WRAPPER);
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    patch(
+        &tree,
+        "a word of another form",
+        "printf '%s' \"$top/target/tools/$host/debug/kestrike-tools\"",
+        "printf '%s' \"$top/target/other\"",
+        1,
+    );
+    let output = tree.call(&["scan-weakened-tests"]);
+    assert_eq!(output.status.code(), Some(126), "{output:?}");
+    assert_eq!(text(&output.stderr), UNPROVEN);
+    let mut log = tree.resolved(PIN, ("unset", "unset"), 0);
+    log.pop();
+    assert_eq!(
+        tree.take_log(),
+        log,
+        "a word of another form starts nothing"
+    );
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    let traced = [
+        (
+            "SHELLOPTS",
+            "braceexpand:hashall:interactive-comments:xtrace",
+        ),
+        ("BASH_XTRACEFD", "1"),
+        ("PS4", "/"),
+    ];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &traced,
+        &["scan-weakened-tests"],
+    );
+    assert_eq!(output.status.code(), Some(126), "{output:?}");
+    assert_eq!(text(&output.stderr), UNPROVEN);
+    let mut log = tree.resolved(PIN, ("unset", "unset"), 0);
+    log.pop();
+    assert_eq!(
+        tree.take_log(),
+        log,
+        "a word of several lines starts nothing"
+    );
+
     let records = [
         (
             "argv </proc/self/cmdline",
@@ -2990,6 +3124,23 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
     let mut log = tree.resolved(PIN, ("unset", "unset"), 0);
     log.pop();
     assert_eq!(tree.take_log(), log, "a clean start by hand builds");
+
+    let faked =
+        format!("() {{ builtin mapfile \"$@\"; [[ ${{!#}} == envp ]] && envp=('{path}'); }}");
+    let exported = format!("BASH_FUNC_mapfile%%={faked}");
+    let output = by_hand(
+        &[path.as_str(), exported.as_str()],
+        "/bin/bash",
+        &clean,
+        &[],
+    );
+    refused_unbuilt(
+        &tree,
+        "an exported mapfile function",
+        &output,
+        names,
+        "no-clean-shell",
+    );
 
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     fs::set_permissions(tree.binary(), fs::Permissions::from_mode(0o644)).expect("the mode is set");

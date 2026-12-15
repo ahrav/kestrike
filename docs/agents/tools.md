@@ -53,9 +53,11 @@ shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`
 [fresh build](#a-fresh-build) as one more word, and an environment of these names alone, each where the
 caller's shell exports it as a scalar, in this order: `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`,
 `CARGO_BUILD_JOBS`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`,
-`LC_NUMERIC`, `LC_TIME` and `TERM`. The start's subshell enters posix mode by the assignment
-`POSIXLY_CORRECT=y`, where the special builtins `exec` and `unset` come ahead of a function of their name,
-and writes each builtin with a backslash, which alias expansion passes by, so the start takes no word from a
+`LC_NUMERIC`, `LC_TIME` and `TERM`. Outside posix mode the start's subshell enters it by the assignment
+`POSIXLY_CORRECT=1`, a literal that an integer attribute reads as itself and that the subshell passes over
+where `POSIXLY_CORRECT` is a name reference, and in posix mode the special builtins `exec` and `unset` come
+ahead of a function of their name. The subshell
+writes each builtin with a backslash, which alias expansion passes by, so the start takes no word from a
 function or an alias of the caller's, one named `builtin`, `exec`, `env` or `/usr/bin/env` included. The
 subshell collects the names in its own loop and calls no function, and a name that is a name reference stays
 out of the environment, read by `[[ -R ]]` alone, so a subscript of its target expands nowhere. The two
@@ -74,19 +76,24 @@ is refused. Where the build's shell cannot be started or cannot prove its start,
 126 and one line of [Failures](#failures), and starts no rustc, no Cargo and no binary, the one an earlier
 call built included. A caller's startup file, function, alias, trap, disabled builtin or variable attribute
 runs in the caller's shell alone; where it stops that shell's start of the build's shell, as a readonly
-`POSIXLY_CORRECT`, `entry` or `fields` does, or a name reference named `POSIXLY_CORRECT`, which keeps
-posix mode off under bash 5.2, the call ends with status 126 as well: each start runs once `SHELLOPTS`
-names `posix`. Code of the caller's
+`POSIXLY_CORRECT`, `entry` or `fields` does, or a name reference named `POSIXLY_CORRECT`, the call ends
+with status 126 as well: each start runs once `SHELLOPTS` names `posix`. Code of the caller's
 that rewrites the launcher's own commands in the caller's shell, a `DEBUG` trap that changes the start's
-words, or a function or a program named `exec` beside a disabled `exec` builtin, does the launcher's work in
-a shell the caller controls, and so does a start of the launcher's file with `--build` behind a startup file
-of the caller's, which can replace the proof's `mapfile`. The build's shell inherits the caller's open
+words, an alias on a reserved word or on `{`, which bash expands outside posix mode, or a function or a
+program named `exec` beside a disabled `exec` builtin, does the launcher's work in a shell the caller
+controls, and so does a start of the launcher's file with `--build` behind a startup file of the caller's,
+which can replace the proof's `mapfile`; the proof removes an exported function named `mapfile` or
+`printf` ahead of its reads, so such a start meets the list's refusal. A caller's function named `exit`
+beside a state that keeps posix mode off for the refusal, a readonly or name-reference
+`POSIXLY_CORRECT` or a readonly function named `launch`, can change the status the refusal ends with; the
+caller's shell then reaches the end of the file, which holds the build's steps under `--build` alone. The build's shell inherits the caller's open
 descriptors and ignored signals, as every program the caller starts does. Under a caller's `execfail` a start
 that fails still ends the call: the start's subshell then ends with no word, and the binary's start is
 followed by `\exit`, which keeps bash's status for it. The caller's shell starts the binary in the same form, `\exec` under posix mode, so no function,
-alias or exported function of the caller's named `exec` stands in for that start either. Ahead of it the
-shell gives `POSIXLY_CORRECT` back the caller's exported value, or takes off the export attribute where the
-caller exported none, so the binary sees the caller's environment; where the caller exports `SHELLOPTS`,
+alias or exported function of the caller's named `exec` stands in for that start either. Where the
+caller's shell stands outside posix mode with `POSIXLY_CORRECT` unset, it enters posix mode the same way and
+takes the export attribute off the variable, so the binary sees the caller's environment; a set
+`POSIXLY_CORRECT` stays as the caller left it. Where the caller exports `SHELLOPTS`,
 which bash keeps readonly and current, the binary sees `posix` among its options. The launcher's cases in
 `crates/kestrike-tools/tests/launcher.rs` start the first `bash` on `PATH` as the caller's shell, and no
 lane runs them under bash 4.4: a change to the launcher runs
@@ -210,7 +217,7 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | Exit | Cause | Output |
 | --- | --- | --- |
 | 126 | The caller's bash is older than release 4.4, `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the five ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: bash is older than bash 4.4`, `... /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the five that fails |
-| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields`, a name reference named `POSIXLY_CORRECT` under bash 5.2 or a disabled `exec` builtin of the caller's, for which bash adds a line of its own. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
+| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields`, a name reference named `POSIXLY_CORRECT` or a disabled `exec` builtin of the caller's, for which bash adds a line of its own. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
 | 126 | A caller's readonly function named `launch` keeps the launcher's function of that name from being defined, and bash adds its own line for the definition. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the caller's shell holds a readonly function named launch` |
 | 126 | The build's shell cannot prove its start: a record cannot be read there, or a record differs from the launcher's start in a field or in the count of fields, as where the caller starts the launcher's file with `--build` or a start holds another option or name. The shell starts no rustup, no rustc and no Cargo, and the call starts no binary | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`; a start with `--build` also prints `no-clean-shell` on standard output |
 | 127 | The first word is `--build`, the word that starts the build's shell, and more than one word follows it | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
@@ -2756,7 +2763,7 @@ The ends:
   lane 128 plus that signal's number, which a control still reads as its own exit.
 
 A caller cannot tell the tool's 124, 125, 126 and 127 from a command's own exit of the same number, and
-the launcher's own 127 reads as the command's.
+the launcher's own 126 and 127 read as the command's.
 
 Each state reading is `waitid` with `WNOHANG | WNOWAIT` on the child's ID (`answered` of
 `crates/kestrike-tools/src/process.rs`), called again while a signal interrupts it, up to 32 calls;

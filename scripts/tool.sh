@@ -9,7 +9,7 @@ fi
 function refuse {
   printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || true
   [[ ${2-} != --build ]] || printf no-clean-shell || true
-  exit 126
+  \exit 126
 }
 
 # Both shells check host prerequisites using bash's version and fixed filesystem paths.
@@ -22,21 +22,18 @@ fi
 [[ -r /proc/self/environ ]] || \refuse '/proc/self/environ is not readable' "${1-}"
 
 function launch {
-  if [[ -n $1 ]]; then
-    POSIXLY_CORRECT=y
+  if [[ :$SHELLOPTS: != *:posix:* && ! -R POSIXLY_CORRECT && -z ${POSIXLY_CORRECT+x} ]] &&
+    (POSIXLY_CORRECT=1) 2>/dev/null; then
+    POSIXLY_CORRECT=1
+    \export -n POSIXLY_CORRECT
   fi
   [[ $1 != no-clean-shell ]] || \exit 126
   [[ $1 != failed ]] || \exit 127
-  if [[ $1 == /*/target/tools/*/debug/kestrike-tools && :$SHELLOPTS: == *:posix:* ]]; then
-    if [[ $2 == x*x* ]]; then
-      POSIXLY_CORRECT=$3
+  if [[ $1 == /*/target/tools/*/debug/kestrike-tools && $1 != *$'\n'* && :$SHELLOPTS: == *:posix:* ]]; then
+    if [[ ${2-} == --fresh-build ]]; then
+      \exec "$3/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
     else
-      \export -n POSIXLY_CORRECT
-    fi
-    if [[ ${4-} == --fresh-build ]]; then
-      \exec "$5/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:6}"
-    else
-      \exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
+      \exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:2}"
     fi
     \exit
   fi
@@ -52,7 +49,7 @@ function launch {
 # nounset reports `${name@a}` of an unset name as an error, so the test reads the attributes of a set name.
 if [[ ${1-} != --build ]]; then
   \launch "$(
-    { POSIXLY_CORRECT=y; } 2>/dev/null
+    [[ :$SHELLOPTS: == *:posix:* || -R POSIXLY_CORRECT ]] || { POSIXLY_CORRECT=1; } 2>/dev/null
     if [[ :$SHELLOPTS: == *:posix:* ]]; then
       if [[ -e /proc/self/fd/2 ]]; then
         \exec 9>&2 2>/dev/null
@@ -75,7 +72,7 @@ if [[ ${1-} != --build ]]; then
           </dev/null
       fi
     fi
-  )" "${POSIXLY_CORRECT+x${POSIXLY_CORRECT@a}}" "${POSIXLY_CORRECT-}" "$@"
+  )" "$@"
   \exit 126
 fi
 
@@ -255,21 +252,27 @@ prepare() {
 
 # `/proc/self/cmdline` and `/proc/self/environ` hold this process's start arguments and environment entries as
 # NUL-terminated fields.
-set -uo pipefail
-{ mapfile -d '' argv </proc/self/cmdline; } 2>/dev/null || refuse '/proc/self/cmdline is not readable' --build
-{ mapfile -d '' envp </proc/self/environ; } 2>/dev/null || refuse '/proc/self/environ is not readable' --build
-set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
-((${#argv[@]} == $#)) || refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
-for ((at = 0; at < $#; at++)); do
-  [[ ${argv[at]} == "${@:at+1:1}" ]] ||
-    refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
-done
-allowed
-((${#envp[@]} == ${#fields[@]})) || refuse "/proc/self/environ is not the launcher's list of names" --build
-for ((at = 0; at < ${#fields[@]}; at++)); do
-  [[ ${envp[at]} == "${fields[at]}" ]] || refuse "/proc/self/environ is not the launcher's list of names" --build
-done
-shift 5
-(($# <= 2)) || fail "--build is the launcher's own word"
-(($# == 1)) || [[ $2 == /* ]] || fail "--fresh-build names no absolute path"
-prepare "${2-}"
+if [[ ${1-} == --build ]]; then
+  POSIXLY_CORRECT=1
+  \unset -f mapfile printf
+  set -uo pipefail
+  { mapfile -d '' argv </proc/self/cmdline; } 2>/dev/null || \refuse '/proc/self/cmdline is not readable' --build
+  { mapfile -d '' envp </proc/self/environ; } 2>/dev/null || \refuse '/proc/self/environ is not readable' --build
+  set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
+  ((${#argv[@]} == $#)) || \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
+  for ((at = 0; at < $#; at++)); do
+    [[ ${argv[at]} == "${@:at+1:1}" ]] ||
+      \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
+  done
+  \allowed
+  ((${#envp[@]} == ${#fields[@]})) || \refuse "/proc/self/environ is not the launcher's list of names" --build
+  for ((at = 0; at < ${#fields[@]}; at++)); do
+    [[ ${envp[at]} == "${fields[at]}" ]] ||
+      \refuse "/proc/self/environ is not the launcher's list of names" --build
+  done
+  shift 5
+  \unset -v POSIXLY_CORRECT
+  (($# <= 2)) || fail "--build is the launcher's own word"
+  (($# == 1)) || [[ $2 == /* ]] || fail "--fresh-build names no absolute path"
+  prepare "${2-}"
+fi

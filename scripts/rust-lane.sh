@@ -1371,7 +1371,7 @@ qemu() {
   rm -rf "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
-  [ "$code" -ne 127 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
+  [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.
   [ "$code" -ne 5 ] && [ "$code" -ne 6 ] || code=124
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -2591,7 +2591,7 @@ fis() {
     --artifacts "$EVIDENCE" --observer "$EVIDENCE/fis/observer" > "$EVIDENCE/fis.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### FIS: qualification episodes" "$(cat "$EVIDENCE/fis.txt")"
-  [ "$code" -ne 127 ] || fail "the fis-controller tool did not build for the campaign; see fis.txt"
+  [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the fis-controller tool did not build for the campaign; see fis.txt"
   [ "$code" -eq 0 ] || fail "a FIS episode was not credited; see fis.txt"
 }
 
