@@ -2,13 +2,14 @@
 //! and, for each part and each operation the part holds, the counts by outcome, the nearest-rank median, p90
 //! and p99 of the counting rows' latencies in microseconds, and for a rate part its body bytes a second over
 //! the part's first `saturation_s`, the span in which it holds its depth. The open part's reads and hits also
-//! hold, under `large`, the count, the median and the p99 of the large object's rows, the figures the line
-//! `hit-latency-large-p99` is made of.
+//! hold, under `large`, the count, the median and the p99 of the large object's rows. The hits and the fills of
+//! the wire's open part hold, under `classes`, the count and the median of each class's counting rows in the
+//! classes' order: the medians a latency line adds to the volume's rows of that class.
 
 use std::fmt::Write;
 
-use super::derive::{latencies, rate};
-use super::raw::{Part, Raw, Sample, saturation_us};
+use super::derive::{by_class, latencies, rate};
+use super::raw::{Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{P50, P90, P99, Quantile};
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
@@ -21,8 +22,8 @@ fn ranked(sorted: &[u32], q: Quantile) -> String {
     }
 }
 
-/// One operation's figures in `part`, or `None` where the part holds no row of it.
-fn figures(part: &Part, above: bool, failed: &str, workload: &Workload) -> Option<String> {
+/// One operation's figures in `part` of a file of `which`, or `None` where the part holds no row of it.
+fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Option<String> {
     let of = part.samples.iter().filter(|sample| sample.above == above);
     let (rows, ok) = (of.clone().count(), of.filter(|sample| sample.ok).count());
     if rows == 0 {
@@ -32,7 +33,7 @@ fn figures(part: &Part, above: bool, failed: &str, workload: &Workload) -> Optio
     let sorted = latencies(part, above, |_| true);
     let mut text = format!(
         "{{\"ok\":{ok},{}:{},\"p50_us\":{},\"p90_us\":{},\"p99_us\":{}",
-        quoted(failed),
+        quoted(which.failed()),
         rows - ok,
         ranked(&sorted, P50),
         ranked(&sorted, P90),
@@ -46,20 +47,31 @@ fn figures(part: &Part, above: bool, failed: &str, workload: &Workload) -> Optio
             let sorted = latencies(part, above, large);
             write!(
                 text,
-                ",\"bytes_per_s\":null,\"large\":{{\"ok\":{},\"p50_us\":{},\"p99_us\":{}}}}}",
+                ",\"bytes_per_s\":null,\"large\":{{\"ok\":{},\"p50_us\":{},\"p99_us\":{}}}",
                 sorted.len(),
                 ranked(&sorted, P50),
                 ranked(&sorted, P99)
             )
         }
-        (0, true) => write!(text, ",\"bytes_per_s\":null}}"),
+        (0, true) => write!(text, ",\"bytes_per_s\":null"),
         _ => {
             let bytes = rate(part, bodies, saturation_us(workload)).map(|[value, ..]| value);
             let bytes = bytes.map_or("null".to_owned(), |rate| rate.to_string());
-            write!(text, ",\"bytes_per_s\":{bytes}}}")
+            write!(text, ",\"bytes_per_s\":{bytes}")
         }
     };
     written.expect("a string takes every write");
+    if part.depth == 0 && which == Which::Wire {
+        let classes: Vec<String> = by_class(part, above, bodies.len())
+            .iter()
+            .map(|sorted| {
+                let median = ranked(sorted, P50);
+                format!("{{\"ok\":{},\"p50_us\":{median}}}", sorted.len())
+            })
+            .collect();
+        write!(text, ",\"classes\":[{}]", classes.join(",")).expect("a string takes every write");
+    }
+    text.push('}');
     Some(text)
 }
 
@@ -69,7 +81,7 @@ fn file(raw: &Raw, workload: &Workload) -> String {
     for (name, part) in raw.which.parts().iter().zip(&raw.parts) {
         let mut ops = Vec::new();
         for (above, op) in [false, true].into_iter().zip(raw.which.ops()) {
-            if let Some(held) = figures(part, above, raw.which.failed(), workload) {
+            if let Some(held) = figures(part, above, raw.which, workload) {
                 ops.push(format!("{}:{held}", quoted(op)));
             }
         }

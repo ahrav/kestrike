@@ -3,6 +3,7 @@
 
 use super::text;
 use crate::measure::reader::{Value, parse};
+use crate::tools::measure_raw_pair::derive::tests::{COUNTS, fill_medians, hit_median};
 use crate::tools::measure_raw_pair::raw::Which;
 use crate::tools::measure_raw_pair::raw::tests::{drained, read, samples, taped, workload};
 
@@ -26,8 +27,10 @@ fn figures(file: &Value, part: usize, op: &str, failed: &str) -> [Value; 6] {
 /// The record holds the kind, each file's header as written and five parts in the file's order. A part of the
 /// open section holds both operations with no rate, its reads and hits with the large object's count, median
 /// and p99, and a rate part its one operation with its rate: every rate row of the fixture lasts half its gap,
-/// and the volume's 1,000 reads at depth 4 carry their classes' body bytes in one second. A row that is not
-/// `ok` is counted under its file's word for it.
+/// and the volume's 1,000 reads at depth 4 carry their classes' body bytes in one second. The hits and the
+/// fills of the wire's open part hold each class's count and median, the medians the latency lines add, with
+/// no median for a class whose rows are all lost. A row that is not `ok` is counted under its file's word for
+/// it.
 #[test]
 fn the_record_holds_both_headers_and_each_part_s_figures() {
     let fixture = |which| read(which, &samples(which, 3)).unwrap();
@@ -90,6 +93,54 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
     assert!(
         writes.iter().all(|(key, _)| key != "large"),
         "the writes hold no large figures"
+    );
+    let classes = |file: &Value, op: &str| {
+        let Value::Array(parts) = member(file, "parts") else {
+            panic!("parts is no array");
+        };
+        let Value::Array(classes) = member(member(member(&parts[0], "ops"), op), "classes") else {
+            panic!("classes is no array");
+        };
+        let figures = |class: &Value| ["ok", "p50_us"].map(|key| member(class, key).clone());
+        classes.iter().map(figures).collect::<Vec<_>>()
+    };
+    let hits = [0, 1, 2, 3].map(|class| [COUNTS[class], hit_median(class)].map(Value::Integer));
+    assert_eq!(classes(transport, "hit"), hits);
+    let fills = fill_medians().map(|(count, median)| [count, median].map(Value::Integer));
+    assert_eq!(classes(transport, "fill"), fills);
+    let Value::Object(reads) = member(member(&opened[0], "ops"), "read") else {
+        panic!("the reads are no object");
+    };
+    assert!(
+        reads.iter().chain(writes).all(|(key, _)| key != "classes"),
+        "the volume's rows hold no figures by class"
+    );
+    let Value::Array(rated) = member(transport, "parts") else {
+        panic!("parts is no array");
+    };
+    let Value::Object(rated) = member(member(&rated[2], "ops"), "hit") else {
+        panic!("the hits are no object");
+    };
+    assert!(
+        rated.iter().all(|(key, _)| key != "classes"),
+        "a rate part holds no figures by class"
+    );
+    let lost: String = samples(Which::Wire, 3)
+        .lines()
+        .enumerate()
+        .map(|(at, line)| match at < 3002 {
+            true => line.replace("\"hit\",0,\"ok\"", "\"hit\",0,\"lost\"") + "\n",
+            false => format!("{line}\n"),
+        })
+        .collect();
+    let lost = text(&workload(), &volume, &read(Which::Wire, &lost).unwrap());
+    let lost = parse(lost.as_bytes()).unwrap();
+    let mut without = hits.to_vec();
+    without[0] = [Value::Integer(0), Value::Null];
+    assert_eq!(
+        classes(member(&lost, "wire"), "hit"),
+        without,
+        "a class whose hits are all lost holds no median"
     );
     let failed = samples(Which::Volume, 3).replacen("\"ok\"", "\"error\"", 1);
     let failed = text(&workload(), &read(Which::Volume, &failed).unwrap(), &wire);

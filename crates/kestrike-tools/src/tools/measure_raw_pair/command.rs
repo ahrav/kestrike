@@ -31,9 +31,12 @@ its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one
 facts follow the derivation; its open part holds the open section's first rate * steady_s rows with their
 offsets, operations and classes; and its rate parts hold the depths 1 and concurrency, span saturation_s or
 longer and hold their section's classes in order. A line of a file holds at most 4096 bytes and a part at
-most 33554432 rows. It then prints one MEASURE line for each of the kind's seven rows. A latency line is the
-volume's nearest-rank quantile plus the wire's median over the same rows of the mix, with low and high the
-volume's values at the ranks of the 95 percent interval plus that median. A throughput line is the smaller
+most 33554432 rows. It then prints one MEASURE line for each of the kind's seven rows. A latency line is a
+nearest-rank quantile of sums: each counting row of the volume's open part that the line counts gives its
+latency plus the wire's median over the counting rows of the wire's open part with the same operation, a
+hit for a read and a fill for a write, and the same class, and low and high are the sums at the ranks of
+the 95 percent interval. A row of the volume whose class has no counting row on the wire counts for no
+line, and a sentence on standard error counts such rows. A throughput line is the smaller
 of the volume's and the wire's body bytes a second at depth concurrency, with low and high the least and
 greatest of ten equal parts. A rate and its ten parts are taken over a rate part's first saturation_s, the
 span in which the part holds its depth: a row that ends behind it counts for no rate. A row that is not ok
@@ -41,7 +44,8 @@ counts for no line, and a sentence on standard error counts such rows; a line wi
 and one sentence on standard error.
 --record FILE creates FILE, which holds no entry, with one JSON object: both headers and, for each part and
 operation, the counts by outcome, the median, p90 and p99 in microseconds and the rate of a rate part, with
-the large object's count, median and p99 for the open part's reads and hits.
+the large object's count, median and p99 for the open part's reads and hits and, for the hits and the fills
+of the wire's open part, the count and the median of each class.
 A workload file is read up to 1 MiB. Exit 0 once the output is written whole. Exit 1 for an input refused or
 unread and for a record path that holds an entry, with standard output empty and no record created. Exit 2
 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3

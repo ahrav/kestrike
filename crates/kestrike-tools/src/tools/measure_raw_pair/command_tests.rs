@@ -103,7 +103,8 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
 }
 
 /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
-/// file's rows that count for no measure and, with `--record`, the record for the path it names.
+/// file's rows that count for no measure, one for the volume's rows that count for no latency line and, with
+/// `--record`, the record for the path it names.
 #[test]
 fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
     let (scratch, paths) = planted("raw-pair-written");
@@ -121,8 +122,9 @@ fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
         printed(),
         "the seven lines the derivation's case computes by hand"
     );
-    assert_eq!((notes.len(), record), (2, None));
+    assert_eq!((notes.len(), record), (3, None));
     assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
+    assert!(notes[2].ends_with("count for no latency line: read 0, write 0"));
     let output = judged(&workload(), &paths[1], &paths[2]).unwrap();
     assert_eq!((&output.lines, &output.notes), (&text, &notes));
     let path = scratch.0.join("record.json");
