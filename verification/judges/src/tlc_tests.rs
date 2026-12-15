@@ -286,6 +286,12 @@ fn a_token_that_tlc_splits_inside_a_word_is_refused_or_split_as_tlc_splits_it() 
         )
     );
     let split = "the configuration's line 2 holds a token that TLC splits inside a word";
+    let adjacent = "INVARIANTS TypeOK Safe\nCONSTANTS\n    N = a \\/\\XCONSTRAINT\n";
+    let refused = configuration(adjacent, "Safe").expect_err("a backslash operator behind \\/");
+    assert_eq!(
+        refused,
+        refuse("the configuration's line 3 holds a token that TLC splits inside a word")
+    );
     let hidden = "INVARIANTS TypeOK Safe\nCONSTANTS\n    N = a /\\* CONSTRAINT X\n";
     let refused = configuration(hidden, "Safe").expect_err("a keyword behind /\\");
     assert_eq!(

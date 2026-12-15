@@ -245,7 +245,7 @@ fn tokens<'a>(lines: &[&'a str]) -> Judged<Vec<Token<'a>>> {
                 at += 1;
                 continue;
             }
-            if bytes[at..].starts_with(b"/\\") {
+            if bytes[at..].starts_with(b"/\\") || bytes[at..].starts_with(b"\\/") {
                 at += 2;
                 if found.len() == TOKENS {
                     return Err(refuse(format!(
