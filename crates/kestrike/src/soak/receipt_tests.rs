@@ -1275,6 +1275,165 @@ fn a_receipt_is_refused_where_a_store_spelling_in_another_case_leaves_its_name_b
     );
 }
 
+/// `BEHIND_STATE_LISTING` moves the directory aside after the listing records `spelling`,
+/// `BEHIND_STORE_LOOKUP` puts it back after the lookup of [`STORE_DIR`] finds no entry, and `BEHIND_ALIAS` moves it
+/// aside again ahead of `still_store`'s lookup. The receipt reaches the directory's file through a descriptor.
+#[test]
+fn a_receipt_is_refused_where_a_listed_store_spelling_leaves_comes_back_behind_the_store_s_lookup_and_leaves_again()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let mut results = Vec::new();
+    for (spelling, expected) in [
+        (
+            STORE_DIR,
+            format!("receipt: the {STORE_DIR} directory: {missing}"),
+        ),
+        (
+            "Soak-Store",
+            "KESTRIKE_SOAK_RECEIPT names the Soak-Store/shard-0 record".to_owned(),
+        ),
+    ] {
+        let state = state("receipt-store-back-behind-lookup");
+        let spelled = state.join(spelling);
+        fs::DirBuilder::new().mode(0o700).create(&spelled).unwrap();
+        let record = spelled.join("shard-0");
+        fs::write(&record, b"a shard record").unwrap();
+        let apart = spelling == STORE_DIR || lookup(&state.join(STORE_DIR)).is_some();
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let held = HeldDirectory::open(&spelled).unwrap();
+        let receipt = held.anchored().join("shard-0");
+        let away = state.with_extension("store-away");
+        let (at, moved) = (spelled.clone(), away.clone());
+        BEHIND_STATE_LISTING.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+        let (at, moved) = (spelled.clone(), away.clone());
+        BEHIND_STORE_LOOKUP.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+        let (at, moved) = (spelled.clone(), away.clone());
+        BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+        let refused = open_receipt(&receipt, &lock).err();
+        let ran = [
+            BEHIND_STATE_LISTING.take().is_none(),
+            BEHIND_STORE_LOOKUP.take().is_none(),
+        ];
+        drop(BEHIND_ALIAS.take());
+        if lookup(&away).is_none() {
+            fs::rename(&away, &spelled).unwrap();
+        }
+        let kept = fs::read(&record).ok();
+        drop(held);
+        drop(lock);
+        fs::remove_file(&record).unwrap();
+        fs::remove_dir(&spelled).unwrap();
+        remove(&state);
+        results.push((spelling, apart, ran, refused, expected, kept));
+    }
+    for (spelling, apart, ran, refused, expected, kept) in results {
+        assert!(
+            apart,
+            "{spelling}: premise: the scratch directory tells the spellings apart"
+        );
+        assert_eq!(
+            ran, [true; 2],
+            "{spelling}: premise: the directory left its name behind the state listing and came back behind the \
+             lookup of the store's name"
+        );
+        assert_eq!(
+            refused,
+            Some(expected),
+            "{spelling}: the directory the listing returned is refused or read as the store"
+        );
+        assert_eq!(
+            kept.as_deref(),
+            Some(&b"a shard record"[..]),
+            "{spelling}: the file behind the spelling keeps its bytes"
+        );
+    }
+}
+
+/// Where [`STORE_DIR`] names no entry, the alias scan treats a directory at another spelling as the store, as a
+/// case-folding directory would resolve it. `open_receipt` accepts an outside receipt and rejects one naming
+/// `shard-0` inside the directory. If the other spelling names a non-directory entry, `open_receipt` rejects the
+/// outside receipt.
+#[test]
+fn another_spelling_of_the_store_s_name_admits_an_outside_receipt_where_it_names_a_directory_and_refuses_it_where_it_names_none()
+ {
+    type Plant = (&'static str, fn(&Path, &Path));
+    let plants: [Plant; 4] = [
+        ("a directory", |spelled, _| {
+            fs::create_dir(spelled).unwrap();
+            fs::write(spelled.join("shard-0"), b"a shard record").unwrap();
+        }),
+        ("a regular file", |spelled, _| {
+            fs::write(spelled, b"a regular file").unwrap()
+        }),
+        ("a FIFO", |spelled, _| make_fifo(spelled)),
+        ("a link to a directory", |spelled, outside| {
+            std::os::unix::fs::symlink(outside, spelled).unwrap()
+        }),
+    ];
+    let mut results = Vec::new();
+    for (case, plant) in plants {
+        let state = state("receipt-store-spelling-kind");
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let spelled = state.join("Soak-Store");
+        plant(&spelled, &outside);
+        let apart = lookup(&state.join(STORE_DIR));
+        let existing = outside.join("existing");
+        fs::write(&existing, b"an earlier receipt").unwrap();
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let opened = open_receipt(&existing, &lock).map(drop);
+        let left = fs::read(&existing).unwrap();
+        let directory = fs::symlink_metadata(&spelled).unwrap().is_dir();
+        let inside = directory.then(|| {
+            let record = spelled.join("shard-0");
+            let refused = open_receipt(&record, &lock).err();
+            let kept = fs::read(&record).unwrap();
+            fs::remove_file(&record).unwrap();
+            fs::remove_dir(&spelled).unwrap();
+            (refused, kept)
+        });
+        drop(lock);
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        results.push((case, apart, opened, left, inside));
+    }
+    for (case, apart, opened, left, inside) in results {
+        assert_eq!(
+            apart,
+            Some(std::io::ErrorKind::NotFound),
+            "{case}: premise: the scratch directory tells the spellings apart"
+        );
+        let Some((refused, kept)) = inside else {
+            assert_eq!(
+                opened,
+                Err(no_store_directory()),
+                "{case}: an entry at the spelling that is no directory refuses the receipt"
+            );
+            assert_eq!(
+                left, b"an earlier receipt",
+                "{case}: the refused receipt keeps its bytes"
+            );
+            continue;
+        };
+        assert_eq!(
+            opened,
+            Ok(()),
+            "{case}: a receipt outside the directory opens"
+        );
+        assert_eq!(left, b"", "{case}: and is truncated");
+        assert_eq!(
+            refused.as_deref(),
+            Some("KESTRIKE_SOAK_RECEIPT names the Soak-Store/shard-0 record"),
+            "{case}: the directory's file is refused as a store record"
+        );
+        assert_eq!(
+            kept, b"a shard record",
+            "{case}: the directory's file keeps its bytes"
+        );
+    }
+}
+
 #[test]
 fn a_receipt_link_pointed_at_another_outside_file_behind_the_last_store_check_is_refused_and_both_files_keep_their_bytes()
  {
@@ -1377,6 +1536,7 @@ fn a_receipt_in_a_directory_that_takes_the_store_s_name_behind_the_last_store_ch
 #[test]
 fn a_fifo_at_a_reserved_name_in_the_locked_directory_is_refused_by_its_opened_parent() {
     let state = state("receipt-reserved-fifo");
+    fs::create_dir(state.join(STORE_DIR)).unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
     let aside = state.with_extension("fifo-aside");
     let mut results = Vec::new();
@@ -1631,10 +1791,17 @@ fn an_existing_receipt_at_another_case_of_a_reserved_name_is_refused_and_a_same_
         let apart = fs::symlink_metadata(state.join(&canonical))
             .err()
             .map(|error| error.kind());
+        let store = (canonical == STORE_DIR).then(|| state.join(STORE_DIR));
+        if let Some(store) = &store {
+            fs::create_dir(store).unwrap();
+        }
         let refused = open_receipt(&inside, &lock).err();
         let kept = fs::read(&inside).ok();
         let opened = open_receipt(&beside, &lock).map(drop);
         let truncated = fs::read(&beside).ok();
+        if let Some(store) = &store {
+            fs::remove_dir(store).unwrap();
+        }
         fs::remove_file(&inside).unwrap();
         fs::remove_file(&beside).unwrap();
         results.push((name, apart, refused, kept, opened, truncated));
