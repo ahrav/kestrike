@@ -4447,10 +4447,10 @@ struct HeldAtStop {
     /// The record the store holds after the tenure.
     record: ShardRecord,
     /// The checkpoint the record named at the end of the turn that stopped mutations, which the drain's Publish
-    /// wrote.
-    published: Option<crate::failover::records::NamedCheckpoint>,
+    /// wrote, with the record's cut on that turn.
+    published: Option<(crate::failover::records::NamedCheckpoint, u64)>,
     /// The tenure's session.
-    session: Option<u64>,
+    session: u64,
     /// The durable end of the tenure's idle suffix log on the turn of its withdrawal.
     durable: Option<u64>,
 }
@@ -4486,7 +4486,7 @@ fn held_at_the_stop(committed: bool) -> HeldAtStop {
             let mut duties = step_duties_on(&stage, probe.clone(), policy, STEP_US)
                 .requesting(key(), super::roll_tests::deadline());
             let (storage, store) = (stage.storage, stage.store.clone());
-            let session = stage.owner.as_ref().map(|owner| owner.tenure().get());
+            let session = (stage.owner.as_ref().expect("a live owner")).tenure().get();
             let mut requested = false;
             // The admission's answer, the entry's page, and the page's logged requests and its commits then.
             let mut admitted = None::<(Result<bool, InvalidateError>, u16, usize, usize)>;
@@ -4536,7 +4536,8 @@ fn held_at_the_stop(committed: bool) -> HeldAtStop {
                         && owner.draining() == Some(DrainStage::Mutations)
                     {
                         stopped = Some((held_before, owner.held_invalidations(), asked_before));
-                        published = record_of(&store).checkpoint;
+                        let record = record_of(&store);
+                        published = record.checkpoint.map(|named| (named, record.cut));
                     }
                     if !withdrawn && owner.authority_report().state != State::Serving {
                         withdrawn = true;
@@ -4708,15 +4709,16 @@ fn held_invalidate_cell(
         left.page,
         (true, usize::from(committed), committed),
     )?;
-    let own = (left.published).filter(|named| Some(named.session) == left.session);
+    let own = (left.published).filter(|(named, _)| named.session == left.session);
     premise(
-        "the record names the checkpoint this tenure's drain published",
-        left.record.checkpoint,
+        "the record names the checkpoint this tenure's drain published, at the cut the record held on the turn \
+         that stopped mutations",
+        (left.record.checkpoint).map(|named| (named, left.record.cut)),
         own,
     )?;
     let cut = left.record.cut;
     let certified = (left.record.ancestry.as_slice().iter())
-        .find(|suffix| Some(suffix.session) == left.session)
+        .find(|suffix| suffix.session == left.session)
         .map(|suffix| suffix.certified);
     premise(
         &format!(
