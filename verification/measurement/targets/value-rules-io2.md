@@ -100,7 +100,7 @@ All inputs are read from runs under the kind's first seal, in the order the run 
 
 ## The value of a row
 
-The value is the row's ruled fraction times C. The fraction is ruled once for each row, with the ceiling run, the ten raw runs, the noise runs and the three bounds in front of the ruling, and the row names that ruling. A fraction of a `below` row is 1 or more, and of an `above` row 1 or less. The judge reads a row met where the judged median stands on the target's side of the value by F or more, so a fraction is ruled with the floor inside it.
+The value is the row's ruled fraction times C. The fraction is ruled once for each row, with the ceiling run, the ten raw runs, the noise runs and the three bounds in front of the ruling, and the row names that ruling. A fraction of a `below` row is 1 or more, and of an `above` row 1 or less. The judge reads a row met where the judged median stands on the target's side of the value by F or more, so a fraction is ruled with F inside it.
 
 No value is taken from a candidate's run: a row is sealed before any run of a candidate it judges.
 
