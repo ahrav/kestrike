@@ -210,9 +210,12 @@ fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
     assert_eq!(run.stdout, read(&golden("raw-measures-flush-mixed.txt")));
     let job = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
+    assert_eq!(job.stdout, read(&golden("job-flush-mixed.fio")));
     let job = String::from_utf8(job.stdout).expect("UTF-8");
-    assert_eq!(job.matches("bs_unaligned=1\n").count(), 4);
-    assert_eq!(job.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    assert_eq!(job.matches("bs_unaligned=1\n").count(), 2);
+    assert_eq!(job.matches("fsync=1\nend_fsync=1\n").count(), 3);
+    assert_eq!(job.matches("group_reporting=1\n").count(), 4);
+    assert_eq!(job.matches("\n\n[").count(), 7);
 }
 
 #[test]
@@ -545,7 +548,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "refuses an output whose jobs hold another digest or none",
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and its slack",
-            "The slack is two largest blocks for a byte rate over a split",
+            "The slack is two blocks of each size for a section of one job a size",
             "a count of syncs outside its count of writes less one",
             "writes + floor(bytes / (span - least + 1)) syncs",
             "a section runs below its cap where the device is slower",
@@ -553,16 +556,16 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "whose job_runtime is below its seconds less 1 ms",
             "a timed side whose bytes do not fit its",
             "truncates the file it is given under --output. Each job of JOBFILE holds",
-            "the four split sections of the job file hold bs_unaligned=1, and fio writes the line \
+            "read-rate and write-rate hold bs_unaligned=1, and fio writes the line \
              'fio: bs_unaligned may not work with raw io' into that file once for each of them, \
              ahead of the JSON",
-            "measure-judge fio reads past exactly those four lines, or past none, and refuses any \
+            "measure-judge fio reads past exactly those two lines, or past none, and refuses any \
              other text ahead of the JSON",
             "DEVICE and every directory of its path exist before fio starts: fio makes the missing \
              directories of the path, with mode 0700 less the bits that the process's umask \
              clears, before it fails on an absent file, and no option of the job file prevents \
              that.",
-            "hold randseed=137, so a pass that begins again continues the draw",
+            "holds randseed=137, so a pass that begins again continues the draw",
             "a rate job whose side holds no bandwidth sample",
             "less than its rate less 1 percent and its slack",
             "below its job_runtime by",
@@ -592,11 +595,10 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "the job file makes no file at an absent path",
             "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",
             "which hold only windows in which a byte completed",
-            "both write jobs then run at depth 1",
+            "every write job then runs at depth 1",
             "offsets past that take a smaller size of the split",
-            "The write sections are paced in bytes, so the sizes that a pass's end forces can raise \
-             their request rate above the stated cap, by at most the 1 in 100 writes that the fit \
-             check admits.",
+            "A job of one size begins its pass again where its next block would pass the span's \
+             end.",
             "a split block above 1/1024 of the span",
             "could hold more than 1 in 100 of a size the span's end forced",
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
@@ -688,26 +690,51 @@ fn the_usage_text_states_each_byte_limit() {
 }
 
 #[test]
-fn the_usage_text_states_byte_pacing_for_every_rated_section_with_a_size_split() {
+fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes() {
     let run = judge(&[]);
     assert_eq!(run.status.code(), Some(2));
     let text = stderr(&run);
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     let cap = "each cap rounded up to at least one request a second; a section runs below its cap \
                where the device is slower.";
-    let paced = "Every rated section with a size split, read and write, is paced in bytes, at its \
-                 request cap times the split's weighted mean size rounded up. The sizes drawn \
-                 decide how many requests carry those bytes, and measure-judge fio holds that \
-                 count to the request cap by a rule below.";
-    let behind = format!("{cap} {paced} read-rate and write-rate run with no cap.");
+    let paced = "A rated section, read or write, of a split of several sizes is one job for each \
+                 size: the job holds bs, the size, and rate, the section's request cap times the \
+                 size's percent of the split in bytes a second, rounded up. fio paces a job of \
+                 one size at rate / bs requests a second, so the section issues each size at its \
+                 share of the cap.";
+    let behind = format!("{cap} {paced}");
     assert_eq!(flat.matches(paced).count(), 1, "{paced}: {text}");
     assert_eq!(flat.matches(&behind).count(), 1, "{behind}: {text}");
+    let merged = "fio reports such a section as one entry: the totals and the merged latency \
+                  percentiles of its jobs, a job_runtime that is the sum of their run times, a \
+                  side's runtime that is the longest of theirs, and the options of the last job, \
+                  which measure-judge fio holds; the options of the section's other jobs are not \
+                  in the output.";
+    assert_eq!(flat.matches(merged).count(), 1, "{merged}: {text}");
+    let rest = "A rated section of a split of one size is one job, paced in bytes at its request \
+                cap times that size. measure-judge fio holds a rated section's requests to its \
+                request cap by a rule below. read-rate and write-rate run with no cap, one job \
+                each, which draws its sizes by the split.";
+    assert_eq!(flat.matches(rest).count(), 1, "{rest}: {text}");
     let held = "- a section paced in bytes whose requests (total_ios) are above its request cap \
                 plus 1 percent and its slack over its job_runtime, counted up to its seconds plus \
                 1 ms, or below its request cap less 1 percent and its slack over its seconds. \
-                That slack is two requests for a split of several sizes and one request for one \
-                size. The rule holds a section's total and no single second's requests;";
+                That slack is two requests for each size of a section of one job a size and one \
+                request for one size. The rule holds a section's total: no single second's \
+                requests and no single size's;";
     assert_eq!(flat.matches(held).count(), 1, "{held}: {text}");
+    let summed = "- for a section of one job a size, of K jobs, each bound on job_runtime K times \
+                  over: it is refused below K times its seconds less 1 ms, and above K times the \
+                  sum of its seconds, its longest request and 1 percent of its seconds. One job's \
+                  run time is taken as job_runtime less K - 1 times its seconds less 1 ms. That \
+                  run time, counted up to its seconds plus 1 ms, is the window of the two rules \
+                  above, and the side's runtime is refused above it plus 1 ms, or where K times \
+                  the sum of the runtime and 1 percent of its seconds is below job_runtime;";
+    assert_eq!(flat.matches(summed).count(), 1, "{summed}: {text}");
+    let synced = "In a section of one job a size it is where the span is no multiple of one of \
+                  the sizes, and the judge admits up to writes + floor(bytes / (span - largest + \
+                  1)) syncs.";
+    assert_eq!(flat.matches(synced).count(), 1, "{synced}: {text}");
 }
 
 const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a targets file can take. In order, it reads \

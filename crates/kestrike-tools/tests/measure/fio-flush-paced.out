@@ -1,12 +1,10 @@
 fio: bs_unaligned may not work with raw io
 fio: bs_unaligned may not work with raw io
-fio: bs_unaligned may not work with raw io
-fio: bs_unaligned may not work with raw io
 {
   "fio version" : "fio-3.32",
-  "timestamp" : 1796104764,
-  "timestamp_ms" : 1796104764097,
-  "time" : "Tue Dec  1 05:59:24 2026",
+  "timestamp" : 1797372252,
+  "timestamp_ms" : 1797372252638,
+  "time" : "Tue Dec 15 22:04:12 2026",
   "global options" : {
     "filename" : "device.img",
     "size" : "1073741824"
@@ -77,49 +75,49 @@ fio: bs_unaligned may not work with raw io
       "write" : {
         "io_bytes" : 1073741824,
         "io_kbytes" : 1048576,
-        "bw_bytes" : 336596183,
-        "bw" : 328707,
-        "iops" : 321.003135,
-        "runtime" : 3190,
+        "bw_bytes" : 324982392,
+        "bw" : 317365,
+        "iops" : 309.927361,
+        "runtime" : 3304,
         "total_ios" : 1024,
         "short_ios" : 0,
         "drop_ios" : 0,
         "slat_ns" : {
-          "min" : 20080,
-          "max" : 51300,
-          "mean" : 22728.611328,
-          "stddev" : 2021.491859,
+          "min" : 23370,
+          "max" : 83383,
+          "mean" : 27027.958984,
+          "stddev" : 4190.472222,
           "N" : 1024
         },
         "clat_ns" : {
-          "min" : 2449265,
-          "max" : 3834639,
-          "mean" : 3092149.697266,
-          "stddev" : 68671.564915,
+          "min" : 2571547,
+          "max" : 5114369,
+          "mean" : 3198992.106445,
+          "stddev" : 190754.980163,
           "N" : 1024
         },
         "lat_ns" : {
-          "min" : 2472734,
-          "max" : 3856723,
-          "mean" : 3114878.308594,
-          "stddev" : 68678.037575,
+          "min" : 2610911,
+          "max" : 5139471,
+          "mean" : 3226020.065430,
+          "stddev" : 190571.694020,
           "N" : 1024,
           "percentile" : {
-            "50.000000" : 3129344,
-            "90.000000" : 3162112,
-            "99.000000" : 3227648
+            "50.000000" : 3194880,
+            "90.000000" : 3391488,
+            "99.000000" : 4112384
           }
         },
-        "bw_min" : 327680,
-        "bw_max" : 329728,
-        "bw_agg" : 99.950652,
-        "bw_mean" : 328545.166667,
-        "bw_dev" : 1009.609116,
+        "bw_min" : 315392,
+        "bw_max" : 320750,
+        "bw_agg" : 99.982160,
+        "bw_mean" : 317309.000000,
+        "bw_dev" : 1961.720775,
         "bw_samples" : 6,
-        "iops_min" : 320,
-        "iops_max" : 322,
-        "iops_mean" : 320.833333,
-        "iops_stddev" : 0.983192,
+        "iops_min" : 308,
+        "iops_max" : 313,
+        "iops_mean" : 309.833333,
+        "iops_stddev" : 1.834848,
         "iops_samples" : 6
       },
       "trim" : {
@@ -175,12 +173,12 @@ fio: bs_unaligned may not work with raw io
           "N" : 0
         }
       },
-      "job_runtime" : 3189,
-      "usr_cpu" : 0.533082,
-      "sys_cpu" : 0.219505,
+      "job_runtime" : 3303,
+      "usr_cpu" : 0.000000,
+      "sys_cpu" : 0.877990,
       "ctx" : 1024,
       "majf" : 0,
-      "minf" : 11,
+      "minf" : 12,
       "iodepth_level" : {
         "1" : 100.000000,
         "2" : 0.000000,
@@ -234,8 +232,8 @@ fio: bs_unaligned may not work with raw io
       },
       "latency_ms" : {
         "2" : 0.000000,
-        "4" : 100.000000,
-        "10" : 0.000000,
+        "4" : 98.632812,
+        "10" : 1.367188,
         "20" : 0.000000,
         "50" : 0.000000,
         "100" : 0.000000,
@@ -259,7 +257,6 @@ fio: bs_unaligned may not work with raw io
       "eta" : 0,
       "elapsed" : 14,
       "job options" : {
-        "stonewall" : "1",
         "description" : "workload_sha256=3efd48583c511a8eeb4e7bb04607d3a2104db6775f388d247390caa3ff2ee8c1",
         "direct" : "1",
         "allow_file_create" : "0",
@@ -269,62 +266,62 @@ fio: bs_unaligned may not work with raw io
         "clat_percentiles" : "0",
         "percentile_list" : "50:90:99",
         "bwavgtime" : "200",
+        "group_reporting" : "1",
         "rw" : "randread",
         "norandommap" : "1",
-        "bssplit" : "8192/20:12288/80",
-        "bs_unaligned" : "1",
-        "rate" : "34407",
+        "bs" : "12288",
+        "rate" : "29492",
         "iodepth" : "2",
         "runtime" : "2",
         "time_based" : "1"
       },
       "read" : {
-        "io_bytes" : 73728,
-        "io_kbytes" : 72,
-        "bw_bytes" : 36845,
-        "bw" : 35,
+        "io_bytes" : 77824,
+        "io_kbytes" : 76,
+        "bw_bytes" : 38892,
+        "bw" : 37,
         "iops" : 3.498251,
         "runtime" : 2001,
         "total_ios" : 7,
         "short_ios" : 0,
         "drop_ios" : 0,
         "slat_ns" : {
-          "min" : 3779,
-          "max" : 21021,
-          "mean" : 10357.571429,
-          "stddev" : 6695.684726,
+          "min" : 5486,
+          "max" : 19982,
+          "mean" : 14510.714286,
+          "stddev" : 4684.373587,
           "N" : 7
         },
         "clat_ns" : {
-          "min" : 547151,
-          "max" : 818906,
-          "mean" : 641398.857143,
-          "stddev" : 87756.602465,
+          "min" : 420653,
+          "max" : 1291514,
+          "mean" : 655295.428571,
+          "stddev" : 287379.176367,
           "N" : 7
         },
         "lat_ns" : {
-          "min" : 551899,
-          "max" : 832949,
-          "mean" : 651756.428571,
-          "stddev" : 88830.624462,
+          "min" : 440635,
+          "max" : 1308865,
+          "mean" : 669806.142857,
+          "stddev" : 288080.092361,
           "N" : 7,
           "percentile" : {
-            "50.000000" : 634880,
-            "90.000000" : 831488,
-            "99.000000" : 831488
+            "50.000000" : 593920,
+            "90.000000" : 1302528,
+            "99.000000" : 1302528
           }
         },
-        "bw_min" : 32,
-        "bw_max" : 81,
+        "bw_min" : 67,
+        "bw_max" : 80,
         "bw_agg" : 100.000000,
-        "bw_mean" : 48.166667,
-        "bw_dev" : 17.893202,
-        "bw_samples" : 6,
-        "iops_min" : 2,
+        "bw_mean" : 75.900000,
+        "bw_dev" : 3.258323,
+        "bw_samples" : 7,
+        "iops_min" : 3,
         "iops_max" : 4,
-        "iops_mean" : 3.000000,
-        "iops_stddev" : 1.000000,
-        "iops_samples" : 3
+        "iops_mean" : 3.333333,
+        "iops_stddev" : 0.471405,
+        "iops_samples" : 4
       },
       "write" : {
         "io_bytes" : 0,
@@ -422,12 +419,12 @@ fio: bs_unaligned may not work with raw io
           "N" : 0
         }
       },
-      "job_runtime" : 2000,
+      "job_runtime" : 4000,
       "usr_cpu" : 0.000000,
       "sys_cpu" : 0.000000,
       "ctx" : 14,
       "majf" : 0,
-      "minf" : 17,
+      "minf" : 33,
       "iodepth_level" : {
         "1" : 100.000000,
         "2" : 0.000000,
@@ -475,12 +472,12 @@ fio: bs_unaligned may not work with raw io
         "50" : 0.000000,
         "100" : 0.000000,
         "250" : 0.000000,
-        "500" : 0.000000,
-        "750" : 85.714286,
-        "1000" : 14.285714
+        "500" : 14.285714,
+        "750" : 71.428571,
+        "1000" : 0.000000
       },
       "latency_ms" : {
-        "2" : 0.000000,
+        "2" : 14.285714,
         "4" : 0.000000,
         "10" : 0.000000,
         "20" : 0.000000,
@@ -535,36 +532,36 @@ fio: bs_unaligned may not work with raw io
         "short_ios" : 0,
         "drop_ios" : 0,
         "slat_ns" : {
-          "min" : 3764,
-          "max" : 29238,
-          "mean" : 14016.166667,
-          "stddev" : 9120.610690,
+          "min" : 5942,
+          "max" : 20142,
+          "mean" : 14158.166667,
+          "stddev" : 6056.836977,
           "N" : 6
         },
         "clat_ns" : {
-          "min" : 624371,
-          "max" : 725531,
-          "mean" : 661350.000000,
-          "stddev" : 33790.206179,
+          "min" : 462633,
+          "max" : 609818,
+          "mean" : 561425.000000,
+          "stddev" : 57647.844917,
           "N" : 6
         },
         "lat_ns" : {
-          "min" : 636803,
-          "max" : 731800,
-          "mean" : 675366.166667,
-          "stddev" : 32166.298298,
+          "min" : 480395,
+          "max" : 619052,
+          "mean" : 575583.166667,
+          "stddev" : 54340.235076,
           "N" : 6,
           "percentile" : {
-            "50.000000" : 675840,
-            "90.000000" : 733184,
-            "99.000000" : 733184
+            "50.000000" : 593920,
+            "90.000000" : 618496,
+            "99.000000" : 618496
           }
         },
-        "bw_min" : 48,
-        "bw_max" : 49,
+        "bw_min" : 40,
+        "bw_max" : 48,
         "bw_agg" : 100.000000,
-        "bw_mean" : 48.166667,
-        "bw_dev" : 0.408248,
+        "bw_mean" : 46.666667,
+        "bw_dev" : 3.265986,
         "bw_samples" : 6,
         "iops_min" : 2,
         "iops_max" : 4,
@@ -673,7 +670,7 @@ fio: bs_unaligned may not work with raw io
       "sys_cpu" : 0.000000,
       "ctx" : 12,
       "majf" : 0,
-      "minf" : 15,
+      "minf" : 16,
       "iodepth_level" : {
         "1" : 100.000000,
         "2" : 0.000000,
@@ -721,8 +718,8 @@ fio: bs_unaligned may not work with raw io
         "50" : 0.000000,
         "100" : 0.000000,
         "250" : 0.000000,
-        "500" : 0.000000,
-        "750" : 100.000000,
+        "500" : 16.666667,
+        "750" : 83.333333,
         "1000" : 0.000000
       },
       "latency_ms" : {
@@ -752,7 +749,6 @@ fio: bs_unaligned may not work with raw io
       "eta" : 0,
       "elapsed" : 14,
       "job options" : {
-        "stonewall" : "1",
         "description" : "workload_sha256=3efd48583c511a8eeb4e7bb04607d3a2104db6775f388d247390caa3ff2ee8c1",
         "direct" : "1",
         "allow_file_create" : "0",
@@ -762,11 +758,10 @@ fio: bs_unaligned may not work with raw io
         "clat_percentiles" : "0",
         "percentile_list" : "50:90:99",
         "bwavgtime" : "200",
+        "group_reporting" : "1",
         "rw" : "write",
-        "bssplit" : "8192/20:12288/80",
-        "randseed" : "137",
-        "bs_unaligned" : "1",
-        "rate" : "11469",
+        "bs" : "12288",
+        "rate" : "9831",
         "iodepth" : "1",
         "runtime" : "2",
         "time_based" : "1",
@@ -817,52 +812,52 @@ fio: bs_unaligned may not work with raw io
         "iops_samples" : 0
       },
       "write" : {
-        "io_bytes" : 36864,
-        "io_kbytes" : 36,
-        "bw_bytes" : 18404,
-        "bw" : 17,
-        "iops" : 1.497753,
-        "runtime" : 2003,
-        "total_ios" : 3,
+        "io_bytes" : 45056,
+        "io_kbytes" : 44,
+        "bw_bytes" : 22516,
+        "bw" : 21,
+        "iops" : 1.999000,
+        "runtime" : 2001,
+        "total_ios" : 4,
         "short_ios" : 0,
         "drop_ios" : 0,
         "slat_ns" : {
-          "min" : 20864,
-          "max" : 23144,
-          "mean" : 22304.000000,
-          "stddev" : 1252.836781,
-          "N" : 3
+          "min" : 6110,
+          "max" : 27377,
+          "mean" : 20090.250000,
+          "stddev" : 9672.919496,
+          "N" : 4
         },
         "clat_ns" : {
-          "min" : 935312,
-          "max" : 1619289,
-          "mean" : 1363826.000000,
-          "stddev" : 373384.681773,
-          "N" : 3
+          "min" : 440775,
+          "max" : 677592,
+          "mean" : 556026.500000,
+          "stddev" : 98627.227737,
+          "N" : 4
         },
         "lat_ns" : {
-          "min" : 956176,
-          "max" : 1642193,
-          "mean" : 1386130.000000,
-          "stddev" : 374610.986202,
-          "N" : 3,
+          "min" : 446885,
+          "max" : 703237,
+          "mean" : 576116.750000,
+          "stddev" : 106881.560693,
+          "N" : 4,
           "percentile" : {
-            "50.000000" : 1564672,
-            "90.000000" : 1646592,
-            "99.000000" : 1646592
+            "50.000000" : 552960,
+            "90.000000" : 700416,
+            "99.000000" : 700416
           }
         },
-        "bw_min" : 48,
-        "bw_max" : 49,
+        "bw_min" : 81,
+        "bw_max" : 82,
         "bw_agg" : 100.000000,
-        "bw_mean" : 48.500000,
-        "bw_dev" : 0.707107,
-        "bw_samples" : 2,
-        "iops_min" : 1,
-        "iops_max" : 2,
-        "iops_mean" : 1.500000,
-        "iops_stddev" : 0.707107,
-        "iops_samples" : 2
+        "bw_mean" : 81.500000,
+        "bw_dev" : 0.500000,
+        "bw_samples" : 3,
+        "iops_min" : 2,
+        "iops_max" : 3,
+        "iops_mean" : 2.500000,
+        "iops_stddev" : 0.500000,
+        "iops_samples" : 3
       },
       "trim" : {
         "io_bytes" : 0,
@@ -908,28 +903,28 @@ fio: bs_unaligned may not work with raw io
         "iops_samples" : 0
       },
       "sync" : {
-        "total_ios" : 2,
+        "total_ios" : 3,
         "lat_ns" : {
-          "min" : 3055414,
-          "max" : 3386966,
-          "mean" : 3221190.000000,
-          "stddev" : 234442.667516,
-          "N" : 2,
+          "min" : 917765,
+          "max" : 962690,
+          "mean" : 947315.000000,
+          "stddev" : 25598.083424,
+          "N" : 3,
           "percentile" : {
-            "50.000000" : 3063808,
-            "90.000000" : 3391488,
-            "99.000000" : 3391488
+            "50.000000" : 962560,
+            "90.000000" : 962560,
+            "99.000000" : 962560
           }
         }
       },
-      "job_runtime" : 2002,
+      "job_runtime" : 4000,
       "usr_cpu" : 0.000000,
       "sys_cpu" : 0.000000,
-      "ctx" : 11,
+      "ctx" : 16,
       "majf" : 0,
-      "minf" : 12,
+      "minf" : 24,
       "iodepth_level" : {
-        "1" : 166.666667,
+        "1" : 175.000000,
         "2" : 0.000000,
         "4" : 0.000000,
         "8" : 0.000000,
@@ -975,12 +970,12 @@ fio: bs_unaligned may not work with raw io
         "50" : 0.000000,
         "100" : 0.000000,
         "250" : 0.000000,
-        "500" : 0.000000,
-        "750" : 0.000000,
-        "1000" : 33.333333
+        "500" : 25.000000,
+        "750" : 75.000000,
+        "1000" : 0.000000
       },
       "latency_ms" : {
-        "2" : 66.666667,
+        "2" : 0.000000,
         "4" : 0.000000,
         "10" : 0.000000,
         "20" : 0.000000,
@@ -1025,50 +1020,50 @@ fio: bs_unaligned may not work with raw io
         "time_based" : "1"
       },
       "read" : {
-        "io_bytes" : 38617088,
-        "io_kbytes" : 37712,
-        "bw_bytes" : 38578509,
-        "bw" : 37674,
-        "iops" : 3356.643357,
+        "io_bytes" : 38514688,
+        "io_kbytes" : 37612,
+        "bw_bytes" : 38476211,
+        "bw" : 37574,
+        "iops" : 3364.635365,
         "runtime" : 1001,
-        "total_ios" : 3360,
+        "total_ios" : 3368,
         "short_ios" : 0,
         "drop_ios" : 0,
         "slat_ns" : {
-          "min" : 1051,
-          "max" : 15407,
-          "mean" : 1259.061310,
-          "stddev" : 287.928760,
-          "N" : 3360
+          "min" : 1318,
+          "max" : 16411,
+          "mean" : 1764.828979,
+          "stddev" : 318.196742,
+          "N" : 3368
         },
         "clat_ns" : {
-          "min" : 441618,
-          "max" : 1270017,
-          "mean" : 593995.137202,
-          "stddev" : 65805.779058,
-          "N" : 3360
+          "min" : 317095,
+          "max" : 2548920,
+          "mean" : 592006.048100,
+          "stddev" : 109439.156142,
+          "N" : 3368
         },
         "lat_ns" : {
-          "min" : 442788,
-          "max" : 1271228,
-          "mean" : 595254.198512,
-          "stddev" : 65819.729650,
-          "N" : 3360,
+          "min" : 318862,
+          "max" : 2550701,
+          "mean" : 593770.877078,
+          "stddev" : 109438.448209,
+          "N" : 3368,
           "percentile" : {
             "50.000000" : 585728,
             "90.000000" : 659456,
-            "99.000000" : 839680
+            "99.000000" : 937984
           }
         },
-        "bw_min" : 37573,
+        "bw_min" : 37200,
         "bw_max" : 38000,
         "bw_agg" : 100.000000,
-        "bw_mean" : 37746.428571,
-        "bw_dev" : 197.544811,
-        "bw_samples" : 7,
-        "iops_min" : 3361,
-        "iops_max" : 3361,
-        "iops_mean" : 3361.000000,
+        "bw_mean" : 37610.625000,
+        "bw_dev" : 277.184280,
+        "bw_samples" : 8,
+        "iops_min" : 3357,
+        "iops_max" : 3357,
+        "iops_mean" : 3357.000000,
         "iops_stddev" : 0.000000,
         "iops_samples" : 1
       },
@@ -1169,14 +1164,14 @@ fio: bs_unaligned may not work with raw io
         }
       },
       "job_runtime" : 1000,
-      "usr_cpu" : 1.000000,
-      "sys_cpu" : 0.000000,
-      "ctx" : 3106,
+      "usr_cpu" : 0.300000,
+      "sys_cpu" : 0.700000,
+      "ctx" : 3021,
       "majf" : 0,
       "minf" : 15,
       "iodepth_level" : {
         "1" : 0.100000,
-        "2" : 99.970238,
+        "2" : 99.970309,
         "4" : 0.000000,
         "8" : 0.000000,
         "16" : 0.000000,
@@ -1221,13 +1216,13 @@ fio: bs_unaligned may not work with raw io
         "50" : 0.000000,
         "100" : 0.000000,
         "250" : 0.000000,
-        "500" : 3.214286,
-        "750" : 94.940476,
-        "1000" : 1.696429
+        "500" : 7.511876,
+        "750" : 89.103325,
+        "1000" : 2.642518
       },
       "latency_ms" : {
-        "2" : 0.148810,
-        "4" : 0.000000,
+        "2" : 0.623515,
+        "4" : 0.118765,
         "10" : 0.000000,
         "20" : 0.000000,
         "50" : 0.000000,
@@ -1316,51 +1311,51 @@ fio: bs_unaligned may not work with raw io
         "iops_samples" : 0
       },
       "write" : {
-        "io_bytes" : 10862592,
-        "io_kbytes" : 10608,
-        "bw_bytes" : 10851740,
-        "bw" : 10597,
-        "iops" : 944.055944,
+        "io_bytes" : 11169792,
+        "io_kbytes" : 10908,
+        "bw_bytes" : 11158633,
+        "bw" : 10897,
+        "iops" : 975.024975,
         "runtime" : 1001,
-        "total_ios" : 945,
+        "total_ios" : 976,
         "short_ios" : 0,
         "drop_ios" : 0,
         "slat_ns" : {
-          "min" : 1238,
-          "max" : 20882,
-          "mean" : 1515.117460,
-          "stddev" : 812.711392,
-          "N" : 945
+          "min" : 1532,
+          "max" : 14855,
+          "mean" : 1944.006148,
+          "stddev" : 586.417314,
+          "N" : 976
         },
         "clat_ns" : {
-          "min" : 817160,
-          "max" : 1744241,
-          "mean" : 948667.829630,
-          "stddev" : 76002.088336,
-          "N" : 945
+          "min" : 369780,
+          "max" : 2024502,
+          "mean" : 920319.591189,
+          "stddev" : 78776.899081,
+          "N" : 976
         },
         "lat_ns" : {
-          "min" : 818538,
-          "max" : 1765123,
-          "mean" : 950182.947090,
-          "stddev" : 76250.162028,
-          "N" : 945,
+          "min" : 372570,
+          "max" : 2026516,
+          "mean" : 922263.597336,
+          "stddev" : 78723.549966,
+          "N" : 976,
           "percentile" : {
-            "50.000000" : 937984,
+            "50.000000" : 921600,
             "90.000000" : 987136,
-            "99.000000" : 1302528
+            "99.000000" : 1089536
           }
         },
-        "bw_min" : 9467,
-        "bw_max" : 10981,
-        "bw_agg" : 100.000000,
-        "bw_mean" : 10634.625000,
-        "bw_dev" : 480.875968,
-        "bw_samples" : 8,
-        "iops_min" : 926,
-        "iops_max" : 962,
-        "iops_mean" : 944.000000,
-        "iops_stddev" : 25.455844,
+        "bw_min" : 10503,
+        "bw_max" : 11449,
+        "bw_agg" : 99.778817,
+        "bw_mean" : 10873.714286,
+        "bw_dev" : 314.635617,
+        "bw_samples" : 7,
+        "iops_min" : 966,
+        "iops_max" : 984,
+        "iops_mean" : 975.000000,
+        "iops_stddev" : 12.727922,
         "iops_samples" : 2
       },
       "trim" : {
@@ -1407,28 +1402,28 @@ fio: bs_unaligned may not work with raw io
         "iops_samples" : 0
       },
       "sync" : {
-        "total_ios" : 944,
+        "total_ios" : 975,
         "lat_ns" : {
-          "min" : 817741,
-          "max" : 3528939,
-          "mean" : 1057043.760593,
-          "stddev" : 329978.072390,
-          "N" : 944,
+          "min" : 371192,
+          "max" : 3637570,
+          "mean" : 1023376.183590,
+          "stddev" : 321954.559524,
+          "N" : 975,
           "percentile" : {
-            "50.000000" : 946176,
-            "90.000000" : 1843200,
-            "99.000000" : 2023424
+            "50.000000" : 929792,
+            "90.000000" : 1712128,
+            "99.000000" : 2039808
           }
         }
       },
       "job_runtime" : 1000,
       "usr_cpu" : 0.000000,
-      "sys_cpu" : 0.300000,
-      "ctx" : 1147,
+      "sys_cpu" : 0.400000,
+      "ctx" : 1178,
       "majf" : 0,
       "minf" : 12,
       "iodepth_level" : {
-        "1" : 199.894180,
+        "1" : 199.897541,
         "2" : 0.000000,
         "4" : 0.000000,
         "8" : 0.000000,
@@ -1474,13 +1469,13 @@ fio: bs_unaligned may not work with raw io
         "50" : 0.000000,
         "100" : 0.000000,
         "250" : 0.000000,
-        "500" : 0.000000,
-        "750" : 0.000000,
-        "1000" : 93.650794
+        "500" : 0.307377,
+        "750" : 1.946721,
+        "1000" : 90.778689
       },
       "latency_ms" : {
-        "2" : 6.349206,
-        "4" : 0.000000,
+        "2" : 6.864754,
+        "4" : 0.102459,
         "10" : 0.000000,
         "20" : 0.000000,
         "50" : 0.000000,
@@ -1502,14 +1497,14 @@ fio: bs_unaligned may not work with raw io
   "disk_util" : [
     {
       "name" : "nvme0n1",
-      "read_ios" : 3373,
-      "write_ios" : 5972,
+      "read_ios" : 19586,
+      "write_ios" : 5312,
       "read_merges" : 0,
-      "write_merges" : 156,
-      "read_ticks" : 2000,
-      "write_ticks" : 15501,
-      "in_queue" : 17501,
-      "util" : 39.559112
+      "write_merges" : 58,
+      "read_ticks" : 14889,
+      "write_ticks" : 13577,
+      "in_queue" : 28467,
+      "util" : 36.677534
     }
   ]
 }
