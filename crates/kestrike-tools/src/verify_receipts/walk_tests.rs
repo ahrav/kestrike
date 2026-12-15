@@ -187,3 +187,23 @@ fn a_directory_requirement_refuses_a_file_names_a_link_and_opens_a_directory() {
     let directory = open(&scratch.0, Path::new("real/sub"), true).expect("the directory opens");
     assert!(directory.metadata().expect("the status reads").is_dir());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_regular_file_this_process_may_not_read_is_held_and_its_reopen_is_the_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = tree("walk-unreadable");
+    let file = scratch.0.join("real/sub/file");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let by_path = fs::read(&file);
+    let walked = open(&scratch.0, Path::new("real/sub/file"), false);
+    if by_path.is_err() {
+        match walked {
+            Err(Unopened::Reopened(error)) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+            }
+            other => panic!("{other:?} is no error of the reopen"),
+        }
+    }
+}

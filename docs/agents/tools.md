@@ -2149,9 +2149,11 @@ entry's type at that descriptor, and prints nothing where the entry is a regular
 whose SHA-256 is `SHA256`, 64 lowercase hexadecimal digits. It refuses a link at the last component, a
 FIFO, a socket and a device by that type, ahead of any read open, so it starts the open of a regular file
 alone. It opens `/proc/self/fd` as a directory, requires `fstatfs` to report `PROC_SUPER_MAGIC` for that
-open directory, and opens the descriptor's entry there for reading, by `openat` from the directory it
-holds, with `O_NONBLOCK` and `O_NOCTTY`. It requires the device and inode numbers of the file it
-reopened to equal those of the held entry, so the bytes are those of the inode whose type it read, and
+open directory, and reads the device and inode numbers of the descriptor's entry there through an
+`O_PATH` open, by `openat` from the directory it holds. It requires those numbers to equal the held
+entry's, opens the entry for reading with `O_NONBLOCK` and `O_NOCTTY`, and requires the same numbers of
+the file it reopened (`reopened_within` of `crates/kestrike-tools/src/verify_receipts/register.rs`), so
+the bytes are those of the inode whose type it read, and
 reads them
 with `bounded_read` of `crates/kestrike-tools/src/verify_receipts/shared.rs`, the reader of the receipt's
 credit. The word runs on Linux, and on every other system it refuses each call. The workspace lane starts

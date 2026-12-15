@@ -30,9 +30,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::summaries::{Error, Refusal, TOOL_FAILURE};
-use super::walk::{self, Unopened};
 use crate::fixtures::close;
 use crate::text::{self, Piece, Text, text};
+use crate::verify_receipts::walk::{self, Unopened};
 
 /// The size in bytes of the largest file that [`read`] returns.
 pub const READ_BYTES: u64 = 256 << 20;
@@ -116,7 +116,9 @@ fn walked_with(
     let file = opened.map_err(|unopened| match unopened {
         Unopened::Linked(link) => refused(path, text!(root.join(link), " is a symbolic link")),
         Unopened::Unnamed => refused(path, text!("it names no file below ", root)),
-        Unopened::System(error) => unreadable(path, error),
+        Unopened::System(error) | Unopened::Status(error) | Unopened::Reopened(error) => {
+            unreadable(path, error)
+        }
     })?;
     let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
     read_open(file, path, READ_BYTES, strip, reading, close)

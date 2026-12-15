@@ -5,47 +5,31 @@ use std::ffi::CString;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::MetadataExt;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::LazyLock;
 
-#[cfg(target_os = "linux")]
-use crate::chaos_replay::opened_at;
 use crate::classes::compiled;
 use crate::fixtures::close;
 use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
 use crate::text::newlines;
+#[cfg(target_os = "linux")]
+use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
 const LIMIT: u64 = 8 << 20;
 static INCLUDE: LazyLock<regex::Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
-
-#[cfg(target_os = "linux")]
-const DESCRIPTORS: &str = "/proc/self/fd";
 
 /// `held` follows symbolic links and opens `path` with `O_PATH`, so a caller reads the entry's type
 /// before any data open.
 #[cfg(target_os = "linux")]
 fn held(path: &Path) -> io::Result<File> {
     let name = CString::new(path.as_os_str().as_bytes())?;
-    loop {
-        // SAFETY: `name` is a NUL-terminated string live for the call, and the flags open an
-        // existing entry, so `open` reads its two named arguments alone.
-        let descriptor = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-        if descriptor >= 0 {
-            // SAFETY: `descriptor` is a new open descriptor that this call alone owns.
-            return Ok(unsafe { File::from_raw_fd(descriptor) });
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
+    open_followed(None, &name, libc::O_PATH)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -57,62 +41,8 @@ fn held(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(target_os = "linux")]
-fn on_procfs(directory: &File) -> io::Result<bool> {
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of
-    // `directory`.
-    let read = unsafe { libc::fstatfs(directory.as_raw_fd(), found.as_mut_ptr()) };
-    if read != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fstatfs` returned zero and initialized `found`.
-    let found = unsafe { found.assume_init() };
-    Ok(i128::from(found.f_type) == i128::from(libc::PROC_SUPER_MAGIC))
-}
-
-/// `readable` requires a procfs at [`DESCRIPTORS`] and opens the entry of `held` there for
-/// reading, so the open reaches the inode `held` names whatever entry its path then holds.
-///
-/// # Errors
-///
-/// `readable` returns an error of kind `Other` for a [`DESCRIPTORS`] that fails the procfs check
-/// and for an opened file whose device or inode number differs from that of `entry`, and the
-/// system's error for a failed open of the entry.
-#[cfg(target_os = "linux")]
-pub(crate) fn readable(held: File, entry: &Metadata) -> io::Result<File> {
-    let needed =
-        |words: String| io::Error::other(format!("{DESCRIPTORS} {words}, which the read needs"));
-    let directory = File::options()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(DESCRIPTORS)
-        .map_err(|error| needed(format!("does not open as a directory ({error})")))?;
-    match on_procfs(&directory) {
-        Ok(true) => {}
-        Ok(false) => return Err(needed("is no directory of a procfs".to_owned())),
-        Err(error) => {
-            return Err(needed(format!(
-                "did not give its filesystem's type ({error})"
-            )));
-        }
-    }
-    let number = CString::new(held.as_raw_fd().to_string()).expect("a number holds no NUL byte");
-    let same = |found: &Metadata| (found.dev(), found.ino()) == (entry.dev(), entry.ino());
-    let another = || {
-        io::Error::other(format!(
-            "the entry of its descriptor in {DESCRIPTORS} names another file"
-        ))
-    };
-    let named = File::from(opened_at(directory.as_fd(), &number, libc::O_PATH)?);
-    if !same(&named.metadata()?) {
-        return Err(another());
-    }
-    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
-    let file = File::from(opened_at(directory.as_fd(), &number, flags)?);
-    if !same(&file.metadata()?) {
-        return Err(another());
-    }
-    Ok(file)
+fn readable(held: File, entry: &Metadata) -> io::Result<File> {
+    reopened(&held, entry).map_err(io::Error::from)
 }
 
 #[cfg(not(target_os = "linux"))]

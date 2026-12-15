@@ -32,7 +32,6 @@ mod rows;
 mod samples;
 mod sections;
 mod summaries;
-mod walk;
 
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;

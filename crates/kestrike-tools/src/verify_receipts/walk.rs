@@ -6,15 +6,14 @@
 //! Containment depends on directory ancestry remaining stable during the walk: a held descriptor
 //! still resolves entries in a directory that a writer moves outside the root.
 
-use std::ffi::OsStr;
+use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io;
-use std::os::fd::FromRawFd;
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(target_os = "linux")]
-use crate::control_text::readable;
-use crate::verify_receipts::{c_name, kind_at, open_at};
+use super::register::reopened;
+use super::register::{c_name, kind_at, open_at, open_followed};
 
 /// On Linux and Android, `O_PATH` lets the walk search directories with search permission alone.
 /// Other targets open the directory for reading, which needs read permission as well.
@@ -24,13 +23,18 @@ const FOLDER: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 const FOLDER: libc::c_int = libc::O_DIRECTORY;
 
 #[derive(Debug)]
-pub(super) enum Unopened {
+pub(crate) enum Unopened {
     /// The symbolic link's path below the root.
     Linked(PathBuf),
     /// The name is absolute, holds a `..` component or holds no normal component.
     Unnamed,
     System(io::Error),
+    Status(io::Error),
+    /// `Reopened` carries the error of `reopened` for the held last component.
+    Reopened(io::Error),
 }
+
+pub(crate) type Status = fn(Option<&File>, &CStr) -> io::Result<libc::mode_t>;
 
 /// `entry` retries interrupted opens. `reached` is the entry's path below the root.
 ///
@@ -42,6 +46,7 @@ fn entry(
     part: &OsStr,
     flags: libc::c_int,
     reached: &Path,
+    status: Status,
 ) -> Result<File, Unopened> {
     let name = c_name(part).map_err(Unopened::System)?;
     let error = loop {
@@ -54,7 +59,7 @@ fn entry(
     let linked = match error.raw_os_error() {
         Some(libc::ELOOP) => true,
         Some(libc::ENOTDIR) => {
-            kind_at(Some(folder), &name).map_err(Unopened::System)? == libc::S_IFLNK
+            status(Some(folder), &name).map_err(Unopened::Status)? == libc::S_IFLNK
         }
         _ => false,
     };
@@ -67,21 +72,7 @@ fn entry(
 
 /// `rooted` follows symbolic links when opening `root`.
 fn rooted(root: &Path) -> io::Result<File> {
-    let path = c_name(root.as_os_str())?;
-    loop {
-        // SAFETY: `path` is a NUL-terminated string live for the call, and the flags open an
-        // existing entry, so `open` reads its two named arguments alone.
-        let descriptor =
-            unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | FOLDER) };
-        if descriptor >= 0 {
-            // SAFETY: `descriptor` is a new open descriptor that this call alone owns.
-            return Ok(unsafe { File::from_raw_fd(descriptor) });
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
+    open_followed(None, &c_name(root.as_os_str())?, FOLDER)
 }
 
 /// `open` opens each directory of `name` with [`FOLDER`] and the file with `O_NONBLOCK`, which
@@ -93,12 +84,23 @@ fn rooted(root: &Path) -> io::Result<File> {
 /// # Errors
 ///
 /// `open` returns [`Unopened::Unnamed`] ahead of any open, [`Unopened::Linked`] for the first
-/// component that is a symbolic link, and [`Unopened::System`] for every other error, including
-/// a NUL byte in a component.
-pub(super) fn open(
+/// component that is a symbolic link, [`Unopened::Status`] for a failed status read,
+/// [`Unopened::Reopened`] for a failed reopen of the held last component, and
+/// [`Unopened::System`] for every other error, including a NUL byte in a component.
+pub(crate) fn open(
     root: &Path,
     name: &Path,
     directory: bool,
+    step: &mut dyn FnMut(&Path),
+) -> Result<File, Unopened> {
+    open_with(root, name, directory, kind_at, step)
+}
+
+pub(crate) fn open_with(
+    root: &Path,
+    name: &Path,
+    directory: bool,
+    status: Status,
     step: &mut dyn FnMut(&Path),
 ) -> Result<File, Unopened> {
     let mut parts = Vec::new();
@@ -117,11 +119,11 @@ pub(super) fn open(
     step(&reached);
     for part in folders {
         reached.push(part);
-        folder = entry(&folder, part, FOLDER, &reached)?;
+        folder = entry(&folder, part, FOLDER, &reached, status)?;
         step(&reached);
     }
     reached.push(last);
-    let file = leaf(&folder, last, directory, &reached)?;
+    let file = leaf(&folder, last, directory, &reached, status)?;
     step(&reached);
     Ok(file)
 }
@@ -129,24 +131,36 @@ pub(super) fn open(
 /// On Linux, `leaf` returns an `O_PATH` descriptor for a FIFO or device, so callers can inspect
 /// its type before opening it for data.
 #[cfg(target_os = "linux")]
-fn leaf(folder: &File, last: &OsStr, directory: bool, reached: &Path) -> Result<File, Unopened> {
+fn leaf(
+    folder: &File,
+    last: &OsStr,
+    directory: bool,
+    reached: &Path,
+    status: Status,
+) -> Result<File, Unopened> {
     let kind = if directory { libc::O_DIRECTORY } else { 0 };
-    let held = entry(folder, last, libc::O_PATH | kind, reached)?;
-    let status = held.metadata().map_err(Unopened::System)?;
-    if status.file_type().is_symlink() {
+    let held = entry(folder, last, libc::O_PATH | kind, reached, status)?;
+    let found = held.metadata().map_err(Unopened::Status)?;
+    if found.file_type().is_symlink() {
         return Err(Unopened::Linked(reached.to_owned()));
     }
-    if !status.is_file() {
+    if !found.is_file() {
         return Ok(held);
     }
-    readable(held, &status).map_err(Unopened::System)
+    reopened(&held, &found).map_err(|unreopened| Unopened::Reopened(unreopened.into()))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn leaf(folder: &File, last: &OsStr, directory: bool, reached: &Path) -> Result<File, Unopened> {
+fn leaf(
+    folder: &File,
+    last: &OsStr,
+    directory: bool,
+    reached: &Path,
+    status: Status,
+) -> Result<File, Unopened> {
     let kind = if directory { libc::O_DIRECTORY } else { 0 };
     let flags = libc::O_NONBLOCK | libc::O_NOCTTY | kind;
-    entry(folder, last, flags, reached)
+    entry(folder, last, flags, reached, status)
 }
 
 #[cfg(test)]
