@@ -13,16 +13,18 @@ use std::time::{Duration, Instant};
 
 use super::inputs::Workload;
 use super::measure::published;
-use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, sh, stand_in};
+use super::measure_tests::{
+    Quoted, WORKLOAD, clock, inputs, provenance, released, sh, shell_word, stand_in,
+};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::record::{Unjudged, ended};
 use super::tape::Tape;
 use super::tools::{
-    Clock, Hashed, IMAGE_BYTES, Output, POLL, Reading, Tools, Unpinned, Watched, anonymous,
+    Clock, Hashed, IMAGE_BYTES, Output, POLL, Pinned, Reading, Tools, Unpinned, Watched, anonymous,
     children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
-    read_apart, readable, relayed, sha256_of, sha256_through, sha256_within, taped, threaded, tool,
-    turn, until, watched,
+    read_apart, readable, relayed, sha256_of, sha256_read_at, sha256_through, sha256_within, taped,
+    threaded, tool, turn, until, watched,
 };
 use super::units::Ran;
 
@@ -34,7 +36,7 @@ fn staged_names(scratch: &Scratch) -> Vec<String> {
 
 #[test]
 fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let words: [&OsStr; 1] = ["word".as_ref()];
     let run = |body: &str, budget: u64, limit: u64| {
@@ -55,7 +57,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     let pid = scratch.path().join("pid");
     let endless = format!(
         "echo $$ > {}; while :; do echo 0123456789; done",
-        pid.display()
+        shell_word(&pid)
     );
     let over = Err("cell-out: printed more than 4096 bytes".to_owned());
     assert_eq!(run(&endless, 4096, 100_000), over);
@@ -64,6 +66,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(gone, "{child}");
     assert_eq!(staged_names(&scratch), Vec::<String>::new());
     assert!(!scratch.path().join("cell-out").exists());
+    scratch.held();
 }
 
 /// When a faulting write leaves a zero-length pipe slot, `poll` reports the pipe as readable. With `out` open, `drained` must consume the slot and return `Output::Quiet`. The change in readiness distinguishes consumption from an early return. If the read blocks, the closer drops `out` after 60 seconds and the test fails.
@@ -118,13 +121,13 @@ fn status_flags(fd: &str) -> libc::c_int {
 /// The stand-in waits for `go` so its standard output still identifies the pipe when `clock` samples the capture's descriptors.
 #[test]
 fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let (own, go) = (scratch.path().join("pid"), scratch.path().join("go"));
     let body = format!(
         "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out",
-        own.display(),
-        go.display()
+        shell_word(&own),
+        shell_word(&go)
     );
     stand_in(&inputs, &body);
     let (mut turns, mut held) = (0, None);
@@ -159,6 +162,7 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
         .map(|flags| flags & (libc::O_ACCMODE | libc::O_NONBLOCK))
         .collect();
     assert_eq!(held, [reader]);
+    scratch.held();
 }
 
 const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit";
@@ -465,7 +469,7 @@ fn probed<T: Send + 'static>(
 }
 
 /// `filter_premise` returns `Ok` when the probe reports within `limit` that both `socketpair` and `socket` succeeded under the filter for an empty call list.
-fn filter_premise(limit: Duration) -> Result<(), String> {
+pub(crate) fn filter_premise(limit: Duration) -> Result<(), String> {
     use std::os::unix::net::{UnixDatagram, UnixStream};
     let admitted = probed(limit, || {
         refuse_calls(&[]);
@@ -995,13 +999,13 @@ fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let held = sh();
     let pid = scratch.path().join("pid");
     stand_in(
         &inputs,
-        &format!("echo $$ > {}; exec sleep 30", pid.display()),
+        &format!("echo $$ > {}; exec sleep 30", shell_word(&pid)),
     );
     // SAFETY: `noted` adds one to an atomic counter and returns, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
     let installed =
@@ -1053,6 +1057,7 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
         "no signal of {during} reached the capturing thread"
     );
     assert_eq!(refused, 0);
+    scratch.held();
 }
 
 // The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.
@@ -1280,12 +1285,12 @@ fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
 
 #[test]
 fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let go = scratch.path().join("go");
     let body = format!(
         "while [ ! -e {} ]; do sleep 0.01; done; head -c 1000000 /dev/zero",
-        go.display()
+        shell_word(&go)
     );
     stand_in(&inputs, &body);
     let (mut turns, mut kept, mut named) = (0, None, Vec::new());
@@ -1312,6 +1317,7 @@ fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
     let written = kept.unwrap().metadata().unwrap().len();
     assert!(written <= 4096, "{written}");
     assert_eq!(named, Vec::<String>::new());
+    scratch.held();
 }
 
 #[test]
@@ -1817,12 +1823,12 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
 /// Writing `go` releases the stand-in's first output. Stage growth before `clock` returns shows that a separate reader thread stages that output while `clock` waits.
 #[test]
 fn a_tool_s_first_output_is_staged_inside_the_clock_reading_that_releases_it() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let go = scratch.path().join("go");
     let body = format!(
         "while [ ! -e {} ]; do sleep 0.01; done; printf second",
-        go.display()
+        shell_word(&go)
     );
     stand_in(&inputs, &body);
     let (mut turns, mut kept, mut grew) = (0, None, false);
@@ -1850,6 +1856,7 @@ fn a_tool_s_first_output_is_staged_inside_the_clock_reading_that_releases_it() {
     );
     assert_eq!(ended, Ok((0, "second".to_owned())));
     assert!(grew, "no byte was staged inside a clock reading");
+    scratch.held();
 }
 
 /// `received` marks the next `read` call after `Output::Staged`. A further `Output::Quiet` during `time` shows the reader can poll while the callback waits; stage growth beyond the five bytes of `first` after `time` writes `go` shows the reader can also stage bytes from `second` before the callback returns.
@@ -1857,11 +1864,11 @@ fn a_tool_s_first_output_is_staged_inside_the_clock_reading_that_releases_it() {
 fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let (go, staged) = (scratch.path().join("go"), scratch.path().join("stage"));
     let body = format!(
         "printf first; while [ ! -e {} ]; do sleep 0.01; done; printf second",
-        go.display()
+        shell_word(&go)
     );
     let (mut pipe, out) = piped().unwrap();
     let mut stage = File::create_new(&staged).unwrap();
@@ -1912,6 +1919,7 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
     assert_eq!(ended, Ok(0));
     assert_eq!(std::fs::read_to_string(&staged).unwrap(), "firstsecond");
     assert!(grew, "no byte was staged inside a clock reading");
+    scratch.held();
 }
 
 /// A tool's output ends where its pipe ends. An idle poll behind the child's exit ends nothing, so the bytes of a process that inherited the pipe and writes behind that exit are captured; a capture that reaches the limit behind the child's exit with the pipe's end unread is named and yields no output.
@@ -1946,7 +1954,7 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
     assert_eq!(ended, Err(open.clone()));
     assert_eq!(child.calls, ["try_wait"; 3]);
 
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let words: [&OsStr; 1] = ["word".as_ref()];
     let (own, go) = (scratch.path().join("pid"), scratch.path().join("go"));
@@ -1965,13 +1973,13 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
             let _ = std::fs::remove_file(left);
         }
         let until = |file: &std::path::Path| {
-            format!("while [ ! -e {} ]; do sleep 0.01; done", file.display())
+            format!("while [ ! -e {} ]; do sleep 0.01; done", shell_word(file))
         };
         let (held, last) = (until(&go), until(&exit));
         let body = format!(
             "echo $$ > {}; ({held}{tail}) & echo $! > {}; echo early; {last}",
-            own.display(),
-            holder.display()
+            shell_word(&own),
+            shell_word(&holder)
         );
         stand_in(&inputs, &body);
         let mut readings = 0;
@@ -2014,6 +2022,7 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
     let whole = Ok((0, "early\nlate\n".to_owned()));
     assert_eq!(run("; echo late", 4, (1, u64::MAX)), whole);
     assert_eq!(run("", 0, (40, 40)), Err(open));
+    scratch.held();
 }
 
 #[test]
@@ -2021,10 +2030,11 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
     assert_eq!(workload.tape_bytes(), 4096 + 64 * (8 + 9 + 8));
     assert!(TAPE.len() as u64 <= workload.tape_bytes());
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
-    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&golden)));
     let digest = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let rows = workload.tape_rows();
     assert_eq!(rows, [8, 9, 8]);
@@ -2044,6 +2054,7 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     let short = TAPE.len() as u64 - 1;
     let over = format!("cell-tape: printed more than {short} bytes");
     assert_eq!(run(short), Err(over));
+    scratch.held();
 }
 
 /// The parse of a staged tape takes a clock reading ahead of each block of 65,536 bytes. A reading at the limit ends the parse there with the limit's name, ahead of the refusal a tape cut at that block would read, and leaves the later blocks unread.
@@ -2084,7 +2095,7 @@ fn the_tape_s_parse_reads_the_clock_ahead_of_each_block_and_ends_at_the_limit() 
 
 #[test]
 fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let digest = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let mut lines = TAPE.splitn(3, '\n');
@@ -2094,7 +2105,7 @@ fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
         lines.next().unwrap(),
     );
     let golden = scratch.path().join("golden");
-    stand_in(&inputs, &format!("cat {}", golden.display()));
+    stand_in(&inputs, &format!("cat {}", shell_word(&golden)));
     let run = |width: usize| {
         let wide = format!("[{}]", "0".repeat(width - 2));
         std::fs::write(&golden, format!("{header}\n{section}\n{wide}\n{rows}")).unwrap();
@@ -2109,11 +2120,12 @@ fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
     assert_eq!(run(4096), Err("line 3: a row".to_owned()));
     let above = "the tape: line 3 holds more than 4096 bytes";
     assert_eq!(run(4097), Err(above.to_owned()));
+    scratch.held();
 }
 
 #[test]
 fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cut() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let tape = Tape::parse(TAPE).unwrap();
     let digest = tape.header().workload_sha256.clone();
@@ -2122,7 +2134,7 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     let golden = scratch.path().join("golden");
     let declared = format!("{header}\n{{\"section\":\"load\",\"rows\":{rows}}}\n");
     std::fs::write(&golden, declared).unwrap();
-    stand_in(&inputs, &format!("cat {}", golden.display()));
+    stand_in(&inputs, &format!("cat {}", shell_word(&golden)));
     let sized = ([rows, 9, rows], 1 << 20);
     let refused = taped(
         (&inputs, &sh()),
@@ -2143,6 +2155,7 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], named.as_str());
     assert_eq!(end.record["kernel_read"], "ok");
+    scratch.held();
 }
 
 // The case runs in a fresh child of the test executable that runs only this case, since the file size limit and the disposition of `SIGXFSZ` are the process's.
@@ -2550,7 +2563,7 @@ fn descriptors_of(tools: &Tools) -> Vec<std::path::PathBuf> {
 /// The tools file is rewritten in place behind the image's digest and ahead of the child's start, rewritten once more inside the child's life, and restored before the child ends. The child reads its own executable as the hashed bytes both times, and the operator's file reads restored behind it.
 #[test]
 fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_hashed_bytes() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let mut inputs = inputs(scratch.path());
     let file = scratch.path().join("tools");
     std::fs::copy("/bin/sh", &file).unwrap();
@@ -2563,7 +2576,7 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
 
     std::fs::write(&file, std::fs::read("/bin/false").unwrap()).unwrap();
     assert!(held.unchanged((&mut clock(), u64::MAX)).is_err());
-    let path = file.display();
+    let path = shell_word(&file);
     let body = format!(
         "sha256sum < /proc/$$/exe; cat /bin/sh > {path}; cat /bin/false > {path}; \
          sha256sum < {path}; sha256sum < /proc/$$/exe; cat /bin/sh > {path}"
@@ -2585,6 +2598,7 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
     assert_eq!(held.unchanged((&mut clock(), u64::MAX)), Ok(()));
     assert_eq!(image_digest(&held), shell);
     assert_eq!(held.sha256(), shell);
+    scratch.held();
 }
 
 /// The recheck reads the file that the pin opened, through that descriptor. A file put at the pinned path behind the pin is not read, so the recheck passes over it; other bytes in the opened file, which has no name by then, are refused. The usage text says which file is read.
@@ -2839,4 +2853,82 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
             .ok(),
         Some(0)
     );
+}
+
+/// `Pinned::sealed_as` seals the copy before it refuses a length mismatch with `InvalidData`, and a content read ahead of that refusal would return `EBADF` on the write-only descriptor. On success, `Pinned::sealed_as` hashes the whole copy and leaves the shared file offset as a retained clone set it.
+#[test]
+fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
+    let bytes: &[u8] = br#"{"the targets": "of the preflight"}"#;
+    let held = Pinned::of(bytes).unwrap();
+    assert_eq!(held.sha256(), sha256_of(bytes));
+    assert_eq!(std::fs::read(held.path()).unwrap(), bytes);
+
+    let sealing = || memory_file(anonymous).unwrap();
+    let reopened = |options: &mut OpenOptions| {
+        let made = sealing();
+        options
+            .open(format!("/proc/self/fd/{}", made.as_raw_fd()))
+            .unwrap()
+    };
+    let raw = |made: io::Result<Pinned>| made.err().and_then(|error| error.raw_os_error());
+    let unwritable = reopened(OpenOptions::new().read(true));
+    assert_eq!(raw(Pinned::written(unwritable, bytes)), Some(libc::EBADF));
+    let unsealable = memory_file(|flags| anonymous(flags & !libc::MFD_ALLOW_SEALING)).unwrap();
+    assert_eq!(raw(Pinned::written(unsealable, bytes)), Some(libc::EPERM));
+    let unreadable = reopened(OpenOptions::new().write(true));
+    assert_eq!(raw(Pinned::written(unreadable, bytes)), Some(libc::EBADF));
+
+    let filled = |content: &[u8]| {
+        let mut file = sealing();
+        file.write_all(content).unwrap();
+        file
+    };
+    let kind = |made: io::Result<Pinned>| made.err().map(|error| error.kind());
+    let mut longer = reopened(OpenOptions::new().write(true));
+    longer.write_all(&[bytes, b" "].concat()).unwrap();
+    let retained = longer.try_clone().unwrap();
+    let refused = kind(Pinned::sealed_as(longer, bytes));
+    // SAFETY: `retained` holds its descriptor open across the call, and `F_GET_SEALS` reads and writes no memory of this process.
+    let seals = unsafe { libc::fcntl(retained.as_raw_fd(), libc::F_GET_SEALS) };
+    let fixed = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    assert_eq!(
+        (refused, seals & fixed),
+        (Some(io::ErrorKind::InvalidData), fixed)
+    );
+    let other: Vec<u8> = bytes.iter().map(|byte| byte ^ 1).collect();
+    let refused = kind(Pinned::sealed_as(filled(&other), bytes));
+    assert_eq!(refused, Some(io::ErrorKind::InvalidData));
+    let whole = filled(bytes);
+    let mut moved = whole.try_clone().unwrap();
+    moved.seek(SeekFrom::Start(3)).unwrap();
+    let digest = Pinned::sealed_as(whole, bytes).map(|pinned| pinned.sha256().to_owned());
+    let left = moved.stream_position().unwrap();
+    assert_eq!((digest.ok(), left), (Some(sha256_of(bytes)), 3));
+}
+
+/// `sha256_read_at` retries `Interrupted` even when `length` is zero. Before `length`, it continues hashing after a positive short read and returns `UnexpectedEof` on a zero-byte read.
+#[test]
+fn an_interrupted_or_short_positional_read_leaves_the_digest_of_the_whole_input() {
+    let bytes: &[u8] = br#"{"the targets": "of the preflight"}"#;
+    for given in [&[][..], bytes] {
+        let (mut calls, mut interrupted) = (0, false);
+        let read = |block: &mut [u8], at: u64| {
+            calls += 1;
+            if !interrupted {
+                interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let left = given
+                .get(usize::try_from(at).unwrap()..)
+                .unwrap_or_default();
+            let taken = left.len().min(block.len()).min(4);
+            block[..taken].copy_from_slice(&left[..taken]);
+            Ok(taken)
+        };
+        let digest = sha256_read_at(read, given.len() as u64);
+        assert_eq!(digest.ok(), Some(sha256_of(given)), "{} bytes", given.len());
+        assert_eq!(calls, 2 + given.len().div_ceil(4).saturating_sub(1));
+    }
+    let ended = sha256_read_at(|_, _| Ok(0), 1).map_err(|error| error.kind());
+    assert_eq!(ended, Err(io::ErrorKind::UnexpectedEof));
 }
