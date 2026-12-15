@@ -33,21 +33,22 @@ fn recorded(store: &Shared, id: VolumeId) -> bool {
 }
 
 /// The create step records the one volume the provider holds under the issued token: it names the receipt's
-/// shard on the volume's record and writes `Phase::Created`, after one settling read and zero creates. A repeat
-/// returns the stored record with zero provider calls, so the receipt records the token's volume once.
+/// shard on the volume's record and writes `Phase::Created`, after one settling read and zero creates, and
+/// `create_replacement` returns the provider's refusal of the receipt's layout. A repeat reads the stored record
+/// with zero provider calls and returns the same refusal, so the receipt records the token's volume once.
 #[test]
 fn an_issued_token_of_a_refused_layout_records_its_tagged_volume_and_sends_no_create() {
     let (store, issued) = issued_world(false);
     let volume = vol("vol-0c0");
     let mut provider = narrow(vec![(issued.token(), volume)]);
-    assert!(provider.admits(&issued.layout).is_err());
-    let made = create(&store, &mut provider).unwrap();
-    let held = made.value();
+    let clause = provider.admits(&issued.layout).unwrap_err();
+    let refusal = Err(ReconcileError::Layout(clause));
+    assert_eq!(create(&store, &mut provider).map(|_| ()), refusal);
+    let held = stored_volume(&store, volume);
     assert_eq!(
         (held.volume, held.shard, held.layout),
         (volume, Some(sid()), issued.layout)
     );
-    assert_eq!(stored_volume(&store, volume), *held);
     let created = Receipt {
         phase: Phase::Created(volume),
         ..issued.clone()
@@ -55,8 +56,8 @@ fn an_issued_token_of_a_refused_layout_records_its_tagged_volume_and_sends_no_cr
     assert_eq!(stored_receipt(&store), created);
     assert_eq!((provider.calls, provider.reads), (0, 1));
     assert_eq!(provider.settles, [(issued.token(), issued.layout)]);
-    let again = create(&store, &mut provider).unwrap();
-    assert_eq!(again.value(), made.value());
+    assert_eq!(create(&store, &mut provider).map(|_| ()), refusal);
+    assert_eq!(stored_volume(&store, volume), held);
     assert_eq!((provider.calls, provider.reads), (0, 1));
     assert_eq!(commits(&store, Key::Replacement(sid())), 2);
     assert_eq!(commits(&store, Key::Volume(volume)), 1);
@@ -139,8 +140,14 @@ fn an_unread_or_ambiguous_settling_read_leaves_the_receipt_issued() {
     assert!(!recorded(&store, first) && !recorded(&store, second));
     assert_eq!((twice.calls, twice.reads), (0, 2));
     assert_eq!((unread.calls, unread.reads), (0, 2));
-    let made = create(&store, &mut unread).unwrap();
-    assert_eq!(made.value().volume, first);
+    let clause = unread.admits(&issued.layout).unwrap_err();
+    let settled = create(&store, &mut unread).map(|_| ());
+    assert_eq!(settled, Err(ReconcileError::Layout(clause)));
+    let held = stored_volume(&store, first);
+    assert_eq!(
+        (held.volume, held.shard, held.layout),
+        (first, Some(sid()), issued.layout)
+    );
     assert_eq!(stored_receipt(&store).phase, Phase::Created(first));
     assert_eq!((unread.calls, unread.reads), (0, 3));
 }
@@ -210,7 +217,7 @@ fn a_settling_read_follows_the_hold_and_the_admitted_generation() {
         .unwrap();
     let admitted = (passed.request, passed.attempt);
     let mut provider = narrow(vec![(passed.token(), volume)]);
-    let refused = reconciler(&store).create_attempt(&gate, admitted, 0, &mut provider);
+    let (refused, _) = reconciler(&store).create_attempt(&gate, admitted, 0, &mut provider);
     assert_eq!(refused.err(), Some(ReconcileError::Stale));
     assert_eq!(provider.reads, 0);
     assert_eq!(stored_receipt(&store), passed);
