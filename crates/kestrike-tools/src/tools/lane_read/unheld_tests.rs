@@ -302,7 +302,7 @@ fn the_word_prints_nothing_for_a_shown_run_and_the_gap_with_exit_1_and_refuses_a
 
 /// The cases of `kept`, whose read uses `O_PATH` and `/proc/self/fd` of Linux.
 #[cfg(target_os = "linux")]
-mod closing {
+pub(crate) mod closing {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
     use std::io::{self, Read, Write};
@@ -415,14 +415,14 @@ mod closing {
         );
     }
 
-    fn node(path: &OsStr, kind: FileType) {
+    pub(crate) fn node(path: &OsStr, kind: FileType) {
         mknodat(CWD, Path::new(path), kind, Mode::from_raw_mode(0o600), 0)
             .unwrap_or_else(|error| panic!("{}: {error}", Path::new(path).display()));
     }
 
     /// A successful read open of the watched entry generates `IN_OPEN`, and an `O_PATH` open
     /// generates no event.
-    fn watched(path: &OsStr) -> File {
+    pub(crate) fn watched(path: &OsStr) -> File {
         let queue = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
             .expect("the watch's queue is made");
         inotify::add_watch(&queue, Path::new(path), inotify::WatchFlags::OPEN)
@@ -430,7 +430,7 @@ mod closing {
         File::from(queue)
     }
 
-    fn opened(queue: &mut File) -> bool {
+    pub(crate) fn opened(queue: &mut File) -> bool {
         let mut records = [0u8; 256];
         match queue.read(&mut records) {
             Ok(read) => read != 0,
