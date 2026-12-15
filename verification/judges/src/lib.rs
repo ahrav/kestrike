@@ -1,9 +1,11 @@
 #![doc = include_str!("../README.md")]
 
+pub mod lanes;
 pub mod ledger;
 pub mod phase;
 pub mod receipt;
 pub mod verdict;
+pub mod words;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
