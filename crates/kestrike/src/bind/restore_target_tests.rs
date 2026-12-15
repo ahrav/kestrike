@@ -21,9 +21,9 @@ use super::host::Kernel;
 
 /// The wait between two lookup probes, and between a failed batch and its second lookup.
 const INTERVAL: Duration = Duration::from_millis(100);
-/// The first command of every restore batch for the fixture's ENI.
+/// The first command of every restore of the fixture's ENI.
 const MTU: &str = "ip link set dev if6 mtu 9001";
-/// The link listing that precedes every batch; it names no device and writes none.
+/// The link listing that precedes every restore's commands; it names no device and writes none.
 const LISTING: &str = "ip -o link show";
 
 /// What one release did, in plain values.

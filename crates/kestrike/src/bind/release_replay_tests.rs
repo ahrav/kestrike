@@ -11,7 +11,7 @@
 //! what it saw into plain values, lets the binder and the fixture go, and
 //! asserts last.
 
-use super::binder::BindError;
+use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
 use super::fixture::{ENS6_ADDRESS, FakeMetadata, Fixture, ROUTE_READ};
@@ -56,6 +56,47 @@ fn bind_then_release(prepare: impl FnOnce(&Fixture, &super::fixture::FakeKernel)
 
 fn describe(error: BindError) -> String {
     format!("{error:?}")
+}
+
+/// Every recorded word is judged before the first command: a record whose
+/// address, or whose route, holds a word `ip -batch` cannot pass as itself,
+/// here one that opens a comment, fails the `network` step as
+/// `InvalidInput` with the record kept and nothing replayed. The link
+/// listing is the release's one run, so no address is assigned ahead of a
+/// route the batch could not carry.
+#[test]
+fn a_recorded_word_ip_batch_cannot_pass_fails_the_network_step_with_nothing_replayed() {
+    type Plant = fn(&mut NetState);
+    let plants: [(&str, Plant); 2] = [
+        ("address", |net| {
+            net.addresses.push("10.0.1.7/24 #x".into());
+        }),
+        ("route", |net| {
+            net.routes.push("10.8.0.0/16 via 10.0.1.1 #x".into());
+        }),
+    ];
+    for (kind, plant) in plants {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let mut mappings =
+            bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+        plant(&mut mappings.eni.as_mut().expect("the ENI's binding").net);
+        let record = mappings_path(&fixture.state_dir());
+        mappings
+            .write(&record)
+            .expect("premise: the record takes the word");
+        binder.kernel.runs.borrow_mut().clear();
+        let released = binder.release(&[]).map_err(describe);
+        let runs = binder.kernel.runs.borrow().clone();
+        let refused = released.as_ref().is_err_and(|error| {
+            error.contains("step: \"network\"") && error.contains("InvalidInput")
+        });
+        assert_eq!(
+            (refused, record.exists(), runs),
+            (true, true, vec!["ip -o link show".to_owned()]),
+            "a recorded {kind} word: {released:?}"
+        );
+    }
 }
 
 /// The replay is the record's, not a fixed text: for a link that was down

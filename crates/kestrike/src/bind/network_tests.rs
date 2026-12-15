@@ -1252,7 +1252,9 @@ fn split_eni(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
 /// dummy's two routes among them, as the snapshot behind the gain holds
 /// them. The kernel refuses a `route replace` of the ENI's prefix route in
 /// that state, and a replace of its route to `10.9.0.0/16` would write
-/// over the second dummy's.
+/// over the second dummy's. A second replay of the record then finds the
+/// appended route on the ENI and must end `Ok` over the same two
+/// comparisons, as a release that runs again does.
 fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
     let captured = snapshot("d0", true);
     let net = namespace.capture("d0").unwrap();
@@ -1266,18 +1268,30 @@ fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
         addr add 10.0.1.7/24 metric 1003 dev s0
         route add 10.9.0.0/16 via 10.0.1.1 dev s0");
     let (_, beside) = split_eni(snapshot("d0", false));
-    for held in [r#""dst":"10.0.1.0/24""#, r#""dst":"10.9.0.0/16""#] {
+    for held in [
+        [r#""dst":"10.0.1.0/24""#, r#""metric":1003"#],
+        [r#""dst":"10.9.0.0/16""#, r#""gateway":"10.0.1.1""#],
+    ] {
         assert!(
-            beside
-                .iter()
-                .any(|entry| entry.contains(held) && entry.contains(r#""dev":"s0""#)),
-            "premise: the second dummy holds a route under {held}: {beside:?}"
+            beside.iter().any(|entry| {
+                entry.contains(r#""dev":"s0""#) && held.iter().all(|part| entry.contains(part))
+            }),
+            "premise: the second dummy holds a route of {held:?}: {beside:?}"
         );
     }
-    namespace.replay(SysfsKernel, &net, "d0").unwrap();
-    let (ours, others) = split_eni(snapshot("d0", false));
-    assert_eq!(split_eni(captured).0, ours, "the ENI's state as captured");
-    assert_eq!(beside, others, "every other device's state as it stood");
+    let captured = split_eni(captured).0;
+    for replay in ["the replay", "a second replay"] {
+        namespace.replay(SysfsKernel, &net, "d0").unwrap();
+        let (ours, others) = split_eni(snapshot("d0", false));
+        assert_eq!(
+            captured, ours,
+            "the ENI's state as captured, behind {replay}"
+        );
+        assert_eq!(
+            beside, others,
+            "every other device's state as it stood, behind {replay}"
+        );
+    }
 }
 
 /// Several addresses in two subnets, primary and secondary, with `metric`,

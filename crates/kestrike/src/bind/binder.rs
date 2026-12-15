@@ -1054,7 +1054,7 @@ impl<K: Kernel> Binder<K> {
     /// then restores its MTU, link state, addresses and routes, in that
     /// order with host-scope routes first, then link-scope routes and every
     /// other route with no gateway, then the rest, through the `ip` runs of
-    /// [`Self::restore_net_at`], which name the device
+    /// [`Self::restore_net_at`], whose writing commands name the device
     /// by its interface index. Each address is assigned with a forever
     /// lifetime and stays until removed; renewing a DHCP lease or handing
     /// the device back to a network manager is the deployment's step after
@@ -1067,7 +1067,8 @@ impl<K: Kernel> Binder<K> {
     /// again and runs again from its first command when the device's name
     /// changed: at once, or one
     /// interval later for a rename still pending when the replay failed. A
-    /// rerun converges on the record: each command sets or replaces state,
+    /// rerun converges on the record: the MTU, link and address commands
+    /// set or replace state, as each `route replace` does,
     /// and the route read of the rerun finds a route an earlier run appended
     /// on the device and gives it no command. A
     /// failure under an unchanged name, or after [`NETDEV_RETURN`] reruns,
@@ -1122,7 +1123,8 @@ impl<K: Kernel> Binder<K> {
     ///
     /// A name can pass to another device: udev renames the ENI, and the
     /// kernel gives the vacated enumerated name to the next device that
-    /// reaches a driver. Every command therefore names the device by its
+    /// reaches a driver. Every command that writes, and the route read's
+    /// listing by device, therefore names the device by its
     /// interface index, which the kernel never moves between devices. The
     /// index counts only when the device it was read from sits on the
     /// recorded function ([`Host::netdev_index_on`]);
@@ -1150,7 +1152,7 @@ impl<K: Kernel> Binder<K> {
     /// the device as `if<index>`. One `ip -batch` sets the MTU, the link
     /// state and the addresses; one `ip IP_SHOW` then reads the host's IPv4
     /// routes ([`HostRoutes`]), the device's own by the same word; and one
-    /// more `ip -batch` writes the routes. Either
+    /// more `ip -batch` writes the routes, where a route needs a command. Either
     /// batch runs as several, each continuing where the one before ended,
     /// when one `ip` process would misread a word as
     /// [`rereads_name_after_number`] tells.
@@ -1219,7 +1221,7 @@ impl<K: Kernel> Binder<K> {
         let unpassable = || failed(io::ErrorKind::InvalidInput.into());
         // Every word is judged before the first run, so a word `ip -batch` cannot pass fails the step with
         // nothing replayed. A route's verb is chosen behind the addresses, and no verb changes what passes.
-        let state = inputs([set_mtu, link].into_iter().chain(addresses)).ok_or_else(unpassable)?;
+        let ahead = inputs([set_mtu, link].into_iter().chain(addresses)).ok_or_else(unpassable)?;
         let shows = HostRoutes::shows(netdev).ok_or_else(unpassable)?;
         if batch(ordered.iter().map(|route| route.split_whitespace())).is_none() {
             return Err(unpassable());
@@ -1231,11 +1233,13 @@ impl<K: Kernel> Binder<K> {
                 .map(drop)
                 .map_err(failed)
         };
-        state.iter().try_for_each(run)?;
+        ahead.iter().try_for_each(run)?;
         let shown = self.kernel.run("ip", &IP_SHOW, &shows).map_err(failed)?;
         let host = HostRoutes::read(&shown, index).map_err(failed)?;
         let routes = ordered.iter().filter_map(|route| {
-            let mut words = vec!["route", host.verb(route)?];
+            // A recorded route that stands on the device beside another route of its key gets no command.
+            let verb = host.verb(route)?;
+            let mut words = vec!["route", verb];
             words.extend(route.split_whitespace());
             words.extend(["dev", netdev]);
             Some(words)

@@ -118,11 +118,19 @@
 //! behind the other route, and replaces every other recorded route. It
 //! writes over no route of another device that it read; a route gained
 //! between that read and a route's command is not seen, and the command can
-//! still fail on it or write over it. A read that fails, or a line of the
+//! still fail on it or write over it. Where the ENI itself holds a route
+//! under such a recorded route's destination, type of service and metric
+//! in other words than the record's, as a prefix route changed after its
+//! address made it, release appends the recorded route and the ENI keeps
+//! both. A read that fails, or a line of the
 //! host's route listing that release cannot read, fails the release at its
 //! `network` step before any route command, with the mappings file kept;
-//! run the release again. A failed bind restores the ENI's network state
-//! the same way.
+//! run the release again. The read is one `ip` run inside the bounds of
+//! every tool the bind starts, 1 MiB of output and 30 seconds: a host whose
+//! links and IPv4 routes together print more fails the read on every run.
+//! The link listing ahead of a release's first command and the route
+//! listing of a bind's capture run inside the same bounds. A failed bind
+//! restores the ENI's network state the same way.
 //! The kernel derives the returned ENI's other entries from those
 //! addresses and the host's IPv6 settings at release: the prefix route of
 //! the first address of each network and prefix length unless that address

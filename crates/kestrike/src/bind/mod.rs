@@ -66,7 +66,9 @@
 //!   left alone where the ENI's own listing already holds it and appended
 //!   behind the other route where it does not; every other recorded route
 //!   is replaced. Release therefore writes over no route of another device
-//!   that its read listed, and a read that fails fails the `network` step
+//!   that its read listed; a route gained behind the read is not seen, and
+//!   a route's command can still fail on it or write over it. A read that
+//!   fails fails the `network` step
 //!   ahead of every route command with the record kept. A failed bind's
 //!   rollback restores the same way. The second check reads the MTU, link state, addresses and
 //!   routes again under the ENI's device lock and refuses a change before

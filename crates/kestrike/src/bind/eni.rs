@@ -65,8 +65,9 @@
 //! refuses with `"routes"`.
 //!
 //! Release replays `NetState` alone: the MTU, the link state, each recorded
-//! address through `addr replace` and each recorded main-table route
-//! through `route replace`, host-scope routes first, then link-scope routes
+//! address through `addr replace` and each recorded main-table route,
+//! through `route replace` unless a route that is not the device's holds
+//! its key at the release (below), host-scope routes first, then link-scope routes
 //! and every other route with no gateway, then the rest, so each gateway's
 //! route precedes the routes through it. Between the addresses and the
 //! routes it reads the host's IPv4 routes (see `HostRoutes`), because the
@@ -126,9 +127,10 @@ use super::metadata::Metadata;
 pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)];
 pub(crate) const ENA_DRIVER: &str = "ena";
 /// `ip IP_SHOW` prints, one per line, the show commands' output on its
-/// standard input: the device's IPv4 addresses, its IPv4 routes in every
-/// table, its link line, every IPv4 route of the host and the host's IPv4
-/// rules.
+/// standard input. A capture feeds it the device's IPv4 addresses, its IPv4
+/// routes in every table, its link line, every IPv4 route of the host and
+/// the host's IPv4 rules; a release's route read feeds it
+/// [`HostRoutes::shows`].
 pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
 /// `ip IP_SHOW6` prints, one per line, on a host with IPv6, the device's
 /// IPv6 routes in every table, the host's IPv6 rules, the device's link
@@ -1459,12 +1461,16 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 /// names the device without a colon, `2: ens6    inet ...`.
 fn link_line(line: &str, netdev: &str) -> bool {
     let mut words = line.split_whitespace();
-    words.next().is_some_and(priority)
-        && words
-            .next()
-            .and_then(|name| name.strip_suffix(':'))
-            .and_then(|name| name.split('@').next())
-            == Some(netdev)
+    words.next().is_some_and(priority) && words.next().and_then(link_name) == Some(netdev)
+}
+
+/// The device's name in `word`, the second word of an `ip -o` link line:
+/// `ens6` of `ens6:` and of `ens6@if3:`, which names the device's lower
+/// device or peer behind `@`. `None` for a word no colon ends, as an
+/// address line's is. The kernel takes `@` in a device's name, and `ip`
+/// prints such a name the same way, so of a device named `a@b` this is `a`.
+fn link_name(word: &str) -> Option<&str> {
+    word.strip_suffix(':')?.split('@').next()
 }
 
 /// Splits the output of the IPv6 capture batch at `netdev`'s link line into
@@ -2176,7 +2182,8 @@ impl<'r> RouteWords<'r> {
 /// 0.0.0.0/8. Release then replays the routes in their
 /// [`order`](RouteWords::order) groups, each group in listed order, and each
 /// replay writes over the route of the same network, prefix length, type of
-/// service and metric. A prefix route therefore stands at a gateway route's
+/// service and metric, on a host where no route that is not the device's
+/// holds that key, the state a capture admits. A prefix route therefore stands at a gateway route's
 /// replay when every route of its network and prefix length, with the
 /// default type of service and its address's metric, is the gateway's own
 /// route or is replayed after it. A listed route at scope `link` or `host`
@@ -2573,17 +2580,39 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// ([`verb`](Self::verb)).
 ///
 /// The read records nothing and applies none of the capture's admission
-/// rules, so a host state a capture refuses still releases. A route another
-/// device gains between this read and a route's command is not seen: the
-/// command can still fail on it, or write over it.
+/// rules: it refuses no state of the device. What it does not see, or
+/// restores otherwise than a host with no such route:
+///
+/// - A route another device gains between this read and a route's command:
+///   the command can still fail on it, or write over it. Two releases at
+///   once of two devices that record one route with no address behind it,
+///   such as one gateway route, can each read before the other writes, and
+///   the later replace then writes over the earlier one's route.
+/// - A route of the device under a recorded key in other words than the
+///   record's, as a prefix route changed behind the address that made it,
+///   beside another device's route of that key: the recorded route is
+///   appended, and the device keeps both.
+/// - A name that moves inside the read. `ip` prints each route of the
+///   complete listing under the name its process first resolved for the
+///   route's device, which for the ENI is its link line's unless the
+///   listing by device printed a name of it first, as for a multipath route
+///   with a next hop on the ENI. A rename of the ENI between that listing
+///   and the link lines then leaves its routes under the earlier name, and
+///   they read as another device's; a device that takes the ENI's vacated
+///   name between the link lines and the complete listing reads as the ENI.
+/// - A device name that holds `@` ([`link_name`]): the ENI's routes in the
+///   complete listing read as another device's.
+///
+/// Where the ENI's routes read as another device's, a recorded route is
+/// left alone or appended where a replace was due; where another device's
+/// read as the ENI's, it is replaced where an append was due.
 pub(crate) struct HostRoutes<'o> {
     /// The words of each route of the ENI's own listing that a strict read
     /// takes, as a capture records them.
     own: Vec<Vec<&'o str>>,
-    /// Each route of the complete listing that is not the ENI's and that
-    /// [`RouteWords::replaced_under`] can find under a main-table key: a
-    /// route of another device, of a device-less type, with next hops of
-    /// its own, or naming no device.
+    /// Each route of the complete listing that is not the ENI's: a route of
+    /// another device, of a device-less type, with next hops of its own, or
+    /// naming no device.
     others: Vec<RouteWords<'o>>,
 }
 
@@ -2596,9 +2625,9 @@ impl<'o> HostRoutes<'o> {
     /// The listing by device prints a route without its `dev` word, and the
     /// complete listing names each route's device by its name. The link
     /// lines stand between the two: they end the device's listing and give
-    /// the name the device at the ENI's interface index has to that `ip`
-    /// process. `ip link show dev` reads no `if<N>` word as an index, so
-    /// the lines are every device's.
+    /// the name of the device at the ENI's interface index, under which
+    /// that `ip` process then prints the ENI's routes. `ip link show dev`
+    /// reads no `if<N>` word as an index, so the lines are every device's.
     pub(crate) fn shows(device: &str) -> Option<String> {
         batch(
             [
@@ -2642,10 +2671,7 @@ impl<'o> HostRoutes<'o> {
             {
                 complete = true;
                 if led == index {
-                    name = words
-                        .next()
-                        .and_then(|name| name.strip_suffix(':'))
-                        .and_then(|name| name.split('@').next());
+                    name = words.next().and_then(link_name);
                 }
                 continue;
             }
@@ -2661,7 +2687,7 @@ impl<'o> HostRoutes<'o> {
             // A route of a device-less type is no device's, whatever device its line names.
             let device_less = route.kind.is_some_and(|kind| DEVICE_LESS.contains(&kind));
             let ours = !device_less && route.device.is_some() && route.device == name;
-            if !ours && (route.encap || route.table.is_none()) {
+            if !ours {
                 others.push(route);
             }
         }

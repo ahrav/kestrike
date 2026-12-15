@@ -9,7 +9,7 @@
 //! The kernel here finds a device by the name or altname it has and then by
 //! its index, as `ip` does, and keeps what the commands set on each device.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
@@ -71,7 +71,8 @@ const OTHER_BDF: &str = "0000:00:07.0";
 const OTHER_MAC: &str = "0a:77:77:77:77:77";
 
 /// A [`FakeKernel`] under which a second device takes the ENI's vacated
-/// name. The ENI returns as `eth0`. Before the batch command at `at`, udev
+/// name. The ENI returns as `eth0`. Before the batch command at `at`,
+/// counted across the batches of a restore, udev
 /// renames the ENI to `enp0s1` and the other owner's device, returning to
 /// `ena`, is enumerated as `eth0`. Each command lands on the device that holds the name it gives at that
 /// moment or holds it as an altname and, when no device holds it, on the
@@ -81,6 +82,9 @@ struct Reuse<'f> {
     inner: FakeKernel,
     fixture: &'f Fixture,
     at: Option<usize>,
+    /// The batch commands run so far. A restore runs its routes in a batch
+    /// of their own behind its route read.
+    run: Cell<usize>,
     /// The ENI's name and, once it has returned, the other device's.
     names: RefCell<(String, Option<String>)>,
     /// The other device's altname, which `ip -o link show` lists.
@@ -102,7 +106,8 @@ impl Reuse<'_> {
     }
 
     fn batch(&self, input: &str) -> io::Result<String> {
-        for (index, line) in input.lines().enumerate() {
+        for line in input.lines() {
+            let index = self.run.replace(self.run.get() + 1);
             let words: Vec<&str> = line.split_whitespace().collect();
             let named = words[words.iter().position(|word| *word == "dev").unwrap() + 1];
             if self.at == Some(index) && self.names.borrow().1.is_none() {
@@ -261,6 +266,7 @@ fn release_beside_as(
             inner: kernel,
             fixture: &fixture,
             at,
+            run: Cell::new(0),
             names: RefCell::new(("eth0".to_owned(), other.map(str::to_owned))),
             altname,
             devices: RefCell::default(),
@@ -268,6 +274,11 @@ fn release_beside_as(
         state_dir,
     };
     let result = binder.release(&[]).map_err(|error| format!("{error:?}"));
+    assert!(
+        at.is_none() || binder.kernel.names.borrow().1.is_some(),
+        "premise: the other device took the vacated name before batch command {at:?} of {} run: {result:?}",
+        binder.kernel.run.get()
+    );
     let devices = binder.kernel.devices.take();
     let record_kept = mappings_path(&fixture.state_dir()).exists();
     (recorded, result, devices, record_kept)

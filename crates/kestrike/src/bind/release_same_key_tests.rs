@@ -341,13 +341,16 @@ fn a_route_read_without_the_eni_s_link_line_fails_the_network_step_ahead_of_the_
 }
 
 /// A line of the ENI's own listing that the strict read refuses counts as
-/// no identical route and fails nothing. The listing holds a multipath
+/// no identical route and fails no read. The listing holds a multipath
 /// route, which `ip` 6.10 lists under each of its devices, and the recorded
-/// prefix route with a flag no record holds. With the other device's route
-/// under the recorded key, the release appends the recorded route, which
-/// the kernel then judges.
+/// prefix route under a flag no record holds. With the other device's route
+/// under the recorded key, the release appends the recorded route, and the
+/// kernel judges the append: a route that stands under such a flag is the
+/// append's exact match, the kernel refuses it as it refuses the replace,
+/// and the release ends at the `network` step with the record kept.
 #[test]
 fn a_line_of_the_eni_s_listing_the_strict_read_refuses_counts_as_no_identical_route() {
+    let append = route("append", PREFIX_ROUTE);
     let seen = released_beside(
         &format!(
             "{PREFIX_ROUTE} rt_offload \n\
@@ -355,11 +358,49 @@ fn a_line_of_the_eni_s_listing_the_strict_read_refuses_counts_as_no_identical_ro
              {OWN_LOCAL}"
         ),
         &format!("{OTHER_PREFIX}{OWN_PREFIX}"),
+        &[route("replace", PREFIX_ROUTE), append.clone()],
+    );
+    assert_eq!(
+        (
+            (seen.answer.as_ref()).is_err_and(|error| error.contains("step: \"network\"")),
+            seen.kept,
+            seen.route_commands()
+        ),
+        (true, true, vec![append.as_str()]),
+        "{:?} behind {:?}",
+        seen.answer,
+        seen.runs
+    );
+}
+
+/// Recorded routes are written in the replay's order whatever verb each
+/// gets: a link-scope route ahead of the route through its gateway. The
+/// ENI records a link-scope route to `10.0.8.0/24` and, listed ahead of it,
+/// a route through a gateway in that prefix. The other device holds the
+/// key of the link-scope route and the ENI's listing holds no route of that
+/// key, so the link-scope route is appended, ahead of the replace of the
+/// gateway route that it reaches. The kernel refuses a route through a
+/// gateway that no route of the device reaches yet.
+#[test]
+fn an_appended_route_keeps_its_place_ahead_of_a_replaced_route_through_its_gateway() {
+    let (link, gateway) = ("10.0.8.0/24 scope link", "10.20.0.0/16 via 10.0.8.1");
+    let seen = released_recording(
+        &format!("{gateway} \n{link} \n"),
+        &format!("{PREFIX_ROUTE} \n{OWN_LOCAL}"),
+        &format!("{OWN_PREFIX}10.0.8.0/24 dev ens7 scope link \n"),
         &[],
     );
     assert_eq!(
         (seen.answer.clone(), seen.kept, seen.route_commands()),
-        (Ok(()), false, vec![route("append", PREFIX_ROUTE).as_str()]),
+        (
+            Ok(()),
+            false,
+            vec![
+                route("replace", PREFIX_ROUTE).as_str(),
+                route("append", link).as_str(),
+                route("replace", gateway).as_str()
+            ]
+        ),
         "{:?}",
         seen.runs
     );
@@ -371,6 +412,34 @@ fn verbs(own: &str, complete: &str, recorded: &[&str]) -> Vec<Option<&'static st
     let output = format!("{own}{LINK_LINES}{complete}");
     let host = HostRoutes::read(&output, 6).expect("the route read reads");
     recorded.iter().map(|route| host.verb(route)).collect()
+}
+
+/// A recorded route stands on the ENI only in its recorded words, as a
+/// strict read of the ENI's own listing keeps them: the state flags of a
+/// down link apart. Beside the other device's route under the recorded key,
+/// a route of the ENI under that key with another source, with a further
+/// attribute or in another table, a line the strict read refuses and an
+/// empty listing each leave the recorded route to be appended.
+#[test]
+fn a_recorded_route_stands_on_the_eni_only_in_its_recorded_words() {
+    for (own, verb) in [
+        (format!("{PREFIX_ROUTE} \n"), None),
+        (format!("{PREFIX_ROUTE} dead linkdown \n"), None),
+        (
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.6 metric 1003 \n".to_owned(),
+            Some("append"),
+        ),
+        (format!("{PREFIX_ROUTE} mtu 1400 \n"), Some("append")),
+        (format!("{PREFIX_ROUTE} table 7 \n"), Some("append")),
+        (format!("{PREFIX_ROUTE} rt_offload \n"), Some("append")),
+        (String::new(), Some("append")),
+    ] {
+        assert_eq!(
+            verbs(&own, OTHER_PREFIX, &[PREFIX_ROUTE]),
+            [verb],
+            "{own:?}"
+        );
+    }
 }
 
 /// The key another route holds is the capture's: the destination, the type
@@ -398,6 +467,11 @@ fn another_route_holds_a_recorded_key_by_its_destination_type_of_service_and_met
             None,
         ),
         ("10.0.1.0/24 nhid 7 via 10.0.2.1 metric 1003 \n", None),
+        // `ip` ends a word at ASCII whitespace: the protocol's name here holds two no-break spaces.
+        (
+            "10.0.1.0/24 dev ens7 proto x\u{a0}table\u{a0}7 scope link metric 1003 \n",
+            None,
+        ),
         (OWN_PREFIX, Some("replace")),
         (
             "10.0.1.0/24 dev ens7 proto kernel scope link src 10.0.1.7 metric 1004 \n",
