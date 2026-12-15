@@ -8,10 +8,9 @@ use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid};
 
 use super::own_proc;
-use crate::fis_support::process::report;
 use crate::stand_in::{LIMIT, install_with};
 
 /// The shell holds the staged file open as standard output across the stop, and `cat` inherits
@@ -69,14 +68,21 @@ pub(super) fn install_beside_with(
 /// target a path with basename `executable` and have access mode `O_WRONLY`. Either mismatch
 /// produces an error.
 pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result<()> {
-    let asked = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT;
+    let asked = WaitIdOptions::EXITED
+        | WaitIdOptions::STOPPED
+        | WaitIdOptions::NOWAIT
+        | WaitIdOptions::NOHANG;
+    let report = || waitid(WaitId::Pid(Pid::from_child(writer)), asked);
     let begun = Instant::now();
     loop {
-        match report(writer.id(), asked)? {
-            Some((libc::CLD_STOPPED, _)) => break,
-            Some((code, status)) => {
+        match report()? {
+            Some(seen) if seen.stopped() => break,
+            Some(seen) => {
+                let ended = seen.exit_status().or_else(|| seen.terminating_signal());
+                let status = ended.map_or_else(String::new, |status| format!(", status {status}"));
                 return Err(io::Error::other(format!(
-                    "the writer ended ahead of its stop: code {code}, status {status}"
+                    "the writer ended ahead of its stop: code {}{status}",
+                    seen.raw_code()
                 )));
             }
             None if begun.elapsed() > limit => {
