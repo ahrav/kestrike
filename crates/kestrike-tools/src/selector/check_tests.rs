@@ -1007,11 +1007,14 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         (format!("{cell}start-commit-recipe.md"), name.clone()),
         (
             "scripts/rust-lane.sh".to_owned(),
-            format!("unset -n {name} && unset -v {name}\nexport {name}=shipped\n"),
+            format!(
+                "{}\nexport {name}=shipped\n",
+                cleared("scripts/rust-lane.sh", &name).join("\n")
+            ),
         ),
         (
             "scripts/tool.sh".to_owned(),
-            format!("set -- RUSTDOC {name}\nunset RUSTDOC {name}\n"),
+            format!("{}\n", cleared("scripts/tool.sh", &name).join("\n")),
         ),
         ("docs/agents/tools.md".to_owned(), name.clone()),
         (
@@ -1073,69 +1076,33 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
             ".cargo/config.toml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
             ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
             "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            "scripts/rust-lane.sh names the measure tick's variable in a form other than clearing or testing it",
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds",
         ]
     );
 }
 
 #[test]
-fn a_clearer_that_names_the_measure_tick_variable_outside_a_clearing_form_sets_it() {
+fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it() {
     let scratch = Scratch::new("selector-measure-setter");
     let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
-    let path = "scripts/tool.sh";
+    let path = "scripts/rust-lane.sh";
     let file = scratch.0.join(path);
     fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
     let found: std::collections::BTreeSet<String> = [path.to_owned()].into();
+    let kept = cleared(path, &name);
+    let lines = kept.join("\n");
     let rows = [
+        (format!("#!/bin/bash\n{lines}\n  exit 2\n}}\n"), false),
+        (format!("{}\n", kept[0]), false),
+        (format!("{lines}\nexport {name}=shipped\n"), true),
+        (format!("export \\\n{lines}\n"), true),
+        (format!("{lines} {name}=shipped\n"), true),
+        (format!("{lines}\n{name}[0]=shipped\n"), true),
         (
-            format!(
-                "unset -n {name} && unset -v {name} &&\n  [[ ! -R {name} && -z ${{{name}+set}} ]] || {{\n  printf 'lane: {name} does not unset\\n' >&2\n"
-            ),
-            false,
-        ),
-        (
-            format!(
-                "set -- RUSTC \\\n  RUSTDOC {name} \"${{!CARGO_PROFILE_@}}\" ||\n  fail \"x\"\nunset RUSTDOC {name}\n"
-            ),
-            false,
-        ),
-        (format!("env -u {name} cargo test\n"), false),
-        (format!("declare -p {name} >&2\n"), false),
-        (format!("[[ -v {name} ]] || :\n"), false),
-        (format!("uns\\\net {name}\n"), false),
-        (format!("if unset {name}; then :; fi\n"), false),
-        (format!("declare -p PATH {name} >&2\n"), false),
-        (
-            format!("cat <<-'EOF'\n\tplain\n\tEOF\nunset {name}\n"),
-            false,
-        ),
-        (
-            format!("env bash -c 'export \"$1=shipped\"; exec cargo test' -u {name}\n"),
+            format!("{lines}\ncat <<EOF\n# $({name}=shipped cargo test)\nEOF\n"),
             true,
         ),
-        (
-            format!("cat <<EOF\n# $({name}=shipped cargo test)\nEOF\n"),
-            true,
-        ),
-        (format!("export unset {name}=shipped\n"), true),
-        (format!("export OTHER=\\;unset {name}=shipped\n"), true),
-        (format!("export OTHER=\";\"unset {name}=shipped\n"), true),
-        (format!("{name}=shipped cargo test\n"), true),
-        (format!("export {name}=shipped\n"), true),
-        (format!(": \"${{{name}:=shipped}}\"\n"), true),
-        (format!(": \"${{{name}=shipped}}\"\n"), true),
-        (format!("{name}+=shipped\n"), true),
-        (format!("{name}[0]=shipped\n"), true),
-        (format!("export RUSTC {name}\n"), true),
-        (format!("export RUSTC \\\n  {name}\n"), true),
-        (format!("declare -x {name}\n"), true),
-        (format!("typeset -n {name}\n"), true),
-        (format!("readonly {name}\n"), true),
-        (format!("local {name}\n"), true),
-        (format!("read -r {name}\n"), true),
-        (format!("printf -v {name} shipped\n"), true),
-        (format!("eval '{name}=shipped'\n"), true),
-        (format!("unset -v RUSTC; {name}=shipped\n"), true),
+        (format!("{lines}\nunset {name}\n"), true),
     ];
     let mut read = Vec::new();
     for (text, _) in &rows {
@@ -1144,7 +1111,6 @@ fn a_clearer_that_names_the_measure_tick_variable_outside_a_clearing_form_sets_i
         read.push((text.clone(), setting.contains(path)));
     }
     assert_eq!(read, rows);
-    fs::write(&file, format!("export {name}=shipped\n")).expect("the file is written");
     let elsewhere: std::collections::BTreeSet<String> = ["scripts/other.sh".to_owned()].into();
     assert_eq!(
         super::measure_setters(&scratch.0, &elsewhere, &name).expect("no clearer reads"),
@@ -1157,6 +1123,16 @@ fn a_clearer_that_names_the_measure_tick_variable_outside_a_clearing_form_sets_i
         found,
         "a clearer that reads as no regular file is taken as setting the variable"
     );
+}
+
+fn cleared(path: &str, name: &str) -> Vec<String> {
+    let (_, kept) = super::MEASURE_CLEARING
+        .iter()
+        .find(|(clearer, _)| *clearer == path)
+        .expect("the path is a clearer");
+    kept.iter()
+        .map(|line| line.replace("{tick}", name))
+        .collect()
 }
 
 #[test]
@@ -1209,7 +1185,7 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     assert_eq!(
         shown(&super::measure_problems(&cleared, &set, &probes)),
         [
-            "scripts/tool.sh names the measure tick's variable in a form other than clearing or testing it"
+            "scripts/tool.sh names the measure tick's variable on a line outside the clearing lines the rule holds"
         ]
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();

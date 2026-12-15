@@ -956,9 +956,26 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 /// that contain the complete variable name.
 const MEASURE_NAME: [&str; 2] = ["KESTRIKE_MEASURE_", "INSTALL_RUN"];
 
-/// The lane script and the launcher clear the measure tick's variable from the builds they start, so
-/// each may name it in a clearing form alone.
-const MEASURE_CLEARERS: [&str; 2] = ["scripts/rust-lane.sh", "scripts/tool.sh"];
+/// The lane script and the launcher clear the measure tick's variable from the builds they start. Each
+/// names it on these lines alone, read with backslash-newline pairs removed and with `{tick}` in the
+/// variable's place.
+const MEASURE_CLEARING: [(&str, &[&str]); 2] = [
+    (
+        "scripts/rust-lane.sh",
+        &[
+            "unset -n {tick} && unset -v {tick} &&",
+            "  [[ ! -R {tick} && -z ${{tick}+set} ]] || {",
+            "  printf 'rust-lane.sh: {tick} does not unset, so a build the lane starts would take its install tick\\n' >&2",
+        ],
+    ),
+    (
+        "scripts/tool.sh",
+        &[
+            "  set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS     RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER     CARGO_BUILD_BUILD_DIR {tick} \"${!CARGO_PROFILE_@}\" \"${!CARGO_BUILD_@}\" \"${!CARGO_TARGET_@}\" ||",
+            "  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC {tick}",
+        ],
+    ),
+];
 
 const MEASURE_CLEARING_TEXTS: [&str; 3] = [
     "crates/kestrike-tools/tests/launcher.rs",
@@ -1001,18 +1018,32 @@ fn measure_setters(
     found: &BTreeSet<String>,
     name: &str,
 ) -> Result<BTreeSet<String>, Error> {
-    let pattern = format!(r"(?-u)\$\{{{}\+[A-Za-z0-9_]*\}}", regex::escape(name));
-    let tested =
-        regex::bytes::Regex::new(&pattern).map_err(|error| fault(format!("{pattern}: {error}")))?;
     let mut setting = BTreeSet::new();
-    for path in MEASURE_CLEARERS {
+    for (path, clearing) in MEASURE_CLEARING {
         if !found.contains(path) {
             continue;
         }
+        let clearing: Vec<String> = clearing
+            .iter()
+            .map(|line| line.replace("{tick}", name))
+            .collect();
         let sets = match regular_bytes(&top.join(path))? {
-            Some(bytes) => shell_commands(&bytes)
-                .iter()
-                .any(|command| !clears_only(command, name.as_bytes(), &tested)),
+            Some(bytes) => {
+                let mut joined = Vec::with_capacity(bytes.len());
+                let mut at = 0;
+                while let Some(&byte) = bytes.get(at) {
+                    if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
+                        at += 2;
+                    } else {
+                        joined.push(byte);
+                        at += 1;
+                    }
+                }
+                joined.split(|&byte| byte == b'\n').any(|line| {
+                    line.windows(name.len()).any(|part| part == name.as_bytes())
+                        && !clearing.iter().any(|kept| kept.as_bytes() == line)
+                })
+            }
             None => true,
         };
         if sets {
@@ -1020,196 +1051,6 @@ fn measure_setters(
         }
     }
     Ok(setting)
-}
-
-/// `text` contains the word after quote and escape processing. `single` records whether the word has
-/// a single-quoted segment, and `other` whether it has a segment outside single quotes.
-#[derive(Default)]
-struct Word {
-    text: Vec<u8>,
-    single: bool,
-    other: bool,
-}
-
-fn shell_commands(bytes: &[u8]) -> Vec<Vec<Word>> {
-    let mut commands = Vec::new();
-    let mut command = Vec::new();
-    let mut word: Option<Word> = None;
-    let mut pending: Vec<(Vec<u8>, bool)> = Vec::new();
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        at += 1;
-        match byte {
-            b'\\' if bytes.get(at) == Some(&b'\n') => at += 1,
-            b'\\' => {
-                let held = word.get_or_insert_with(Word::default);
-                held.other = true;
-                if let Some(&next) = bytes.get(at) {
-                    held.text.push(next);
-                    at += 1;
-                }
-            }
-            b'\'' => {
-                let held = word.get_or_insert_with(Word::default);
-                held.single = true;
-                while let Some(&next) = bytes.get(at) {
-                    at += 1;
-                    if next == b'\'' {
-                        break;
-                    }
-                    held.text.push(next);
-                }
-            }
-            b'"' => {
-                let held = word.get_or_insert_with(Word::default);
-                held.other = true;
-                while let Some(&next) = bytes.get(at) {
-                    at += 1;
-                    match (next, bytes.get(at)) {
-                        (b'"', _) => break,
-                        (b'\\', Some(b'\n')) => at += 1,
-                        (b'\\', Some(&escaped @ (b'"' | b'\\' | b'$' | b'`'))) => {
-                            held.text.push(escaped);
-                            at += 1;
-                        }
-                        _ => held.text.push(next),
-                    }
-                }
-            }
-            b'#' if word.is_none() => {
-                while bytes.get(at).is_some_and(|&next| next != b'\n') {
-                    at += 1;
-                }
-            }
-            b' ' | b'\t' => command.extend(word.take()),
-            b'<' if bytes.get(at) == Some(&b'<') && bytes.get(at + 1) != Some(&b'<') => {
-                command.extend(word.take());
-                at += 1;
-                let strip = bytes.get(at) == Some(&b'-');
-                if strip {
-                    at += 1;
-                }
-                while matches!(bytes.get(at), Some(b' ' | b'\t')) {
-                    at += 1;
-                }
-                let mut delimiter = Vec::new();
-                while let Some(&next) = bytes.get(at) {
-                    if matches!(
-                        next,
-                        b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>'
-                    ) {
-                        break;
-                    }
-                    at += 1;
-                    if !matches!(next, b'\'' | b'"' | b'\\') {
-                        delimiter.push(next);
-                    }
-                }
-                pending.push((delimiter, strip));
-            }
-            b'\n' => {
-                command.extend(word.take());
-                if !command.is_empty() {
-                    commands.push(std::mem::take(&mut command));
-                }
-                for (delimiter, strip) in pending.drain(..) {
-                    let mut body = Vec::new();
-                    while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
-                        let end = rest.iter().position(|&next| next == b'\n');
-                        let line = &rest[..end.unwrap_or(rest.len())];
-                        at += end.map_or(rest.len(), |end| end + 1);
-                        let compared = match strip {
-                            true => &line[line.iter().take_while(|&&next| next == b'\t').count()..],
-                            false => line,
-                        };
-                        if compared == delimiter.as_slice() {
-                            break;
-                        }
-                        body.extend_from_slice(line);
-                        body.push(b'\n');
-                    }
-                    let text = |text: Vec<u8>| Word {
-                        text,
-                        single: false,
-                        other: true,
-                    };
-                    commands.push(vec![text(b"<<".to_vec()), text(body)]);
-                }
-            }
-            b';' | b'&' | b'|' | b'(' | b')' => {
-                command.extend(word.take());
-                if !command.is_empty() {
-                    commands.push(std::mem::take(&mut command));
-                }
-            }
-            _ => {
-                let held = word.get_or_insert_with(Word::default);
-                held.other = true;
-                held.text.push(byte);
-            }
-        }
-    }
-    command.extend(word.take());
-    if !command.is_empty() {
-        commands.push(command);
-    }
-    commands
-}
-
-fn clears_only(command: &[Word], name: &[u8], tested: &regex::bytes::Regex) -> bool {
-    const KEYWORDS: [&[u8]; 9] = [
-        b"if", b"then", b"do", b"else", b"elif", b"while", b"until", b"!", b"{",
-    ];
-    let start = command
-        .iter()
-        .position(|word| !KEYWORDS.contains(&word.text.as_slice()))
-        .unwrap_or(command.len());
-    let words = &command[start..];
-    let text = |at: usize| words.get(at).map(|word| word.text.as_slice());
-    let identifier =
-        |byte: Option<&u8>| byte.is_some_and(|&byte| byte == b'_' || byte.is_ascii_alphanumeric());
-    words.iter().enumerate().all(|(at, word)| {
-        let rest = tested.replace_all(&word.text, &b""[..]);
-        let named = rest.windows(name.len()).enumerate().any(|(from, window)| {
-            window == name
-                && !identifier(from.checked_sub(1).and_then(|before| rest.get(before)))
-                && !identifier(rest.get(from + name.len()))
-        });
-        if !named {
-            return true;
-        }
-        let exact = word.text == name;
-        match text(0) {
-            Some(b"unset") => exact && at > 0,
-            Some(b"set") => exact && at > 1 && text(1) == Some(b"--"),
-            Some(b"env") => {
-                let mut option = 1;
-                let mut cleared = false;
-                while let Some(before) = text(option) {
-                    if before == b"-u" {
-                        cleared |= option + 1 == at;
-                        option += 2;
-                    } else if before.starts_with(b"-") {
-                        option += 1;
-                    } else {
-                        break;
-                    }
-                }
-                exact && cleared
-            }
-            Some(b"declare" | b"typeset") => {
-                exact
-                    && text(1) == Some(b"-p")
-                    && (2..at).all(|before| {
-                        text(before)
-                            .is_some_and(|before| before == b"-p" || !before.starts_with(b"-"))
-                    })
-            }
-            Some(b"[[") => exact && at > 0 && matches!(text(at - 1), Some(b"-R" | b"-v")),
-            Some(b"printf") => at == 1 && word.single && !word.other,
-            _ => false,
-        }
-    })
 }
 
 /// `measure_problems` judges the tracked paths `found` that name the measure tick's variable and the ids
@@ -1221,11 +1062,11 @@ fn measure_problems(
 ) -> Vec<Text> {
     let mut problems = Vec::new();
     for path in found {
-        if MEASURE_CLEARERS.contains(&path.as_str()) {
+        if MEASURE_CLEARING.iter().any(|(clearer, _)| clearer == path) {
             if setting.contains(path) {
                 problems.push(text!(
                     path.as_str(),
-                    " names the measure tick's variable in a form other than clearing or testing it"
+                    " names the measure tick's variable on a line outside the clearing lines the rule holds"
                 ));
             }
         } else if path != WARM
