@@ -1249,6 +1249,34 @@ fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
     assert_eq!(moved, digest(&lane, &krate, None, &twin));
 }
 
+/// The digest script refuses a listing in which `cc` escapes a name, since a listing split at its
+/// spaces loses such a name. The install's `spdk/version.h` includes `mode flags.h`, and a file
+/// `mode` stands beside that header in the include root. `cc` lists the header as
+/// `mode\ flags.h`, and a script that split the listing at that space would hash the file `mode`
+/// in the header's place and print a digest that no change of the header moves. The script exits
+/// 1, prints no digest and names the header as `cc` lists it, without the two prefixes and with
+/// them.
+#[test]
+fn a_listed_header_whose_name_holds_a_space_is_refused_and_no_file_of_its_first_word_is_hashed() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let prefix = shown(&install);
+    relocatable_install(&lane, &krate, &install, &build_config(&prefix, ""));
+    let root = install.join("include");
+    written(&root.join("spdk/version.h"), "#include <mode flags.h>\n");
+    written(&root.join("mode flags.h"), "#define MODE 1\n");
+    written(&root.join("mode"), "#define MODE 2\n");
+    let reason = format!(
+        "holds a space or a backslash, which the digest does not read: {prefix}/include/mode\\ flags.h\n"
+    );
+    for prefixes in [None, Some([prefix.as_str(), "/usr/local"])] {
+        let step = digested(&lane, &krate, prefixes, &install);
+        refused(&step, &reason);
+        assert_eq!(step.stdout, "", "{}", step.stderr);
+    }
+}
+
 /// Installs that differ in anything but their prefix keep different digests and are refused. The
 /// third install holds the first's headers at a prefix of its own with one further define
 /// changed. Digested with the first's prefix as the record's it has another digest than the

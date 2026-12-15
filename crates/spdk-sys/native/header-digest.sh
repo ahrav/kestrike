@@ -29,11 +29,20 @@ if [ "${1:-}" = --prefixes ]; then
 fi
 includedir=$1
 shift
-# The install's headers are the files cc lists whose path opens with the include root and a slash. awk compares
-# the two as strings of bytes, in the C locale this script sets, so no byte of the root is read as syntax: a `.`
-# or a `[` in the root stands for itself. A listing with no such file fails.
-list=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' \
-  | ROOT="$includedir/" awk 'index($0, ENVIRON["ROOT"]) == 1' | sort -u)
+# cc writes its listing as a Make rule: names between spaces, a backslash at the end of each line but the last,
+# and a backslash ahead of a space or a `#` that a name holds. Split at its spaces, a name with such a backslash,
+# or with a backslash of its own, falls into parts, and a file that stands at a part's name would be hashed in
+# the header's place. So a line that holds a backslash anywhere but at its end is refused by the name that holds
+# it. Of every other line, the install's headers are the names that open with the include root and a slash. awk
+# compares the two as strings of bytes, in the C locale this script sets, so no byte of the root is read as
+# syntax: a `.` or a `[` in the root stands for itself. A listing with no such file fails.
+list=$(cc "$@" -I. -M -MT x bindings.h | ROOT="$includedir/" awk -F'[ ]' '
+  match($0, /([^ \\]|\\.)*\\.([^ \\]|\\.)*/) {
+    print "header-digest.sh: cc lists a file whose name holds a space or a backslash, which the digest does not read: " \
+      substr($0, RSTART, RLENGTH) >"/dev/stderr"
+    exit 1
+  }
+  { sub(/\\$/, ""); for (i = 1; i <= NF; i++) if (index($i, ENVIRON["ROOT"]) == 1) print $i }' | sort -u)
 [ -n "$list" ] || { echo "header-digest.sh: cc lists no header under $includedir" >&2; exit 1; }
 mapfile -t headers <<<"$list"
 names=$(mktemp -d)
