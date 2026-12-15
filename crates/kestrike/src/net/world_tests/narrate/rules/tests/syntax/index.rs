@@ -104,6 +104,8 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
+    /// The index identifies the candidate local callable.
+    Undetermined(usize),
 }
 
 impl Binding {
@@ -146,7 +148,10 @@ struct Index {
     scopes: Vec<Scope>,
     block_functions: BTreeMap<usize, usize>,
     attribute_owners: BTreeMap<usize, usize>,
-    inline: Vec<modules::Part>,
+    /// The inline modules that enclose the visited node, outermost first.
+    /// Each entry pairs the module's declaration part with the identity
+    /// that `inline_name` joins.
+    inline: Vec<(modules::Part, String)>,
     history_ending: bool,
     is_failure_impl: bool,
     /// Whether the visited items stand in the item list of a trait or of a
@@ -269,7 +274,7 @@ impl Index {
     fn inline_name(&self) -> String {
         self.inline
             .iter()
-            .map(|part| format!("{}/", part.name))
+            .map(|(_, identity)| format!("{identity}/"))
             .collect()
     }
 
@@ -553,7 +558,14 @@ impl<'ast> Visit<'ast> for Index {
             path,
         };
         if let Some((_, items)) = &item.content {
-            self.inline.push(part);
+            // The identifier's starting byte offset distinguishes the
+            // same-named modules of a file's blocks.
+            let identity = if self.scopes.is_empty() {
+                part.name.clone()
+            } else {
+                format!("{}@{}", part.name, item.ident.span().byte_range().start)
+            };
+            self.inline.push((part, identity));
             let enclosing_block = self.block.take();
             let scopes = std::mem::take(&mut self.scopes);
             let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
@@ -566,7 +578,7 @@ impl<'ast> Visit<'ast> for Index {
             self.inline.pop();
         } else {
             self.file.modules.push(modules::Declaration {
-                inline: self.inline.clone(),
+                inline: self.inline.iter().map(|(part, _)| part.clone()).collect(),
                 external: part,
                 place: item.ident.span().into(),
             });
@@ -753,7 +765,9 @@ impl<'ast> Visit<'ast> for Index {
         }
         if parts.len() != 1 || self.lookup(&parts[0]).is_none() {
             self.push(expr.span(), Event::Reference(parts, None));
-        } else if let Some(Binding::Callable(id, _)) = self.lookup(&parts[0]) {
+        } else if let Some(Binding::Callable(id, _) | Binding::Undetermined(id)) =
+            self.lookup(&parts[0])
+        {
             self.push(expr.span(), Event::Reference(parts, Some(*id)));
         }
         visit::visit_expr_path(self, expr);
@@ -782,10 +796,10 @@ impl<'ast> Visit<'ast> for Index {
                 } else {
                     None
                 };
-                let local = if let Some(Binding::Callable(id, _)) = binding {
-                    Some(*id)
-                } else {
-                    None
+                let (local, undetermined) = match binding {
+                    Some(Binding::Callable(id, _)) => (Some(*id), false),
+                    Some(Binding::Undetermined(id)) => (Some(*id), true),
+                    _ => (None, false),
                 };
                 let generic = callee.qself.is_some()
                     || callee
@@ -804,6 +818,7 @@ impl<'ast> Visit<'ast> for Index {
                         method: false,
                         local,
                         shadowed,
+                        undetermined,
                     }),
                 );
             }
@@ -830,6 +845,7 @@ impl<'ast> Visit<'ast> for Index {
                 method: true,
                 local: None,
                 shadowed: false,
+                undetermined: false,
             }),
         );
         visit::visit_expr_method_call(self, call);
@@ -1203,14 +1219,36 @@ impl Index {
                     && (name(&alias.ident) != name(&alias.rename)
                         || self.hides_binding(&alias.rename)) =>
             {
-                self.unavailable(&alias.rename)
+                self.block_import(&alias.rename)
             }
             UseTree::Name(leaf)
                 if !module_keyword(&leaf.ident) && self.hides_binding(&leaf.ident) =>
             {
-                self.unavailable(&leaf.ident)
+                self.block_import(&leaf.ident)
             }
             _ => {}
+        }
+    }
+
+    /// A block function keeps its name beside an import of that name in the
+    /// same block, since a value import there fails to compile (E0255). A
+    /// callable of an enclosing scope stays the name's candidate, since an
+    /// import confined to other namespaces preserves the callable's value
+    /// binding.
+    fn block_import(&mut self, ident: &Ident) {
+        let key = name(ident);
+        if matches!(
+            self.scopes.last().and_then(|scope| scope.items.get(&key)),
+            Some(Binding::Callable(..))
+        ) {
+            return;
+        }
+        match self.lookup(&key) {
+            Some(Binding::Callable(id, _) | Binding::Undetermined(id)) => {
+                let id = *id;
+                self.bind(ident, Binding::Undetermined(id));
+            }
+            _ => self.unavailable(ident),
         }
     }
 
@@ -1233,9 +1271,6 @@ impl Index {
                 }
                 return;
             }
-            // An alias of a name's own spelling binds what the name alone
-            // binds, so the scan reads the alias as the unrenamed import.
-            UseTree::Rename(alias) if name(&alias.ident) == name(&alias.rename) => false,
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
                 let local = match self.lookup(&original) {
@@ -1246,7 +1281,10 @@ impl Index {
                 if original != "self" {
                     path.push(original.clone());
                 }
-                if !path.is_empty() {
+                let uses_recorded = original == name(&alias.rename)
+                    && !self.scopes.is_empty()
+                    && self.lookup(&original).is_none();
+                if !path.is_empty() && !uses_recorded {
                     self.push(alias.span(), Event::Reference(path, local));
                 }
                 let rename = matches!(original.as_str(), "Failure" | "Violation");
@@ -1487,7 +1525,7 @@ impl Index {
                     let id = *id;
                     self.file.functions[id].changed = true;
                 }
-                Some(Binding::Callable(_, true)) | None => {}
+                Some(Binding::Callable(_, true) | Binding::Undetermined(_)) | None => {}
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {

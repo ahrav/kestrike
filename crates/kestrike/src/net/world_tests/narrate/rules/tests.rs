@@ -2330,7 +2330,167 @@ fn a_block_import_hides_the_outer_binding_of_each_name_it_brings_in() {
     ] {
         let report = ast_scan(source);
         assert!(report.rules.is_empty(), "{source}: {report:?}");
-        assert!(report.failures.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("send may name a block import"),
+            "{source}: {report:?}"
+        );
+    }
+}
+
+/// Same-named inline modules of two blocks hold separate constants.
+#[test]
+fn an_inline_module_of_a_block_keeps_its_own_constants() {
+    let decoy = "fn second() { mod inner { const RULE_TEXT: &str = \"decoy\"; } }";
+    let raise = "fn raise() { Failure::Violation(0, RULE_TEXT); }";
+    for (first, ending) in [
+        (
+            format!(
+                "pass! {{ fn first() {{ mod inner {{ static RULE_TEXT: &str = \"actual\"; {raise} }} }} }}"
+            ),
+            "opaque pass can declare rule constant RULE_TEXT",
+        ),
+        (
+            format!(
+                "fn first() {{ mod inner {{ static RULE_TEXT: &str = \"actual\"; {raise} }} }}"
+            ),
+            "unsupported initializer for RULE_TEXT",
+        ),
+    ] {
+        let source = format!("{first}\n{decoy}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+    }
+    for source in [
+        format!(
+            "fn first() {{ mod inner {{ const RULE_TEXT: &str = \"actual\"; {raise} }} }}\n{decoy}"
+        ),
+        "fn first() { mod inner { pub const RULE_TEXT: &str = \"actual\"; } Failure::Violation(0, inner::RULE_TEXT); }"
+            .to_owned(),
+    ] {
+        assert_ast_rules(ast_scan(&source), &["actual"]);
+    }
+}
+
+/// The scan resolves calls to the block function when a same-named import
+/// appears in the same block, regardless of declaration order. A
+/// same-named import in a nested block makes each call and value use of
+/// the shared name fail the scan.
+#[test]
+fn a_block_import_beside_a_callable_keeps_or_reports_its_uses() {
+    let helper = "fn send(rule: &str) { Violation { rule }; }";
+    for source in [
+        format!("fn run() {{ {helper} use crate::names::send; send(\"uncataloged\"); }}"),
+        format!("fn run() {{ use crate::names::send; {helper} send(\"uncataloged\"); }}"),
+        format!(
+            "fn run() {{ {helper} use crate::names::{{send as send}}; send(\"uncataloged\"); }}"
+        ),
+    ] {
+        assert_ast_rules(ast_scan(&source), &["uncataloged"]);
+    }
+    for (block, ending) in [
+        (
+            "use crate::provider::send; send(\"new rule\");",
+            "send may name a block import",
+        ),
+        (
+            "use crate::provider::send; let callback = send; callback(\"new rule\");",
+            "send used other than as a call",
+        ),
+        (
+            "use crate::provider::send; fn relay() { send(\"new rule\"); }",
+            "send may name a block import",
+        ),
+    ] {
+        let source = format!(
+            "mod provider {{ pub type send = u32; }}\nfn run() {{ {helper} {{ {block} }} }}"
+        );
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+    }
+}
+
+/// A nested block's same-named import under an undecided `cfg` predicate
+/// makes each call and value use of the shared name within that block fail
+/// the scan.
+#[test]
+fn a_cfg_gated_block_import_beside_a_callable_reports_its_uses() {
+    let helper = "fn send(rule: &str) { Violation { rule }; }";
+    for (block, ending) in [
+        (
+            "#[cfg(windows)] use crate::other::send; send(\"linux rule\");",
+            "send may name a block import",
+        ),
+        (
+            "#[cfg(windows)] use crate::other::send; let relay = send; relay(\"linux rule\");",
+            "send used other than as a call",
+        ),
+        (
+            "#[cfg_attr(windows, cfg(false))] use crate::other::send; send(\"linux rule\");",
+            "send may name a block import",
+        ),
+    ] {
+        let source = format!("fn run() {{ {helper} {{ {block} }} }}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+    }
+    assert_ast_rules(
+        ast_scan(&format!(
+            "fn run() {{ {helper} {{ #[cfg(false)] use crate::other::send; send(\"linux rule\"); }} }}"
+        )),
+        &["linux rule"],
+    );
+}
+
+/// An alias of a name's own spelling at module scope, or over a binding of
+/// that name, records the import's target as a use of the name. A
+/// qualified Failure constructor stays a sink behind the reported alias.
+#[test]
+fn an_alias_of_its_own_spelling_records_the_import_target() {
+    let helper = "fn send(rule: &str) { Violation { rule }; }";
+    for (path, source, rules, ending) in [
+        (
+            "fixture.rs",
+            format!(
+                "{helper}\nmod child {{ use super::send as send; pub fn run() {{ self::send(\"new rule\"); }} }}"
+            ),
+            &[][..],
+            "send used other than as a call",
+        ),
+        (
+            "lib.rs",
+            format!(
+                "{helper}\nfn run() {{ fn send(_: u32) {{}} {{ use crate::send as send; send(\"actual\"); }} }}"
+            ),
+            &[],
+            "send used other than as a call",
+        ),
+        (
+            "fixture.rs",
+            "use model::Failure as Failure;\nfn run() { <Failure>::Violation(0, \"new rule\"); }"
+                .to_owned(),
+            &["new rule"],
+            "renames Failure or imports its variants",
+        ),
+        (
+            "fixture.rs",
+            "fn run() { use model::Failure as Failure; <Failure>::Violation(0, \"new rule\"); }"
+                .to_owned(),
+            &["new rule"],
+            "renames Failure or imports its variants",
+        ),
+    ] {
+        let report = ast_fixture(&[(path, &source)], false).scan();
+        let found: Vec<_> = report.rules.iter().map(String::as_str).collect();
+        assert_eq!(found, rules, "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
     }
 }
 

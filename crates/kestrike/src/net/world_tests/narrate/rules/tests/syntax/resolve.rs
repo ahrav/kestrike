@@ -433,6 +433,10 @@ impl<'a> Solver<'a> {
             match event {
                 Event::Call(call) if !call.shadowed && is_target(&call.path, call.local) => {
                     let name = &function.name;
+                    if call.undetermined {
+                        self.error(file, site, &format!("{name} may name a block import"));
+                        continue;
+                    }
                     if function.method != call.method {
                         if function.method && call.path.len() > 1 {
                             self.error(
@@ -503,7 +507,18 @@ fn path_group_matches(group: &str, path: &[String], target: &str) -> bool {
             }
         }
         _ => {
+            // Relative paths match group segments by module name, the part
+            // ahead of a block module's `@` offset.
             let name = prefix.collect::<Vec<_>>().join("/");
+            let target: String = target
+                .split_terminator('/')
+                .map(|segment| {
+                    let module = segment
+                        .split_once('@')
+                        .map_or(segment, |(module, _)| module);
+                    format!("{module}/")
+                })
+                .collect();
             return target == format!("{name}/") || target.ends_with(&format!("/{name}/"));
         }
     }
