@@ -77,3 +77,60 @@ fn inline_and_external_alternatives_cannot_share_rule_credit() {
         );
     }
 }
+
+#[test]
+fn a_file_every_route_reaches_through_a_false_cfg_holds_no_rule_evidence() {
+    let raise = |rule: &str| format!("pub fn raise() {{ Failure::Violation(0, \"{rule}\"); }}");
+    let (active, shared, tested, orphan) = (
+        raise("active"),
+        raise("shared"),
+        raise("tested"),
+        raise("orphan"),
+    );
+    let disabled = format!("mod child;\n{}", raise("disabled"));
+    let off = format!("#![cfg(false)]\nmod nested;\n{}", raise("inner off"));
+    let (child, nested) = (raise("disabled child"), raise("nested off"));
+    let active = format!("#[cfg(any())] #[path = \"shared.rs\"] mod alias;\n{active}");
+    // The crate root's `include!` reaches its tree with no `mod` edge, and
+    // the tree's known-false declaration leaves that route standing.
+    let root = "::core::include!(\"tree.rs\");\n#[cfg(any())] #[path = \"tree.rs\"] mod tree;\nmod active;\n#[cfg(any())] mod disabled;\nmod shared;\n#[cfg(test)] mod tested;\nmod off;";
+    let tree = raise("included");
+    let corpus = ast_fixture(
+        &[
+            ("lib.rs", root),
+            ("active.rs", &active),
+            ("disabled.rs", &disabled),
+            ("disabled/child.rs", &child),
+            ("shared.rs", &shared),
+            ("tested.rs", &tested),
+            ("off.rs", &off),
+            ("off/nested.rs", &nested),
+            ("orphan.rs", &orphan),
+            ("tree.rs", &tree),
+        ],
+        false,
+    );
+    let report = corpus.scan();
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(
+        report.rules,
+        ["active", "included", "orphan", "shared", "tested"]
+            .map(String::from)
+            .into(),
+        "{report:?}"
+    );
+    for (path, rule) in [
+        ("disabled.rs", "disabled"),
+        ("disabled/child.rs", "disabled child"),
+        ("off.rs", "inner off"),
+        ("off/nested.rs", "nested off"),
+    ] {
+        assert!(!corpus.writes(|found| found == path, rule, &[]), "{path}");
+        assert_eq!(
+            corpus.modules.contains_key(path),
+            path == "off.rs",
+            "{path}"
+        );
+    }
+    assert!(corpus.writes(|found| found == "shared.rs", "shared", &[]));
+}

@@ -113,6 +113,10 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
+    /// A block import of a name that a binding in scope also holds. The
+    /// import's namespace decides which of the two a use names, so a use
+    /// of the name fails the scan.
+    Masked,
 }
 
 impl Binding {
@@ -174,9 +178,11 @@ struct Index {
     inline: Vec<modules::Part>,
     history_ending: bool,
     is_failure_impl: bool,
-    /// Whether the visited items stand in the item list of a trait or of a
-    /// trait impl. The scan treats a method in either list as potentially
-    /// reachable from outside the scanned sources.
+    /// Whether the nearest impl, trait or inline module that encloses the
+    /// visited node is a trait or a trait impl. The scan treats the methods
+    /// and the macro-written functions there as reachable from outside the
+    /// scanned sources. An expression or type macro clears it, since the
+    /// functions it writes stand outside the item list.
     is_trait_impl: bool,
     impl_owner: Option<Vec<String>>,
     /// The names of the macros whose parsed inputs enclose the visited
@@ -194,6 +200,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             owners: vec![Owner::default()],
             functions: Vec::new(),
             modules: Vec::new(),
+            includes: Vec::new(),
         },
         owner: 0,
         function: None,
@@ -211,6 +218,11 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         macro_block: None,
     };
     match syn::parse_file(text) {
+        Ok(file) if disabled(&file.attrs) => {
+            for item in &file.items {
+                index.inactive_item(item);
+            }
+        }
         Ok(file) if index.active(&file.attrs) => index.visit_file(&file),
         Ok(_) => {}
         Err(error) => index.error(error.span(), format!("cannot parse Rust source: {error}")),
@@ -231,26 +243,142 @@ fn rule_name(word: &str) -> bool {
 
 /// A `use` alias for `self`, `crate` or `super` binds only in the type
 /// namespace.
+/// The names and source paths of a `use` item that the parser keeps as
+/// verbatim tokens, as a group with a `::`-rooted member is. A rooted path
+/// starts with an empty segment.
+fn verbatim_use(tokens: &TokenStream) -> Option<Vec<(String, Span, Vec<String>)>> {
+    let tree = (|input: syn::parse::ParseStream<'_>| {
+        input.call(Attribute::parse_outer)?;
+        input.parse::<Visibility>()?;
+        input.parse::<syn::Token![use]>()?;
+        input.parse::<TokenStream>()
+    })
+    .parse2(tokens.clone())
+    .ok()?;
+    let tokens: Vec<_> = tree.into_iter().collect();
+    let mut out = Vec::new();
+    use_members(&tokens, &[], &mut out);
+    Some(out)
+}
+
+fn use_members(
+    tokens: &[TokenTree],
+    prefix: &[String],
+    out: &mut Vec<(String, Span, Vec<String>)>,
+) {
+    let separator = |token: &TokenTree| matches!(token, TokenTree::Punct(p) if matches!(p.as_char(), ',' | ';'));
+    for member in tokens.split(separator) {
+        let mut path = prefix.to_vec();
+        if let [TokenTree::Punct(a), TokenTree::Punct(b), ..] = member
+            && path_sep(a, b)
+        {
+            path = vec![String::new()];
+        }
+        let mut last = None;
+        let mut rest = member.iter();
+        while let Some(token) = rest.next() {
+            match token {
+                TokenTree::Ident(word) if word == "as" => {
+                    if let Some(TokenTree::Ident(alias)) = rest.next() {
+                        out.push((name(alias), alias.span(), path.clone()));
+                    }
+                    last = None;
+                    break;
+                }
+                TokenTree::Ident(word) => {
+                    path.push(name(word));
+                    last = Some(word.clone());
+                }
+                TokenTree::Punct(glob) if glob.as_char() == '*' => {
+                    out.push(("*".to_owned(), glob.span(), path.clone()));
+                    last = None;
+                    break;
+                }
+                TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace => {
+                    let inner: Vec<_> = group.stream().into_iter().collect();
+                    use_members(&inner, &path, out);
+                    last = None;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(word) = last
+            && word != "self"
+        {
+            out.push((name(&word), word.span(), path));
+        }
+    }
+}
+
+/// The outer attributes and the name of a foreign static written with a
+/// `safe` or `unsafe` qualifier.
+fn verbatim_static(tokens: &TokenStream) -> Option<(Vec<Attribute>, Ident)> {
+    (|input: syn::parse::ParseStream<'_>| {
+        let attrs = input.call(Attribute::parse_outer)?;
+        input.parse::<Visibility>()?;
+        if input.peek(syn::Token![unsafe]) {
+            input.parse::<syn::Token![unsafe]>()?;
+        } else if input
+            .fork()
+            .parse::<Ident>()
+            .is_ok_and(|word| word == "safe")
+        {
+            input.parse::<Ident>()?;
+        }
+        input.parse::<syn::Token![static]>()?;
+        if input.peek(syn::Token![mut]) {
+            input.parse::<syn::Token![mut]>()?;
+        }
+        let ident = input.parse::<Ident>()?;
+        input.parse::<TokenStream>()?;
+        Ok((attrs, ident))
+    })
+    .parse2(tokens.clone())
+    .ok()
+}
+
+/// The relative path of an `include!` of the core or standard library.
+fn included_path(mac: &syn::Macro) -> Option<String> {
+    let names: Vec<_> = mac
+        .path
+        .segments
+        .iter()
+        .map(|seg| seg.ident.unraw())
+        .collect();
+    let library = match names.as_slice() {
+        [last] => mac.path.leading_colon.is_none() && last == "include",
+        [crate_name, last] => (crate_name == "core" || crate_name == "std") && last == "include",
+        _ => false,
+    };
+    let path = syn::parse2::<syn::LitStr>(mac.tokens.clone()).ok()?;
+    (library && path.suffix().is_empty()).then(|| path.value())
+}
+
 fn module_keyword(ident: &Ident) -> bool {
     ident == "self" || ident == "crate" || ident == "super"
 }
 
-fn rule_renames<'a>(tree: &'a syn::UseTree, out: &mut Vec<&'a Ident>) {
+/// The rule-named names an import binds by a rename of another spelling.
+/// In a macro's input, where the expansion decides what the import binds,
+/// a same-spelling rename and a plain import count as well.
+fn rule_renames<'a>(tree: &'a syn::UseTree, quoted: bool, out: &mut Vec<&'a Ident>) {
     use syn::UseTree;
     match tree {
-        UseTree::Path(path) => rule_renames(&path.tree, out),
+        UseTree::Path(path) => rule_renames(&path.tree, quoted, out),
         UseTree::Group(group) => {
             for tree in &group.items {
-                rule_renames(tree, out);
+                rule_renames(tree, quoted, out);
             }
         }
         UseTree::Rename(alias)
             if !module_keyword(&alias.ident)
-                && name(&alias.ident) != name(&alias.rename)
+                && (quoted || name(&alias.ident) != name(&alias.rename))
                 && rule_name(&name(&alias.rename)) =>
         {
             out.push(&alias.rename);
         }
+        UseTree::Name(leaf) if quoted && rule_name(&name(&leaf.ident)) => out.push(&leaf.ident),
         _ => {}
     }
 }
@@ -390,7 +518,6 @@ impl Index {
     fn function(&mut self, sig: &Signature, body: &Block, visible: bool, associated: bool) {
         let local_impl = associated && !self.scopes.is_empty();
         let quoted = !self.macro_names.is_empty() && !self.scopes.is_empty();
-        let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
         let saved_owner = self.impl_owner.clone();
         if !associated {
             self.impl_owner = None;
@@ -432,7 +559,6 @@ impl Index {
         self.walk_block(body, inspect);
         self.scopes = scopes;
         self.function = previous;
-        self.is_trait_impl = trait_impl;
         self.observing_return = saved_return;
         self.impl_owner = saved_owner;
     }
@@ -492,7 +618,7 @@ impl Index {
 
     fn visit_owned_item(&mut self, item: &Item) {
         if !self.active(item_attrs(item)) {
-            return;
+            return self.inactive_item(item);
         }
         let candidate = match item {
             Item::Fn(item) if matches!(item.vis, Visibility::Inherited) => Some(&item.sig.ident),
@@ -526,9 +652,46 @@ impl Index {
         self.owner = previous;
     }
 
+    /// Records each external module that a known-false item declares,
+    /// through its nested inline modules, as a route the build never takes.
+    fn inactive_item(&mut self, item: &Item) {
+        let Item::Mod(item) = item else {
+            return;
+        };
+        if !self.macro_names.is_empty() {
+            return;
+        }
+        let Ok(path) = Attributes::read(&item.attrs).and_then(Attributes::module_path) else {
+            return;
+        };
+        let part = modules::Part {
+            name: name(&item.ident),
+            path,
+        };
+        match &item.content {
+            None => self.file.modules.push(modules::Declaration {
+                inline: self.inline.clone(),
+                external: part,
+                is_inline: false,
+                active: false,
+                place: item.ident.span().into(),
+            }),
+            Some((_, items)) => {
+                self.inline.push(part);
+                for item in items {
+                    self.inactive_item(item);
+                }
+                self.inline.pop();
+            }
+        }
+    }
+
     fn active_item(&mut self, item: &Item) {
         if let Item::Verbatim(tokens) = item {
             if self.verbatim_active(tokens) {
+                for (imported, span, source) in verbatim_use(tokens).unwrap_or_default() {
+                    self.path_import(span, imported, source, false);
+                }
                 self.opaque(item.span(), "unparsed item", tokens);
             }
         } else {
@@ -569,6 +732,8 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item(&mut self, item: &'ast Item) {
         if self.active(item_attrs(item)) {
             self.active_item(item);
+        } else {
+            self.inactive_item(item);
         }
     }
 
@@ -582,7 +747,7 @@ impl<'ast> Visit<'ast> for Index {
                 Expr::RawAddr(reference)
                     if matches!(reference.mutability, syn::PointerMutability::Mut(_)) =>
                 {
-                    self.mark_written(&reference.expr)
+                    self.mark_place_written(&reference.expr)
                 }
                 Expr::Reference(reference) if reference.mutability.is_some() => {
                     self.mark_place_written(&reference.expr)
@@ -619,15 +784,20 @@ impl<'ast> Visit<'ast> for Index {
                 return;
             }
         }
-        let part = modules::Part {
-            name: name(&item.ident),
-            path,
+        // A module that a block declares is private to that block, so its
+        // identity carries the block's place beside its name, and no path
+        // from outside the block names it.
+        let module = match self.block {
+            Some((open, _)) if !self.scopes.is_empty() => format!("{}@{open}", name(&item.ident)),
+            _ => name(&item.ident),
         };
+        let part = modules::Part { name: module, path };
         if self.macro_names.is_empty() {
             self.file.modules.push(modules::Declaration {
                 inline: self.inline.clone(),
                 external: part.clone(),
                 is_inline: item.content.is_some(),
+                active: true,
                 place: item.ident.span().into(),
             });
         }
@@ -747,9 +917,9 @@ impl<'ast> Visit<'ast> for Index {
         if quoted || self.scopes.is_empty() {
             for ident in self.foreign_statics(item) {
                 if quoted {
-                    self.quoted(ident);
+                    self.quoted(&ident);
                 } else {
-                    self.unavailable(ident);
+                    self.unavailable(&ident);
                 }
             }
         }
@@ -815,7 +985,7 @@ impl<'ast> Visit<'ast> for Index {
         let quoted = !self.macro_names.is_empty();
         if quoted || self.scopes.is_empty() {
             let mut renames = Vec::new();
-            rule_renames(&item.tree, &mut renames);
+            rule_renames(&item.tree, quoted, &mut renames);
             for ident in renames {
                 if quoted {
                     self.quoted(ident);
@@ -889,6 +1059,12 @@ impl<'ast> Visit<'ast> for Index {
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
                 let shadowed = binding.is_some() && local.is_none();
+                if matches!(binding, Some(Binding::Masked)) {
+                    self.error(
+                        callee.span(),
+                        format!("a block import can rebind {}", path[0]),
+                    );
+                }
                 let min_arity = args.min_arity;
                 let args = self.call_values(&args);
                 self.push(
@@ -1056,9 +1232,14 @@ impl<'ast> Visit<'ast> for Index {
         self.closure(closure, None);
     }
 
+    /// A statement macro can expand to an item of its block, so its words
+    /// are possible declarations there.
     fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
         if self.active(&node.attrs) {
-            visit::visit_stmt_macro(self, node);
+            for attr in &node.attrs {
+                self.visit_attribute(attr);
+            }
+            self.macro_tokens(&node.mac, true, None);
         }
     }
 
@@ -1117,11 +1298,34 @@ impl<'ast> Visit<'ast> for Index {
         if let Some(ident) = &item.ident {
             self.visit_ident(ident);
         }
+        if self.macro_names.is_empty()
+            && self.scopes.is_empty()
+            && let Some(path) = included_path(&item.mac)
+        {
+            let base = std::path::Path::new(&self.file.path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(""));
+            if let Some(path) = base.join(path).to_str() {
+                self.file.includes.push(path.to_owned());
+            }
+        }
         self.macro_tokens(&item.mac, item.ident.is_none(), item.ident.as_ref());
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         self.macro_tokens(mac, false, None);
+    }
+
+    fn visit_expr_macro(&mut self, node: &'ast syn::ExprMacro) {
+        let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
+        visit::visit_expr_macro(self, node);
+        self.is_trait_impl = trait_items;
+    }
+
+    fn visit_type_macro(&mut self, node: &'ast syn::TypeMacro) {
+        let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
+        visit::visit_type_macro(self, node);
+        self.is_trait_impl = trait_items;
     }
 }
 
@@ -1293,8 +1497,11 @@ impl Index {
     /// A name that a macro's parsed input declares is a possible declaration:
     /// the expansion determines whether it emits that declaration.
     fn quoted(&mut self, ident: &Ident) {
+        let Some(origin) = self.macro_names.last() else {
+            return;
+        };
         let event = Event::Opaque {
-            name: self.macro_names.last().cloned().unwrap_or_default(),
+            name: origin.clone(),
             words: BTreeSet::new(),
             constants: BTreeSet::from([name(ident)]),
             sink: false,
@@ -1305,46 +1512,62 @@ impl Index {
         self.push(ident.span(), event);
     }
 
-    fn foreign_statics<'a>(&mut self, item: &'a syn::ItemForeignMod) -> Vec<&'a Ident> {
+    /// The active statics of an extern block, the `safe static` and
+    /// `unsafe static` forms that the parser keeps as verbatim tokens
+    /// included.
+    fn foreign_statics(&mut self, item: &syn::ItemForeignMod) -> Vec<Ident> {
         let mut statics = Vec::new();
         for foreign in &item.items {
-            if let syn::ForeignItem::Static(foreign) = foreign
-                && self.active(&foreign.attrs)
-            {
-                statics.push(&foreign.ident);
+            let (attrs, ident) = match foreign {
+                syn::ForeignItem::Static(foreign) => (foreign.attrs.clone(), foreign.ident.clone()),
+                syn::ForeignItem::Verbatim(tokens) => match verbatim_static(tokens) {
+                    Some(found) => found,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if self.active(&attrs) {
+                statics.push(ident);
             }
         }
         statics
     }
 
-    fn block_imports(&mut self, tree: &syn::UseTree) {
+    /// Masks each name a block import brings in over the binding in scope
+    /// that holds it. A value item of the import's own block names a value
+    /// the import cannot also bind, so that item stands. A rename of another
+    /// spelling with no binding in scope binds an unsupported rule source,
+    /// and a plain import with none resolves through its path import.
+    fn block_imports(&mut self, tree: &syn::UseTree, block_values: &BTreeSet<String>) {
         use syn::UseTree;
         match tree {
-            UseTree::Path(path) => self.block_imports(&path.tree),
+            UseTree::Path(path) => self.block_imports(&path.tree, block_values),
             UseTree::Group(group) => {
                 for tree in &group.items {
-                    self.block_imports(tree);
+                    self.block_imports(tree, block_values);
                 }
             }
-            UseTree::Rename(alias)
-                if !module_keyword(&alias.ident)
-                    && alias.rename != "_"
-                    && (name(&alias.ident) != name(&alias.rename)
-                        || self.hides_binding(&alias.rename)) =>
-            {
-                self.unavailable(&alias.rename)
+            UseTree::Rename(alias) if !module_keyword(&alias.ident) && alias.rename != "_" => {
+                let renamed = name(&alias.ident) != name(&alias.rename);
+                self.mask_import(&alias.rename, renamed, block_values);
             }
-            UseTree::Name(leaf)
-                if !module_keyword(&leaf.ident) && self.hides_binding(&leaf.ident) =>
-            {
-                self.unavailable(&leaf.ident)
+            UseTree::Name(leaf) if !module_keyword(&leaf.ident) => {
+                self.mask_import(&leaf.ident, false, block_values);
             }
             _ => {}
         }
     }
 
-    fn hides_binding(&self, ident: &Ident) -> bool {
-        rule_name(&name(ident)) || self.lookup(&name(ident)).is_some()
+    fn mask_import(&mut self, ident: &Ident, renamed: bool, block_values: &BTreeSet<String>) {
+        let bound = name(ident);
+        if block_values.contains(&bound) {
+            return;
+        }
+        if self.lookup(&bound).is_some() {
+            self.bind(ident, Binding::Masked);
+        } else if renamed {
+            self.unavailable(ident);
+        }
     }
 
     fn path_import(&mut self, span: Span, name: String, source: Vec<String>, type_only: bool) {
@@ -1436,13 +1659,30 @@ impl Index {
         }
     }
 
+    /// The names of the active value items a block declares.
+    fn block_values(&mut self, block: &Block) -> BTreeSet<String> {
+        let mut values = BTreeSet::new();
+        for stmt in &block.stmts {
+            let (attrs, ident) = match stmt {
+                Stmt::Item(Item::Fn(item)) => (&item.attrs, &item.sig.ident),
+                Stmt::Item(Item::Const(item)) => (&item.attrs, &item.ident),
+                Stmt::Item(Item::Static(item)) => (&item.attrs, &item.ident),
+                _ => continue,
+            };
+            if !disabled(attrs) {
+                values.insert(name(ident));
+            }
+        }
+        values
+    }
+
     fn walk_block(&mut self, block: &Block, returns: bool) {
         let enclosing_block = self.block.replace((
             block.brace_token.span.open().into(),
             block.brace_token.span.close().into(),
         ));
         self.scopes.push(Scope::default());
-        let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
+        let block_values = self.block_values(block);
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) => {
@@ -1465,11 +1705,18 @@ impl Index {
                 }
                 Stmt::Item(Item::ForeignMod(item)) if self.active(&item.attrs) => {
                     for ident in self.foreign_statics(item) {
-                        self.unavailable(ident);
+                        self.unavailable(&ident);
                     }
                 }
                 Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
-                    self.block_imports(&item.tree)
+                    self.block_imports(&item.tree, &block_values)
+                }
+                Stmt::Item(Item::Verbatim(tokens)) if self.verbatim_active(tokens) => {
+                    for (imported, span, _) in verbatim_use(tokens).unwrap_or_default() {
+                        if !block_values.contains(&imported) && self.lookup(&imported).is_some() {
+                            self.bind(&Ident::new(&imported, span), Binding::Masked);
+                        }
+                    }
                 }
                 Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
                     let id =
@@ -1499,7 +1746,6 @@ impl Index {
                 self.visit_stmt(last);
             }
         }
-        self.is_trait_impl = trait_items;
         self.scopes.pop();
         self.block = enclosing_block;
     }
@@ -1661,7 +1907,7 @@ impl Index {
                     let id = *id;
                     self.file.functions[id].changed = true;
                 }
-                Some(Binding::Callable(_, true)) | None => {}
+                Some(Binding::Callable(_, true) | Binding::Masked) | None => {}
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {

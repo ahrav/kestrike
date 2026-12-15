@@ -125,4 +125,8 @@ pub(super) struct File {
     pub(super) owners: Vec<Owner>,
     pub(super) functions: Vec<Function>,
     pub(super) modules: Vec<modules::Declaration>,
+    /// The paths, from the source root, that a module-level `include!` of
+    /// the file names. A known-false `mod` declaration of such a path
+    /// leaves it a root.
+    pub(super) includes: Vec<String>,
 }

@@ -18,10 +18,14 @@ pub(super) struct Part {
     pub(super) path: Option<String>,
 }
 
+/// One `mod` item of a scanned file. `active` is false where the item's
+/// configuration, or that of an enclosing module or of the file, is known
+/// false, so the declaration is a route the build never takes.
 pub(super) struct Declaration {
     pub(super) inline: Vec<Part>,
     pub(super) external: Part,
     pub(super) is_inline: bool,
+    pub(super) active: bool,
     pub(super) place: Place,
 }
 
@@ -130,11 +134,43 @@ fn record_body<'a>(
     }
 }
 
+/// The module label of each scanned file, and the files whose every route
+/// passes a known-false `mod` declaration.
+pub(super) struct Map {
+    pub(super) labels: BTreeMap<String, String>,
+    pub(super) inactive: BTreeSet<String>,
+}
+
+/// The one scanned file a known-false external declaration names, read
+/// with its source's final lookup mode.
+fn inactive_target<'a>(
+    files: &BTreeMap<&'a str, &[Declaration]>,
+    source: &str,
+    declaration: &Declaration,
+    mode: Modes,
+) -> Option<&'a str> {
+    let mut paths = candidates(source, declaration, mode.explicit)?;
+    if mode.explicit && mode.plain {
+        paths.extend(candidates(source, declaration, false)?);
+    }
+    let mut targets: Vec<_> = paths
+        .iter()
+        .filter_map(|path| files.get_key_value(path.to_str()?).map(|(&path, _)| path))
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    match targets[..] {
+        [target] => Some(target),
+        _ => None,
+    }
+}
+
 pub(super) fn map<'a>(
     files: impl Iterator<Item = (&'a str, &'a [Declaration])>,
     omitted: &BTreeSet<&str>,
+    included: &BTreeSet<&str>,
     failures: &mut Vec<String>,
-) -> BTreeMap<String, String> {
+) -> Map {
     let files: BTreeMap<_, _> = files.collect();
     let mut owners: BTreeMap<&str, Modes> = BTreeMap::new();
     let mut edges = BTreeMap::new();
@@ -143,7 +179,7 @@ pub(super) fn map<'a>(
         let mut next: BTreeMap<_, Edge<'_>> = BTreeMap::new();
         let mut bodies = BTreeMap::new();
         for (&source, declarations) in &files {
-            for declaration in *declarations {
+            for declaration in declarations.iter().filter(|declaration| declaration.active) {
                 let site = declaration.place;
                 let name = declaration.name();
                 if declaration.is_inline {
@@ -235,7 +271,26 @@ pub(super) fn map<'a>(
             failures.push("module path ownership did not stabilize".into());
         }
     }
-    let mut out = BTreeMap::new();
+    // A file that an active declaration owns takes its owner's route. A
+    // file that no active declaration owns is a root of its own, as the
+    // crate's `include!` root is, unless a known-false declaration names it
+    // and no `include!` does.
+    let mut routed_inactive = BTreeSet::new();
+    for (&source, declarations) in &files {
+        let mode = owners.get(source).copied().unwrap_or_default();
+        for declaration in declarations
+            .iter()
+            .filter(|declaration| !declaration.active && !declaration.is_inline)
+        {
+            if let Some(target) = inactive_target(&files, source, declaration, mode)
+                && !included.contains(target)
+            {
+                routed_inactive.insert(target);
+            }
+        }
+    }
+    let mut labels = BTreeMap::new();
+    let mut inactive = BTreeSet::new();
     for &path in files.keys() {
         let mut names = Vec::new();
         let mut seen = BTreeSet::new();
@@ -248,11 +303,14 @@ pub(super) fn map<'a>(
             names.push(edge.name.as_str());
             current = edge.parent;
         }
+        if routed_inactive.contains(current) {
+            inactive.insert(path.to_owned());
+        }
         let mut name = fallback(current);
         for part in names.into_iter().rev() {
             name.push_str(part);
         }
-        out.insert(path.to_owned(), name);
+        labels.insert(path.to_owned(), name);
     }
-    out
+    Map { labels, inactive }
 }

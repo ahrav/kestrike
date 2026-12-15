@@ -3,26 +3,59 @@
 use super::super::super::{assert_ast_refusal, assert_ast_refusals, ast_fixture};
 
 #[test]
-fn a_bare_constant_cannot_choose_between_other_files_by_ancestry() {
-    let report = ast_fixture(
-        &[
-            ("lib.rs", "mod parent; mod sibling;"),
-            (
-                "parent.rs",
-                "mod child; const RULE_TEXT: &str = \"ancestor\";",
-            ),
-            ("sibling.rs", "const RULE_TEXT: &str = \"imported\";"),
-            (
-                "parent/child.rs",
-                "use crate::sibling::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }",
-            ),
-        ],
-        false,
-    )
-    .scan();
+fn a_bare_constant_reads_its_import_and_never_its_ancestry() {
+    let scan = |child: &str| {
+        ast_fixture(
+            &[
+                ("lib.rs", "mod parent; mod sibling;"),
+                (
+                    "parent.rs",
+                    "mod child; pub const RULE_TEXT: &str = \"ancestor\";",
+                ),
+                ("sibling.rs", "pub const RULE_TEXT: &str = \"imported\";"),
+                ("parent/child.rs", child),
+            ],
+            false,
+        )
+        .scan()
+    };
+    for child in [
+        "use crate::sibling::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+        "use super::super::sibling::{RULE_TEXT};\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { use crate::sibling::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }",
+    ] {
+        let report = scan(child);
+        assert_eq!(
+            report.rules,
+            ["imported".into()].into(),
+            "{child}: {report:?}"
+        );
+        assert!(report.failures.is_empty(), "{child}: {report:?}");
+    }
     assert_ast_refusals(
-        &report,
-        &["parent/child.rs:2:12: ambiguous rule constant RULE_TEXT"],
+        &scan("fn run() { Failure::Violation(0, RULE_TEXT); }"),
+        &["parent/child.rs:1:12: ambiguous rule constant RULE_TEXT"],
+    );
+    for child in [
+        "use crate::absent::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+        "use {::sibling::RULE_TEXT};\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+        "use {crate::sibling::Marker, ::sibling::RULE_TEXT};\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+        "use {::sibling::*};\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+    ] {
+        let report = scan(child);
+        assert!(report.rules.is_empty(), "{child}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{child}: {report:?}");
+        assert!(
+            report.failures[0].starts_with("parent/child.rs:2:12: cannot resolve")
+                && report.failures[0].ends_with("imported rule constant RULE_TEXT"),
+            "{child}: {report:?}"
+        );
+    }
+    assert_ast_refusals(
+        &scan(
+            "const RULE_TEXT: &str = concat!(\"own\");\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+        ),
+        &["parent/child.rs:2:12: unsupported initializer for RULE_TEXT"],
     );
 
     let report = ast_fixture(
@@ -199,10 +232,6 @@ fn an_import_cannot_credit_the_only_namesake_in_another_module() {
             "cannot resolve imported rule constant RULE_TEXT",
         ),
         (
-            r#"const RULE_TEXT: &str = "ancestor"; mod intended { pub const RULE_TEXT: &str = "imported"; } mod child { use super::intended::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
-            "cannot resolve glob-imported rule constant RULE_TEXT",
-        ),
-        (
             r#"const RULE_TEXT: &str = "ancestor"; mod source { pub const RULE_TEXT: &str = "imported"; } mod exporter { pub use crate::source::RULE_TEXT; } mod child { use crate::exporter as via; use via::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
             "cannot resolve glob-imported rule constant RULE_TEXT",
         ),
@@ -210,9 +239,14 @@ fn an_import_cannot_credit_the_only_namesake_in_another_module() {
         let report = ast_fixture(&[("lib.rs", text)], false).scan();
         assert_ast_refusal(&report, reason);
     }
-    let scoped = ast_fixture(&[("lib.rs", r#"use crate::intended::RULE_TEXT; mod intended { pub const RULE_TEXT: &str = "imported"; } fn run() { Failure::Violation(0, RULE_TEXT); }"#)], false).scan();
-    assert_eq!(scoped.rules, ["imported".into()].into());
-    assert!(scoped.failures.is_empty(), "{scoped:?}");
+    for text in [
+        r#"use crate::intended::RULE_TEXT; mod intended { pub const RULE_TEXT: &str = "imported"; } fn run() { Failure::Violation(0, RULE_TEXT); }"#,
+        r#"const RULE_TEXT: &str = "ancestor"; mod intended { pub const RULE_TEXT: &str = "imported"; } mod child { use super::intended::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
+    ] {
+        let scoped = ast_fixture(&[("lib.rs", text)], false).scan();
+        assert_eq!(scoped.rules, ["imported".into()].into(), "{text}");
+        assert!(scoped.failures.is_empty(), "{text}: {scoped:?}");
+    }
 }
 
 #[test]
@@ -282,5 +316,6 @@ fn raise() {
         false,
     )
     .scan();
-    assert_ast_refusals(&report, &["lib.rs:5:5: unsupported named rule source"]);
+    assert_eq!(report.rules, ["imported".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
 }

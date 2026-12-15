@@ -37,21 +37,32 @@ impl Corpus {
             .map(|(path, _)| path.as_str())
             .filter(|path| sources::excluded(path))
             .collect();
-        let files: Vec<_> = input
+        let mut files: Vec<_> = input
             .iter()
             .filter(|(path, _)| !omitted.contains(path.as_str()))
             .map(|(path, text)| index::parse(path, text))
             .collect();
         let mut module_errors = Vec::new();
-        let modules = modules::map(
+        let modules::Map {
+            labels: mut modules,
+            inactive,
+        } = modules::map(
             files
                 .iter()
                 .map(|file| (file.path.as_str(), file.modules.as_slice())),
             &omitted,
+            &files
+                .iter()
+                .flat_map(|file| file.includes.iter().map(String::as_str))
+                .collect(),
             &mut module_errors,
         );
         module_errors.sort_unstable();
         module_errors.dedup();
+        // A file that every route reaches through a known-false `mod`
+        // declaration is outside the build, so it holds no rule evidence.
+        files.retain(|file| !inactive.contains(&file.path));
+        modules.retain(|path, _| !inactive.contains(path));
         let module_names = modules
             .values()
             .cloned()
@@ -59,6 +70,7 @@ impl Corpus {
                 let group = &modules[&file.path];
                 file.modules
                     .iter()
+                    .filter(|decl| decl.active)
                     .map(move |decl| format!("{group}{}", decl.name()))
             }))
             .collect();
@@ -407,6 +419,33 @@ impl<'a> Solver<'a> {
                 .imports(file, site, name, true, true)
                 .next()
                 .is_some();
+        // An unrenamed import whose path names a scanned module binds the
+        // constant that module declares, as the qualified path would.
+        let qualified = qualified.or_else(|| {
+            if !imported {
+                return None;
+            }
+            let mut targets =
+                self.corpus
+                    .imports(file, site, name, true, true)
+                    .map(|(at, source)| {
+                        source.split_last().and_then(|(imported, path)| {
+                            (imported == name).then(|| self.corpus.qualify(file, at, path))?
+                        })
+                    });
+            let first = targets.next()??;
+            targets
+                .all(|target| target.as_ref() == Some(&first))
+                .then_some(first)
+        });
+        let globs: Vec<_> = if prefix.is_empty() && !imported {
+            self.corpus
+                .imports(file, site, "*", true, true)
+                .map(|(at, path)| self.corpus.qualify(file, at, path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
         for (other, at, event) in self.corpus.events() {
@@ -419,12 +458,15 @@ impl<'a> Solver<'a> {
                 } if declared == name => {
                     let target = self.corpus.group(other, &at.inline);
                     if qualified.as_ref().is_none_or(|group| group == &target) {
+                        // Ancestry binds no name: a bare name reads its own
+                        // module's declaration, then a glob import's module,
+                        // and ties every other module.
                         let rank = if qualified.is_some() {
                             usize::from(other != file)
                         } else if other == file && target == group {
                             0
-                        } else if other == file && !imported && group.starts_with(&target) {
-                            group.len().saturating_sub(target.len())
+                        } else if globs.contains(&Some(target.clone())) {
+                            1
                         } else {
                             usize::MAX
                         };
@@ -442,8 +484,24 @@ impl<'a> Solver<'a> {
                     let local = path.len() == 1 && other == file && at.inline == site.inline;
                     let shadows = local
                         && block.is_some_and(|(start, end)| (start..=end).contains(&site.place));
+                    // A qualified read looks in its target module alone. A
+                    // bare read sees its own module, each glob import's
+                    // module and, for a header, every module the remote
+                    // fallback reaches.
+                    let opaque_group = self.corpus.group(other, &at.inline);
+                    let (declares, names) = match &qualified {
+                        Some(target) => {
+                            let here = &opaque_group == target;
+                            (here, here)
+                        }
+                        None => (
+                            true,
+                            opaque_group == group || globs.contains(&Some(opaque_group.clone())),
+                        ),
+                    };
                     if (block.is_none() || shadows)
-                        && (constants.contains(name) || *item && local && words.contains(name))
+                        && (declares && constants.contains(name)
+                            || *item && names && words.contains(name))
                     {
                         hidden.push((other, at, macro_name, shadows));
                     }
@@ -470,7 +528,24 @@ impl<'a> Solver<'a> {
             return;
         }
         match matches.as_slice() {
+            [] if imported => self.error(
+                file,
+                site,
+                &format!("cannot resolve imported rule constant {name}"),
+            ),
             [] => self.error(file, site, &format!("no string constant {name}")),
+            [(_, false, _, _), ..] if globs.iter().any(Option::is_none) => {
+                self.error(
+                    file,
+                    site,
+                    &format!("cannot resolve glob-imported rule constant {name}"),
+                );
+            }
+            [(_, false, _, _), ..] if imported && qualified.is_none() => self.error(
+                file,
+                site,
+                &format!("cannot resolve imported rule constant {name}"),
+            ),
             [(first, _, _, _), (second, _, _, _), ..] if first == second => {
                 self.error(file, site, &format!("ambiguous rule constant {name}"))
             }
@@ -484,22 +559,6 @@ impl<'a> Solver<'a> {
                     file,
                     site,
                     &format!("cannot resolve imported rule constant {name}"),
-                );
-            }
-            [(rank, false, target, _), ..]
-                if prefix.is_empty()
-                    && *rank != usize::MAX
-                    && self
-                        .corpus
-                        .imports(file, site, "*", true, true)
-                        .any(|(at, path)| {
-                            self.corpus.qualify(file, at, path).as_ref() != Some(target)
-                        }) =>
-            {
-                self.error(
-                    file,
-                    site,
-                    &format!("cannot resolve glob-imported rule constant {name}"),
                 );
             }
             [(_, _, _, Some(value)), ..] => {
@@ -636,7 +695,26 @@ impl<'a> Solver<'a> {
             } else if function.local {
                 false
             } else if prefix.is_empty() {
-                in_group && (!function.associated || call.is_some_and(|call| call.method))
+                let method = call.is_some_and(|call| call.method);
+                let mut imports = self
+                    .corpus
+                    .imports(file, site, last, true, true)
+                    .filter(|_| !method)
+                    .peekable();
+                if imports.peek().is_none() {
+                    in_group && (!function.associated || method)
+                } else {
+                    // An import of the called name decides which item the
+                    // call names, so the call reaches the helper only
+                    // through an import of the helper's own path.
+                    !function.associated
+                        && namespace.is_some()
+                        && imports.all(|(at, source)| {
+                            source.split_last().is_some_and(|(imported, path)| {
+                                imported == last && self.corpus.qualify(file, at, path) == namespace
+                            })
+                        })
+                }
             } else {
                 let target = self.corpus.qualify(file, site, prefix);
                 match (target.as_ref(), namespace.as_ref()) {
