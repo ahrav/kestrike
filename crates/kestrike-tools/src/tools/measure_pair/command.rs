@@ -26,8 +26,10 @@ const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [-
                            [--record FILE] [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
-measuring driver's file, which gives seven lines, and an object with workload, records and rate
-is the file of the open-loop hit gate's client cell, which gives the four hit-latency lines.
+measuring driver's file, which gives a line for each of seven rows, and an object with workload,
+records and rate is the file of the open-loop hit gate's client cell, which gives a line for each
+of the four hit-latency rows. A row with no counting sample, or with no rank on one side of its
+interval, gives a note and no line.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
 workload file and the header's seed, where it holds no closing line, and where it ends in a
 failed line, which the refusal names. The hit gate's file is refused where its header differs
@@ -38,7 +40,7 @@ header's slots. Its header names no kind and no workload digest: its lines take 
 the large row its size, from the workload file given, and the record's workload_sha256 is that
 file's digest, which the samples file does not attest.
 --targets prints a line only for a row the targets file holds, with a note for each row left
-out. --member adds one member to every line of the hit gate's file and is refused beside a
+out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size and its closed-loop
 rates; an entry at FILE is refused, and where the write or its sync fails the command removes
@@ -47,7 +49,8 @@ crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
-returns an error; standard output may then hold part of them, and a record stands.
+returns an error; standard output may then hold part of them, and a record that --record created
+stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
 An allocation the allocator refuses ends the process by a signal, with no exit status of the
