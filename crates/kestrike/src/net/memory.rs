@@ -290,7 +290,7 @@ pub enum SourcesError {
 ///
 /// # Errors
 ///
-/// The first failing check, in this order: `Count`, `Capacity`, `Budget`, then `Exhausted`, which a pool with fewer than `count` free buffers meets before a buffer leaves it. Each leaves `budget` unchanged and holds no buffer.
+/// The first failing check, in this order: `Count`, `Capacity`, `Budget`, then `Exhausted`, which a pool with fewer than `count` free buffers meets before a buffer leaves it and a claimed kind at the first acquire, both before the slots allocate. Each leaves `budget` unchanged and holds no buffer.
 pub fn sources<'a, P: Platform>(
     arena: &'a BufferArena<P>,
     count: u32,
@@ -307,16 +307,20 @@ pub fn sources<'a, P: Platform>(
     staged
         .charge(count as usize * size_of::<SourceSlot<'a>>())
         .map_err(SourcesError::Budget)?;
-    // A pool known to be short refuses before a buffer leaves it. An acquire can still refuse behind the count, for a kind that a packet view or a device mempool claims; the slots built by then drop with the vector and release their buffers.
-    if arena.report(PoolKind::ReadResponse).free < count {
+    // A pool known to be short refuses before a buffer leaves it.
+    if arena.pools().pool(PoolKind::ReadResponse).free_count() < count {
         return Err(SourcesError::Exhausted);
     }
-    // A capacity of exactly `count` holds the build to the charged bytes, and the boxed slice takes the vector's allocation as it stands.
-    let mut slots = Vec::with_capacity(count as usize);
-    for _ in 0..count {
+    let mut slots = Vec::new();
+    for at in 0..count {
+        // An acquire can still refuse behind the count, for a kind that a packet view or a device mempool claims: the first one does, before the vector allocates. Slots built ahead of a later refusal drop with the vector and release their buffers.
         let buffer = arena
             .acquire(PoolKind::ReadResponse)
             .map_err(|_| SourcesError::Exhausted)?;
+        if at == 0 {
+            // A capacity of exactly `count` holds the build to the charged bytes, and the boxed slice takes the vector's allocation as it stands.
+            slots.reserve_exact(count as usize);
+        }
         slots.push(SourceSlot::new(buffer));
     }
     *budget = staged;
