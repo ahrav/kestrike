@@ -24,6 +24,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::tools::native_install::cleared::KEPT;
 use kestrike_tools::tools::native_install::prefix::LISTED;
 use regex::Regex;
 
@@ -491,17 +492,6 @@ fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String)
 /// The variables a Bash script sets for itself under an empty environment.
 const SHELL_SET: [&str; 4] = ["OLDPWD", "PWD", "SHLVL", "_"];
 
-/// The names of the install script's `KEPT`, the variables `configure`, `make`, the compiler
-/// probe and the header digest start under.
-fn kept_variables() -> Vec<String> {
-    let script = read(&top().join(INSTALL));
-    let kept = Regex::new(r"(?m)^KEPT=\(([A-Z_ ]+)\)$").expect("the pattern compiles");
-    let kept = kept
-        .captures(&script)
-        .expect("the install script sets KEPT");
-    kept[1].split(' ').map(str::to_owned).collect()
-}
-
 /// The tool refuses a PREFIX that holds a byte outside [`LISTED`], as spelled or as resolved.
 fn in_list(path: &Path) -> bool {
     let bytes = path.as_os_str().as_bytes();
@@ -860,15 +850,14 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         .env("BASH_ENV", &startup);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let kept = kept_variables();
     let reached: Vec<String> = read(&reached).lines().map(str::to_owned).collect();
     let outside: Vec<&String> = reached
         .iter()
-        .filter(|name| !kept.contains(name) && !SHELL_SET.contains(&name.as_str()))
+        .filter(|name| !KEPT.contains(&name.as_str()) && !SHELL_SET.contains(&name.as_str()))
         .collect();
     assert!(
         outside.is_empty() && reached.iter().any(|name| name == "PATH"),
-        "the header digest started under {outside:?} beside the script's KEPT: {reached:?}"
+        "the header digest started under {outside:?} beside the tool's KEPT: {reached:?}"
     );
     written(&record, format!("{head}{old}{gone}"));
     let upper = "A".repeat(64);

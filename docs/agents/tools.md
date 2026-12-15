@@ -573,7 +573,8 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL` in the Kani lane, whose batch loop hands `deadline` the count of seconds that `judge-kani record remaining` prints, and `kani-compare` hands `deadline` its `KANI_TOTAL` as written; `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, the probe's two waits of 10 seconds and the two waits of 10 seconds for the end file's create and for its write and close, `STATED`, in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. The end file: the Kani batch loop and `kani-compare` give `deadline` the words `--end` and the file, behind `--drain` in the batch loop, as `run` of the Rust module reads them; the tool makes the file ahead of the command's start and writes `exit <code>` or `signal <number>` with one line feed behind its reap (`stated` of the Rust module) and closes the file, the create on one thread and the write with the close, or the close alone of a run with no line, on another, each inside a wait of 10 seconds on the monotonic clock that ends in exit 125, and behind a wait that returns 137 the lane starts `lane-read killed` with the batch's or the arm's name and the file, which reads `signal 9` as the command's end, `exit 137` as the command's own exit, an empty or absent file and another line of `exit` or `signal` with a number of 0 to 255 as the supervisor's end, and every other content and a file it could not read as unknown. `Line` of `crates/kestrike-tools/src/tools/lane_supervise/end.rs` holds the line's form for both: `stated` writes the bytes its `text` gives, and the word reads them through its `read`, which accepts those bytes alone. The Kani lane removes `kani.end` and `kani-*.end` with the batch files at its start, and `compare-*` holds the arms' end files. The cases of `crates/kestrike-tools/tests/lane_supervise.rs` hold the tool's side, those of `crates/kestrike-tools/src/tools/lane_read/killed_tests.rs` each reading of the word, and those of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` and `kani/batches.rs` the lane's start of the word for two of them. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is a background group whose line `exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` names `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps exit with for the same signals; over a start each trap reads the status of the script's `wait` for the tool in `$?` and exits with 125 for the tool's 125, and the exit trap ends the script with 125 where its own wait for the tool returns 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
-| `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form and compares the numbers with those `stat -L -c '%d %i'` prints, `identity` of the script. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` of the same file holds the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
+| `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names. |
+| `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form and compares the numbers with the line the word `identity` of the same module prints and, for the last name `build` made, with the line `stat -c '%d %i'` prints. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
@@ -2934,19 +2935,25 @@ binary Cargo built for the test executable.
 
 ```sh
 bash scripts/tool.sh native-install arm-part FILE
+bash scripts/tool.sh native-install cleared -- COMMAND [ARGUMENT ...]
+bash scripts/tool.sh native-install identity PATH
 bash scripts/tool.sh native-install prefix PREFIX
 ```
 
-`crates/spdk-sys/native/install.sh build` starts both words ahead of its clone and stops at a nonzero
-exit with that exit code. It starts each without `BASH_ENV`, whose file a noninteractive Bash runs
+`crates/spdk-sys/native/install.sh build` starts `arm-part` and `prefix` ahead of its clone and stops
+at a nonzero exit with that exit code. The script starts each word of the tool without `BASH_ENV`, whose file a noninteractive Bash runs
 ahead of the launcher and could print ahead of the answer, and it stops ahead of the clone at an
 answer of another form than the word prints: a path that is not absolute or holds a byte outside
 `LISTED`, a PREFIX answer without its second line `directory DEVICE INODE` or `parent DEVICE INODE`
 in decimal digits, or a register answer that is neither empty nor one pair as `0x41 0xd84`. The script keeps
-the build's recipe and its pins, and the tool holds the two reads of the build host. The script and
+the build's recipe and its pins, and the tool holds the reads of the build host and the start of
+each program that runs under the fixed list of variables: `build` starts `configure`, `make` and its compiler probe
+through `cleared` and reads the directory it installs into through `identity`, and `record` starts
+`native/header-digest.sh` through `cleared`. The script and
 `crates/spdk-sys/native/header-digest.sh` unset `CDPATH` ahead of their first `cd`, so the launcher, the patches and
 the bindings they read stand in their own checkout. `build` therefore needs `rustup` and the pinned
-stable toolchain before its first clone, as every caller of the launcher does. A `build` run as
+stable toolchain before its first clone, and `record` before its header digest, as every caller of
+the launcher does. A `build` run as
 another user, root for a PREFIX under `/opt` say, stops at the launcher with exit 127 where that user
 has no `rustup` or no pinned toolchain. Where that user has both, the launcher builds the binary as
 that user and leaves that user's files under `target/tools`, where a later call of the launcher by
@@ -3013,6 +3020,13 @@ directory it copies the install into. The rule:
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and
   a directory the user cannot search or list are refused this way.
 
+`identity PATH` prints one line, `DEVICE INODE`, for the entry PATH resolves to through its
+links: the two decimal numbers of the second line of `prefix`, read through the same `statx`
+call. A PATH whose lookup fails exits 1 with `native-install: PATH cannot be looked up: <error>`.
+`build` starts the word for its working directory, as `identity .`, and for PREFIX as
+configured, and compares each line with the numbers `prefix` printed or, for the last name
+`build` made, with the line `stat -c '%d %i'` prints for that name.
+
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
 the spelling holds an empty component (a repeated or a trailing slash), `.` or `..`. The installed `rte_build_config.h` holds the
@@ -3056,10 +3070,19 @@ still rename the finished install; the route below gives a PREFIX under a direct
 parent no other account writes. `access` answers for the real user and group. The byte list holds
 for the prefix; the `CONFIGURE_OPTION`s of `build` reach `configure` as the caller wrote them.
 
-`build` starts `configure`, `make`, the compiler probe of `build-inputs.txt` and
-`native/header-digest.sh` under an environment it builds from a fixed list, `KEPT` of the script:
-`PATH`, `HOME`, `TMPDIR`, `CC`, `CFLAGS` and `LDFLAGS`, each as the caller set it and absent where
-the caller set none. `build-inputs.txt` records the last three. No other variable and no exported
+`cleared -- COMMAND [ARGUMENT ...]` replaces the tool's process with COMMAND under an environment
+of a fixed list, `KEPT` of `crates/kestrike-tools/src/tools/native_install/cleared.rs`:
+`PATH`, `HOME`, `TMPDIR`, `CC`, `CFLAGS` and `LDFLAGS`, each with the value the tool's own
+environment holds and absent where it holds none. COMMAND runs in the caller's working directory
+on the caller's three streams, with SIGPIPE at its default action, and its exit code is the
+word's. The start is `exec_last` of `crates/kestrike-tools/src/process.rs`: for a bare COMMAND it
+tries each candidate of the `PATH` COMMAND gets with `execve`. A COMMAND the start does not find
+exits 127, and one it finds and cannot execute 126, a file with no interpreter line among them,
+each with `native-install: COMMAND cannot be started: <error>`.
+`build` starts `configure`, `make` and the compiler probe of `build-inputs.txt` through the word,
+and `record` starts `native/header-digest.sh` through it. `build` exports `CC`, `CFLAGS` and
+`LDFLAGS` ahead of its first start, so the three reach those programs as the script's shell
+holds them, which is how `build-inputs.txt` records them. No other variable and no exported
 function of the caller reaches those programs: `DESTDIR`, `prefix`, `bindir`, `libdir`,
 `includedir` and each `CONFIG_*` variable, which the makefiles of the pinned SPDK read ahead of the
 configured prefix; `MAKEFLAGS`, `MFLAGS`, `GNUMAKEFLAGS`, `MAKEOVERRIDES`, `MAKEFILES`, `MAKE` and
@@ -3083,13 +3106,16 @@ hold each acceptance and refusal on directories of their own. The rows of a list
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
 and a guard returns each mode to 0700 ahead of the scratch tree's removal.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
-the line `arm-part` prints and the script's `LISTED` to the tool's. Its case of a PREFIX through
+the line `arm-part` prints and the script's `LISTED` to the tool's. Its case of `identity` holds the
+line to the numbers of the second line of `prefix` and to the line `stat -c '%d %i'` prints, and
+its cases of `cleared` hold the variables, the arguments, the working directory, the streams and
+the action of SIGPIPE its command starts with, and the exit codes. Its case of a PREFIX through
 `/proc/<pid>/root` starts `unshare` for a process with a mount namespace of its own and is skipped
 with a line where the system gives the user none. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the two build cases of
 `crates/kestrike-tools/tests/rust_lane_native.rs`, start the tool through the launcher: they fail on a
 host without the pinned toolchain. The case of an answer of another form runs a copy of the script
-under a stand-in launcher. The stand-ins of `configure` and `make` start under the script's `KEPT`
+under a stand-in launcher. The stand-ins of `configure` and `make` start under the tool's `KEPT`
 variables, so they find their case's directory through `TMPDIR` and list the variables they start
 under, and the case of the build script runs `build.rs` whole against the host's install. The first case of `select_tests.rs` to start `bash` starts the
 launcher once, in the environment each of those cases gives `bash` and with the test process's `PATH`,

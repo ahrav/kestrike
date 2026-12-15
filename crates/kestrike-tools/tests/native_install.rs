@@ -5,6 +5,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -13,7 +15,7 @@ use kestrike_tools::tools::native_install::USAGE;
 use kestrike_tools::tools::native_install::prefix::LISTED;
 
 use crate::pre_push_checks::push::{fresh, top};
-use crate::restart::bounded;
+use crate::restart::{bounded, bounded_started, waitable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -91,7 +93,10 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     let tool = source.join("tools/native_install");
     let root = read(tool.join("mod.rs"));
     let (gated, declared) = modules(&root);
-    assert_eq!(declared, BTreeSet::from(["command", "prefix", "register"]));
+    assert_eq!(
+        declared,
+        BTreeSet::from(["cleared", "command", "prefix", "register"])
+    );
     for module in declared {
         let text = read(tool.join(format!("{module}.rs")));
         let named: BTreeSet<&str> = text
@@ -123,6 +128,12 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["prefix"],
         &["arm-part", "/a", "/b"],
         &["prefix", "/a", "/b"],
+        &["identity"],
+        &["identity", "/a", "/b"],
+        &["cleared"],
+        &["cleared", "--"],
+        &["cleared", "true"],
+        &["cleared", "true", "--"],
         &["build", "/a"],
         &["--help"],
     ] {
@@ -230,6 +241,201 @@ fn prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one
     let head = format!("native-install: {} holds the byte `$`; ", dollar.display());
     assert!(stderr.starts_with(&head), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
+fn started(
+    directory: &Path,
+    variables: &[(&str, &OsStr)],
+    words: &[&OsStr],
+    input: Stdio,
+) -> (Option<i32>, String, String) {
+    waitable().expect("SIGCHLD keeps a child's status");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .arg("native-install")
+        .args(words)
+        .current_dir(directory)
+        .env_clear()
+        .envs(variables.iter().copied())
+        .process_group(0)
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = bounded_started(command.spawn().expect("the binary starts"), LIMIT);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the run writes UTF-8");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// `identity` prints the device and inode of the entry its path resolves to, in the decimal form
+/// of `stat -c '%d %i'` and of the second line of `prefix`. If path resolution fails, `identity`
+/// writes one diagnostic line to stderr and exits with status 1.
+#[test]
+fn identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let case = Case::new();
+    let root = &case.0;
+    let empty = root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    symlink("empty", root.join("link")).unwrap();
+    symlink("absent", root.join("dangling")).unwrap();
+    let found = fs::metadata(&empty).unwrap();
+    let numbers = format!("{} {}\n", found.dev(), found.ino());
+    let above = fs::metadata(root).unwrap();
+    assert_ne!((found.dev(), found.ino()), (above.dev(), above.ino()));
+    let word = OsStr::new("identity");
+    let printed = (Some(0), numbers.clone(), String::new());
+    assert_eq!(ran(&[word, empty.as_os_str()]), printed);
+    assert_eq!(ran(&[word, root.join("link").as_os_str()]), printed);
+    let here = started(&empty, &[], &[word, OsStr::new(".")], Stdio::null());
+    assert_eq!(here, printed);
+    let stat = Command::new("stat")
+        .args(["-c", "%d %i", "--"])
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&stat.stdout), numbers);
+    if listed(root) {
+        let (code, stdout, stderr) = ran(&[OsStr::new("prefix"), empty.as_os_str()]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let second = format!("directory {numbers}");
+        assert_eq!(stdout.split_once('\n').map(|lines| lines.1), Some(&*second));
+    }
+    for name in ["absent", "dangling"] {
+        let path = root.join(name);
+        let (code, stdout, stderr) = ran(&[word, path.as_os_str()]);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{name}: {stderr}");
+        let head = format!("native-install: {} cannot be looked up: ", path.display());
+        assert!(stderr.starts_with(&head), "{name}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{name}: {stderr}");
+    }
+}
+
+/// `cleared` passes only the values of `PATH`, `HOME`, `TMPDIR`, `CC`, `CFLAGS`, and `LDFLAGS`
+/// present in its environment.
+#[test]
+fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_alone() {
+    let case = Case::new();
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let words = ["cleared", "--", "env"].map(OsStr::new);
+    let lines = |variables: &[(&str, &OsStr)]| {
+        let (code, stdout, stderr) = started(&case.0, variables, &words, Stdio::null());
+        assert_eq!((code, stderr.as_str()), (Some(0), ""));
+        stdout.lines().map(str::to_owned).collect::<BTreeSet<_>>()
+    };
+    let kept = [
+        ("PATH", path.as_os_str()),
+        ("HOME", OsStr::new("/home of the caller")),
+        ("TMPDIR", case.0.as_os_str()),
+        ("CC", OsStr::new("cc -pipe")),
+        ("CFLAGS", OsStr::new("-O1 -g")),
+        ("LDFLAGS", OsStr::new("")),
+    ];
+    let beside = [
+        ("BASH_ENV", "/startup.sh"),
+        ("BASH_FUNC_cd%%", "() { echo elsewhere; }"),
+        ("CXX", "false"),
+        ("DESTDIR", "/elsewhere"),
+        ("LC_ALL", "C"),
+        ("MAKE", "false"),
+        ("MAKEFLAGS", "libdir=/elsewhere"),
+        ("PKG_CONFIG_PATH", "/elsewhere"),
+        ("prefix", "/elsewhere"),
+    ];
+    let mut variables = kept.to_vec();
+    variables.extend(
+        beside
+            .iter()
+            .map(|(name, value)| (*name, OsStr::new(*value))),
+    );
+    let line = |(name, value): &(&str, &OsStr)| format!("{name}={}", value.to_str().unwrap());
+    assert_eq!(lines(&variables), kept.iter().map(line).collect());
+    let two = [kept[0], kept[3]];
+    let mut variables = two.to_vec();
+    variables.extend(
+        beside
+            .iter()
+            .map(|(name, value)| (*name, OsStr::new(*value))),
+    );
+    assert_eq!(lines(&variables), two.iter().map(line).collect());
+}
+
+/// The command inherits the working directory of `cleared`. The first argument after `--` names
+/// the command; the remaining arguments go to the command.
+#[test]
+fn cleared_gives_its_command_its_arguments_its_directory_its_streams_and_its_exit_code() {
+    let case = Case::new();
+    let root = &case.0;
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    fs::write(root.join("input"), "from the input\n").unwrap();
+    let script = "cat; printf '%s|' \"$@\"; pwd -P; echo to the error stream >&2; exit 7";
+    let words = [
+        "cleared", "--", "sh", "-c", script, "sh", "a b", "", "--", "-x",
+    ]
+    .map(OsStr::new);
+    let input = Stdio::from(fs::File::open(root.join("input")).unwrap());
+    let ended = started(root, &[("PATH", path.as_os_str())], &words, input);
+    let printed = format!("from the input\na b||--|-x|{}\n", root.display());
+    let expected = (Some(7), printed, "to the error stream\n".to_owned());
+    assert_eq!(ended, expected);
+}
+
+#[test]
+fn cleared_exits_127_for_a_command_it_does_not_find_and_126_for_one_it_cannot_start() {
+    let case = Case::new();
+    let root = &case.0;
+    let plain = root.join("plain");
+    fs::write(&plain, "#!/bin/sh\n").unwrap();
+    let bare = root.join("bare");
+    fs::write(&bare, "exit 0\n").unwrap();
+    fs::set_permissions(&bare, fs::Permissions::from_mode(0o755)).unwrap();
+    let absent = root.join("absent");
+    let variables = [("PATH", root.as_os_str())];
+    for (command, code, error) in [
+        (
+            absent.as_os_str(),
+            127,
+            "No such file or directory (os error 2)",
+        ),
+        (
+            OsStr::new("absent"),
+            127,
+            "No such file or directory (os error 2)",
+        ),
+        (plain.as_os_str(), 126, "Permission denied (os error 13)"),
+        (root.as_os_str(), 126, "Permission denied (os error 13)"),
+        (OsStr::new("bare"), 126, "Exec format error (os error 8)"),
+    ] {
+        let words = [OsStr::new("cleared"), OsStr::new("--"), command];
+        let ended = started(root, &variables, &words, Stdio::null());
+        let shown = Path::new(command).display();
+        let line = format!("native-install: {shown} cannot be started: {error}\n");
+        assert_eq!(ended, (Some(code), String::new(), line));
+    }
+}
+
+#[test]
+fn cleared_starts_its_command_with_sigpipe_at_its_default_action() {
+    let case = Case::new();
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let words = ["cleared", "--", "cat", "/proc/self/status"].map(OsStr::new);
+    let variables = [("PATH", path.as_os_str())];
+    let (code, stdout, stderr) = started(&case.0, &variables, &words, Stdio::null());
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let ignored = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status of a process names its ignored signals");
+    let ignored = u64::from_str_radix(ignored.trim(), 16).expect("the mask is hexadecimal");
+    assert_eq!(
+        ignored & (1 << (libc::SIGPIPE - 1)),
+        0,
+        "SigIgn: {ignored:#x}"
+    );
 }
 
 /// A process in a user and mount namespace of its own, whose view alone holds a tmpfs with one

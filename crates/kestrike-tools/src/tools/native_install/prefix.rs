@@ -19,6 +19,9 @@
 //! A lookup that fails with another error than `ENOENT` is a refusal that carries the error.
 //! `prefix` checks each path using the filesystem state at the time of its lookup, and checks
 //! PREFIX alone: the configure options and the environment of the build belong to its caller.
+//!
+//! `identity PATH` prints `DEVICE INODE` for the entry PATH resolves to through its links, in the
+//! decimal form of the second line of `prefix`.
 
 use std::collections::VecDeque;
 use std::ffi::{CString, OsStr};
@@ -287,6 +290,16 @@ pub fn judged(prefix: &OsStr) -> Result<String, Stop> {
             identity.inode
         )),
         Err(reason) => Err(Stop::refused(reason)),
+    }
+}
+
+pub fn identity(path: &OsStr) -> Result<String, Stop> {
+    match view(Path::new(path)) {
+        Ok((Identity { device, inode }, _)) => Ok(format!("{device} {inode}\n")),
+        Err(error) => Err(Stop::refused(format!(
+            "{} cannot be looked up: {error}",
+            shown(path.as_bytes())
+        ))),
     }
 }
 

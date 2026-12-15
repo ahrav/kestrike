@@ -818,8 +818,8 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
     }
     let cloned = stub.join("cloned");
     assert!(read_if_present(&cloned).is_none(), "an earlier case cloned");
-    // `build` starts `configure` and `make` under its KEPT variables, of which the stand-ins read
-    // `TMPDIR`: its entry `words` names this case's directory.
+    // `build` passes the tool's `KEPT` variables to `configure` and `make`.
+    // The link `words` under `TMPDIR` names this case's directory.
     let words = root.join("words");
     match std::fs::remove_file(&words) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -2044,14 +2044,16 @@ const HONORING_MAKE: &str = "compgen -e >> \"$TMPDIR/words/reached\"\n\
 /// The variables a Bash stand-in sets for itself under an empty environment.
 const SHELL_SET: [&str; 4] = ["OLDPWD", "PWD", "SHLVL", "_"];
 
-/// The names of the script's `KEPT`: the variables `configure`, `make`, the compiler probe and
-/// the header digest start under.
 fn kept_variables() -> BTreeSet<String> {
-    let kept = pinned("KEPT");
-    let names = kept
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'));
-    names.unwrap().split(' ').map(ToString::to_string).collect()
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike-tools/src/tools/native_install/cleared.rs");
+    let text = std::fs::read_to_string(&source).unwrap();
+    let (_, rest) = text.split_once("pub const KEPT: [&str; 6] = [").unwrap();
+    let (names, _) = rest.split_once("];").unwrap();
+    names
+        .split(',')
+        .map(|name| name.trim().trim_matches('"').to_string())
+        .collect()
 }
 
 fn entries(directory: &Path) -> Vec<OsString> {
@@ -2255,6 +2257,44 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
     assert!(failed.is_empty(), "{failed:#?}");
     let kept: Vec<String> = kept_variables().into_iter().collect();
     assert_eq!(kept, ["CC", "CFLAGS", "HOME", "LDFLAGS", "PATH", "TMPDIR"]);
+}
+
+/// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
+/// `BASH_ENV` sets it as a shell-local variable.
+#[test]
+fn the_build_gives_configure_the_flags_its_inputs_record_where_its_shell_holds_them_unexported() {
+    let tree = Tree::new("install-unexported");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let configure = std::format!(
+        "{HONORING_CONFIGURE}printf %s \"${{LDFLAGS-}}\" > \"$TMPDIR/words/ldflags\"\n"
+    );
+    build_stubs(&stub, &configure, HONORING_MAKE);
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "LDFLAGS=-Wl,--as-needed\n").unwrap();
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let start = Start {
+        variables: &[("BASH_ENV", startup.as_os_str())],
+        ..Start::plain()
+    };
+    let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let reached = read_if_present(&dir.join("ldflags"));
+    assert_eq!(
+        reached.as_deref(),
+        Some("-Wl,--as-needed"),
+        "{}",
+        built.stderr
+    );
+    let inputs = built.inputs.unwrap_or_default();
+    assert!(
+        inputs.contains("\nenv CC= CFLAGS= LDFLAGS=-Wl,--as-needed\n"),
+        "{inputs:?}"
+    );
 }
 
 /// `native/install.sh record` checks the controlled build's `build.txt` for exactly one `Source`

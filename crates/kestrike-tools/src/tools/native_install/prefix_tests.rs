@@ -5,7 +5,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{LISTED, PER_PROCESS, empty, judged, read, resolved};
+use super::{LISTED, PER_PROCESS, empty, identity, judged, read, resolved};
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 
@@ -366,6 +366,33 @@ fn the_word_prints_the_resolved_path_and_a_line_feed_and_refuses_at_exit_1() {
     let file = root.join("file");
     let reason = format!("{} {NO_DIRECTORY}", file.display());
     assert_eq!(judged(file.as_os_str()), Err(Stop::refused(reason)));
+}
+
+#[test]
+fn identity_prints_the_numbers_of_a_directory_and_of_a_link_to_it_as_the_second_line_holds_them() {
+    let scratch = Scratch::new("prefix-identity");
+    let root = &scratch.0;
+    fs::create_dir(root.join("empty")).unwrap();
+    symlink("empty", root.join("link")).unwrap();
+    let found = fs::metadata(root.join("empty")).unwrap();
+    let numbers = format!("{} {}\n", found.dev(), found.ino());
+    let above = fs::metadata(root).unwrap();
+    assert_ne!((found.dev(), found.ino()), (above.dev(), above.ino()));
+    for name in ["empty", "link", "empty/.", "link/../empty"] {
+        let printed = identity(root.join(name).as_os_str());
+        assert_eq!(printed, Ok(numbers.clone()), "{name}");
+    }
+    if in_list(root) {
+        let answer = judged(root.join("link").as_os_str()).unwrap();
+        let second = format!("directory {numbers}");
+        assert_eq!(answer.split_once('\n').map(|lines| lines.1), Some(&*second));
+    }
+    let absent = root.join("absent");
+    let reason = format!(
+        "{} cannot be looked up: No such file or directory (os error 2)",
+        absent.as_os_str().as_bytes().escape_ascii()
+    );
+    assert_eq!(identity(absent.as_os_str()), Err(Stop::refused(reason)));
 }
 
 /// Each process of a build resolves `/proc/self` and `/dev/fd` on its own, so one spelling under
