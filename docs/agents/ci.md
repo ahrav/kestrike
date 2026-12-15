@@ -1166,11 +1166,11 @@ when the step's test selection or the nightly pin changes.
   the cold fallback's cases, which those runs do not hold: 22 suffix cases,
   13 preserve cases and 2 join cases, which bring those families to 120, 95
   and 26 cases and have no measurement here, and the watermark family at its
-  122 cases, which took 1,207 case-seconds at four workers six cases at a
+  125 cases, which took 1,222 case-seconds at four workers six cases at a
   time on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
   Apalache 0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and
-  Temurin 21.0.12.1, `watermark-safety` 57 seconds there for 3,659,671
-  distinct states and 31 seconds alone at eight workers,
+  Temurin 21.0.12.1, `watermark-safety` 57 seconds there for 3,659,341
+  distinct states,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -1243,7 +1243,7 @@ when the step's test selection or the nightly pin changes.
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
   `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark cases
-  added since, which bring that family to 122, are outside both and inside
+  added since, which bring that family to 125, are outside both and inside
   the measurement of that family above.
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's

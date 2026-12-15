@@ -6,7 +6,8 @@
 /// none: `at` is the record value of the session that captured it and `n` its capture number, 0 for none. A tenure
 /// activated a capturing session whose attempt counter is above zero. The
 /// client adopts the checkpoint its own acknowledged write names as a floor, which its log holds, and keeps in
-/// memory the checkpoint the last admitted result named. The drop is the client's exact-version write that clears
+/// memory the checkpoint the last admitted result named with that result's value. The drop is the client's
+/// exact-version write that clears
 /// the named checkpoint of an activated session and keeps the record's value.
 module watermark {
   const BOUND: int
@@ -17,6 +18,8 @@ module watermark {
   /// A floor is the checkpoint the client's own acknowledged write named and the value `e` of that write's record.
   /// The floor binds results of the generation of `e`.
   type Floor = {ck: Ck, e: int}
+  /// An observation is the checkpoint the last admitted result named and the value `e` of that result's record.
+  type Seen = {ck: Ck, e: int}
   type Event = {act: str, res: str}
   /// The committed values, oldest first: version `v` holds `hist[v - 1]`.
   var hist: List[int]
@@ -25,10 +28,10 @@ module watermark {
   /// The floor the client adopted from its own acknowledged writes, and the one the host's log holds.
   var floor: Floor
   var logFloor: Floor
-  /// The checkpoint the last admitted result named, which the client process keeps in memory alone, and its value
+  /// The observation of the last admitted result, which the client process keeps in memory alone, and its value
   /// before the last judged call.
-  var pres: Ck
-  var was: Ck
+  var pres: Seen
+  var was: Seen
   /// Whether this client process has admitted a result, and whether it had before the last judged call. A process
   /// that admitted a result naming no checkpoint holds that record's value in its mark as a floor for later names.
   var obs: bool
@@ -58,6 +61,7 @@ module watermark {
   pure val NONE: Mark = {ver: 0, e: 0}
   pure val UNNAMED: Ck = {at: 0, n: 0}
   pure val NOFLOOR: Floor = {ck: UNNAMED, e: 0}
+  pure val UNSEEN: Seen = {ck: UNNAMED, e: 0}
   pure val UNHELD: Got = {ver: 0, e: 0, ck: UNNAMED}
   /// The value of the record a flip writes.
   pure val FLIPPED = 10
@@ -81,20 +85,20 @@ module watermark {
   /// commit raises the version by one and the value by at most one, and the commit that clears a checkpoint keeps
   /// the value, so a clear behind a named record at `m` stands at such a version.
   pure def stepped(got: Got, m: Mark): bool = got.ver - m.ver > got.e - m.e
-  /// Whether a result that names no checkpoint contradicts the named checkpoint `p` the process last observed, under
-  /// the mark `m` of that observation: it stands at the marked version and value, or above the mark at `p`'s
-  /// generation as no stepped clear of `p`.
-  def erased(got: Got, p: Ck, m: Mark): bool = {
+  /// Whether a result that names no checkpoint contradicts the named observation `p` of the process, under the
+  /// mark `m` of that observation: it stands at the marked version and value, or above the mark at the generation
+  /// of the observed record as no stepped clear of the observed checkpoint.
+  def erased(got: Got, p: Seen, m: Mark): bool = {
     val conflicts = got.ver == m.ver and got.e == m.e
-    val cleared = stepped(got, m) and clears(p, got.e)
-    val unclear = got.ver > m.ver and got.e >= m.e and sameGeneration(got.e, p.at) and not(cleared)
-    p.n > 0 and got.ck.n == 0 and (conflicts or unclear)
+    val cleared = stepped(got, m) and clears(p.ck, got.e)
+    val unclear = got.ver > m.ver and got.e >= m.e and sameGeneration(got.e, p.e) and not(cleared)
+    p.ck.n > 0 and got.ck.n == 0 and (conflicts or unclear)
   }
   /// Whether a result that names a checkpoint falls beneath the unnamed record the process last observed, under the
   /// mark `m` of that observation: it stands above the mark and its capturing value lies below the observed
   /// record's value `m.e`. `o` is whether the process has observed a record.
-  def renamed(got: Got, p: Ck, m: Mark, o: bool): bool =
-    o and p.n == 0 and got.ck.n > 0 and got.ver > m.ver and got.e >= m.e and got.ck.at < m.e
+  def renamed(got: Got, p: Seen, m: Mark, o: bool): bool =
+    o and p.ck.n == 0 and got.ck.n > 0 and got.ver > m.ver and got.e >= m.e and got.ck.at < m.e
   /// The floor after the client's own acknowledged write: the checkpoint it names with the write's value, or the
   /// floor kept.
   def adopting(got: Got, f: Floor): Floor = if (got.ck.n > 0) {ck: got.ck, e: got.e} else f
@@ -106,14 +110,14 @@ module watermark {
   action init = all {
     hist' = [0], mark' = NONE, logMark' = NONE, logFails' = false, withdrawn' = false, held' = UNHELD,
     adopted' = Set(), late' = 0, ev' = {act: "init", res: ""}, turn' = 0,
-    cks' = [UNNAMED], floor' = NOFLOOR, logFloor' = NOFLOOR, seen' = UNHELD, pres' = UNNAMED, was' = UNNAMED,
+    cks' = [UNNAMED], floor' = NOFLOOR, logFloor' = NOFLOOR, seen' = UNHELD, pres' = UNSEEN, was' = UNSEEN,
     under' = NONE, obs' = false, had' = false, grew' = false
   }
   action tick = all {turn < BOUND, turn' = turn + 1}
   action unchangedStore = all { hist' = hist, cks' = cks }
-  /// A step that judges no result keeps the floor, its record and the observed checkpoint.
+  /// A step that judges no result keeps the floor, its record and the observation.
   action unjudgedBehind(applied: bool): bool = all {
-    floor' = floor, logFloor' = logFloor, seen' = UNHELD, pres' = pres, was' = UNNAMED, under' = NONE,
+    floor' = floor, logFloor' = logFloor, seen' = UNHELD, pres' = pres, was' = UNSEEN, under' = NONE,
     obs' = obs, had' = false, grew' = applied
   }
   action unjudged = unjudgedBehind(false)
@@ -147,7 +151,8 @@ module watermark {
       withdrawn' = withdraws,
       held' = if (refused) held else got,
       adopted' = if (refused) adopted else adopted.union(Set((r, mark, got.ck, own))),
-      late' = reached, unchangedHost, seen' = got, pres' = if (refused) pres else got.ck, was' = pres,
+      late' = reached, unchangedHost, seen' = got,
+      pres' = if (refused) pres else {ck: got.ck, e: got.e}, was' = pres,
       under' = mark, obs' = if (refused) obs else true, had' = obs, grew' = applied,
       ev' = {act: act,
         res: if (falls) "Checkpoint" else if (regresses) "Regression" else if (not(logged)) "Log" else "Ok"}
@@ -289,7 +294,7 @@ module watermark {
   action restart = all {
     tick, not(logFails),
     mark' = logMark, withdrawn' = false, held' = UNHELD,
-    floor' = logFloor, logFloor' = logFloor, seen' = UNHELD, pres' = UNNAMED, was' = UNNAMED, under' = NONE,
+    floor' = logFloor, logFloor' = logFloor, seen' = UNHELD, pres' = UNSEEN, was' = UNSEEN, under' = NONE,
     obs' = false, had' = false, grew' = false,
     logMark' = logMark, adopted' = adopted, late' = late, ev' = {act: "restart", res: ""}, unchangedStore,
     unchangedHost
@@ -335,17 +340,19 @@ module watermark {
   val ClearIsAdmitted = ev.res == "Checkpoint" implies not(seen.ck.n == 0
     and (floor.ck.n == 0 or not(sameGeneration(seen.e, floor.e))
       or (sameGeneration(seen.e, floor.ck.at) and activated(floor.ck.at) and seen.e > floor.ck.at))
-    and (pres.n == 0 or (seen.ver > mark.ver and seen.e >= mark.e
-      and (not(sameGeneration(seen.e, pres.at))
-        or (activated(pres.at) and seen.e > pres.at and seen.ver - mark.ver > seen.e - mark.e)))))
-  /// Within one process, an admitted record that names no checkpoint behind an observed record that named one at
-  /// its generation holds a value above the capturing session's, which a tenure activated, at a version that rose
-  /// above that observation's mark by more than its value did.
-  val ClearFollowsPresence = (ev.res == "Ok" and seen.ck.n == 0 and was.n > 0 and sameGeneration(seen.e, was.at))
-    implies (activated(was.at) and seen.e > was.at and seen.ver - under.ver > seen.e - under.e)
+    and (pres.ck.n == 0 or (seen.ver > mark.ver and seen.e >= mark.e
+      and (not(sameGeneration(seen.e, pres.e))
+        or (sameGeneration(seen.e, pres.ck.at) and activated(pres.ck.at) and seen.e > pres.ck.at
+          and seen.ver - mark.ver > seen.e - mark.e)))))
+  /// Within one process, an admitted record that names no checkpoint behind an observed record of its generation
+  /// that named one holds a value above the capturing session's, which is of that generation and which a tenure
+  /// activated, at a version that rose above that observation's mark by more than its value did.
+  val ClearFollowsPresence = (ev.res == "Ok" and seen.ck.n == 0 and was.ck.n > 0 and sameGeneration(seen.e, was.e))
+    implies (activated(was.ck.at) and sameGeneration(seen.e, was.ck.at) and seen.e > was.ck.at
+      and seen.ver - under.ver > seen.e - under.e)
   /// Within one process, an admitted record that names a checkpoint above an observed record that named none
   /// names a capture of that record's value or a later one.
-  val NameFollowsUnnamed = (ev.res == "Ok" and seen.ck.n > 0 and had and was.n == 0 and seen.ver > under.ver)
+  val NameFollowsUnnamed = (ev.res == "Ok" and seen.ck.n > 0 and had and was.ck.n == 0 and seen.ver > under.ver)
     implies seen.ck.at >= under.e
   /// The drop keeps the record's value: the record a drop's write appended names no checkpoint and holds the value
   /// the client held before the call, the value of the mark before an admitted result and the value the client
@@ -361,7 +368,7 @@ module watermark {
     val own = (ev.act == "dropPass" or ev.act == "dropTimeoutCommit") and grew
     val e = hist[hist.length() - 1]
     (own or ev.act == "otherDrops") implies {
-      val c = if (not(own)) cks[hist.length() - 2] else if (ev.res == "Ok") was else held.ck
+      val c = if (not(own)) cks[hist.length() - 2] else if (ev.res == "Ok") was.ck else held.ck
       c.at != 0 and c.at != FLIPPED and sameGeneration(e, c.at) and e > c.at
     }
   }
@@ -409,11 +416,11 @@ module watermark {
   val witnessClearAdmitted = ev.act == "readPass" and ev.res == "Ok" and seen.ck.n == 0 and floor.ck.n > 0
     and sameGeneration(seen.e, floor.e)
   /// A record that names no checkpoint one version and one value above an observed named record is refused.
-  val witnessUnsteppedClearRefused = ev.res == "Checkpoint" and seen.ck.n == 0 and pres.n > 0
-    and seen.ver == mark.ver + 1 and seen.e == mark.e + 1 and seen.e > pres.at
+  val witnessUnsteppedClearRefused = ev.res == "Checkpoint" and seen.ck.n == 0 and pres.ck.n > 0
+    and seen.ver == mark.ver + 1 and seen.e == mark.e + 1 and seen.e > pres.ck.at
   /// A record that names no checkpoint at the marked version and value is refused against the observed named
   /// checkpoint.
-  val witnessMarkedClearRefused = ev.res == "Checkpoint" and seen.ck.n == 0 and pres.n > 0
+  val witnessMarkedClearRefused = ev.res == "Checkpoint" and seen.ck.n == 0 and pres.ck.n > 0
     and seen.ver == mark.ver and seen.e == mark.e
   /// A record that names no checkpoint at or below the floor's capturing value, at the floor's generation, is
   /// refused for its checkpoint.
@@ -422,7 +429,7 @@ module watermark {
   val witnessOtherBumpsUnnamed = ev.act == "otherBumpsUnnamed"
   /// A process that adopted no checkpoint refuses a record above its mark that names a capture of a value below
   /// the unnamed record it observed.
-  val witnessRenamedBehindUnnamed = ev.res == "Checkpoint" and seen.ck.n > 0 and obs and pres.n == 0
+  val witnessRenamedBehindUnnamed = ev.res == "Checkpoint" and seen.ck.n > 0 and obs and pres.ck.n == 0
     and floor.ck.n == 0 and seen.ver > mark.ver and seen.e >= mark.e and seen.ck.at < mark.e
   /// A record that names no checkpoint is refused against the checkpoint the process last observed.
   val witnessEarlyClearRefused = ev.res == "Checkpoint" and seen.ck.n == 0 and floor.ck.n == 0

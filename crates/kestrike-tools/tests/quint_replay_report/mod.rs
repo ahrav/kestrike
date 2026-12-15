@@ -93,7 +93,7 @@ const FAMILIES: [Family; 4] = [
         name: "watermark",
         runs: include_str!("watermark_run_recorded.json"),
         declared: include_str!("../../src/quint_check/watermark_recorded.json"),
-        rows: 167,
+        rows: 170,
         recorded: FROZEN,
         over: Some(OVER),
     },

@@ -41,6 +41,7 @@ const WITNESSES: [&str; 39] = [
     "witnessUnnamedBeneathFloor", "witnessOtherBumpsUnnamed", "witnessRenamedBehindUnnamed",
 ];
 
+const SIX_VERSIONS: forms::Mutation = ("pure val VERSIONS = 5", "pure val VERSIONS = 6");
 const SEVEN_VERSIONS: forms::Mutation = ("pure val VERSIONS = 5", "pure val VERSIONS = 7");
 const RENAMES_FIRST: &str = r#"otherNames("otherRenames", cks[1])"#;
 const RENAMES_SECOND: &str = r#"otherNames("otherRenames", cks[2])"#;
@@ -61,11 +62,11 @@ const MARKED_CLEAR: &[&str] =
 const RENAMED_BEHIND_FLIP: &[&str] =
     &["otherPublishes", "otherFlips", "readPass", RENAMES_FIRST, "readPass"];
 const RENAMED_BEHIND_FLIP_OUTCOME: &str = concat!(
-    r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == UNNAMED and obs "#,
+    r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {ck: UNNAMED, e: 10} and obs "#,
     "and mark == {ver: 3, e: 10} and seen == {ver: 4, e: 10, ck: {at: 0, n: 1}}"
 );
 const UNNAMED_FLOOR: forms::Mutation = (
-    "o and p.n == 0 and got.ck.n > 0 and got.ver > m.ver and got.e >= m.e and got.ck.at < m.e",
+    "o and p.ck.n == 0 and got.ck.n > 0 and got.ver > m.ver and got.e >= m.e and got.ck.at < m.e",
     "false",
 );
 
@@ -98,7 +99,7 @@ const FOREIGN_CLEAR: &[&str] = &[
 ];
 const FOREIGN_CLEAR_OUTCOME: &str = concat!(
     r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 7, e: 11, ck: UNNAMED} "#,
-    "and floor == {ck: {at: 1, n: 1}, e: 11} and pres == UNNAMED and mark == {ver: 6, e: 11}"
+    "and floor == {ck: {at: 1, n: 1}, e: 11} and pres == UNSEEN and mark == {ver: 6, e: 11}"
 );
 const EARLY: &str = "val early = got.ck.n == 0 and not(clears(f.ck, got.e))";
 const CLEARS_ACROSS_GENERATIONS: forms::Mutation = (
@@ -107,7 +108,20 @@ const CLEARS_ACROSS_GENERATIONS: forms::Mutation = (
 );
 
 #[rustfmt::skip]
-const RUNS: [(&str, &[&str], &str); 23] = [
+const PRESENCE_BEHIND_FLIP: &[&str] = &[
+    "other", "otherPublishes", "otherFlips", RENAMES_SECOND, "readPass", "otherClearsEarly", "readPass",
+];
+const PRESENCE_BEHIND_FLIP_OUTCOME: &str = concat!(
+    r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 6, e: 10, ck: UNNAMED} "#,
+    "and floor == NOFLOOR and pres == {ck: {at: 1, n: 1}, e: 10} and mark == {ver: 5, e: 10}"
+);
+const PRESENCE_KEYS_ON_CAPTURE: forms::Mutation = (
+    "sameGeneration(got.e, p.e) and not(cleared)",
+    "sameGeneration(got.e, p.ck.at) and not(cleared)",
+);
+
+#[rustfmt::skip]
+const RUNS: [(&str, &[&str], &str); 24] = [
     ("watermark-run-restart-keeps-the-mark", &["readPass", "bumpPass", "restart", "readStale", "readPass"],
         r#"ev.res == "Withdrawn" and withdrawn and mark == {ver: 2, e: 1}"#),
     ("watermark-run-lost-write", &["readPass", "bumpLost", "readPass", "restart", "readPass"],
@@ -132,7 +146,7 @@ const RUNS: [(&str, &[&str], &str); 23] = [
         &["other", "otherPublishes", "readPass", "bumpPass", "dropTimeoutCommit", "restart", "readPass"],
         r#"ev.res == "Ok" and floor == {ck: {at: 1, n: 1}, e: 2} and mark == {ver: 5, e: 2} and cks[4].n == 0"#),
     ("watermark-run-early-clear-refused", EARLY_CLEAR,
-        concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {at: 0, n: 1} and "#,
+        concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {ck: {at: 0, n: 1}, e: 0} and "#,
                 "mark == {ver: 2, e: 0}")),
     ("watermark-run-restarted-reader-holds-no-presence",
         &["otherPublishes", "readPass", "restart", "otherClearsEarly", "readPass"],
@@ -143,7 +157,7 @@ const RUNS: [(&str, &[&str], &str); 23] = [
     ("watermark-run-dropped-named-again",
         &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", RENAMES_THIRD, "readPass"],
         concat!(r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 1, n: 2} and floor == {ck: {at: 1, n: 2}, e: 2} "#,
-                "and pres == UNNAMED and obs and mark == {ver: 6, e: 2}")),
+                "and pres == {ck: UNNAMED, e: 2} and obs and mark == {ver: 6, e: 2}")),
     ("watermark-run-restarted-reader-admits-the-dropped-name",
         &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_THIRD,
           "readPass"],
@@ -153,26 +167,29 @@ const RUNS: [(&str, &[&str], &str); 23] = [
     ("watermark-run-published-behind-an-observed-flip-admitted",
         &["otherPublishes", "otherFlips", "readPass", "otherPublishes", "readPass"],
         concat!(r#"ev.res == "Ok" and seen == {ver: 4, e: 10, ck: {at: 10, n: 2}} and floor == NOFLOOR and "#,
-                "was == UNNAMED and had")),
+                "was == {ck: UNNAMED, e: 10} and had")),
     ("watermark-run-named-behind-an-observed-record-at-zero-admitted", &["readPass", "otherPublishes", "readPass"],
-        r#"ev.res == "Ok" and seen == {ver: 2, e: 0, ck: {at: 0, n: 1}} and was == UNNAMED and had"#),
+        concat!(r#"ev.res == "Ok" and seen == {ver: 2, e: 0, ck: {at: 0, n: 1}} and "#,
+                "was == {ck: UNNAMED, e: 0} and had")),
     ("watermark-run-one-version-clear-refused", ONE_VERSION_CLEAR,
-        concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {at: 1, n: 1} and "#,
+        concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {ck: {at: 1, n: 1}, e: 1} and "#,
                 "mark == {ver: 3, e: 1} and seen == {ver: 4, e: 2, ck: UNNAMED}")),
     ("watermark-run-two-version-clear-admitted",
         &["other", "otherPublishes", "readPass", "other", "otherDrops", "readPass"],
-        concat!(r#"ev.res == "Ok" and seen == {ver: 5, e: 2, ck: UNNAMED} and was == {at: 1, n: 1} and "#,
+        concat!(r#"ev.res == "Ok" and seen == {ver: 5, e: 2, ck: UNNAMED} and was == {ck: {at: 1, n: 1}, e: 1} and "#,
                 "under == {ver: 3, e: 1} and mark == {ver: 5, e: 2}")),
     ("watermark-run-marked-version-clear-refused", MARKED_CLEAR,
         concat!(r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 4, e: 2, ck: UNNAMED} and "#,
-                "mark == {ver: 4, e: 2} and pres == {at: 1, n: 1}")),
+                "mark == {ver: 4, e: 2} and pres == {ck: {at: 1, n: 1}, e: 2}")),
     ("watermark-run-unnamed-beneath-the-floor-refused", BENEATH_FLOOR,
         BENEATH_FLOOR_OUTCOME),
     ("watermark-run-older-behind-a-flip-refused", OLDER_BEHIND_FLIP, OLDER_BEHIND_FLIP_OUTCOME),
     ("watermark-run-clear-of-an-earlier-generations-capture-refused", FOREIGN_CLEAR, FOREIGN_CLEAR_OUTCOME),
+    ("watermark-run-clear-of-an-observed-earlier-generations-capture-refused", PRESENCE_BEHIND_FLIP,
+        PRESENCE_BEHIND_FLIP_OUTCOME),
 ];
 
-const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 5] = [
+const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 6] = [
     ("watermark-run-older-behind-the-clear", &[SEVEN_VERSIONS]),
     ("watermark-run-dropped-named-again", &[SEVEN_VERSIONS]),
     (
@@ -186,6 +203,10 @@ const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 5] = [
     (
         "watermark-run-clear-of-an-earlier-generations-capture-refused",
         &[SEVEN_VERSIONS],
+    ),
+    (
+        "watermark-run-clear-of-an-observed-earlier-generations-capture-refused",
+        &[SIX_VERSIONS],
     ),
 ];
 
@@ -213,7 +234,7 @@ const MUTANTS: [(&str, &str, forms::Mutation); 11] = [
 ];
 
 #[rustfmt::skip]
-const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 8] = [
+const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 9] = [
     ("floor-admits-any-clear", "ClearFollowsPresence", ANY_CLEAR,
         &[(CLEARS, "pure def clears(c: Ck, e: int): bool = true")]),
     ("clear-erases-floor", "NoAdoptionBelowFloor",
@@ -224,14 +245,16 @@ const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 8] = [
         &["other", "otherPublishes", "other", "readPass", "otherClearsEarly", "readPass"],
         &[(CLEARS, "pure def clears(c: Ck, e: int): bool = false")]),
     ("presence-ignores-the-step", "ClearFollowsPresence", ONE_VERSION_CLEAR,
-        &[("val cleared = stepped(got, m) and clears(p, got.e)", "val cleared = clears(p, got.e)")]),
+        &[("val cleared = stepped(got, m) and clears(p.ck, got.e)", "val cleared = clears(p.ck, got.e)")]),
     ("presence-ignores-the-marked-version", "ClearFollowsPresence", MARKED_CLEAR,
-        &[("p.n > 0 and got.ck.n == 0 and (conflicts or unclear)", "p.n > 0 and got.ck.n == 0 and unclear")]),
+        &[("p.ck.n > 0 and got.ck.n == 0 and (conflicts or unclear)", "p.ck.n > 0 and got.ck.n == 0 and unclear")]),
     ("stepped-admits-an-equal-rise", "ClearFollowsPresence", ONE_VERSION_CLEAR,
         &[("got.ver - m.ver > got.e - m.e", "got.ver - m.ver >= got.e - m.e")]),
     ("presence-ignores-the-observed-unnamed", "NameFollowsUnnamed", RENAMED_BEHIND_FLIP, &[UNNAMED_FLOOR]),
     ("floor-keys-on-the-capture", "NoAdoptionBelowFloor", OLDER_BEHIND_FLIP,
         &[SEVEN_VERSIONS, FLOOR_KEYS_ON_CAPTURE]),
+    ("presence-keys-on-the-capture", "ClearFollowsPresence", PRESENCE_BEHIND_FLIP,
+        &[SIX_VERSIONS, PRESENCE_KEYS_ON_CAPTURE]),
 ];
 
 const FLOOR_IGNORES_UNNAMED: forms::Mutation = (EARLY, "val early = false");
