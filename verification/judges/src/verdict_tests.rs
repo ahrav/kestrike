@@ -950,3 +950,17 @@ fn a_should_panic_test_whose_panic_is_no_string_is_named_by_libtests_note() {
         verdict.detail
     );
 }
+
+#[test]
+fn a_whole_failed_block_outweighs_a_sigkill_shaped_line_on_stderr() {
+    let two = format!("{FINISHED}{CAMPAIGN}{KESTRIKE}");
+    let mine = killed("kestrike-3c361fa4b6fa55d7");
+    let out = format!("{EMPTY}{}", block_failed(PANIC));
+    let verdict = libtest(&out, &format!("{two}{mine}"), 101, "kestrike", PATH);
+    expect(
+        &verdict,
+        Outcome::Mismatch,
+        "FAILED: panicked at crates/kestrike/src/index/geometry.rs:621:25",
+        "a whole failure",
+    );
+}
