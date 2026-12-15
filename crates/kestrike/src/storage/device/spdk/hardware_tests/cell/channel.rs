@@ -273,6 +273,7 @@ impl Desk {
 pub(crate) struct Server {
     listener: UnixListener,
     path: PathBuf,
+    entry: std::fs::File,
     stream: Option<UnixStream>,
     inbox: Vec<u8>,
     outbox: Vec<u8>,
@@ -281,21 +282,23 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    /// Binds `owner.sock` in `dir` at mode 0600. The caller holds the state directory's owner lock from before the bind until the server drops, so a socket entry found at the name is a dead owner's and is replaced; any other entry fails with `AlreadyExists`.
+    /// Binds `owner.sock` in `dir` at mode 0600. The caller holds the state directory's owner lock from before the bind until the server drops, so a socket entry found at the name is a dead owner's and is replaced; any other entry fails with `AlreadyExists`. The dead owner's socket is removed by `retired`, so an entry that takes the name behind the check of that socket is not unlinked.
     pub(crate) fn bind(dir: &Path, desk: Desk) -> std::io::Result<Self> {
         let path = dir.join(SOCKET);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(&path)?,
-            Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+        let socket = |path: &Path| Ok(std::fs::symlink_metadata(path)?.file_type().is_socket());
+        match retired(&path, &socket) {
+            Ok(true) => {}
+            Ok(false) => return Err(ErrorKind::AlreadyExists.into()),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
         let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let entry = socket_held(&path)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
             path,
+            entry,
             stream: None,
             inbox: Vec::with_capacity(MAX_REQUEST),
             outbox: Vec::new(),
@@ -395,8 +398,75 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = retired(&self.path, &|path| same_entry(path, &self.entry));
     }
+}
+
+#[cfg(test)]
+type Retiring = Box<dyn FnMut(bool)>;
+
+#[cfg(test)]
+thread_local! {
+    /// `RETIRING` runs in `retired`: with `false` between the first check of the entry at the socket's name and
+    /// the rename of that entry, and with `true` between that rename and the check of the moved entry.
+    pub(crate) static RETIRING: std::cell::RefCell<Option<Retiring>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `retired` removes the entry at `path` where `own` reads true for it and returns whether it removed one. It
+/// never unlinks `path`. Behind a first check it renames the entry to `<path>.<pid>.aside` by `state::aside`,
+/// which replaces nothing, checks the moved entry and unlinks it at that name. A moved entry that `own` reads
+/// false for, or cannot read, returns to `path` by the same rename; where another entry took `path` meanwhile,
+/// the moved entry stays at the aside name and the call returns that rename's error.
+fn retired(path: &Path, own: &dyn Fn(&Path) -> std::io::Result<bool>) -> std::io::Result<bool> {
+    if !own(path)? {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    let hook = |moved: bool| {
+        RETIRING.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(moved);
+            }
+        });
+    };
+    #[cfg(test)]
+    hook(false);
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(format!(".{}.aside", std::process::id()));
+    let aside = PathBuf::from(aside);
+    super::state::aside(path, &aside)?;
+    #[cfg(test)]
+    hook(true);
+    match own(&aside) {
+        Ok(true) => std::fs::remove_file(&aside).map(|()| true),
+        unowned => {
+            super::state::aside(&aside, path)?;
+            unowned
+        }
+    }
+}
+
+pub(crate) fn socket_held(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let entry = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !entry.metadata()?.file_type().is_socket() {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    // The descriptor's number resolves in the calling thread's table, the table the open used.
+    let held = Path::new("/proc/thread-self/fd").join(entry.as_raw_fd().to_string());
+    std::fs::set_permissions(held, std::fs::Permissions::from_mode(0o600))?;
+    Ok(entry)
+}
+
+pub(crate) fn same_entry(path: &Path, entry: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (named, held) = (std::fs::symlink_metadata(path)?, entry.metadata()?);
+    Ok((named.dev(), named.ino()) == (held.dev(), held.ino()))
 }
 
 fn broken(error: std::io::Error) -> String {
