@@ -531,7 +531,7 @@ pub(crate) enum Overlong {
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`]. The [`OVERLONG`] error applies under
 /// [`Overlong::Refused`].
-/// Under [`Overlong::Skipped`], `candidates` returns `ENAMETOOLONG` if every search path entry is at least `PATH_MAX` bytes long.
+/// Under [`Overlong::Skipped`], `candidates` returns `ENAMETOOLONG` for a searched `program` if every search path entry is at least `PATH_MAX` bytes long.
 pub(crate) fn candidates(
     program: &OsStr,
     path: Option<&OsStr>,
@@ -825,7 +825,7 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 ///
 /// An empty program fails with `ENOENT` before any command is built, which is the kernel's
 /// answer for an empty path: the library would start a name without a `/` by a search of its own
-/// behind a `fork`. A search path whose one entry is overlong gives no candidate and fails with
+/// behind a `fork`. Under [`Overlong::Refused`], a search path whose one entry is overlong gives no candidate and fails with
 /// `ENOENT` behind the settings and the checks of this function; the library's refusal of a NUL
 /// byte in an argument occurs at startup; the empty search returns `ENOENT` first. On the hook
 /// path, that search path also fails with `ENOENT`.

@@ -479,7 +479,7 @@ pub(super) fn read_model(
     source: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Vec<u8>, String> {
-    opened(source)
+    open_for_read(source)
         .and_then(|opened| bounded(opened, close))
         .map(|(bytes, _)| bytes)
         .map_err(at(source))
@@ -682,13 +682,16 @@ pub(crate) fn drained(
 }
 
 /// The largest model or trace the writer reads, in bytes; `quint_check::traces` reads committed traces and models under the same 64 MiB bound.
+/// A writer-local `LIMIT` bounds the chaos tools' dependency reach; `the_writers_bound_is_the_judges_bound` checks that `LIMIT` equals `quint_check::FIXTURE_LIMIT`.
 pub(super) const LIMIT: u64 = 64 << 20;
 
-/// `opened` opens `file` for reading with `O_NONBLOCK`, so the open of a FIFO returns at once, and with `O_NOFOLLOW`, so a symbolic link at the last component fails the open with `ELOOP`.
-fn opened(file: &Path) -> io::Result<File> {
+/// `O_NONBLOCK` lets a FIFO open for reading without waiting for a writer.
+/// `O_NOFOLLOW` makes the open fail with `ELOOP` if the final path component is a symbolic link.
+/// `O_NOCTTY` preserves the process's controlling-terminal status when `file` names a terminal.
+fn open_for_read(file: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(file)
 }
 
@@ -718,6 +721,7 @@ fn bounded(opened: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Resu
 }
 
 /// `sized` probes for an extra byte to distinguish an exact match from a `size`-byte prefix of a longer stream.
+/// Like `quint_check::dispatch::read_sized`, `sized` returns `FileTooLarge` for reads longer than `size` and `UnexpectedEof` for shorter reads. `sized` returns `OutOfMemory` if reserving `size + 1` bytes fails.
 pub(super) fn sized(reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
     let wanted = size.saturating_add(1);
     let mut bytes = Vec::new();
@@ -734,11 +738,11 @@ pub(super) fn sized(reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
     match u64::try_from(bytes.len()).map_or(Ordering::Greater, |read| read.cmp(&size)) {
         Ordering::Equal => Ok(bytes),
         Ordering::Greater => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+            io::ErrorKind::FileTooLarge,
             "the file grew while it was read",
         )),
         Ordering::Less => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+            io::ErrorKind::UnexpectedEof,
             "the file shrank while it was read",
         )),
     }
@@ -746,7 +750,7 @@ pub(super) fn sized(reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
 
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
 /// `read_trace` parses the trace only from a regular file of at most [`LIMIT`] bytes whose read returns its size at the open.
-/// Opening a FIFO returns immediately, even without a writer.
+/// For a FIFO at `file`, `open_for_read` returns immediately even with no writer, then `bounded` returns `InvalidInput`.
 /// A symbolic link at `file` fails the open with `ELOOP`, and an absent path fails it with `ENOENT`.
 /// `read_trace` prefixes I/O errors with `trace.name` for `Style::RecipeWithTraceCount`, `Style::Kept { .. }`, or `trace.unreadable`; otherwise it prefixes them with `file.display()`.
 pub(crate) fn read_trace(
@@ -772,7 +776,7 @@ pub(crate) fn read_trace(
             unreadable(&error)
         }
     };
-    let (bytes, mode) = opened(file)
+    let (bytes, mode) = open_for_read(file)
         .and_then(|opened| bounded(opened, close))
         .map_err(io_failure)?;
     let parsed = String::from_utf8(bytes)

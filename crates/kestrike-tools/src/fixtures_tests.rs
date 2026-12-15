@@ -1307,36 +1307,50 @@ fn a_sequential_rewrite_cannot_change_the_trace_length() {
     );
 }
 
-/// If a reader blocks opening the FIFO, the helper's open releases it and the helper's close lets it read EOF, so the refusal assertion can report the failure.
+/// After the 10 s timeout, `unblocked` retries opening and closing a FIFO writer to release a reader waiting in `open`. It waits for the reader before failing the case.
 #[cfg(target_os = "linux")]
-fn released<T>(file: &Path, read: impl FnOnce() -> T) -> T {
+fn unblocked<T: Send>(file: &Path, read: impl FnOnce() -> T + Send) -> T {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, RecvTimeoutError};
 
     let name = std::ffi::CString::new(file.as_os_str().as_bytes()).expect("the path holds no NUL");
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
-    let done = Arc::new(AtomicBool::new(false));
-    let helper = {
-        let (done, file) = (Arc::clone(&done), file.to_owned());
-        std::thread::spawn(move || {
-            while !done.load(Ordering::SeqCst) {
-                let writer = fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&file);
-                drop(writer);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        })
+    let release = || {
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(file);
+        drop(writer);
     };
-    let read = read();
-    done.store(true, Ordering::SeqCst);
-    helper.join().expect("the helper ends");
-    read
+    std::thread::scope(|scope| {
+        let (sent, answer) = mpsc::channel();
+        let _reader = scope.spawn(move || sent.send(read()));
+        match answer.recv_timeout(Duration::from_secs(10)) {
+            Ok(read) => read,
+            Err(RecvTimeoutError::Timeout) => {
+                while matches!(
+                    answer.recv_timeout(Duration::from_millis(10)),
+                    Err(RecvTimeoutError::Timeout)
+                ) {
+                    release();
+                }
+                panic!("the read blocked in its open of the FIFO");
+            }
+            Err(RecvTimeoutError::Disconnected) => panic!("the read ended with no answer"),
+        }
+    })
+}
+
+fn recorded(file: &Path) -> Result<(crate::json::Object, u32), String> {
+    read_trace(
+        file,
+        &seeded("t", 0),
+        Style::Record,
+        &mut crate::fixtures::close,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1344,18 +1358,11 @@ fn released<T>(file: &Path, read: impl FnOnce() -> T) -> T {
 fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
     let scratch = Scratch::new("read-fifo");
     let file = scratch.0.join("t.itf.json");
-    let read = released(&file, || {
-        read_trace(
-            &file,
-            &seeded("t", 0),
-            Style::Record,
-            &mut crate::fixtures::close,
-        )
-    });
+    let read = unblocked(&file, || recorded(&file));
     let refusal = format!("{}: the entry is no regular file", file.display());
     assert_eq!(read, Err(refusal));
     let model = scratch.0.join("m.qnt");
-    let read = released(&model, || {
+    let read = unblocked(&model, || {
         super::write::read_model(&model, crate::fixtures::close)
     });
     let refusal = format!("{}: the entry is no regular file", model.display());
@@ -1363,7 +1370,7 @@ fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
 }
 
 #[test]
-fn a_trace_or_model_past_the_bound_is_refused_before_its_read() {
+fn a_trace_or_model_past_the_bound_is_refused() {
     use super::write::{LIMIT, read_model};
 
     let scratch = Scratch::new("read-bound");
@@ -1371,17 +1378,8 @@ fn a_trace_or_model_past_the_bound_is_refused_before_its_read() {
     let sparse = fs::File::create(&file).expect("the trace is made");
     sparse.set_len(LIMIT).expect("the trace takes its length");
     drop(sparse);
-    let at_bound = read_trace(
-        &file,
-        &seeded("t", 0),
-        Style::Record,
-        &mut crate::fixtures::close,
-    );
-    let parsed = at_bound.expect_err("zero bytes are no JSON");
-    assert!(
-        !parsed.contains("more than") && !parsed.contains("while it was read"),
-        "{parsed}"
-    );
+    let parsed = format!("{}: expected a value at byte 0", file.display());
+    assert_eq!(recorded(&file), Err(parsed));
     assert_eq!(
         read_model(&file, crate::fixtures::close).map(|bytes| bytes.len() as u64),
         Ok(LIMIT)
@@ -1392,15 +1390,7 @@ fn a_trace_or_model_past_the_bound_is_refused_before_its_read() {
         .and_then(|past| past.set_len(LIMIT + 1))
         .expect("the trace grows past the bound");
     let refusal = format!("{}: the file holds more than {LIMIT} bytes", file.display());
-    assert_eq!(
-        read_trace(
-            &file,
-            &seeded("t", 0),
-            Style::Record,
-            &mut crate::fixtures::close
-        ),
-        Err(refusal.clone())
-    );
+    assert_eq!(recorded(&file), Err(refusal.clone()));
     assert_eq!(read_model(&file, crate::fixtures::close), Err(refusal));
 }
 
@@ -1422,15 +1412,7 @@ fn a_link_at_a_trace_or_model_path_fails_the_open() {
         file.display(),
         std::io::Error::from_raw_os_error(libc::ELOOP)
     );
-    assert_eq!(
-        read_trace(
-            &file,
-            &seeded("t", 0),
-            Style::Record,
-            &mut crate::fixtures::close
-        ),
-        Err(refusal.clone())
-    );
+    assert_eq!(recorded(&file), Err(refusal.clone()));
     assert_eq!(
         super::write::read_model(&file, crate::fixtures::close),
         Err(refusal)
@@ -1441,15 +1423,7 @@ fn a_link_at_a_trace_or_model_path_fails_the_open() {
         missing.display(),
         std::io::Error::from_raw_os_error(libc::ENOENT)
     );
-    assert_eq!(
-        read_trace(
-            &missing,
-            &seeded("t", 0),
-            Style::Record,
-            &mut crate::fixtures::close
-        ),
-        Err(absent)
-    );
+    assert_eq!(recorded(&missing), Err(absent));
 }
 
 #[test]
@@ -1459,9 +1433,34 @@ fn a_read_past_or_short_of_the_size_at_the_open_is_refused() {
     assert_eq!(sized(&b"abc"[..], 3).expect("three bytes read"), b"abc");
     assert_eq!(sized(&b""[..], 0).expect("no byte read"), b"");
     let grew = sized(&b"abcd"[..], 3).expect_err("a fourth byte grew the file");
-    assert_eq!(grew.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(grew.kind(), std::io::ErrorKind::FileTooLarge);
     assert_eq!(grew.to_string(), "the file grew while it was read");
     let shrank = sized(&b"ab"[..], 3).expect_err("a third byte is missing");
-    assert_eq!(shrank.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(shrank.kind(), std::io::ErrorKind::UnexpectedEof);
     assert_eq!(shrank.to_string(), "the file shrank while it was read");
+    let mut stream = &b"abcdefgh"[..];
+    sized(&mut stream, 3).expect_err("a fourth byte grew the file");
+    assert_eq!(stream, b"efgh", "the read takes one byte past the size");
+    let unreserved = sized(&b""[..], u64::MAX).expect_err("no room is reserved");
+    assert_eq!(unreserved.kind(), std::io::ErrorKind::OutOfMemory);
+}
+
+/// `/proc/self/stat` yields more bytes than its reported size of 0; `/sys/devices/system/cpu/online` yields fewer bytes than its reported size. These mismatches exercise the growth and shrinkage checks in `sized`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernel_file_whose_read_differs_from_its_size_is_refused() {
+    use super::write::read_model;
+
+    let stat = Path::new("/proc/self/stat");
+    let grew = format!("{}: the file grew while it was read", stat.display());
+    assert_eq!(read_model(stat, crate::fixtures::close), Err(grew.clone()));
+    assert_eq!(recorded(stat), Err(grew));
+    let online = Path::new("/sys/devices/system/cpu/online");
+    assert_eq!(
+        read_model(online, crate::fixtures::close),
+        Err(format!(
+            "{}: the file shrank while it was read",
+            online.display()
+        ))
+    );
 }
