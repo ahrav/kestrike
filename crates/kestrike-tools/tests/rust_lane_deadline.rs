@@ -1126,6 +1126,9 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
     let two =
         r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
     let other = r#"printf "Name:\tbash\nNStgid:\t1\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let first = r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t1\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let last = r#"printf "Name:\tbash\nNStgid:\t1\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let lineless = r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
     let planted = |plant: &str| format!(r#"mkdir -m 700 "$FIX/$$" && {plant} || exit 3"#);
     let record = |parent: &str| {
         planted(&format!(
@@ -1202,14 +1205,26 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         ),
         (
             "two entries that differ, the shell's first",
-            r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t1\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            first,
             String::new(),
             Some(143),
         ),
         (
+            "two entries that differ, the shell's first, a record of another parent",
+            first,
+            record("1"),
+            Some(143),
+        ),
+        (
             "two entries that differ, the shell's last",
-            r#"printf "Name:\tbash\nNStgid:\t1\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            last,
             String::new(),
+            Some(143),
+        ),
+        (
+            "two entries that differ, the shell's last, a record of another parent",
+            last,
+            record("1"),
             Some(143),
         ),
         (
@@ -1238,8 +1253,14 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         ),
         (
             "a readable status record with no NStgid line",
-            r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            lineless,
             String::new(),
+            Some(143),
+        ),
+        (
+            "a readable status record with no NStgid line, a record of another parent",
+            lineless,
+            record("1"),
             Some(143),
         ),
         (
