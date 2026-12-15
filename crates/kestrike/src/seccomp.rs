@@ -165,7 +165,7 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
 
 const STATUS: &std::ffi::CStr = c"/proc/thread-self/status";
 
-fn added(before: u64, after: &io::Result<u64>) -> bool {
+pub(crate) fn added(before: u64, after: &io::Result<u64>) -> bool {
     matches!(after, Ok(after) if before.checked_add(1) == Some(*after))
 }
 

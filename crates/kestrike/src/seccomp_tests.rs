@@ -1,13 +1,14 @@
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::panic;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use crate::bind::STATUS_BYTES;
 use crate::exact_child::{self, ExactChild, Outcome};
-use crate::seccomp::{filter_count, install, link_of, status_bytes};
+use crate::seccomp::{added, filter_count, install, link_of, status_bytes};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const EXIT_DEADLINE: Duration = Duration::from_secs(15);
@@ -179,6 +180,104 @@ fn a_listener_install_exits_ahead_of_a_reported_call_where_its_link_read_fails()
     );
 }
 
+/// The installed filter returns `EIO` for each `read`. The count read
+/// after the `seccomp` call fails, and the link read names the new
+/// listener.
+#[test]
+fn a_listener_install_exits_where_its_count_read_behind_the_call_fails() {
+    const ID: &str =
+        "seccomp_tests::a_listener_install_exits_where_its_count_read_behind_the_call_fails";
+    if exact_child::is_child(ID) {
+        let refused = libc::SECCOMP_RET_ERRNO | libc::EIO.unsigned_abs();
+        install(&answering(&[(libc::SYS_read, refused)]), LISTENER);
+        panic!("the listener install returned");
+    }
+    let (_, stderr) = exited(ID, EXIT_DEADLINE);
+    let failed = format!("then Err(Os {{ code: {}", libc::EIO);
+    let named = "names Ok(\"anon_inode:seccomp notify\")";
+    let refusal = stderr.iter().find(|line| line.starts_with(PREMISE));
+    assert!(
+        refusal.is_some_and(|line| line.contains(&failed) && line.contains(named)),
+        "{stderr:?}"
+    );
+}
+
+/// The installed filter returns `EIO` for each `read`. The count read
+/// after the `seccomp` call fails, and the filter remains active after
+/// `install` panics.
+#[test]
+fn a_plain_install_whose_count_read_behind_the_call_fails_panics_with_both_reads() {
+    let (before, refusal, probed) = std::thread::spawn(|| {
+        let before = filters();
+        let refused = libc::SECCOMP_RET_ERRNO | libc::EIO.unsigned_abs();
+        let reads_fail = answering(&[(libc::SYS_read, refused)]);
+        let refused = panic::catch_unwind(|| install(&reads_fail, 0))
+            .expect_err("the install refuses a count it cannot read");
+        let text = refused.downcast_ref::<String>().cloned();
+        let probed = fs::read("/proc/thread-self/status").map_err(|error| error.raw_os_error());
+        (before, text, probed)
+    })
+    .join()
+    .expect("the case's thread");
+    let read = format!("filters Ok({before}) then Err(Os {{ code: {}", libc::EIO);
+    let premise = format!("premise: this seccomp call adds one filter: {read}");
+    assert!(
+        refusal
+            .as_deref()
+            .is_some_and(|text| text.starts_with(&premise)),
+        "{refusal:?}"
+    );
+    assert_eq!(probed, Err(Some(libc::EIO)), "the filter is in force");
+}
+
+#[test]
+fn a_count_passes_only_where_it_is_the_earlier_count_plus_one() {
+    assert!(added(7, &Ok(8)));
+    for after in [0, 6, 7, 9, u64::MAX] {
+        assert!(!added(7, &Ok(after)), "7 then {after}");
+    }
+    assert!(!added(u64::MAX, &Ok(0)), "a count past u64::MAX");
+    assert!(
+        !added(7, &Err(io::ErrorKind::Other.into())),
+        "an unread count"
+    );
+}
+
+#[test]
+fn a_status_read_retries_interrupts_in_a_row_and_takes_at_most_its_bound() {
+    let mut calls = 0;
+    let apart = status_bytes(|block| {
+        calls += 1;
+        match calls {
+            11 | 22 => {
+                block[0] = b'E';
+                Ok(1)
+            }
+            1..=21 => Err(io::ErrorKind::Interrupted.into()),
+            _ => Ok(0),
+        }
+    });
+    assert_eq!(apart.ok().as_deref(), Some(&b"EE"[..]));
+    let bound = usize::try_from(STATUS_BYTES).expect("the bound fits a usize");
+    let mut left = bound;
+    let whole = status_bytes(|block| {
+        let taken = left.min(block.len());
+        left -= taken;
+        Ok(taken)
+    });
+    assert_eq!(whole.map(|bytes| bytes.len()).ok(), Some(bound));
+    let mut offered = 0;
+    let past = status_bytes(|block| {
+        offered += block.len();
+        Ok(block.len())
+    });
+    let past = past
+        .map(|bytes| bytes.len())
+        .map_err(|error| error.to_string());
+    let refusal = format!("the status holds more than {STATUS_BYTES} bytes");
+    assert_eq!((past, offered), (Err(refusal), bound + 1));
+}
+
 #[test]
 fn a_status_read_takes_only_bytes_its_read_wrote_and_refuses_a_count_past_its_slice() {
     let mut calls = 0;
@@ -335,7 +434,11 @@ fn a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves
                 .cloned()
                 .unwrap_or_default();
             let premise = "premise: this thread reads its filter count ahead of the install";
-            assert!(text.starts_with(premise), "{text}");
+            let unowned = "the status open returned 0, which names no regular file of procfs";
+            assert!(
+                text.starts_with(premise) && text.contains(unowned),
+                "{text}"
+            );
             let mut read = [0u8; 8];
             // SAFETY: `read` writes at most `read.len()` bytes into `read`.
             let got = unsafe { libc::read(0, read.as_mut_ptr().cast(), read.len()) };
@@ -390,9 +493,7 @@ fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_i
         CHILD_DEADLINE,
         || {
             let status = fs::File::open("/proc/thread-self/status").expect("the status opens");
-            // SAFETY: `dup2` takes descriptor numbers by value.
-            let placed = unsafe { libc::dup2(status.as_raw_fd(), 0) };
-            assert_eq!(placed, 0, "descriptor 0 names the thread's status");
+            placed_at_0(&status);
             let counted = || {
                 let mut bytes = Vec::new();
                 io::Seek::rewind(&mut &status).expect("the status rewinds");
@@ -426,6 +527,65 @@ fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_i
                 "descriptor 0 still names the held status file: {zero:?} and {held:?}"
             );
             assert_eq!(counted(), before, "the refused install adds no filter");
+        },
+    );
+}
+
+fn placed_at_0(held: &fs::File) {
+    // SAFETY: `held` keeps the source descriptor open throughout the `dup2`
+    // call.
+    let placed = unsafe { libc::dup2(held.as_raw_fd(), 0) };
+    assert_eq!(placed, 0, "descriptor 0 names the held file");
+}
+
+#[test]
+fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a_procfs_directory()
+{
+    exact_child::run(
+        "seccomp_tests::a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a_procfs_directory",
+        CHILD_DEADLINE,
+        || {
+            let status = fs::File::open("/proc/thread-self/status").expect("the status opens");
+            let counted = || {
+                let mut bytes = Vec::new();
+                io::Seek::rewind(&mut &status).expect("the status rewinds");
+                io::Read::read_to_end(&mut &status, &mut bytes).expect("the status reads");
+                filter_count(&bytes).expect("the status counts the thread's seccomp filters")
+            };
+            let executable = std::env::current_exe().expect("the test executable has a path");
+            let outside = fs::File::open(executable).expect("the test executable opens");
+            let directory = fs::File::open("/proc/thread-self").expect("the directory opens");
+            let identity = |status: fs::Metadata| (status.dev(), status.ino());
+            let returns_0 = opens_return_0();
+            install(&returns_0, 0);
+            let before = counted();
+            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+            let kinds = [
+                (&outside, "a regular file outside procfs"),
+                (&directory, "a procfs directory"),
+            ];
+            for (held, kind) in kinds {
+                placed_at_0(held);
+                let refused = panic::catch_unwind(|| install(&allow, 0))
+                    .expect_err("the install refuses a status that names no regular procfs file");
+                let text = refused
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .unwrap_or_default();
+                let premise = "premise: this thread reads its filter count ahead of the install";
+                let unowned = "the status open returned 0, which names no regular file of procfs";
+                assert!(
+                    text.starts_with(premise) && text.contains(unowned),
+                    "{kind}: {text}"
+                );
+                let zero = fs::metadata("/proc/thread-self/fd/0").map(identity).ok();
+                let kept = held.metadata().map(identity).ok();
+                assert!(
+                    kept.is_some() && zero == kept,
+                    "descriptor 0 still names {kind}: {zero:?} and {kept:?}"
+                );
+            }
+            assert_eq!(counted(), before, "the refused installs add no filter");
         },
     );
 }
