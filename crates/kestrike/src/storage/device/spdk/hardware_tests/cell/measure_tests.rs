@@ -859,7 +859,11 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let mut wide = stated_generator();
     wide["hit_bytes"] = (u64::MAX - 1).into();
     assert!(wide["hit_bytes"].as_i64().is_none());
-    for generator in [stated_generator(), zero, idle, wide] {
+    let names: Vec<String> = (stated_generator().as_object().unwrap().keys().cloned()).collect();
+    assert_eq!(names.len(), 6);
+    let counts = names.iter().map(|name| (name.clone(), u64::MAX.into()));
+    let full = serde_json::Value::Object(counts.collect());
+    for generator in [stated_generator(), zero, idle, wide, full.clone()] {
         let measured = Provenance {
             generator: generator.clone(),
             ..provenance()
@@ -935,6 +939,15 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         member("cost_ppm", Some(serde_json::json!(0))),
         renamed,
     ];
+    let foreign = names.iter().map(|name| {
+        let mut generator = full.clone();
+        let members = generator.as_object_mut().unwrap();
+        let count = members.remove(name).unwrap();
+        assert!(members.insert("cost_ppm".to_owned(), count).is_none());
+        generator
+    });
+    let shapes: Vec<serde_json::Value> = shapes.into_iter().chain(foreign).collect();
+    assert_eq!(shapes.len(), 17);
     for generator in &shapes {
         let unshaped = Provenance {
             generator: generator.clone(),
