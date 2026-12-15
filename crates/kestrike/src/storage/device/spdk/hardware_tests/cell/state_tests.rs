@@ -858,3 +858,56 @@ fn a_failed_directory_sync_leaves_each_install_s_collision_and_its_identity_chec
         assert_eq!(names(dir), ["record"], "{label}");
     }
 }
+
+#[test]
+fn a_file_rewritten_in_place_between_a_removal_s_read_and_its_take_stays_at_the_name() {
+    use super::state::{TAKING, remove_read};
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let record = dir.join("record");
+    std::fs::write(&record, b"one\n").unwrap();
+    let planted = std::fs::symlink_metadata(&record).unwrap().ino();
+    let rewrite = {
+        let record = record.clone();
+        move || {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&record)
+                .unwrap();
+            file.write_all(b"two\n").unwrap();
+        }
+    };
+    TAKING.set(Some(Box::new(rewrite)));
+    let removed = remove_read(dir, "record", 8, |held| held == b"one\n");
+    assert!(TAKING.take().is_none(), "premise: the file was rewritten");
+    assert!(!removed.unwrap(), "the rewritten file is no removal");
+    assert_eq!(std::fs::read(&record).unwrap(), b"two\n");
+    let inode = std::fs::symlink_metadata(&record).unwrap().ino();
+    assert_eq!(inode, planted, "the rewritten file by its inode");
+    assert_eq!(names(dir), ["record"]);
+
+    let grow = {
+        let record = record.clone();
+        move || {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&record)
+                .unwrap();
+            file.write_all(b"tail\n").unwrap();
+        }
+    };
+    TAKING.set(Some(Box::new(grow)));
+    let removed = remove_read(dir, "record", 4, |held| held == b"two\n");
+    assert!(TAKING.take().is_none(), "premise: the file grew");
+    assert!(
+        !removed.unwrap(),
+        "a file grown past the limit is no removal"
+    );
+    assert_eq!(std::fs::read(&record).unwrap(), b"two\ntail\n");
+    assert_eq!(names(dir), ["record"]);
+    assert!(remove_read(dir, "record", 16, |held| held == b"two\ntail\n").unwrap());
+    assert_eq!(names(dir), [""; 0]);
+}

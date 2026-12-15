@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -279,7 +279,7 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
             Some(_) => Err(another(dir, name)),
         };
     };
-    match unlinked(dir, name, &file) {
+    match unlinked(dir, name, &file, &|_| Ok(true)) {
         Ok(_) => Ok(()),
         Err(error) => {
             if installed(&dir.join(name), &file).is_ok() {
@@ -290,16 +290,19 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
     }
 }
 
-/// `unlinked` removes the entry at `dir/name` where it is `file` and returns whether it removed one; an absent
-/// name returns `false`. An entry that is another file than `file` stays at `dir/name` and the call returns the
-/// error [`replaced`] reads true for.
-///
-/// The removal never unlinks `dir/name`. Behind a first check of the entry it renames the entry to a name of this
-/// process, `<name>.<pid>.aside`, by [`aside`], and unlinks it there only where it has the device and inode of
-/// `file`. An entry that arrived at `dir/name` between the check and the rename is renamed back by `aside`, so it
-/// is absent from `dir/name` between the two renames. Where an entry stands at the process's name, or at
-/// `dir/name` when the entry returns, the call fails with the rename's error and the entries stay where they are.
-fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
+/// `unlinked` removes the entry at `dir/name` where it is `file` and `decides` accepts the taken file, and returns
+/// whether it removed one; an absent name returns `false`. After a check of the entry it moves the entry then at
+/// `dir/name` to `<name>.<pid>.aside` by [`aside`] and unlinks it there only after verifying its device and inode
+/// and obtaining `Ok(true)` from `decides`. Otherwise it moves the entry back by [`restored`], whose error takes
+/// precedence, and then returns `false` for `Ok(false)`, the error of [`another`] for another file, and each other
+/// error as it came. A file that replaced the checked entry ahead of the rename leaves `dir/name` until
+/// [`restored`] moves it back.
+fn unlinked(
+    dir: &Path,
+    name: &str,
+    file: &fs::File,
+    decides: &dyn Fn(&fs::File) -> io::Result<bool>,
+) -> io::Result<bool> {
     let target = dir.join(name);
     match installed(&target, file) {
         Ok(()) => {}
@@ -316,15 +319,11 @@ fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     }
-    match installed(&taken, file) {
-        Ok(()) => Files::discard(&taken).map(|()| true),
+    match installed(&taken, file).and_then(|()| decides(file)) {
+        Ok(true) => Files::discard(&taken).map(|()| true),
+        Ok(false) => restored(dir, &taken, &target).map(|()| false),
         Err(unread) => {
-            aside(&taken, &target).map_err(|error| {
-                let (taken, target) = (taken.display(), target.display());
-                let kept = format!("{taken} keeps the entry taken from {target}: {error}");
-                io::Error::new(error.kind(), kept)
-            })?;
-            sync_directory(dir)?;
+            restored(dir, &taken, &target)?;
             Err(match replaced(&unread) {
                 true => another(dir, name),
                 false => unread,
@@ -333,22 +332,38 @@ fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
     }
 }
 
-/// `remove_read` opens `dir/name` once. Where `stale` accepts the bytes read through that descriptor, at most
-/// `limit` of them, it removes the entry by [`unlinked`] while the entry is that file, and returns whether it
-/// removed it.
+/// `restored` uses [`aside`] to move `taken` back to `target` only if `target` is vacant, then syncs `dir`. A
+/// failed rename leaves the entry at `taken` and returns an error that names both paths.
+fn restored(dir: &Path, taken: &Path, target: &Path) -> io::Result<()> {
+    aside(taken, target).map_err(|error| {
+        let (taken, target) = (taken.display(), target.display());
+        let kept = format!("{taken} keeps the entry taken from {target}: {error}");
+        io::Error::new(error.kind(), kept)
+    })?;
+    sync_directory(dir)
+}
+
+/// `remove_read` opens `dir/name` once and accepts a read through that descriptor only if its length is at most
+/// `limit` and `stale` accepts its bytes. On an accepted first read it takes the entry aside by [`unlinked`] while
+/// the entry is that file and reads the file again from offset 0 through the same descriptor. `remove_read`
+/// removes the entry only if the second read also meets the length and `stale` checks. If the second read exceeds
+/// `limit` or `stale` rejects its bytes, `remove_read` returns `Ok(false)` after the entry's successful restoration
+/// to `dir/name`; a restoration error takes precedence over the read result.
 pub(crate) fn remove_read(
     dir: &Path,
     name: &str,
     limit: usize,
-    stale: impl FnOnce(&[u8]) -> bool,
+    stale: impl Fn(&[u8]) -> bool,
 ) -> io::Result<bool> {
     let Some((file, bytes)) = opened(dir, name, limit)? else {
         return Ok(false);
     };
-    if bytes.len() > limit || !stale(&bytes) {
+    let accepts = |bytes: &[u8]| bytes.len() <= limit && stale(bytes);
+    if !accepts(&bytes) {
         return Ok(false);
     }
-    match unlinked(dir, name, &file) {
+    let again = |file: &fs::File| head(file, limit).map(|bytes| accepts(&bytes));
+    match unlinked(dir, name, &file, &again) {
         Err(error) if replaced(&error) => Ok(false),
         removed => removed,
     }
@@ -359,7 +374,7 @@ pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<O
 }
 
 /// `opened` returns the regular file at `dir/name` with at most `limit + 1` of its bytes, read through the returned
-/// descriptor, or `None` where the name is absent.
+/// descriptor by [`head`], or `None` where the name is absent.
 fn opened(dir: &Path, name: &str, limit: usize) -> io::Result<Option<(fs::File, Vec<u8>)>> {
     let file = match OpenOptions::new()
         .read(true)
@@ -377,11 +392,18 @@ fn opened(dir: &Path, name: &str, limit: usize) -> io::Result<Option<(fs::File, 
             format!("{name} is no regular file"),
         ));
     }
-    let mut bytes = Vec::new();
-    (&file)
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    let bytes = head(&file, limit)?;
     Ok(Some((file, bytes)))
+}
+
+/// `head` reads at most `limit + 1` bytes of `file` from offset 0 through its descriptor.
+fn head(file: &fs::File, limit: usize) -> io::Result<Vec<u8>> {
+    let mut reader = file;
+    reader.seek(io::SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    let bound = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    reader.take(bound).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
