@@ -341,10 +341,12 @@ mod forward_tests {
             "the table over a present device"
         );
         control.set_gone();
+        let saved = (held(&word), held(&relayed));
+        let fresh = held(&table.loss_word());
         assert_eq!(
-            (table.lost(), held(&word), held(&relayed)),
-            (true, Some(true), Some(true)),
-            "the table and both words behind the latch"
+            (saved, fresh, table.lost()),
+            ((Some(true), Some(true)), Some(true), true),
+            "both saved words, a fresh word and the table behind the latch"
         );
         assert!(
             !table.recorded_loss(),
