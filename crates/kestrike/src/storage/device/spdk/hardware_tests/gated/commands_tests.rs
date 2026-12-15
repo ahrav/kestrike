@@ -26,17 +26,17 @@ use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
-const SPAN: Duration = Duration::from_secs(20);
-const KEYS: u64 = 12;
+pub(super) const SPAN: Duration = Duration::from_secs(20);
+pub(super) const KEYS: u64 = 12;
 const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
 const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
-fn acts() -> Acts {
+pub(super) fn acts() -> Acts {
     Acts::new(SEED, KEYS, shape().classes.clone(), &[3, 1]).unwrap()
 }
 
-fn header() -> Header {
+pub(super) fn header() -> Header {
     Header::new(RUN, CYCLE, SEED, KEYS)
 }
 
@@ -53,14 +53,14 @@ fn asked(acts: &Acts, act: Act) -> Request {
     }
 }
 
-type Clocked = Remote<fn() -> Option<u64>>;
+pub(super) type Clocked = Remote<fn() -> Option<u64>>;
 
-fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
+pub(super) fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     let clock = clock_us as fn() -> Option<u64>;
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
-fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
+pub(super) fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
     let state = dir.to_str().unwrap().to_owned();
     let cycle = CYCLE.to_string();
     let var = |name: &str| {
@@ -79,7 +79,7 @@ fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
     super::super::cell::inputs::Reader(&var).base().unwrap()
 }
 
-fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
+pub(super) fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
     let name = format!("cell-open.{ordinal}");
     let text = state::read(dir, &name).unwrap().expect("the open record");
     let opening = Opening::parse(&text).expect("a gated open record parses");
@@ -87,7 +87,7 @@ fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
     super::super::cell::exercise::composed(dir, ordinal, opening, &based(dir), pattern).unwrap()
 }
 
-struct Raised<'a>(&'a AtomicBool);
+pub(super) struct Raised<'a>(pub(super) &'a AtomicBool);
 
 impl Drop for Raised<'_> {
     fn drop(&mut self) {
@@ -96,13 +96,13 @@ impl Drop for Raised<'_> {
 }
 
 #[derive(Clone, Default)]
-struct Held {
+pub(super) struct Held {
     removals: Rc<Cell<bool>>,
-    killed: Rc<Cell<bool>>,
+    pub(super) killed: Rc<Cell<bool>>,
 }
 
 impl Held {
-    fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
+    pub(super) fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
         let attached = Rc::new(RefCell::new(None::<SimControl>));
         let watched = Rc::clone(&attached);
         rig.watch = Some(Box::new(move |control| {
@@ -132,7 +132,7 @@ impl Held {
     }
 }
 
-fn unhooked() {
+pub(super) fn unhooked() {
     SERVICING.with(|hook| hook.borrow_mut().take());
 }
 
@@ -289,7 +289,7 @@ fn judge_behind(
     judged_under(&scene, (ledger, &mut book), Some(call), &mut clock_us, arm)
 }
 
-fn ledger(dir: &std::path::Path) -> Ledger {
+pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
     Book::open(dir, &header()).unwrap().unwrap().0
 }
 
@@ -2149,10 +2149,10 @@ impl super::super::cell::units::Runner for Lingering {
 fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_and_releases() {
     let cycle = custody::Cycle::new();
     let base = cycle.base();
-    let binder = super::commands::Cased(super::super::cell::binding::Binder::new(
-        cycle.host.clone(),
-        cycle.state.clone(),
-    ));
+    let binder = super::commands::Cased(
+        super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone()),
+        super::instants::Given::default(),
+    );
     let unit = super::super::cell::units::unit_name(&base, 1);
     let mut units = Lingering {
         ran: Vec::new(),
@@ -2278,7 +2278,8 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
         let digest =
             super::super::cell::tools::sha256_of(&std::fs::read(&exercise.workload).unwrap());
-        let carried = super::commands::carried(&exercise, &digest);
+        let crash = super::instants::Given::default();
+        let carried = super::commands::carried(&exercise, &digest, &crash);
         match exit {
             7 => assert!(carried.is_ok(), "{row}: {carried:?}"),
             _ => {
@@ -2286,7 +2287,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
                 assert!(refused.starts_with("the sizing: "), "{row}: {refused}");
             }
         }
-        let changed = super::commands::carried(&exercise, &"00".repeat(32)).unwrap_err();
+        let changed = super::commands::carried(&exercise, &"00".repeat(32), &crash).unwrap_err();
         assert_eq!(
             changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
             "{row}: a workload of another digest than the command's first read"
@@ -2461,4 +2462,161 @@ fn a_refusal_record_stands_in_the_locked_directory_where_its_path_names_another_
     );
     let record = super::owner_tests::record(&setup, "cell-open.1");
     assert_eq!(record["reason_code"], "local", "{record}");
+}
+
+fn crashing<'v>(
+    var: &'v dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> impl Fn(
+    super::super::cell::binding::Binder,
+    Option<&str>,
+) -> Result<Box<dyn super::super::cell::commands::Owner>, String>
++ 'v {
+    move |binder, _| super::commands::crashing(var, binder)
+}
+
+#[test]
+fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
+    let mut cycle = custody::Cycle::new();
+    let name = "KESTRIKE_CELL_INSTANT".to_owned();
+    cycle.vars.insert(name, "payload-write".to_owned());
+    let host = super::super::cell::binding::Host::system();
+    let (var, launched) = (cycle.var(), Cell::new(0));
+    let started = super::commands::start_under(
+        &var,
+        (super::super::cell::commands::own_euid(), (0, &host)),
+        &crashing(&var),
+        |_| -> Lingering { panic!("a refused instant makes no units") },
+        |_, _, _, _, _, _| {
+            launched.set(launched.get() + 1);
+            7
+        },
+    );
+    assert_eq!((started, launched.get()), (2, 0));
+}
+
+#[test]
+fn the_start_s_kind_hands_its_unit_the_instant_and_the_stream_s_refills_size_the_tenure() {
+    use super::instants::{Armed, Given, Instant, refilled};
+    let mut cycle = custody::Cycle::new();
+    cycle.started(1);
+    let vars = [("INSTANT", "streaming"), ("STREAM_ROUNDS", "2")];
+    let named = |(short, value): (&str, &str)| (format!("KESTRIKE_CELL_{short}"), value.to_owned());
+    cycle.vars.extend(vars.map(named));
+    let var = cycle.var();
+    let binder = super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone());
+    let owner = super::commands::crashing(&var, binder).unwrap();
+    let handed = [vars[0], vars[1], ("STREAM_PACE_MS", "5")].map(named);
+    assert_eq!(
+        owner.passed(),
+        handed,
+        "the unit holds the word and the stream"
+    );
+    let unset = owner.read_names();
+    assert!(
+        handed.iter().all(|(name, _)| unset.contains(name)),
+        "{unset:?}"
+    );
+    let given = Given::read(&var).unwrap();
+    let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let carried = |crash: &Given| super::commands::carried(&exercise, &digest, crash);
+    let (plain, streamed) = (
+        carried(&Given::default()).unwrap(),
+        carried(&given).unwrap(),
+    );
+    let (acts, _) = exercise.loaded().unwrap();
+    assert_eq!(
+        (streamed.fills, streamed.invalidations),
+        (plain.fills + 2 * refilled(&acts), plain.invalidations),
+        "the tenure holds the pattern's acts and the stream's refills"
+    );
+    let many = Given {
+        rounds: 1_000,
+        ..given
+    };
+    let refused = carried(&many).unwrap_err();
+    assert!(refused.starts_with("the sizing: "), "{refused}");
+    assert_eq!(
+        super::commands::armed(&exercise, (Instant::Streaming, &given)),
+        0
+    );
+    let armed = Armed::read(&cycle.state, &exercise.base, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (armed.instant(), armed.rounds, armed.pace_ms, armed.behind),
+        (Some(Instant::Streaming), Some(2), Some(5), None)
+    );
+    assert!(armed.holds(&given) && !armed.holds(&many) && !armed.holds(&Given::default()));
+}
+
+#[test]
+fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_behind_no_other() {
+    use super::instants::{Armed, Instant};
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    let manifest = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    let wc = cycle.root.join("wc");
+    std::fs::write(&wc, manifest).unwrap();
+    std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let word = Instant::PayloadWrite.word().to_owned();
+    cycle.vars.insert("KESTRIKE_CELL_INSTANT".to_owned(), word);
+    let (var, base) = (cycle.var(), cycle.base());
+    let caller = (super::super::cell::commands::own_euid(), (0, &host));
+    let units = |_: &super::super::cell::inputs::Base| Lingering {
+        ran: Vec::new(),
+        stopped: Vec::new(),
+        unit: String::new(),
+    };
+    let started = |ordinal: u64, exit: i32| {
+        let launch = |exercise: &super::super::cell::exercise::Exercise| {
+            let boot = crate::bind::mappings_tests::sample(None).boot;
+            let clocks = (1_000_000, None, None);
+            let start =
+                super::super::cell::exercise::start_record(&base, ordinal, &boot, clocks, true);
+            let name = super::super::cell::exercise::record_name("start", ordinal);
+            state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
+            exit
+        };
+        super::commands::start_under(
+            &var,
+            caller,
+            &crashing(&var),
+            units,
+            |exercise, _, _, _, _, _| launch(exercise),
+        )
+    };
+    assert_eq!(started(1, 1), 1, "a launch that failed");
+    assert_eq!(Armed::read(&cycle.state, &base, 1), Ok(None));
+    assert_eq!(started(1, 0), 0);
+    let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
+    assert_eq!(
+        (armed.instant(), armed.behind),
+        (Some(Instant::PayloadWrite), None)
+    );
+    let launched = Cell::new(0);
+    let unhanded = super::commands::start_under(
+        &var,
+        caller,
+        &super::commands::ebs,
+        units,
+        |_, _, _, _, _, _| {
+            launched.set(launched.get() + 1);
+            0
+        },
+    );
+    assert_eq!(
+        (unhanded, launched.get()),
+        (2, 0),
+        "a kind that hands its unit no instant is refused ahead of the launch"
+    );
 }

@@ -1461,6 +1461,7 @@ where
         });
         let mut recovery = Vec::new();
         let dutied = Cell::new(true);
+        let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let served = crate::host::serve(
             &gate,
             owner,
@@ -1490,6 +1491,16 @@ where
                 if let Err(why) = serving.turn(&gated, storage, now) {
                     return Some(turned(exit, why));
                 }
+                super::instants::turned(|| super::instants::Turn {
+                    now_us: now,
+                    acts: serving.wire.acts(),
+                    report: owner.volume_report(),
+                    table_commands: u64::from(owner.report().retained.commands),
+                    storage,
+                    session: session.1,
+                    dir: &scope.dir,
+                    publish: &published,
+                });
                 match write {
                     Write::Idle => {
                         let checkpoint = (duties.open() == Open::Opened)

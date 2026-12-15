@@ -457,6 +457,16 @@ pub(super) struct Wire<'m, 'c> {
     ended: Option<(u64, Outcome)>,
     verified: Option<Verified>,
     retiring: Vec<Retire>,
+    acts: Acts,
+}
+
+/// The fills and invalidations of one tenure as its wire counts them: those it took, those the owner acknowledged,
+/// and the one in flight. A get counts in none of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Acts {
+    pub(super) taken: u64,
+    pub(super) acked: u64,
+    pub(super) flight: Option<Request>,
 }
 
 impl<'m, 'c> Wire<'m, 'c> {
@@ -512,7 +522,18 @@ impl<'m, 'c> Wire<'m, 'c> {
             ended: None,
             verified: None,
             retiring: Vec::new(),
+            acts: Acts::default(),
         })
+    }
+
+    /// `acts` reads the counts with the act in flight. `start` counts an act as taken ahead of the first frame it
+    /// sends, and `end` counts an acknowledgment on the turn whose `settle` hands it out.
+    pub(super) fn acts(&self) -> Acts {
+        let flight = self.flight.as_ref().map(|flight| flight.request);
+        Acts {
+            flight: flight.filter(|request| request.op != Op::Get),
+            ..self.acts
+        }
     }
 
     pub(super) fn at(&mut self, now_us: u64) {
@@ -547,6 +568,9 @@ impl<'m, 'c> Wire<'m, 'c> {
 
     fn end(&mut self, outcome: Outcome) {
         if let Some(flight) = self.flight.take() {
+            if outcome == Outcome::Acked {
+                self.acts.acked += 1;
+            }
             self.last = Some(flight.request);
             self.ended = Some((flight.id, outcome));
         }
@@ -657,6 +681,9 @@ impl Ops for Wire<'_, '_> {
                 return None;
             }
         };
+        if request.op != Op::Get {
+            self.acts.taken += 1;
+        }
         self.flight = Some(Flight {
             id,
             request,
