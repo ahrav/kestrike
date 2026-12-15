@@ -29,6 +29,9 @@ const FOLDER: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const FOLDER: libc::c_int = libc::O_DIRECTORY;
 
+// Masking off `O_ACCMODE` must preserve every `FOLDER` bit used to open the root.
+const _: () = assert!(FOLDER & libc::O_ACCMODE == 0);
+
 enum Unopened {
     /// The symbolic link's path below the root.
     Linked(PathBuf),
