@@ -107,9 +107,9 @@ mod stop_tests;
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
 pub use checks::IdentityPart;
-pub(crate) use checks::{
-    attaches_binding, recorded_geometry, recorded_identity, recorded_namespace,
-};
+#[cfg(test)]
+pub(crate) use checks::recorded_identity;
+pub(crate) use checks::{Unattached, attaches_binding, unattached};
 #[cfg(test)]
 pub(crate) use connect_tests::isolated;
 #[cfg(test)]

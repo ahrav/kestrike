@@ -204,6 +204,8 @@ pub use reservation::{
 pub use spdk::CanaryError;
 pub use spdk::connect;
 #[cfg(test)]
+pub(crate) use spdk::recorded_identity;
+#[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
     scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
@@ -215,7 +217,7 @@ pub use spdk::{
     StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
-pub(crate) use spdk::{attaches_binding, recorded_geometry, recorded_identity, recorded_namespace};
+pub(crate) use spdk::{Unattached, attaches_binding, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
