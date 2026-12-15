@@ -5,7 +5,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
 use crate::measure::input;
@@ -28,7 +28,7 @@ fn created(flags: libc::c_uint) -> io::Result<File> {
     let made = unsafe {
         libc::syscall(
             libc::SYS_memfd_create,
-            c"raw-tools".as_ptr(),
+            c"raw-tools".as_ptr() as Word,
             flags as Word,
             unused,
             unused,
@@ -111,6 +111,12 @@ impl Image {
         sealed(&image)?;
         if image.metadata()?.len() != copied {
             return Err(io::Error::other("the sealed copy holds another length"));
+        }
+        let mut magic = [0_u8; 4];
+        if image.read_exact_at(&mut magic, 0).is_err() || &magic != b"\x7fELF" {
+            return Err(io::Error::other(
+                "the file does not start as an ELF program",
+            ));
         }
         image.seek(SeekFrom::Start(0))?;
         let sha256 = crate::guest_binder::sha256(&image)?;

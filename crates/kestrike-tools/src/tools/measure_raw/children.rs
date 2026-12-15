@@ -124,12 +124,15 @@ fn stopped(started: &mut Started, patience: &Patience) -> Result<&'static str, S
         .map_err(unread)?
         .is_some()
     {
-        return Ok("SIGTERM");
+        return Ok("it ended behind SIGTERM");
     }
     process::killed_through(handle)
         .map_err(|error| format!("SIGKILL is not sent to {name}: {error}; it may still run"))?;
     match process::exited_within(child, patience.kill, None).map_err(unread)? {
-        Some(_) => Ok("SIGKILL"),
+        Some(_) => Ok(
+            "its supervisor ended behind SIGKILL, so the step got no signal from it and may \
+             still run",
+        ),
         None => Err(format!(
             "{name} still runs {} s behind its SIGKILL",
             patience.kill.as_secs()
@@ -175,8 +178,8 @@ pub(super) fn ended(
             Some(signal) => format!("signal {signal} arrived while {name} ran"),
             None => format!("{name} passed the bound the command holds it to"),
         };
-        let signal = stopped(&mut started, patience).map_err(|left| format!("{cause}; {left}"))?;
-        return Err(format!("{cause}; it ended behind {signal}"));
+        let end = stopped(&mut started, patience).map_err(|left| format!("{cause}; {left}"))?;
+        return Err(format!("{cause}; {end}"));
     };
     let output = match started.reader.take() {
         Some(reader) => drained(reader, patience.drain, &name)?,

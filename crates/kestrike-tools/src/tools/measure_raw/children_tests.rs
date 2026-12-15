@@ -90,7 +90,8 @@ fn a_child_that_ignores_sigterm_gets_sigkill_through_the_same_descriptor() {
     let reason = ended(own, soon(), &Interrupt::new(), &patience).expect_err("the bound");
     assert_eq!(
         reason,
-        "own passed the bound the command holds it to; it ended behind SIGKILL"
+        "own passed the bound the command holds it to; its supervisor ended behind SIGKILL, so \
+         the step got no signal from it and may still run"
     );
     assert!(begun.elapsed() >= Duration::from_millis(300), "{reason}");
 }

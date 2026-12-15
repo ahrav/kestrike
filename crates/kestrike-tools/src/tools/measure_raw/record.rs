@@ -272,6 +272,15 @@ fn measured(line: &str, kind: &str) -> Result<String, String> {
     if low.0 > value.0 || value.0 > high.0 {
         return Err(refused("holds a value outside low to high"));
     }
+    let formed = match name.ends_with("-rate") {
+        true => value.1 == 0,
+        false => value.1 == 3 && low.0 == value.0 && value.0 == high.0,
+    };
+    if !formed {
+        return Err(refused(
+            "holds numbers in another form than the judge prints for its target",
+        ));
+    }
     let printed = format!(
         "MEASURE {{\"target\": {}, \"value\": {}, \"low\": {}, \"high\": {}}}",
         quoted(&target),

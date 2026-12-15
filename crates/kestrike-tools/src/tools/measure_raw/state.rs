@@ -92,9 +92,9 @@ fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
         libc::syscall(
             libc::SYS_renameat2,
             at,
-            from.as_ptr(),
+            from.as_ptr() as Word,
             at,
-            to.as_ptr(),
+            to.as_ptr() as Word,
             flags,
             unused,
         )
@@ -221,6 +221,20 @@ impl State {
         }
     }
 
+    fn retire(&self, name: &str, file: &File) -> io::Result<()> {
+        let aside = format!("{name}.withdrawn");
+        renamed(&self.held, name, &aside)?;
+        let taken = match own(&self.held, &aside, file) {
+            Ok(true) => return removed(&self.held, &aside),
+            Ok(false) => "the name holds another file than the one written".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        Err(io::Error::other(match renamed(&self.held, &aside, name) {
+            Ok(()) => format!("{taken}; that entry stands at {name} again"),
+            Err(error) => format!("{taken}; that entry now stands at {aside}: {error}"),
+        }))
+    }
+
     pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.stands()?;
         let staging = format!("{name}.tmp");
@@ -236,10 +250,10 @@ impl State {
                 false => Err(io::Error::other("the staging name holds another file")),
             });
         if let Err(error) = installed {
-            if own(held, &staging, &file).is_ok_and(|own| own) {
-                let _ = removed(held, &staging);
-            }
-            return Err(format!("{name}: {error}"));
+            return Err(match self.retire(&staging, &file) {
+                Ok(()) => format!("{name}: {error}"),
+                Err(left) => format!("{name}: {error}; {staging} is not removed: {left}"),
+            });
         }
         let another = || io::Error::other("the name holds another file than the one written");
         let confirmed = match own(held, name, &file) {
@@ -252,15 +266,16 @@ impl State {
         let Err(error) = confirmed else {
             return Ok(());
         };
-        let withdrawn = match own(held, name, &file) {
-            Ok(true) => removed(held, name).and_then(|()| held.sync_all()),
-            Ok(false) => Err(another()),
-            Err(error) => Err(error),
-        };
+        let unsynced =
+            |error: io::Error| io::Error::other(format!("its removal is not synced: {error}"));
+        let withdrawn = self
+            .retire(name, &file)
+            .and_then(|()| held.sync_all().map_err(unsynced));
         Err(match withdrawn {
             Ok(()) => format!("{name}: {error}; the installed entry is removed again"),
             Err(left) => format!(
-                "{name}: {error}; the installed entry is not removed: {left}, so {name} may stand"
+                "{name}: {error}; the installed entry is not removed for certain: {left}, so \
+                 {name} may stand"
             ),
         })
     }

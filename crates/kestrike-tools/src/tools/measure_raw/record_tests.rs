@@ -300,7 +300,9 @@ fn lines_of_another_form_or_of_other_targets_are_refused() {
     let named = ["raw-read-p50"];
     let refused = |output: &str| lines(output.as_bytes(), "made", &named).expect_err("refused");
     assert_eq!(lines(first.as_bytes(), "made", &named), Ok(1));
-    let rows: [(&str, &str, &str); 13] = [
+    let form = "holds numbers in another form than the judge prints for its target";
+    let rows: [(&str, &str, &str); 14] = [
+        ("\"high\": 1.581", "\"high\": 1.582", form),
         ("MEASURE ", "NOTE ", "is no MEASURE line"),
         ("}\n", "}", "ends in no line feed"),
         ("}\n", "\n", "holds no JSON object"),
@@ -360,6 +362,19 @@ fn lines_of_another_form_or_of_other_targets_are_refused() {
         let refusal = refused(&first.replacen(from, to, 1));
         assert!(refusal.ends_with(reason), "{from} to {to}: {refusal}");
     }
+    for other in ["1.581000", "1581"] {
+        let refusal = refused(&first.replace("1.581", other));
+        assert!(refusal.ends_with(form), "{other}: {refusal}");
+    }
+    let rate = printed.split_inclusive('\n').nth(5).expect("a rate line");
+    assert_eq!(lines(rate.as_bytes(), "made", &["raw-read-rate"]), Ok(1));
+    let mut parted = rate.to_owned();
+    for whole in ["1046485120", "524288000", "1258291200"] {
+        assert_eq!(parted.matches(whole).count(), 1, "{whole}");
+        parted = parted.replacen(whole, &format!("{whole}.000"), 1);
+    }
+    let refusal = lines(parted.as_bytes(), "made", &["raw-read-rate"]).expect_err("fractions");
+    assert!(refusal.ends_with(form), "{refusal}");
     let twice = refused(&format!("{first}{first}"));
     assert!(
         twice.starts_with("the judge printed the targets"),

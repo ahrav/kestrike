@@ -41,6 +41,7 @@ const STOP_S: u64 = PATIENCE.term.as_secs() + PATIENCE.kill.as_secs();
 const CLOSE_S: u64 = 10;
 pub(super) const RESERVE_S: u64 = OVERHEAD_S + JUDGE_S + OVERHEAD_S + STOP_S + CLOSE_S;
 const PIPE_BUF: usize = 4096;
+const POLL_MS: libc::c_int = 100;
 
 pub(super) const USAGE: &str = "usage: measure-raw
 One raw-mode measure of a cell: the steps of measure-judge fio-run, then the judgement of
@@ -52,7 +53,9 @@ these variables, each UTF-8:
                           digits
   KESTRIKE_CELL_DEVICE    the device fio writes, an absolute path that gives fio one device
                           word: a block device or a regular file. Its data is lost: fio's
-                          prefill writes the whole span
+                          prefill writes the whole span. fio opens it by name: the caller
+                          keeps that name bound to one disposable device that nothing else
+                          uses until no process of the run uses it
   KESTRIKE_CELL_BYTES     the workload's span, sizes.volume_gib * 2^30, in decimal digits
   KESTRIKE_CELL_STATE     the state directory, an absolute path whose last name is a directory
                           of the command's user that its group and others cannot write, with
@@ -64,13 +67,18 @@ these variables, each UTF-8:
                           judge takes the output of fio 3.32 alone, and reads the release from
                           the output, behind fio's writes
   KESTRIKE_CELL_TOOLS     the kestrike-tools binary whose measure-judge runs, an absolute path:
-                          an executable regular file of at most 1 GiB
+                          an executable regular file of at most 1 GiB that starts as an
+                          ELF program
   KESTRIKE_CELL_TARGETS   the targets file, an absolute path, of at most 1 MiB, with the class
                           candidate and no other
 The two numbers take leading zeros.
 Admission, in order; each refusal of it writes no file and exits 1. The command refuses a
-KESTRIKE_CELL_LIMIT_S of 365 or less; records SIGINT, SIGTERM and SIGHUP from here on; refuses
-a SIGCHLD that is ignored or set with SA_NOCLDWAIT; reads and fits the workload file; refuses a
+KESTRIKE_CELL_LIMIT_S of 365 or less; catches SIGXFSZ, so that a write past a file size limit
+is an error of that write; records SIGINT, SIGTERM and SIGHUP from here on, each unless it is
+ignored at the command's start: such a signal stays ignored for the command and its children,
+is not recorded and stops no child; refuses
+a SIGCHLD that is ignored or set with SA_NOCLDWAIT, and a kernel that opens no process
+descriptor; reads and fits the workload file; refuses a
 KESTRIKE_CELL_BYTES other than the span; copies KESTRIKE_CELL_TOOLS, looked up and then opened
 once as a regular file, into a sealed memory file and takes the SHA-256 of that copy; requires
 the fio program and the device to stand; reads the targets file where one is given; opens the
@@ -101,15 +109,17 @@ child that still runs, and waits up to 10 seconds. lane-supervise stops its step
 SIGTERM to the step's process group, up to 30 seconds, SIGKILL. The command signals those two
 children alone. A process it did not start, such as one fio left outside the step's process
 group, gets no signal from it and is the caller's to count. SIGKILL to the command leaves its
-child to the child's own limit.
+child to the child's own limit. A supervisor that ends behind the command's SIGKILL ends ahead
+of its own stop: its step's process group then got no signal and may run on.
 Behind the judge the command requires the judge's lines to be MEASURE lines in the judge's
 form for the workload's kind, one for each raw target the run takes and no other: the seven
 raw targets, or for a candidate those the targets file names. It reads cell-samples (at most
 16 MiB) and cell-receipt (at most 1 MiB), each opened once through the held directory with no
 link followed, and requires a receipt of form 1 with exactly that form's members, status 0,
 the SHA-256 of the samples, of the workload read and of the fio-job text it derives, and
-KESTRIKE_CELL_DEVICE as its device. It requires both copies to hold their admitted bytes, no
-signal recorded and the limit's last 10 seconds unreached.
+KESTRIKE_CELL_DEVICE as its device. It requires both copies to hold their admitted bytes,
+cell-job to hold the fio-job text the workload derives, as read at that moment, no signal
+recorded and the limit's last 10 seconds unreached.
 It then publishes cell-record: one line of JSON and a line feed of at most 65,536 bytes,
 created as cell-record.tmp at mode 0600, synced, and renamed to cell-record where no entry
 stands there, with the directory synced behind the rename. The record holds form (1), run,
@@ -120,10 +130,15 @@ fio_version (the samples' fio version), measures (the count of the judge's lines
 A run refused behind its admission publishes the record with exit 1 and measures 0. Its
 samples_sha256 and fio_version are those of a cell-samples that reads, its five receipt
 members those of a cell-receipt that binds those samples, and each other one is null.
-Where the directory sync or the check behind the rename fails, the command removes the record
-it installed, says so, and exits 1.
+Where the directory sync or the check behind the rename fails, the command moves the record it
+installed to cell-record.withdrawn, removes it there where it is the file it wrote, says so,
+and exits 1. Where that removal or its sync fails in turn, it says that cell-record may stand.
 Behind a record of exit 0 the command writes the judge's MEASURE lines to standard output, as
 the judge printed them, and waits for a standard output that takes no byte until the limit.
+A signal recorded behind the record and ahead of the last line ends that wait: the command
+exits 1 and cell-record states exit 0.
+The command sets no timer on a write to standard error or on a write, a sync or a rename in
+the state directory: the limit holds while those calls return.
 Exit 0 once the lines are written whole inside the limit. Exit 1 for a refusal, with standard
 output empty, and where the lines are not written whole inside the limit: standard output may
 then hold part of them, and cell-record states exit 0. Exit 2 for a command line of another
@@ -235,9 +250,13 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
             inputs.limit_s()
         ));
     }
+    crate::stream::catch_file_size_signal()
+        .map_err(|error| format!("SIGXFSZ is not caught: {error}"))?;
     process::install_handlers()
         .map_err(|error| format!("the signal handlers are not installed: {error}"))?;
     process::refuse_ignored_sigchld()?;
+    process::pidfd(std::process::id())
+        .map_err(|error| format!("the kernel opens no process descriptor: {error}"))?;
     let named = |path: &str, reason: String| format!("{path:?}: {reason}");
     let path = inputs.workload();
     let workload =
@@ -330,7 +349,7 @@ impl Admitted {
         match sha256::hex(&self.state.read(name, FILE_MAX_BYTES)?) == digest {
             true => Ok(()),
             false => Err(format!(
-                "{name} holds other bytes behind the run than the ones admitted"
+                "{name} holds other bytes behind the run than the run admitted"
             )),
         }
     }
@@ -343,6 +362,16 @@ impl Admitted {
         words: &[&OsStr],
         output: Output,
     ) -> Result<Vec<u8>, String> {
+        if let Some(signal) = INTERRUPT.recorded() {
+            return Err(format!(
+                "signal {signal} arrived ahead of the start of {name}"
+            ));
+        }
+        if Instant::now() >= bound {
+            return Err(format!(
+                "{name} is not started: the bound the command holds it to has passed"
+            ));
+        }
         let started = children::started(&self.image, &self.top, name, seconds, words, output)?;
         match children::ended(started, bound, &INTERRUPT, &PATIENCE)? {
             (0, kept) => Ok(kept),
@@ -398,6 +427,7 @@ fn measured(inputs: &Inputs, admitted: &Admitted) -> Result<(String, Vec<u8>), S
     if let Some((_, digest)) = &admitted.targets {
         admitted.unchanged(TARGETS, digest)?;
     }
+    admitted.unchanged(JOB, &admitted.job_sha256)?;
     let (collected, bound) = admitted.collected(inputs);
     bound?;
     let text = record::text(&admitted.facts(inputs), &collected, measures, 0)?;
@@ -429,7 +459,15 @@ fn writable(out: &File, end: Instant) -> io::Result<()> {
                 "standard output takes no byte ahead of KESTRIKE_CELL_LIMIT_S",
             ));
         }
-        let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+        if let Some(signal) = INTERRUPT.recorded() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                format!("signal {signal} arrived ahead of the last line"),
+            ));
+        }
+        let wait = libc::c_int::try_from(left.as_millis())
+            .unwrap_or(libc::c_int::MAX)
+            .min(POLL_MS);
         let mut asked = libc::pollfd {
             fd: out.as_raw_fd(),
             events: libc::POLLOUT,

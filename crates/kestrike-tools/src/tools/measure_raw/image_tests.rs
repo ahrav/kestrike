@@ -67,4 +67,10 @@ fn a_tools_path_that_is_no_executable_regular_file_is_refused() {
     assert!(reason.contains("No such file or directory"), "{reason}");
     let reason = refused(Path::new("/dev/null"));
     assert!(reason.contains("is no regular file"), "{reason}");
+    let script = file(&scratch, "script", b"#!/bin/sh\nexit 0\n", 0o700);
+    let reason = refused(&script);
+    assert!(
+        reason.ends_with("the file does not start as an ELF program"),
+        "{reason}"
+    );
 }

@@ -73,13 +73,16 @@ echo "stand-in on standard output"
 readlink "/proc/$PPID/exe" > "$dir/parent.exe"
 tr '\0' '\n' < "/proc/$PPID/cmdline" > "$dir/parent.words"
 readlink "/proc/$PPID/fd/0" > "$dir/parent.stdin"
-pwd > "$dir/cwd"
+readlink /proc/self/cwd > "$dir/cwd"
 if [ -f "$dir/swap" ]; then
   cp "$dir/swap-workload" "$dir/workload.json" || exit 1
   cp "$dir/swap-targets" "$dir/targets.json" || exit 1
 fi
 if [ -f "$dir/scribble" ]; then
   echo "no program" > "$dir/tools" || exit 1
+fi
+if [ -f "$dir/tamper" ]; then
+  echo "; a line the fio-job text does not hold" >> cell-job || exit 1
 fi
 if [ -f "$dir/plant" ]; then
   echo "another writer's" > cell-record || exit 1
@@ -161,7 +164,17 @@ fn gone_within(root: &Path, mark: &str, patience: Duration) -> bool {
 fn ended(root: &Path, id: u32) -> io::Result<()> {
     let zero: libc::c_long = 0;
     // SAFETY: `pidfd_open` reads its two arguments by value.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::c_long::from(id), zero) };
+    let opened = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            libc::c_long::from(id),
+            zero,
+            zero,
+            zero,
+            zero,
+            zero,
+        )
+    };
     let Ok(descriptor) = i32::try_from(opened) else {
         return Err(io::Error::other("pidfd_open returned no descriptor"));
     };
@@ -179,7 +192,18 @@ fn ended(root: &Path, id: u32) -> io::Result<()> {
         libc::c_long::from(libc::SIGKILL),
     );
     // SAFETY: `pinned` keeps the process descriptor valid throughout `pidfd_send_signal`.
-    match unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle, signal, zero, zero) } {
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            handle,
+            signal,
+            zero,
+            zero,
+            zero,
+            zero,
+        )
+    };
+    match sent {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
@@ -795,6 +819,22 @@ fn a_run_whose_fio_or_judge_fails_records_exit_1_with_what_it_collected() {
     assert_eq!(*member(&record, "fio_version"), text("fio-3.33"));
     assert_eq!(*member(&record, "output_sha256"), digest(newer.as_bytes()));
     assert_eq!(*member(&record, "status"), Value::Integer(0));
+    assert_eq!(cell.state(), FILES);
+}
+
+#[test]
+fn a_job_file_that_holds_other_bytes_behind_the_run_refuses_the_record_of_exit_0() {
+    let cell = Cell::new();
+    cell.mark("tamper");
+    let run = cell.run(&[]);
+    let reason = "measure-raw: cell-job holds other bytes behind the run than the run admitted";
+    let record = refused(&cell, &run, reason);
+    let report = fs::read(cell.at("report")).expect("the report reads");
+    assert_eq!(*member(&record, "samples_sha256"), digest(&report));
+    assert_ne!(
+        fs::read(cell.at("state/cell-job")).expect("the job reads"),
+        golden("job.fio")
+    );
     assert_eq!(cell.state(), FILES);
 }
 
