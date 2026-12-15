@@ -51,10 +51,12 @@ other variable is cleared. The program itself has a parent-death SIGKILL;
 the other members of its group have none, and a grader stops them by the
 group id in `<name>.pgid`. The program starts
 with descriptors 0, 1 and 2 alone: every other descriptor is marked
-close-on-exec ahead of `execve`. The runner finds the program as `execvp`
-does (a name with a slash as given, another name in each directory of the
-phase's `PATH`) and starts it by `execve` alone, so a file the kernel cannot
-run (`ENOEXEC`) is `unstarted`, with no shell. A phase's name is one path
+close-on-exec ahead of `execve`, and SIGXFSZ at its default. The runner
+tries the paths `execvp` tries (a name with a slash as given, another name
+in each directory of the phase's `PATH`, made absolute from the judge's and
+the phase's directory), goes on after the errors `execvp` goes on after, and
+starts the program by `execve` alone, so a file the kernel cannot run
+(`ENOEXEC`) is `unstarted`, with no shell. A phase's name is one path
 component and its program the first word of a nonempty `argv`.
 
 A phase's deadline is a count of whole seconds on `CLOCK_MONOTONIC`, the
@@ -63,8 +65,9 @@ It runs from the spawn, after the phase's files are created, to the
 program's exit and the end of both its output streams. A deadline and two
 graces that `Instant` cannot hold are refused before any file is created; a
 grace of zero sends SIGKILL with SIGTERM. Before any file, the runner also
-refuses a `<name>.status` that exists, a kernel that refuses
-`PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor of the judge itself, and a soft
+refuses an existing `<name>.out`, `.err`, `.pgid`, `.status` or
+`.status.partial`, and, once no stop is pending, a kernel that refuses
+`PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor of the judge itself and a soft
 file-size limit (`RLIMIT_FSIZE`) under which a stream file of 64 MiB and one
 byte would raise SIGXFSZ. A stop flag that holds SIGINT or
 SIGTERM before the spawn, read before the phase's files are created and
@@ -128,12 +131,15 @@ letters, digits, `_`, `-` and `.`, an indentation of another character than
 a space, a `tools` key with a value, a second `tools:` list, a repeated
 tool, another item form, a tools item with a space character other than a
 space or a tab, a line break other than a line feed (a carriage return, a
-vertical tab, a form feed, U+0085, U+2028 and U+2029) and a wanted tool with
+vertical tab, a form feed, U+001C to U+001E, U+0085, U+2028 and U+2029) and
+a wanted tool with
 no pin. A `#` opens a comment at a line's start or after a space or a tab,
 and a line's end loses its spaces and tabs alone. A read refuses what is no
 regular file, a FIFO included, and a file of more than 64 MiB; `ledger::row`,
 `ledger::pins` and `ledger::json` refuse a document of more than 16 MiB
-before they decode it, which bounds the tree a JSON decode builds.
+before they decode it, and `ledger::row` and `ledger::json` refuse a JSON
+document of more than 1,048,576 values, nested ones included, as they
+decode it.
 
 `receipt::target` takes a receipt path `FILE` whose last component names a
 file, at which no entry stands, and whose directory resolves outside the
