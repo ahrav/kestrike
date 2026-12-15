@@ -1121,12 +1121,14 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
 
 const BOUND: Duration = Duration::from_millis(200);
 
-const STALL: Duration = Duration::from_secs(3);
+/// A scripted call sleeps for `STALL`.
+const STALL: Duration = Duration::from_secs(30);
 
-const PROMPT: Duration = Duration::from_secs(2);
+/// The timing assertions require a run to return in less than `PROMPT`.
+const PROMPT: Duration = Duration::from_secs(10);
 
-/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted write fails the timing
-/// assertion.
+/// `STALL` exceeds `PROMPT` by 20 seconds, so a run that waits for the scripted write fails the
+/// timing assertion.
 #[test]
 fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_at_the_bound() {
     let scratch = Scratch::new("lane-supervise");
@@ -1320,8 +1322,8 @@ fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_give
     assert_eq!(stated, "");
 }
 
-/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing
-/// assertion.
+/// `STALL` exceeds `PROMPT` by 20 seconds, so a run that waits for the scripted create fails the
+/// timing assertion.
 #[test]
 fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let scratch = Scratch::new("lane-supervise");
