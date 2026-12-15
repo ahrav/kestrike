@@ -819,24 +819,46 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
     const NAME: &str =
         "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line";
     const PRINTED: &str = "trace hash differs";
+    const UNTERMINATED: &str = "KESTRIKE_RESTART_UNCAPTURED_UNTERMINATED";
     if started_again(START).is_some() {
-        println!("{PRINTED}");
+        if std::env::var_os(UNTERMINATED).is_some() {
+            print!("{PRINTED}");
+        } else {
+            println!("{PRINTED}");
+        }
         panic!("the child's case fails");
     }
-    let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
-    launcher.env(CAPTURE, "1");
-    let (stdout, _, report) = rerun_failed(launcher, module_path!(), NAME, START);
     let child = case_id(module_path!(), NAME);
-    assert!(
-        stdout.contains(&format!("\ntest {child} ... {PRINTED}\n")),
-        "{stdout}"
-    );
-    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
-    assert!(
-        kept.contains(&Text::from(format!("\n\0{PRINTED}\n"))),
-        "{kept:?}"
-    );
-    assert!(!kept.contains(&Text::from(NAME)), "{kept:?}");
+    for (unterminated, printed, kept_line) in [
+        (false, format!("{PRINTED}\n"), format!("\n\0{PRINTED}\n")),
+        (
+            true,
+            format!("{PRINTED}FAILED\n"),
+            format!("\n\0{PRINTED}\0\n"),
+        ),
+    ] {
+        let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        launcher.env(CAPTURE, "1");
+        if unterminated {
+            launcher.env(UNTERMINATED, "1");
+        }
+        let (stdout, _, report) = rerun_failed(launcher, module_path!(), NAME, START);
+        assert!(
+            stdout.contains(&format!("\ntest {child} ... {printed}")),
+            "{unterminated}: {stdout}"
+        );
+        let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
+        assert!(
+            kept.contains(&Text::from(kept_line)),
+            "{unterminated}: {kept:?}"
+        );
+        for framing in [NAME, "FAILED"] {
+            assert!(
+                !kept.contains(&Text::from(framing)),
+                "{unterminated}: {framing:?} in {kept:?}"
+            );
+        }
+    }
 }
 
 /// The case fails where `rerun` started it and passes where libtest did: `rerun`'s message for the

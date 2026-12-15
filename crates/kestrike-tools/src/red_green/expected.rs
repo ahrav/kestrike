@@ -6,10 +6,11 @@
 //! with `.` for any byte and `\s` for [`classes::SPACE`], or when it is `---- TEST stdout ----`,
 //! `---- TEST stderr ----`, or `TEST` behind white space of `classes::SPACE` or behind none. A line that
 //! opens with `test TEST ... ` or `test TEST - should panic ... ` holds libtest's opening of a result
-//! line: it is framing where nothing stands behind the opening or where [`OUTCOME`] matches the rest as
-//! a whole. Behind an opening with any other rest, as a test that runs uncaptured on one test thread
-//! prints it, the opening becomes one NUL and the rest stays. A backtrace runs from a line that opens
-//! with `stack backtrace:` through each next line that opens with a space. Each framing and backtrace
+//! line. `unframed` treats the whole line as framing when the text behind the opening is empty,
+//! matches `RECORDED`, is itself a framing line, or opens a backtrace. For other suffixes,
+//! `unframed` replaces the opening with one NUL. A backtrace starts when
+//! the text begins with `stack backtrace:` and continues through consecutive lines with no libtest
+//! opening and a leading space. Each framing and backtrace
 //! line becomes one NUL, which no argument holds, so a match of the expected text lies within one run of
 //! adjacent kept lines and behind any opening on its first.
 //!
@@ -47,7 +48,7 @@ use regex::bytes::Regex;
 use super::evidence::Readings;
 use super::options::Options;
 use crate::classes;
-use crate::text::{Text, is_space};
+use crate::text::{Text, is_line_break, is_space};
 
 /// The framing lines that hold no test ID. `unframed` retains libtest's
 /// `running N tests (shuffle seed: S)` header under `--shuffle`.
@@ -64,11 +65,14 @@ pub const FRAMING: [&str; 10] = [
     r"\s*found non-string value: .*",
 ];
 
-/// What libtest writes behind the opening of a result line: the outcome, `ignored` with the reason
-/// its attribute gives, or a benchmark's samples, and behind any of them the test's time under
-/// `--report-time`.
-pub const OUTCOME: &str =
-    r"(ok|FAILED( \(time limit exceeded\))?|ignored(, .*)?|bench: .*)( <\d+\.\d{3}s>)?";
+/// `RAN` matches libtest outcomes for executed tests and benchmarks.
+const RAN: &str = r"ok|FAILED( \(time limit exceeded\))?|bench: +[0-9][0-9,]*\.[0-9]{2} ns/iter \(\+/- [0-9][0-9,]*\.[0-9]{2}\)( = [0-9]+ MB/s)?";
+
+/// `IGNORED` matches libtest's ignored-test outcome, including any reason from `#[ignore]`.
+const IGNORED: &str = r"ignored(, (?u:.*))?";
+
+/// `TIMED` matches the time libtest writes behind an outcome under `--report-time`.
+const TIMED: &str = r"( <[0-9]+\.[0-9]{3}s>)?";
 
 pub const QUOTE: &str = "| ";
 
@@ -80,8 +84,8 @@ pub const QUOTED: [&str; 2] = ["quoted stdout of ", "quoted stderr of "];
 /// that ID. Every quoted line of a block with a longer ID becomes a NUL.
 pub const NAMED: usize = 4096;
 
-/// The most open blocks a header stands inside and still gives its own block the lines of its ID.
-/// Every quoted line of a block whose header stands inside this many becomes a NUL.
+/// When a header appears inside `NESTED` open blocks, each quoted line in the new block becomes a
+/// NUL.
 pub const NESTED: usize = 8;
 
 /// Every shape runs with `.` as any byte of a [`Text`]'s encoding; `\d` and `\s` keep their Unicode
@@ -96,13 +100,25 @@ fn compiled(shapes: &[&str]) -> Regex {
             format!("(?:{shape})")
         })
         .collect();
-    Regex::new(&format!("(?s-u)^(?:{})$", shapes.join("|")))
-        .unwrap_or_else(|error| panic!("the framing shapes compile: {error}"))
+    classes::compiled_bytes(&format!("(?s-u)^(?:{})$", shapes.join("|")))
 }
 
 static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 
-static RECORDED: LazyLock<Regex> = LazyLock::new(|| compiled(&[OUTCOME]));
+/// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
+static RECORDED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&[&format!("({RAN}|{IGNORED}){TIMED}")]));
+
+/// `APPENDED` finds an outcome of [`RAN`], including any `--report-time` suffix, at the end of a
+/// text.
+static APPENDED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled_bytes(&format!("(?s-u)(?:{RAN}){TIMED}$")));
+
+/// `body` returns `line` less one final CR.
+fn body(line: &Text) -> &[u8] {
+    let bytes = line.as_bytes();
+    bytes.strip_suffix(b"\r").unwrap_or(bytes)
+}
 
 /// The length of the opening of `body` where it opens with `test TEST ... ` or
 /// `test TEST - should panic ... ` for the ID `test`, which libtest writes ahead of a test's outcome.
@@ -139,7 +155,8 @@ fn named(line: &Text) -> Option<Text> {
         .find(|open| body.starts_with(open.as_bytes()))?;
     let mut test = Text::new();
     test.push_range(line, open.len()..body.len());
-    (!test.is_empty()).then_some(test)
+    let one_line = test.code_points().all(|code| !is_line_break(code));
+    (!test.is_empty() && one_line).then_some(test)
 }
 
 /// The text that `line` quotes: `line` less the [`QUOTE`] at its start and behind each line break
@@ -184,33 +201,51 @@ pub fn unframed(output: &[u8], test: &Text) -> Text {
             kept.extend(open.drain(quoted..).map(|_| nul.clone()));
             backtrace = false;
         }
-        if matches!(open.last(), Some(None)) {
-            kept.push(nul.clone());
-            continue;
+        let read = match open.last() {
+            Some(None) => {
+                kept.push(nul.clone());
+                continue;
+            }
+            Some(Some(read)) => read.as_bytes(),
+            None => test.as_bytes(),
+        };
+        let opened = opening(body(&line), read);
+        if let Some(end) = opened {
+            let mut rest = Text::new();
+            rest.push_range(&line, end..line.as_bytes().len());
+            line = rest;
         }
-        if let Some(inner) = named(&line) {
+        let header = named(&line);
+        let text = body(&line);
+        backtrace = header.is_none()
+            && (text.starts_with(b"stack backtrace:")
+                || (opened.is_none() && backtrace && text.starts_with(b" ")));
+        let appended = opened
+            .and_then(|_| APPENDED.find(text))
+            .map_or(text.len(), |record| record.start());
+        let recorded = opened.is_some() && (appended == 0 || RECORDED.is_match(text));
+        let framing = header.is_some()
+            || backtrace
+            || recorded
+            || UNNAMED.is_match(text)
+            || names(text, read);
+        kept.push(if framing {
+            nul.clone()
+        } else if opened.is_some() {
+            let mut rest = nul.clone();
+            rest.push_range(&line, 0..appended);
+            if appended < text.len() {
+                rest.push_text(&nul);
+            }
+            rest.push_range(&line, text.len()..line.as_bytes().len());
+            rest
+        } else {
+            line
+        });
+        if let Some(inner) = header {
             let read = inner.as_bytes().len() <= NAMED && open.len() < NESTED;
             open.push(read.then_some(inner));
-            backtrace = false;
-            kept.push(nul.clone());
-            continue;
         }
-        let read = open.last().and_then(Option::as_ref).unwrap_or(test);
-        let read = read.as_bytes();
-        let bytes = line.as_bytes();
-        let body = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-        backtrace = body.starts_with(b"stack backtrace:") || (backtrace && body.starts_with(b" "));
-        let whole = backtrace || UNNAMED.is_match(body) || names(body, read);
-        kept.push(match opening(body, read) {
-            _ if whole => nul.clone(),
-            Some(end) if end == body.len() || RECORDED.is_match(&body[end..]) => nul.clone(),
-            Some(end) => {
-                let mut rest = nul.clone();
-                rest.push_range(&line, end..bytes.len());
-                rest
-            }
-            None => line,
-        });
     }
     Text::join("\n", &kept)
 }

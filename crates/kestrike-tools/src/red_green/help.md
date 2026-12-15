@@ -84,12 +84,18 @@ them. A line that opens with `test ID ... ` or `test ID - should panic ... `
 is framing where nothing follows the opening or where libtest's record of the
 outcome does: `ok`, `FAILED`, `FAILED (time limit exceeded)`, `ignored`,
 `ignored, REASON` or `bench: SAMPLES`, each with or without the time
-` <SECONDS>` of `--report-time`. Any other text behind the opening stays
+` <SECONDS>` of `--report-time`. It is framing too where the text behind the
+opening is itself a framing line or opens a backtrace, and a header behind
+the opening opens its block. Any other text behind the opening stays
 searchable, as a test that runs uncaptured on one test thread prints its
-first line there, and the opening bounds a match.
+first line there, and the opening bounds a match. Where that text ends in
+`ok`, `FAILED`, `FAILED (time limit exceeded)` or a benchmark's samples, with
+or without the time, the ending is left out of the search: libtest appends
+its outcome to a print that ends in no line break, and the two read alike.
 A line `quoted stdout of ID` or `quoted stderr of ID` opens a quoted
 block: each next line that opens with `| ` and holds `| ` behind each CR, VT,
 FF, U+001C to U+001E, U+0085, U+2028 and U+2029 inside it, one final CR aside.
+An `ID` that holds one of those breaks names no block, and its line is text.
 `rerun` and `reported` of the tools' library tests print each stream of a
 test executable they start again as one block, under the ID of one test. A
 line of a block is read without those prefixes and is framing by the lines

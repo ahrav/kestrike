@@ -77,8 +77,15 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         format!("test {TEST} ... FAILED (time limit exceeded) <61.000s>"),
         format!("test {TEST} ... ignored"),
         format!("test {TEST} ... ignored, a reason the attribute gives"),
-        format!("test {TEST} ... bench:          10 ns/iter (+/- 1)"),
+        format!("test {TEST} ... ignored, a reason that ends in FAILED"),
+        format!("test {TEST} ... bench:          10.00 ns/iter (+/- 1.00)"),
+        format!("test {TEST} ... bench:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s <2.000s>"),
         format!("test {TEST} - should panic ... FAILED"),
+        format!("test {TEST} ... failures:"),
+        format!("test {TEST} ... test result: ok. 1 passed; 0 failed"),
+        format!("test {TEST} ... thread '{TEST}' panicked at src/a.rs:9:5:"),
+        format!("test {TEST} ...     {TEST}"),
+        format!("test {TEST} - should panic ... ---- {TEST} stdout ----"),
     ]
     .iter()
     .map(|line| framed(line))
@@ -109,18 +116,19 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         [
             "trace hash differs",
             "ok ",
-            " ok",
             "okay",
             "FAILED ",
             "FAILED (time limit exceeded",
             "ignored,",
             "ignored: a reason",
             "bench:",
+            "bench: trace hash differs",
+            "bench:          10 ns/iter (+/- 1)",
             "ok <0.001s",
             "ok <0.01s>",
             "ok <s>",
-            "failures:",
-            "test result: ok",
+            "ok <\u{661}.\u{660}\u{660}\u{661}s>",
+            "failures: none",
         ]
         .iter()
         .flat_map(|rest| {
@@ -128,6 +136,28 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
                 (
                     format!("test {TEST}{mode} ... {rest}\n"),
                     format!("\0{rest}\n"),
+                )
+            })
+        }),
+    );
+    rows.extend(
+        [
+            ("trace hash differsFAILED", "trace hash differs"),
+            ("trace hash differsok", "trace hash differs"),
+            ("a line that ends in ok", "a line that ends in "),
+            (" ok", " "),
+            ("the test result: ok", "the test result: "),
+            ("xFAILED (time limit exceeded)", "x"),
+            ("xFAILED <0.250s>", "x"),
+            ("xok <12.001s>", "x"),
+            ("x bench:          10.00 ns/iter (+/- 1.00)", "x "),
+        ]
+        .iter()
+        .flat_map(|(rest, kept)| {
+            ["\n", "\r\n"].map(|end| {
+                (
+                    format!("test {TEST} ... {rest}{end}"),
+                    format!("\0{kept}\0{end}"),
                 )
             })
         }),
@@ -290,6 +320,42 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
             format!("test {TEST} ... \r\ntest {TEST} ... {EXPECT}\r\n"),
             format!("\0\n\0{EXPECT}\r\n"),
         ),
+        (
+            format!("test {TEST} ... stack backtrace:\n   0: f\nafter\n"),
+            "\0\n\0\nafter\n".to_owned(),
+        ),
+        (
+            format!("stack backtrace:\n   0: f\ntest {TEST} ...    1: g\n   2: h\n"),
+            "\0\n\0\n\0   1: g\n   2: h\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| {}worker\u{b}| trace hash differs\n| | x\n",
+                QUOTED[0]
+            )),
+            format!(
+                "\0\n{}worker\u{b}trace hash differs\n| x\n\0\n",
+                QUOTED[0]
+            ),
+        ),
+        (
+            format!("{}a\u{2028}b\n| x\n{}a\r\r\n| y\n", QUOTED[0], QUOTED[1]),
+            format!("{}a\u{2028}b\n| x\n{}a\r\r\n| y\n", QUOTED[0], QUOTED[1]),
+        ),
+        (
+            format!(
+                "test {TEST} ... {}a::b\n| x\n| test a::b ... ok\n| test result: ok\nafter\n",
+                QUOTED[1]
+            ),
+            "\0\nx\n\0\n\0\n\0\nafter\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| test {CHILD} ... {}a::b\n| | x\n| | test result: ok\n| y\n",
+                QUOTED[0]
+            )),
+            "\0\n\0\nx\n\0\n\0\ny\n\0\n".to_owned(),
+        ),
     ]);
     for (output, expected) in rows {
         let found = unframed(output.as_bytes(), &Text::from(TEST));
@@ -317,6 +383,15 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         any,
         bytes(b"\0\xff lost\n\0\n\xff t\xff\n"),
         "a byte outside UTF-8 stands behind an opening and is no white space ahead of the ID"
+    );
+    let reason = unframed(
+        b"test t\xff ... ignored, \xff\ntest t\xff ... ignored, caf\xc3\xa9\n",
+        &test,
+    );
+    assert_eq!(
+        reason,
+        bytes(b"\0ignored, \xff\n\0\n"),
+        "an ignore reason is text in UTF-8"
     );
     let quoted = unframed(
         b"quoted stdout of t\xff\n| ---- t\xff stdout ----\n| ---- t\xfe stdout ----\n| \xff",
@@ -396,8 +471,7 @@ fn a_header_s_test_id_of_white_space_costs_a_long_line_no_more_than_its_bytes() 
     );
 }
 
-/// A test ID of 120,000 bytes, longer than the regex crate's default size limit admits, frames its own
-/// lines.
+/// A test ID of 120,000 bytes frames its own lines.
 #[test]
 fn a_test_id_of_120_000_bytes_frames_its_lines() {
     let long = "m".repeat(120_000);
@@ -601,6 +675,27 @@ fn expect_streams_lists_the_streams_whose_kept_lines_hold_the_text() {
                 "first payload line\ntest {TEST} ... second payload line\n"
             )),
             TWO_LINES.as_bytes(),
+            &[],
+        ),
+        (
+            "the outcome libtest appends to a text behind the opening",
+            stdout(&format!("test {TEST} ... {EXPECT}FAILED\n")),
+            b"FAILED",
+            &[],
+        ),
+        (
+            "a text behind the opening ahead of an appended outcome",
+            stdout(&format!("test {TEST} ... {EXPECT}FAILED\n")),
+            EXPECT.as_bytes(),
+            &["stdout"],
+        ),
+        (
+            "the summary of a block whose header stands behind the opening",
+            stdout(&format!(
+                "test {TEST} ... {}a::b\n| test result: FAILED. 0 passed; 1 failed\n",
+                QUOTED[0]
+            )),
+            b"test result: FAILED",
             &[],
         ),
         (
