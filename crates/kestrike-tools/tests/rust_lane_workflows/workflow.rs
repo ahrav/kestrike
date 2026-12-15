@@ -351,17 +351,27 @@ fn first(lines: &[&str], from: usize, end: usize) -> Option<(usize, usize)> {
 /// `run_values` splits `text` at line feeds and uses indentation to match `steps` directly under a
 /// job in `jobs` and `run` directly under a step.
 pub fn run_values(text: &str) -> Vec<RunValue> {
+    walked(text).values
+}
+
+#[derive(Default)]
+struct Walk {
+    values: Vec<RunValue>,
+    steps: Vec<(String, String)>,
+}
+
+fn walked(text: &str) -> Walk {
     let lines: Vec<&str> = text.split('\n').collect();
-    let mut values = Vec::new();
-    if let Err((text, refusal)) = workflow(&lines, &mut values) {
-        values.push(RunValue {
+    let mut walk = Walk::default();
+    if let Err((text, refusal)) = workflow(&lines, &mut walk) {
+        walk.values.push(RunValue {
             job: String::new(),
             step: String::new(),
             text,
             refusal: Some(refusal),
         });
     }
-    values
+    walk
 }
 
 struct Entry<'a> {
@@ -432,7 +442,7 @@ fn mapping_below<'a>(
     Ok(Some((column, found)))
 }
 
-fn workflow(lines: &[&str], values: &mut Vec<RunValue>) -> Result<(), Unplaced> {
+fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
     let start = first(lines, 0, lines.len()).map_or(0, |(index, _)| {
         let marker = lines[index].strip_prefix("---").filter(|tail| {
             tail.is_empty()
@@ -459,7 +469,7 @@ fn workflow(lines: &[&str], values: &mut Vec<RunValue>) -> Result<(), Unplaced> 
                 if !open(steps.tail) {
                     return Err((steps.tail.to_owned(), OTHER_STEPS));
                 }
-                sequence(lines, steps, column, job.name, values)?;
+                sequence(lines, steps, column, job.name, walk)?;
             }
         }
     }
@@ -471,7 +481,7 @@ fn sequence(
     steps: &Entry<'_>,
     column: usize,
     job: &str,
-    values: &mut Vec<RunValue>,
+    walk: &mut Walk,
 ) -> Result<(), Unplaced> {
     let Some((start, dash)) = first(lines, steps.line + 1, steps.end) else {
         return Ok(());
@@ -496,7 +506,7 @@ fn sequence(
             end += 1;
         }
         let at = dash + rest.len() - behind.len();
-        step(lines, (index, end), at, behind, job, values)?;
+        step(lines, (index, end), at, behind, job, walk)?;
         index = end;
     }
     Ok(())
@@ -508,7 +518,7 @@ fn step(
     at: usize,
     behind: &str,
     job: &str,
-    values: &mut Vec<RunValue>,
+    walk: &mut Walk,
 ) -> Result<(), Unplaced> {
     let (from, column, head) = if open(unpropertied(behind)) {
         let Some((from, column)) = first(lines, index + 1, end) else {
@@ -532,8 +542,9 @@ fn step(
         .map_or("", |entry| {
             uncommented(entry.tail).trim_end_matches([' ', '\t'])
         });
+    walk.steps.push((job.to_owned(), name.to_owned()));
     for run in keys.iter().filter(|entry| entry.name == "run") {
-        values.push(run_value(
+        walk.values.push(run_value(
             &lines[run.line + 1..run.end],
             column,
             run.tail,
@@ -658,11 +669,18 @@ pub(crate) fn credit(text: &str, job: &str) -> String {
             u32::from(character)
         );
     }
-    let values = run_values(text);
-    if let Some(unplaced) = values.iter().find(|value| value.job.is_empty()) {
+    let walk = walked(text);
+    if let Some(unplaced) = walk.values.iter().find(|value| value.job.is_empty()) {
         panic!("{WORKFLOW}: {:?}: {}", unplaced.refusal, unplaced.text);
     }
-    let [value]: [&RunValue; 1] = values
+    let named = walk
+        .steps
+        .iter()
+        .filter(|(stands, name)| stands == job && name == CREDIT)
+        .count();
+    assert_eq!(named, 1, "{job} has one credit step");
+    let [value]: [&RunValue; 1] = walk
+        .values
         .iter()
         .filter(|value| value.job == job && value.step == CREDIT)
         .collect::<Vec<_>>()

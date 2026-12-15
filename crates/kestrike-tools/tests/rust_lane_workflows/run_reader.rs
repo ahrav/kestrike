@@ -363,15 +363,21 @@ fn a_credit_step_in_a_job_s_block_scalar_supplies_no_command() {
         let refusal = std::panic::catch_unwind(|| workflow::credit(&text, "miri"))
             .expect_err("the credit text in the block scalar is refused");
         let message = refusal.downcast_ref::<String>().map_or("", String::as_str);
-        assert_eq!(
-            message, "miri has one credit step with one run command",
-            "{text}"
+        assert!(
+            message.contains("miri has one credit step"),
+            "{text}: {message}"
         );
     }
     let real = format!(
         "{note}      - name: Obligation receipt and credit\n        run: bash scripts/real.sh\n"
     );
     assert_eq!(workflow::credit(&real, "miri"), "bash scripts/real.sh");
+    let used =
+        format!("{real}      - name: Obligation receipt and credit\n        uses: ./credit\n");
+    let refusal = std::panic::catch_unwind(|| workflow::credit(&used, "miri"))
+        .expect_err("a second credit step is refused");
+    let message = refusal.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(message.contains("miri has one credit step"), "{message}");
 }
 
 #[test]
