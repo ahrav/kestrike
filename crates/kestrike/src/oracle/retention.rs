@@ -1097,7 +1097,10 @@ impl Member<'_> {
         let until = capture.interval().1;
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
         let removals: Vec<&Row> = (self.live.iter().copied())
-            .filter(|removal| self.removes(removal, tenure) && ordered(removal, capture))
+            .filter(|removal| {
+                self.removes(removal, tenure)
+                    && (ordered(removal, capture) || self.filled_behind(removal, capture, tenure))
+            })
             .collect();
         let kept = |hold: &Row| {
             let follows = removals.iter().all(|removal| ordered(removal, hold));
@@ -1113,6 +1116,39 @@ impl Member<'_> {
             recorder.tenure == tenure && recorder.at > self.dropped && recorder.at.0 < until
         });
         any_held(recorders.map(|recorder| self.held_while(recorder, capture, &kept)))
+    }
+
+    /// Whether an acknowledged fill of the member's key in `tenure` orders
+    /// `eviction`, an `Evict` row, before `capture`. The key model refuses
+    /// an eviction while a fill of the key is current. The eviction takes
+    /// effect before the fill when [`precedes`] orders it before each
+    /// publication attempt of the fill and each invalidation that can clear
+    /// the fill in `tenure`. The inference also requires [`precedes`] to
+    /// order the fill before `capture`.
+    fn filled_behind(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
+        let key = self.entry.key();
+        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
+        let ends = |fill: &Row, row: &Row| match row.kind {
+            ActionKind::Publish | ActionKind::Replace => {
+                row.op == fill.op && row.label == fill.label
+            }
+            ActionKind::Invalidate => {
+                row.key() == key
+                    && row.covers.is_none_or(|cover| cover == Cover::All)
+                    && self.effects(row).contains(&tenure)
+                    && !ordered(row, fill)
+            }
+            _ => false,
+        };
+        eviction.kind == ActionKind::Evict
+            && self.live.iter().any(|fill| {
+                fill.kind == ActionKind::Fill
+                    && fill.outcome == Some(Outcome::Acknowledged)
+                    && fill.key() == key
+                    && self.log.tag(fill) == tenure
+                    && ordered(fill, capture)
+                    && (self.live.iter()).all(|row| !ends(fill, row) || ordered(eviction, row))
+            })
     }
 
     /// Whether some legal order of the member's restores and removals in

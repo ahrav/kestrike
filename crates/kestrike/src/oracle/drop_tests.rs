@@ -4255,6 +4255,7 @@ fn an_expired_lookup_orders_the_restore_it_needs_ahead_of_the_last_removal() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filled {
     AheadOfTheEviction,
+    RefusedInsideTheEviction,
     PublishedAheadOfTheRestore,
     InsideTheEviction,
     AheadOfAnExpiry,
@@ -4265,7 +4266,8 @@ fn restored_inside_a_removal_beside_a_fill(filled: Filled) -> (History, OpId) {
     let publish = |s: &mut Script, fill: Option<OpId>| {
         if let Some(fill) = fill {
             let open = s.open(fill, ActionKind::Publish, K, Some(B));
-            s.close(open, Some(Outcome::Acknowledged));
+            let refused = filled == Filled::RefusedInsideTheEviction;
+            s.close(open, Some(if refused { REFUSED } else { ACK }));
         }
     };
     let mut s = Script::new();
@@ -4341,7 +4343,9 @@ fn an_eviction_that_waits_for_the_keys_current_fill_ends_the_hold_of_a_restore_a
             assert_eq!(fill.op, publication.op, "{filled:?}");
             assert_eq!((fill.key(), publication.key()), (Some(K), Some(K)));
             assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{filled:?}");
-            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+            let refused = filled == Filled::RefusedInsideTheEviction;
+            assert_eq!(publication.outcome == Some(REFUSED), refused, "{filled:?}");
+            assert_eq!(publication.outcome == Some(ACK), !refused, "{filled:?}");
             assert_eq!(
                 (log.tag(fill), log.tag(publication)),
                 (T1_SECOND, T1_SECOND)
@@ -4362,9 +4366,11 @@ fn an_eviction_that_waits_for_the_keys_current_fill_ends_the_hold_of_a_restore_a
         (served, hit)
     };
     let mut unexpected = Vec::new();
-    let (served, hit) = beside(Filled::AheadOfTheEviction);
-    if !revived_at(&served, hit) {
-        unexpected.push(format!("AheadOfTheEviction: {:?}", check(&served)));
+    for waited in [Filled::AheadOfTheEviction, Filled::RefusedInsideTheEviction] {
+        let (served, hit) = beside(waited);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{waited:?}: {:?}", check(&served)));
+        }
     }
     for supplied in [
         Filled::PublishedAheadOfTheRestore,
@@ -4375,6 +4381,116 @@ fn an_eviction_that_waits_for_the_keys_current_fill_ends_the_hold_of_a_restore_a
         let held = check(&beside(supplied).0);
         if !matches!(held, Verdict::Pass(_)) {
             unexpected.push(format!("{supplied:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    FilledAheadOfTheCapture,
+    PublishedInsideTheEviction,
+    Unfilled,
+    Expired,
+}
+
+fn captured_inside_a_removal_beside_a_fill(waiting: Waiting) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    let removal = if waiting == Waiting::Expired {
+        s.begin_expire(K, A, 1)
+    } else {
+        s.begin_evict(K, A)
+    };
+    let mut fill = (waiting != Waiting::Unfilled).then(|| s.fill(K, B, BODY));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    if waiting == Waiting::PublishedInsideTheEviction {
+        publish(&mut s, fill.take());
+    }
+    s.close(removal, None);
+    publish(&mut s, fill);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_eviction_that_a_current_fill_orders_ahead_of_the_capture_ends_the_hold() {
+    let beside = |waiting: Waiting| {
+        let (served, hit) = captured_inside_a_removal_beside_a_fill(waiting);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let removal = (rows.iter())
+            .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .expect("the removal");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let held = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .nth(1)
+            .expect("the cold tenure's publication");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        assert_eq!(
+            removal.kind == ActionKind::Expire,
+            waiting == Waiting::Expired
+        );
+        assert!(removal.records_event() && !removal.evidence.is_recovery());
+        assert_eq!(held.outcome, Some(Outcome::Acknowledged));
+        assert_eq!((log.tag(held), log.tag(removal)), (T1_SECOND, T1_SECOND));
+        assert!(held.responded < removal.invoked, "{waiting:?}");
+        assert!(removal.invoked < capture.responded && capture.responded < removal.responded);
+        assert_eq!(capture.cut, Some(OTHER_CUT));
+        assert_eq!(
+            fill.is_some() && publication.is_some(),
+            waiting != Waiting::Unfilled
+        );
+        if let (Some(fill), Some(publication)) = (fill, publication) {
+            assert_eq!(fill.op, publication.op, "{waiting:?}");
+            assert_eq!((fill.key(), publication.key()), (Some(K), Some(K)));
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{waiting:?}");
+            assert_eq!(log.tag(fill), T1_SECOND);
+            assert!(removal.invoked < fill.invoked && fill.responded < capture.responded);
+            assert!(capture.responded < publication.invoked, "{waiting:?}");
+            assert_eq!(
+                publication.responded < removal.responded,
+                waiting == Waiting::PublishedInsideTheEviction,
+                "{waiting:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    let (served, hit) = beside(Waiting::FilledAheadOfTheCapture);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("FilledAheadOfTheCapture: {:?}", check(&served)));
+    }
+    for following in [
+        Waiting::PublishedInsideTheEviction,
+        Waiting::Unfilled,
+        Waiting::Expired,
+    ] {
+        let held = check(&beside(following).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{following:?}: {held:?}"));
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
