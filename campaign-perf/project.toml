@@ -65,8 +65,8 @@ fingerprint = [
   "sh", "-c",
   "uname -r; grep -m1 '^CPU implementer' /proc/cpuinfo; grep -m1 '^CPU part' /proc/cpuinfo; grep -c '^processor' /proc/cpuinfo; cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'governor none'",
 ]
-sha256 = ["FILL"]
-max_load = "FILL"
+sha256 = ["4aed98553205238d5f953e02c00e7d9d398252bd755947fb5cd3f9411ac8805c"]
+max_load = 0.25
 
 [measure]
 load_wait_seconds = 345600
