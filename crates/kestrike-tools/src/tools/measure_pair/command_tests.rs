@@ -406,6 +406,24 @@ fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     }
 }
 
+/// A closed-loop phase's rate in the record is its rows a second rounded down: 64 load rows
+/// over 3,000 microseconds read 21333, where the quotient is 21,333 and a third.
+#[test]
+fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
+    let desk = Desk::new();
+    let mut driver = driver();
+    let end = rows(&driver, "load").end;
+    assert_eq!(driver[end], r#"{"phase":"load","end_us":1000}"#);
+    driver[end] = r#"{"phase":"load","end_us":3000}"#.to_owned();
+    let path = desk.path("record.json");
+    let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let text = fs::read_to_string(&path).expect("the record stands");
+    let record = json::parse(&text).expect("the record is JSON");
+    let rates = r#"{"load": 21333, "saturation": 392}"#;
+    assert_eq!(held(&record, &["rates"]), rates);
+}
+
 /// The hit gate's record gives its header's `started_unix_ms` times 1,000 exactly, also where
 /// the product passes 2^64 - 1: a start of 18,446,744,073,709,552 milliseconds reads
 /// 18,446,744,073,709,552,000 microseconds.

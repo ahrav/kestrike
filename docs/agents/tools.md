@@ -2953,8 +2953,9 @@ clock reads 0), `outcomes` and `owners` (the count of rows by outcome and by the
 for the hit gate's form `owners` counts every row under its header's `source`),
 `sizes` (for each body size the count and the nearest-rank p50, p90, p99 and p99.9, in microseconds,
 of the steady hits and of the acknowledged steady fills, each quantile `hit_gate::quantile`), `lag_us`
-(the largest first attempt less intended send among the steady GET rows), `rates` (the rows a second
-of each closed-loop phase), `in_flight` (the largest count of requests in flight in each phase the
+(the largest first attempt less intended send among the steady GET rows), `rates` (for each closed-loop
+phase its rows of every outcome a second over its span, a whole number rounded down, so a phase of
+less than one row a second reads 0, and `null` for a phase that spans no time), `in_flight` (the largest count of requests in flight in each phase the
 file opens, a request counting from its start to the instant before its end, and 0 for a phase that
 holds no row; the hit gate's file opens no phase, and its one member `steady` counts every GET from
 its `admitted_us`) and,
