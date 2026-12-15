@@ -40,7 +40,7 @@ use std::io::{Read, Seek, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -505,8 +505,10 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let child = std::env::var_os(MARKER).is_some();
     let planted =
         scratch("child-a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands");
-    let sentinel = scratch("transcript-sentinel");
+    let private = scratch("transcript-sentinel");
+    let sentinel = private.join("sentinel");
     let held = (!child).then(|| {
+        fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
         let mut held = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -515,10 +517,11 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
             .unwrap();
         held.write_all(b"sentinel").unwrap();
         std::os::unix::fs::symlink(&sentinel, &planted).unwrap();
-        held
+        let link = fs::symlink_metadata(&planted).unwrap();
+        (held, (link.dev(), link.ino()))
     });
     in_child(id, || {});
-    let Some(mut held) = held else {
+    let Some((mut held, made_link)) = held else {
         return;
     };
     let link = fs::read_link(&planted);
@@ -529,7 +532,8 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let identity = |status: fs::Metadata| (status.dev(), status.ino());
     let made = held.metadata().map(identity);
     let named = fs::symlink_metadata(&sentinel).map(identity);
-    if fs::read_link(&planted).is_ok_and(|target| target == sentinel) {
+    let ours = fs::symlink_metadata(&planted).map(identity).ok() == Some(made_link);
+    if ours && fs::read_link(&planted).is_ok_and(|target| target == sentinel) {
         let _ = fs::remove_file(&planted);
     }
     if made
@@ -538,6 +542,7 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     {
         let _ = fs::remove_file(&sentinel);
     }
+    let _ = fs::remove_dir(&private);
     assert_eq!(
         link.ok().as_deref(),
         Some(sentinel.as_path()),
