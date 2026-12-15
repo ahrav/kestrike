@@ -19,7 +19,6 @@ pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
 
 const TEXT_LIMIT: usize = 256;
 
-/// `probe_form` requires exactly these generator members, each with a `u64` value.
 const GENERATOR: [&str; 6] = [
     "pattern_bytes",
     "pattern_us",
