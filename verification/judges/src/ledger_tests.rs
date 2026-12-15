@@ -1,20 +1,20 @@
 use std::fs;
 
 use super::*;
-use crate::phase::tests::fresh;
 use crate::tests::allocated;
+use crate::tests::{Scratch, fresh};
 
 const ROW: &str = r#"{"id": "sample-geometry", "judge": "verification/judges/workspace-judge sample-geometry --package kestrike", "mutant": {"path": "crates/kestrike/src/lib.rs", "old": "a", "new": "b", "expect": "c"}}"#;
 
-fn canonical(scratch: &crate::phase::tests::Scratch) -> std::path::PathBuf {
+fn canonical(scratch: &Scratch) -> std::path::PathBuf {
     scratch.path().canonicalize().expect("a scratch directory")
 }
 
-fn root(scratch: &crate::phase::tests::Scratch) -> Root {
+fn root(scratch: &Scratch) -> Root {
     Root::open(&canonical(scratch)).expect("the scratch root")
 }
 
-fn written(text: &str) -> crate::phase::tests::Scratch {
+fn written(text: &str) -> Scratch {
     let scratch = fresh();
     fs::write(canonical(&scratch).join("ledger.json"), text).expect("a ledger");
     scratch

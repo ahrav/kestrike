@@ -3,39 +3,7 @@ use std::sync::Arc;
 
 use super::*;
 
-pub struct Scratch(PathBuf);
-
-impl Scratch {
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-pub fn fresh() -> Scratch {
-    use std::os::unix::fs::DirBuilderExt;
-    static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let base = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-    let taken = TAKEN.fetch_add(1, Ordering::SeqCst);
-    let nanos = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    let dir = base.join(format!(
-        "kestrike-judges-case.{}.{taken}.{nanos:x}",
-        std::process::id()
-    ));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .expect("a fresh scratch directory");
-    Scratch(dir)
-}
+pub use crate::tests::{Scratch, fresh};
 
 fn stand_in(
     script: &str,
