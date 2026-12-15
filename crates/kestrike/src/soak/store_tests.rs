@@ -53,9 +53,24 @@ pub(in crate::soak) fn shard_record(state: &Path) -> ShardRecord {
 }
 
 /// Field drop order keeps the [`Live`] membership active through the release of `lock`.
-struct Held {
+pub(in crate::soak) struct Held {
     lock: OwnerLock,
     _live: Live,
+}
+
+impl Held {
+    /// The [`Live`] membership covers the entire owner-lock acquisition attempt.
+    ///
+    /// # Errors
+    ///
+    /// If `OwnerLock::acquire` fails, `acquire` drops the [`Live`] membership before returning the error.
+    pub(in crate::soak) fn acquire(state: &Path) -> std::io::Result<Self> {
+        let live = Live::enter();
+        Ok(Self {
+            lock: OwnerLock::acquire(state)?,
+            _live: live,
+        })
+    }
 }
 
 impl std::ops::Deref for Held {
@@ -72,17 +87,8 @@ impl std::ops::DerefMut for Held {
     }
 }
 
-/// `lock` enters [`Live`] before it acquires the owner lock of `state`.
-///
-/// # Panics
-///
-/// `lock` panics if `OwnerLock::acquire(state)` returns an error.
 fn lock(state: &Path) -> Held {
-    let live = Live::enter();
-    Held {
-        lock: OwnerLock::acquire(state).unwrap(),
-        _live: live,
-    }
+    Held::acquire(state).unwrap()
 }
 
 fn owner() -> u32 {

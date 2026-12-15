@@ -183,14 +183,15 @@ impl HeldDirectory {
         Ok(())
     }
 
-    /// If `to` already names an entry, `rename_noreplace` leaves both entries unchanged. Both names resolve in the
-    /// held directory.
+    /// `rename_noreplace` renames `from` to `to` in the held directory. If `to` already names an entry, it leaves
+    /// both entries unchanged.
     ///
     /// # Errors
     ///
     /// `rename_noreplace` propagates the name-validation errors of [`component`] for either name and the errors of
-    /// `renameat2`: `AlreadyExists` when `to` names an entry, `NotFound` when `from` is absent, and `EINVAL` from a
-    /// file system that refuses the flag.
+    /// `renameat2`: `AlreadyExists` when `to` names an entry, `NotFound` when `from` is absent, `EINVAL` from a
+    /// file system that refuses the flag, and `ENOSYS` or `EPERM` where the kernel or a seccomp filter refuses the
+    /// call.
     pub(crate) fn rename_noreplace(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (component(from)?, component(to)?);
         let directory = self.0.as_raw_fd();

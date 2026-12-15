@@ -13,7 +13,10 @@
 //!   entry only if its device and inode both match. If either differs or the metadata lookup fails, cleanup
 //!   attempts to restore the receipt name with `RENAME_NOREPLACE`. The first rename frees the receipt name before
 //!   the metadata lookup, and another entry can claim it then. That entry keeps the name, and the entry set aside
-//!   stays at the aside name if the restore encounters that entry.
+//!   stays at the aside name if the restore encounters that entry. The aside name carries this process's ID. The
+//!   lookup compares the entry it observes, and a successful unlink removes whichever entry occupies the aside
+//!   name at unlink time. A process that ends between the first rename and the unlink or the restore leaves the
+//!   entry it set aside at the aside name.
 //! - FIRST-OPEN-NONBLOCKING: the soak holds the owner lock across `open_receipt`, so the first open of an existing
 //!   receipt takes `O_NONBLOCK` and returns without waiting for a FIFO's reader or for a lease break. A FIFO with
 //!   no reader and a socket fail that open with `ENXIO`. A file under a conflicting lease fails it with
@@ -66,7 +69,7 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             still_named(state)?;
-            entry.still_parent(path)?;
+            entry.still_parent()?;
             let file = entry
                 .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
                 .map_err(|_| cannot())?;
@@ -179,9 +182,8 @@ impl<'p> Entry<'p> {
             })
     }
 
-    fn still_parent(&self, path: &Path) -> Result<(), String> {
-        let parent = path
-            .parent()
+    fn still_parent(&self) -> Result<(), String> {
+        let parent = (self.path.parent())
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let named = std::fs::metadata(parent)
@@ -198,40 +200,36 @@ impl<'p> Entry<'p> {
     ///
     /// # Errors
     ///
-    /// An absent name, or an entry at the aside name, leaves every entry where it stands. A file system that
-    /// refuses `RENAME_NOREPLACE` leaves the created receipt at its name. If the device or inode differs from
-    /// `own`, or the metadata lookup fails, `remove` renames the aside entry back to the receipt name under
-    /// no-replace; if that rename fails, the entry stays at the aside name. A directory sync error can follow a
-    /// successful unlink or restoration.
+    /// If the receipt name is absent or the aside name is occupied, the initial rename leaves all entries
+    /// unchanged. If the file system refuses `RENAME_NOREPLACE`, the receipt name retains the created receipt or its
+    /// replacement. A failed unlink of the matching aside entry leaves the created receipt at the aside name. If the
+    /// device or inode differs from `own`, or the metadata lookup fails, `remove` renames the aside entry back to the
+    /// receipt name under no-replace. If another entry occupies the receipt name, it keeps that name and the
+    /// set-aside entry keeps the aside name. If the aside entry has disappeared, the restoration rename returns
+    /// `NotFound`. A directory sync error can follow a successful unlink or restoration.
     fn remove(&self, own: &Metadata) -> Result<(), String> {
         let mut aside = self.name.to_os_string();
         aside.push(format!(".{}.aside", std::process::id()));
-        let (named, kept) = (self.path.display(), self.path.with_file_name(&aside));
-        let kept = kept.display();
-        let failed = |error: io::Error| format!("removing the receipt: {error}");
-        let synced = || {
-            (self.readable.sync_all())
-                .map_err(|error| format!("syncing the receipt's directory: {error}"))
-        };
-        match self.directory.rename_noreplace(self.name, &aside) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "removing the receipt: {named} names no entry, so the cleanup removes nothing"
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(format!(
-                    "removing the receipt: {kept} names an entry, so it and the entry at {named} stay"
-                ));
-            }
-            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
-                return Err(format!(
-                    "removing the receipt: the file system refuses a no-replace rename, so the created receipt \
-                     stays at {named}"
-                ));
-            }
-            Err(error) => return Err(format!("{}; {named} keeps its entry", failed(error))),
+        let named = self.path.display();
+        let aside_path = self.path.with_file_name(&aside);
+        let kept = aside_path.display();
+        if let Err(error) = self.directory.rename_noreplace(self.name, &aside) {
+            return Err(format!(
+                "removing the receipt: {}",
+                match error {
+                    error if error.kind() == io::ErrorKind::NotFound => {
+                        format!("{named} names no entry, so the cleanup removes nothing")
+                    }
+                    error if error.kind() == io::ErrorKind::AlreadyExists => {
+                        format!("{kept} names an entry, so it and the entry at {named} stay")
+                    }
+                    error if error.raw_os_error() == Some(libc::EINVAL) => format!(
+                        "the file system refuses a no-replace rename, so the created receipt, or an entry \
+                         that replaced it, stays at {named}"
+                    ),
+                    error => format!("{error}; {named} keeps its entry"),
+                }
+            ));
         }
         let created = self
             .directory
@@ -241,26 +239,41 @@ impl<'p> Entry<'p> {
         if let Some(pause) = BEHIND_COMPARE.take() {
             pause();
         }
-        if let Ok(true) = created {
-            self.directory.unlink(&aside).map_err(failed)?;
-            return synced();
-        }
-        let unread = match created {
-            Err(error) => format!("removing the receipt: {kept}: {error}"),
-            Ok(_) => "removing the receipt: its name links another file, which stays".to_owned(),
+        let (why, back) = match created {
+            Ok(true) => {
+                self.directory.unlink(&aside).map_err(|error| {
+                    format!("removing the receipt: {error}; the created receipt stays at {kept}")
+                })?;
+                return (self.readable.sync_all()).map_err(|error| {
+                    format!("the receipt is unlinked at {kept}; syncing the receipt's directory: {error}")
+                });
+            }
+            Ok(false) => (
+                "its name linked another file".to_owned(),
+                "its name links another file, which stays".to_owned(),
+            ),
+            Err(error) => {
+                let why = format!("{kept}: {error}");
+                let back = format!("{why}; the entry set aside stands at {named} again");
+                (why, back)
+            }
         };
-        match self.directory.rename_noreplace(&aside, self.name) {
-            Ok(()) => Err(match synced() {
-                Ok(()) => unread,
-                Err(unsynced) => format!("{unread}; {unsynced}"),
-            }),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
-                "{unread}; another entry took {named}, so the entry taken from it stays at {kept}"
-            )),
-            Err(error) => Err(format!(
-                "{unread}; the entry taken from {named} stays at {kept}: {error}"
-            )),
-        }
+        let refusal = match self.directory.rename_noreplace(&aside, self.name) {
+            Ok(()) => match self.readable.sync_all() {
+                Ok(()) => back,
+                Err(error) => format!("{back}; syncing the receipt's directory: {error}"),
+            },
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                format!(
+                    "{why}, and another entry took {named}, so the entry set aside stays at {kept}"
+                )
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                format!("{why}, and {kept} names no entry, so nothing returns to {named}")
+            }
+            Err(error) => format!("{why}; the entry set aside stays at {kept}: {error}"),
+        };
+        Err(format!("removing the receipt: {refusal}"))
     }
 }
 
