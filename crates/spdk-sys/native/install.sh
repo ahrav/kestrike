@@ -23,8 +23,9 @@
 #
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
-# its isa-l and isa-l-crypto submodules. It applies
-# native/patches/*.patch in name order, configures with the options
+# its isa-l and isa-l-crypto submodules. It copies native/patches/*.patch into
+# that tree, hashes the copy and applies it in name order,
+# configures with the options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs. It keeps the effective build inputs (the
@@ -103,19 +104,31 @@ absolute() {
   done
 }
 
+# `patch_names ROOT LIST` writes the NUL-terminated names of ROOT/patches/*.patch to LIST in C-locale order and
+# reads them into the caller's array `names`. It exits 1 unless it reads one name per NUL byte written.
 patch_names() {
-  [ -d native/patches ] && [ -r native/patches ] && [ -x native/patches ] \
+  local root=$1 list=$2 written=0 name
+  [ -d "$root/patches" ] && [ -r "$root/patches" ] && [ -x "$root/patches" ] \
     || die "native/patches is no directory this script can list"
-  (cd native && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print0 | LC_ALL=C sort -z) \
-    > "$1" || die "listing native/patches"
+  written=$(cd "$root" && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print0 \
+    | LC_ALL=C sort -z | tee "$list" \
+    | { while IFS= read -r -d '' name; do written=$((written + 1)); done; echo "$written"; }) \
+    || die "listing native/patches"
+  names=()
+  while IFS= read -r -d '' name; do
+    names+=("$name")
+  done < "$list" || die "reading the listing of native/patches"
+  [ "${#names[@]}" -eq "$written" ] \
+    || die "read ${#names[@]} of the $written names in the listing of native/patches"
 }
 
+# `patches ROOT DIR` prints the sha256 of the `sha256sum` lines of ROOT/patches/*.patch and writes
+# DIR/patches.list.
 patches() {
-  local names patch line listing=
-  patch_names "$1/patches.list"
-  mapfile -d '' -t names < "$1/patches.list" || die "reading the listing of native/patches"
+  local root=$1 names patch line listing=
+  patch_names "$root" "$2/patches.list"
   for patch in "${names[@]}"; do
-    [ -f "native/$patch" ] && line=$(cd native && sha256sum -- "$patch") \
+    [ -f "$root/$patch" ] && line=$(cd "$root" && sha256sum -- "$patch") \
       || die "hashing the patches under native/patches"
     listing+=$line$'\n'
   done
@@ -145,7 +158,7 @@ measure() (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
         && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
       > "$dir/native-configure.txt" || die "the install records no configure settings"
-    patchset=$(patches "$scratch") || exit 1
+    patchset=$(patches native "$scratch") || exit 1
     inputs=$(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt") || die "hashing the install's build inputs"
     configure=$(sha256sum < "$dir/native-configure.txt" | cut -c1-64) || die "hashing the configure settings"
     printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Configure: $configure"
@@ -250,7 +263,7 @@ record() (
 )
 
 build() (
-  local spelled=$1 prefix part tree spdk dpdk option variable variables=() names patch
+  local spelled=$1 prefix part tree spdk dpdk option variable variables=() names patch applied lineage
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -276,11 +289,16 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  patch_names "$tree/patches.list"
-  mapfile -d '' -t names < "$tree/patches.list"
+  # `applied` is the digest of the copy that `git apply` reads.
+  patch_names native "$tree/patches.list"
+  mkdir -p "$tree/applied/patches"
   for patch in "${names[@]}"; do
     [ -f "native/$patch" ] || die "native/$patch is no regular file"
-    git -C "$tree/spdk" apply --index "$PWD/native/$patch"
+    cp -- "native/$patch" "$tree/applied/$patch"
+  done
+  applied=$(patches "$tree/applied" "$tree") || exit
+  for patch in "${names[@]}"; do
+    git -C "$tree/spdk" apply --index "$tree/applied/$patch"
   done
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)
@@ -291,8 +309,11 @@ build() (
     printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
     [ "$prefix" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$prefix"; } \
     > "$prefix/share/spdk-sys/build-inputs.txt"
+  lineage=$(measure "$prefix/lib" "$prefix/include" "$tree") || exit
+  grep -qxF "Patches: $applied" <<<"$lineage" \
+    || die "native/patches hashes otherwise than the set this build applied, whose digest is $applied; build again from a checkout that keeps its patches through the build"
   { echo "Source: SPDK $spdk DPDK $dpdk"
-    measure "$prefix/lib" "$prefix/include" "$tree"; } > "$prefix/share/spdk-sys/build.txt"
+    printf '%s\n' "$lineage"; } > "$prefix/share/spdk-sys/build.txt"
   record "$prefix"
 )
 
