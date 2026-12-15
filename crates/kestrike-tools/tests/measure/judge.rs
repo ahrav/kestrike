@@ -801,8 +801,11 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     its own, ends that group and waits until no process of the run, fio's jobs included, uses \
     DEVICE before DEVICE is used again. The operator verifies that DEVICE is disposable and that \
     nothing else uses it until fio exits, and keeps the directories of --job, --output and \
-    --receipt writable by the operator alone during the run: fio opens --job and --output by \
-    name, and fio-run links and removes the receipt's names by name. A process running as the \
+    --receipt, and every directory that the resolution of those names passes through, writable \
+    by the operator alone during the run: fio opens --job and --output by name, and fio-run \
+    makes, checks, links, syncs and removes these names and their directories by name, so \
+    another account that can rename or replace a directory on those paths can make one of those \
+    steps act on a file of the same name in another directory. A process running as the \
     operator can write, replace or remove the job file, the output, the .part name and the \
     receipt at any time, and neither their mode nor a comparison of fio-run stops it: until \
     fio-run exits, the operator's other processes leave these files, their contents and their \

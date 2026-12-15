@@ -276,9 +276,12 @@ fio-run's process group, and fio-run sends it no signal; fio's job processes can
 of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
 group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
 used again. The operator verifies that DEVICE is disposable and that
-nothing else uses it until fio exits, and keeps the directories of --job, --output and --receipt
-writable by the operator alone during the run: fio opens --job and --output by name, and fio-run
-links and removes the receipt's names by name. A process running as the operator can write,
+nothing else uses it until fio exits, and keeps the directories of --job, --output and --receipt,
+and every directory that the resolution of those names passes through, writable by the operator
+alone during the run: fio opens --job and --output by name, and fio-run makes, checks, links, syncs
+and removes these names and their directories by name, so another account that can rename or
+replace a directory on those paths can make one of those steps act on a file of the same name in
+another directory. A process running as the operator can write,
 replace or remove the job file, the output, the .part name and the receipt at any time, and
 neither their mode nor a comparison of fio-run stops it: until fio-run exits, the operator's other
 processes leave these files, their contents and their names alone. The receipt is one JSON
