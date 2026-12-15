@@ -1503,6 +1503,9 @@ fn a_refused_input_is_named_before_any_effect() {
     let listing = format!("in the order {} and {},", ahead.join(", "), variable(last));
     let unwrapped = USAGE.replace('\n', " ");
     assert_eq!(unwrapped.matches(&listing).count(), 1, "{listing}");
+    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name):";
+    let stated = super::inputs_tests::usage_words();
+    assert_eq!(stated.matches(upward_clause).count(), 1);
     let crowded = WORKLOAD
         .replace(
             r#""population_objects":8"#,
@@ -2733,6 +2736,8 @@ fn the_generator_sets_its_pattern_up_ahead_of_the_span_it_times() {
     let first = at("    let Some(first) = clock().filter(|&at| at < limit_us) else {\n");
     let last = at("    let last = clock().filter(|&at| at < limit_us);\n");
     assert!(pattern < first && first < last, "{pattern} {first} {last}");
+    let ahead = "between two readings of the clock; the compare's pattern is set up ahead of the first of them.";
+    assert_eq!(super::inputs_tests::usage_words().matches(ahead).count(), 1);
 }
 
 #[test]

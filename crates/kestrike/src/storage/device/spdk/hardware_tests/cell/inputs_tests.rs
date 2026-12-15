@@ -1324,6 +1324,7 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     for pair in forms {
         assert_eq!(refusal(&whole, &[("STEP", pair)]), form, "{pair:?}");
     }
+    let quiet;
     let (go, release) = std::io::pipe().unwrap();
     let (word, ready) = std::io::pipe().unwrap();
     let file = std::fs::File::open(scratch.path().join("workload.json")).unwrap();
@@ -1359,7 +1360,8 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
             ]
         })
     };
-    let quiet = super::binding::spawn_quiet();
+    // `quiet` is declared ahead of the pipe ends, so an unwinding assertion closes each end whose close-on-exec flag is clear before the spawn guard unlocks.
+    quiet = super::binding::spawn_quiet();
     for number in [go.as_raw_fd(), release.as_raw_fd()] {
         // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
         assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
@@ -1495,6 +1497,14 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     let shape = ("SHAPE", below.to_str().unwrap());
     assert_eq!(refusal(&whole, &[shape]), named);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    let walk = "The check walks the longest leading part of the path whose entries it reads, with each symbolic link that part crosses, and joins the rest of the path by its spelling to that part's resolved path; it refuses a path where an entry that walk visits, or the joined path, stands at or below such a name, and a path where that walk or that resolution fails.";
+    assert_eq!(usage_words().matches(walk).count(), 1);
+}
+
+/// `usage_words` joins the usage's words with one space each, so a sentence matches across the usage's line breaks and indents.
+pub(crate) fn usage_words() -> String {
+    let words: Vec<&str> = super::inputs::USAGE.split_whitespace().collect();
+    words.join(" ")
 }
 
 /// The collision check reserves the `state/cell-tape` subtree by spelling before the state directory exists. With a missing workload, `state/cell-tape/below` therefore yields `KESTRIKE_CELL_SHAPE` first; `state/other/below` yields `KESTRIKE_CELL_WORKLOAD`.
@@ -1516,4 +1526,6 @@ fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
     let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
+    let spelled = "The check compares each path's spelling with the state directory's resolved path; an input given through another mount of the state directory is the operator's to keep out of a run.";
+    assert_eq!(usage_words().matches(spelled).count(), 1);
 }

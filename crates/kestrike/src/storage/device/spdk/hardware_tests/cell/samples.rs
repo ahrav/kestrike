@@ -278,9 +278,7 @@ impl Samples {
         self.ended(end_us, None)
     }
 
-    /// Like [`Samples::end`], `end_compared` closes the phase. It sets `compared_bytes` to the sum of `size(key)` over every get hit of the phase: the staged hits and the hits that [`Samples::rows`] wrote while the phase was open, whose keys `flushed` holds. If a flush could not retain its hit keys, the close records no compared sum.
-    ///
-    /// `end_compared` pushes a [`Spanned`] only when it closes an open phase, and that span's `compared_bytes` is `Some` under the conditions [`Spanned`] states. Between phases, `end_compared` flushes staged rows through [`Samples::rows`].
+    /// `end_compared` pushes a [`Spanned`] only when it successfully closes an open phase. Under the conditions [`Spanned`] specifies, `compared_bytes` is `Some` of the sum of `size(key)` over all get hits in that phase, including staged hits and hits [`Samples::rows`] wrote during the phase. Otherwise, `compared_bytes` is `None`. Between phases, `end_compared` flushes staged rows through [`Samples::rows`].
     pub(crate) fn end_compared(&mut self, end_us: u64, size: HitSize<'_>) -> Result<(), Cut> {
         self.ended(end_us, Some(size))
     }
