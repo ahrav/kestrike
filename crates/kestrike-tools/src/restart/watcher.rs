@@ -24,8 +24,11 @@
 //!   child continues once it takes that acknowledgment. If the kernel refuses the child's request
 //!   to receive SIGKILL when its forking thread exits, if the test process ended first, or if the
 //!   handoff fails or the acknowledgment deadline of [`ANSWER_MS`] expires, the child sends
-//!   SIGKILL to itself before `exec`. The child first writes one line to descriptor 2 if the
-//!   descriptor can accept it immediately. If the child survives its SIGKILL, it exits with
+//!   SIGKILL to itself before `exec`. The child first attempts one write of a line to descriptor
+//!   2. On a pipe, a FIFO or a socket whose buffer lacks room for the line, the write fails with
+//!   `EAGAIN` or returns a short count. The write can wait for the pipe's mutex or the socket's
+//!   lock, and on a regular file it can wait on the file system. If the child survives its
+//!   SIGKILL, it exits with
 //!   status [`UNSIGNALLED`]. The child requests SIGKILL at the exit of its forking thread in
 //!   every case and attempts the descriptor handoff only if the watcher answered at startup.
 //!
@@ -425,9 +428,10 @@ extern "C" fn forked() {
 /// other type, or when `fstat` fails, `told` returns false before attempting a write.
 ///
 /// [`unwaited`] fails with `EAGAIN` or returns a short count when a pipe or socket buffer lacks
-/// room for `line`. A file system freeze can block the `write` to a regular file until thaw. On a
-/// network or userspace file system, `fstat` or `write` can block while waiting for a server
-/// reply.
+/// room for `line`. [`unwaited`] can wait for the pipe's mutex or the socket's lock, which a
+/// reader or another writer of the same stream holds. A file system freeze can block the `write`
+/// to a regular file until thaw. On a network or userspace file system, `fstat` or `write` can
+/// block while waiting for a server reply.
 ///
 /// Post-fork use of `told` requires async-signal-safe implementations of `fstat`, `write` and
 /// `libc::syscall`.
@@ -455,8 +459,10 @@ fn told(descriptor: RawFd, line: &[u8]) -> bool {
 compile_error!("`unwaited` passes the offset of `pwritev2` as two words, which x32 takes as one");
 
 /// `unwaited` makes one `pwritev2` call of `bytes` to `descriptor` at its current offset with
-/// `RWF_NOWAIT`. An `EAGAIN` error indicates that the requested write would block. On success,
-/// `unwaited` returns the byte count; on error, `libc::syscall` sets `errno` and returns -1.
+/// `RWF_NOWAIT`. When a pipe or socket buffer lacks room for `bytes`, the call fails with `EAGAIN`
+/// or returns a short count. The call takes the pipe's mutex or the socket's lock and can wait
+/// for it. On success, `unwaited` returns the byte count; on error, `libc::syscall` sets `errno`
+/// and returns -1.
 fn unwaited(descriptor: RawFd, bytes: &[u8]) -> Word {
     let part = libc::iovec {
         iov_base: bytes.as_ptr().cast_mut().cast(),
