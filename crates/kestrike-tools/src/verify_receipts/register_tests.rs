@@ -304,15 +304,17 @@ fn a_read_leaves_no_descriptor_open() {
 fn an_open_with_a_flag_outside_the_admitted_set_is_refused_ahead_of_the_call() {
     let scratch = Scratch::new("register-flags");
     let directory = fs::File::open(&scratch.0).unwrap();
-    let mut refused = vec![
+    let refused = [
         libc::O_CREAT,
         libc::O_CREAT | libc::O_DIRECTORY,
         libc::O_WRONLY,
         libc::O_TRUNC,
     ];
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    refused.extend([libc::O_TMPFILE, libc::O_TMPFILE | libc::O_WRONLY]);
-    for flags in refused {
+    let temporary = [libc::O_TMPFILE, libc::O_TMPFILE | libc::O_WRONLY];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let temporary: [libc::c_int; 0] = [];
+    for flags in refused.into_iter().chain(temporary) {
         let refused = open_at(Some(&directory), c"made", flags).unwrap_err();
         assert_eq!(
             refused.kind(),

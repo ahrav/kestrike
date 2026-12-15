@@ -8,6 +8,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::evidence::{Status, opened, opened_with, read_once, read_once_with};
+use super::fault::Fault;
+use crate::json::Text;
 use crate::paths::tests::Scratch;
 
 const LIMIT: u64 = 1 << 10;
@@ -188,43 +190,40 @@ fn a_failed_status_read_is_the_fault_of_each_reader_and_no_absent_file() {
     // `read_once_with` and `opened_with` then call `status`.
     let name = "held.txt/below";
     let path = tree.join(name);
-    let rows: [(Status, &str); 3] = [
-        (
-            failing::<{ libc::EACCES }>,
-            "PermissionError: [Errno 13] Permission denied",
-        ),
+    let system = |errno: i32| Fault::system(&path, &io::Error::from_raw_os_error(errno));
+    let rows: [(Status, i32, &str); 3] = [
+        (failing::<{ libc::EACCES }>, libc::EACCES, "PermissionError"),
         (
             failing::<{ libc::ENOENT }>,
-            "FileNotFoundError: [Errno 2] No such file or directory",
+            libc::ENOENT,
+            "FileNotFoundError",
         ),
         (
             failing::<{ libc::ENOTDIR }>,
-            "NotADirectoryError: [Errno 20] Not a directory",
+            libc::ENOTDIR,
+            "NotADirectoryError",
         ),
     ];
-    for (status, line) in rows {
-        let fault = format!("{line}: '{}'", path.display());
-        let read = read_once_with(&tree, name, LIMIT, status).map_err(|fault| fault.to_string());
-        assert_eq!(read, Err(fault.clone()), "{line}");
-        let open = opened_with(&tree, name, status)
-            .map(|file| file.is_some())
-            .map_err(|fault| fault.to_string());
-        assert_eq!(open, Err(fault), "{line}");
+    for (status, errno, class) in rows {
+        let fault = system(errno);
+        assert_eq!(fault.class(), class);
+        let read = read_once_with(&tree, name, LIMIT, status);
+        assert_eq!(read, Err(fault.clone()), "{class}");
+        let open = opened_with(&tree, name, status).map(|file| file.is_some());
+        assert_eq!(open, Err(fault), "{class}");
     }
 
     assert!(opened(&tree, name).unwrap().is_none());
     assert_eq!(
-        read_once(&tree, name, LIMIT).unwrap_err().to_string(),
-        format!(
-            "NotADirectoryError: [Errno 20] Not a directory: '{}'",
-            path.display()
-        )
+        read_once(&tree, name, LIMIT).unwrap_err(),
+        system(libc::ENOTDIR)
     );
     assert_eq!(
         refused(&tree, "near/held.txt"),
         format!(
-            "OSError: {}: 'near' is a symbolic link",
-            tree.join("near/held.txt").display()
+            "OSError: {}: {} is a symbolic link",
+            tree.join("near/held.txt").display(),
+            Text::from("near").repr()
         )
     );
     let denied: Status = failing::<{ libc::EACCES }>;

@@ -2,13 +2,15 @@
 //! one, so a rule that stopped refusing fails here.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::envelope::{
-    console_gaps, lineage_gaps, lineage_gaps_with, namespace_ids, qualification_gaps,
+    Calls, console_gaps, lineage_gaps, lineage_gaps_with, namespace_ids, qualification_gaps,
     required_controls,
 };
+use super::fault::Fault;
 use crate::guest_binder::CONSOLE_BYTES;
 use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::{Scratch, in_directory};
@@ -283,7 +285,6 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
         quoted("linked"),
         quoted("absent"),
         quoted("../installs"),
-        "7".to_owned(),
     ] {
         assert_eq!(
             gaps(&top.0, &install, r#""unrecorded""#),
@@ -314,7 +315,11 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
         let Value::Object(envelope) = parsed(&envelope) else {
             panic!("the envelope is an object");
         };
-        lineage_gaps_with(&envelope, &top.0, step).map_err(|fault| fault.to_string())
+        let calls = Calls {
+            step,
+            ..Calls::REAL
+        };
+        lineage_gaps_with(&envelope, &top.0, &calls).map_err(|fault| fault.to_string())
     };
     // A link that takes the place of the installs between the checks by name and the read is
     // refused by the read, which walks each component from the top level.
@@ -354,15 +359,28 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
 
 type Judged = Result<Vec<String>, String>;
 
-fn lineage_of(top: &Path, name: &Path, lineage: &str) -> Judged {
+fn envelope_of(install: Value, lineage: &str) -> Object {
     let mut native = Object::new();
     native.insert("lineage", Value::String(lineage.into()));
     let mut envelope = Object::new();
-    envelope.insert("install", Value::String(Text::from_os(name.as_os_str())));
+    envelope.insert("install", install);
     envelope.insert("native", Value::Object(native));
-    lineage_gaps(&envelope, top)
+    envelope
+}
+
+fn spoken(judged: Result<Vec<Text>, Fault>) -> Judged {
+    judged
         .map(|gaps| gaps.iter().map(ToString::to_string).collect())
         .map_err(|fault| fault.to_string())
+}
+
+fn system(path: &Path, errno: i32) -> Judged {
+    Err(Fault::system(path, &io::Error::from_raw_os_error(errno)).to_string())
+}
+
+fn lineage_of(top: &Path, name: &Path, lineage: &str) -> Judged {
+    let install = Value::String(Text::from_os(name.as_os_str()));
+    spoken(lineage_gaps(&envelope_of(install, lineage), top))
 }
 
 fn no_record(name: &Path) -> Judged {
@@ -502,11 +520,21 @@ fn an_install_name_off_the_shape_of_a_record_is_a_gap_ahead_of_every_lookup() {
         PathBuf::from("/"),
         PathBuf::new(),
     ];
+    let limit = usize::try_from(libc::PATH_MAX).unwrap();
+    let over: Judged = Ok(vec![format!(
+        "the envelope names an install of more than {limit} bytes, no committed record under \
+         {INSTALLS}"
+    )]);
     let gaps: Vec<(usize, bool)> = names
         .iter()
         .map(|name| {
-            let gap = lineage_of(&top, name, "unrecorded") == no_record(name);
-            (name.as_os_str().len(), gap)
+            let bytes = name.as_os_str().len();
+            let gap = if bytes > limit {
+                over.clone()
+            } else {
+                no_record(name)
+            };
+            (bytes, lineage_of(&top, name, "unrecorded") == gap)
         })
         .collect();
     let expected: Vec<(usize, bool)> = names
@@ -532,17 +560,187 @@ fn a_record_whose_status_read_fails_is_a_fault_and_an_absent_record_is_a_gap() {
     fs::set_permissions(&installs, Permissions::from_mode(0o600)).unwrap();
     let unsearched = [&native, &absent].map(|name| lineage_of(&top.0, name, "unrecorded"));
     fs::set_permissions(&installs, Permissions::from_mode(0o700)).unwrap();
-    let denied = |name: &Path| -> Judged {
-        Err(format!(
-            "PermissionError: [Errno 13] Permission denied: '{}'",
-            top.0.join(name).display()
-        ))
-    };
+    let denied = |name: &Path| system(&top.0.join(name), libc::EACCES);
     assert_eq!(unsearched, [denied(&native), denied(&absent)]);
     assert_eq!(lineage_of(&top.0, &native, "unrecorded"), Ok(Vec::new()));
     assert_eq!(
         lineage_of(&top.0, &absent, "unrecorded"),
         no_record(&absent)
+    );
+}
+
+#[test]
+fn a_failed_status_read_of_a_record_that_opens_is_the_fault_of_that_read() {
+    let top = top("lineage-status-call");
+    let name = Path::new(INSTALLS).join("native");
+    let install = Value::String(Text::from_os(name.as_os_str()));
+    let envelope = envelope_of(install, "unrecorded");
+    let judged = |status: fn(&Path) -> io::Result<fs::Metadata>| {
+        let calls = Calls {
+            status,
+            ..Calls::REAL
+        };
+        spoken(lineage_gaps_with(&envelope, &top.0, &calls))
+    };
+    let record = top.0.join(&name);
+    assert_eq!(judged(|record| fs::metadata(record)), Ok(Vec::new()));
+    let denied = judged(|_| Err(io::Error::from_raw_os_error(libc::EACCES)));
+    assert_eq!(denied, system(&record, libc::EACCES));
+    assert!(denied.unwrap_err().starts_with("PermissionError: "));
+    assert_eq!(
+        judged(|_| Err(io::Error::from_raw_os_error(libc::ENOTDIR))),
+        system(&record, libc::ENOTDIR)
+    );
+    assert_eq!(
+        judged(|_| Err(io::Error::from_raw_os_error(libc::ENOENT))),
+        no_record(&name)
+    );
+}
+
+#[test]
+fn a_relative_top_is_resolved_from_the_one_read_of_the_working_directory() {
+    let scratch = Scratch::new("lineage-one-read");
+    let archived = "Target: b\nArchive: b.tar\n";
+    for (side, bytes) in [("first", "Target: a\n"), ("second", archived)] {
+        let installs = scratch.0.join(side).join("repo").join(INSTALLS);
+        fs::create_dir_all(&installs).unwrap();
+        fs::write(installs.join("built"), bytes).unwrap();
+    }
+    // The distinct `built` records expose relative lookups that bypass `calls.here`.
+    fn second() -> io::Result<PathBuf> {
+        let first = std::env::current_dir()?;
+        Ok(first
+            .parent()
+            .expect("the scratch directory")
+            .join("second"))
+    }
+    let direct = Path::new(INSTALLS).join("built");
+    let behind = scratch.0.join("second/repo").join(&direct);
+    let digest = python::hexdigest(archived.as_bytes());
+    let found = in_directory(&scratch.0.join("first"), || {
+        let calls = Calls {
+            here: second,
+            ..Calls::REAL
+        };
+        [direct.as_path(), behind.as_path()].map(|name| {
+            let install = Value::String(Text::from_os(name.as_os_str()));
+            let envelope = envelope_of(install, &digest);
+            spoken(lineage_gaps_with(&envelope, Path::new("repo"), &calls))
+        })
+    });
+    assert_eq!(found, [Ok(Vec::new()), Ok(Vec::new())]);
+}
+
+#[test]
+fn the_status_of_the_named_entry_decides_whether_a_record_is_absent() {
+    let top = top("lineage-named");
+    let installs = top.0.join(INSTALLS);
+    let name = |entry: &str| Path::new(INSTALLS).join(entry);
+    fs::write(installs.join("plain"), "Target: p\n").unwrap();
+    fs::create_dir(installs.join("deeper")).unwrap();
+    symlink("plain/child/../../missing", installs.join("through")).unwrap();
+    symlink("nothing", installs.join("dangling")).unwrap();
+    // The lookup of `through` fails at the file `plain` with `ENOTDIR`, and the resolver's
+    // rewrite of that link is the absent entry `missing`.
+    assert_eq!(
+        crate::paths::resolve(&installs.join("through")).unwrap(),
+        installs.join("missing")
+    );
+    assert_eq!(
+        lineage_of(&top.0, &name("through"), "unrecorded"),
+        system(&installs.join("through"), libc::ENOTDIR)
+    );
+    for absent in [name("dangling"), name("missing")] {
+        assert_eq!(
+            lineage_of(&top.0, &absent, "unrecorded"),
+            no_record(&absent)
+        );
+    }
+    let stepped = name("deeper/../native");
+    assert_eq!(
+        fs::read(top.0.join(&stepped)).unwrap(),
+        b"Target: x86_64-unknown-linux-gnu\n"
+    );
+    assert_eq!(
+        lineage_of(&top.0, &stepped, "unrecorded"),
+        no_record(&stepped)
+    );
+}
+
+#[test]
+fn a_status_read_through_a_directory_without_search_is_a_fault() {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let top = top("lineage-closed");
+    let installs = top.0.join(INSTALLS);
+    let closed = installs.join("closed");
+    fs::create_dir(&closed).unwrap();
+    symlink("closed/../missing", installs.join("behind")).unwrap();
+    assert_eq!(
+        crate::paths::resolve(&installs.join("behind")).unwrap(),
+        installs.join("missing")
+    );
+    let name = Path::new(INSTALLS).join("behind");
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+    let found = lineage_of(&top.0, &name, "unrecorded");
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(found, system(&installs.join("behind"), libc::EACCES));
+    assert_eq!(lineage_of(&top.0, &name, "unrecorded"), no_record(&name));
+}
+
+#[test]
+fn an_install_over_the_byte_limit_or_of_no_text_is_a_gap_that_prints_no_value() {
+    let top = top("lineage-limit");
+    let judged = |install: Value| spoken(lineage_gaps(&envelope_of(install, "unrecorded"), &top.0));
+    let limit = usize::try_from(libc::PATH_MAX).unwrap();
+    let over: Judged = Ok(vec![format!(
+        "the envelope names an install of more than {limit} bytes, no committed record under \
+         {INSTALLS}"
+    )]);
+    let no_text: Judged = Ok(vec![format!(
+        "the envelope names an install that is no text, no committed record under {INSTALLS}"
+    )]);
+    let ended = |bytes: usize, last: u32| {
+        let mut text = Text::from("a".repeat(bytes));
+        text.push_code_point(last).unwrap();
+        Value::String(text)
+    };
+    let escapes = |count: usize| {
+        Value::String(Text::from_code_points(std::iter::repeat_n(0xdc80, count)).unwrap())
+    };
+    let rows = [
+        (ended(8 << 20, 0), &over),
+        (ended(8 << 20, 0xd800), &over),
+        (ended(limit, u32::from(b'a')), &over),
+        (escapes(limit + 1), &over),
+        (parsed("7"), &no_text),
+        (parsed("null"), &no_text),
+        (parsed("true"), &no_text),
+        (parsed(r#"["a"]"#), &no_text),
+        (parsed("{}"), &no_text),
+    ];
+    for (install, expected) in rows {
+        assert_eq!(&judged(install), expected);
+    }
+
+    let within = PathBuf::from("a".repeat(limit));
+    assert_eq!(
+        lineage_of(&top.0, &within, "unrecorded"),
+        no_record(&within)
+    );
+    let Value::String(escaped) = escapes(limit) else {
+        panic!("the escapes are a text");
+    };
+    let escaped = PathBuf::from(escaped.to_os().unwrap());
+    assert_eq!(escaped.as_os_str().len(), limit);
+    assert_eq!(
+        lineage_of(&top.0, &escaped, "unrecorded"),
+        no_record(&escaped)
     );
 }
 

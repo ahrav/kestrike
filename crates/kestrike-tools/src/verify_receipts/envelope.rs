@@ -11,6 +11,8 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fs::Metadata;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::evidence::{named, opened, read_once, read_open};
@@ -360,7 +362,27 @@ pub fn basis_gaps(
 /// resolved, the fault of `read_once` for the record, which names a symbolic link at a component
 /// of the spelled name, and a `UnicodeDecodeError` fault for a record that is no UTF-8.
 pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
-    lineage_gaps_with(envelope, top, || {})
+    lineage_gaps_with(envelope, top, &Calls::REAL)
+}
+
+/// Tests can supply `Calls` to control working-directory lookup, record status, and the step
+/// before the read.
+pub(super) struct Calls<'a> {
+    /// `lineage_gaps_with` calls `here` once when anchoring a relative `top`.
+    pub(super) here: fn() -> io::Result<PathBuf>,
+    /// `lineage_gaps_with` calls `status` on the record's name below the resolved `top`.
+    pub(super) status: fn(&Path) -> io::Result<Metadata>,
+    /// `lineage_gaps_with` calls `step` once, between the checks of the record by name and the
+    /// read.
+    pub(super) step: &'a dyn Fn(),
+}
+
+impl Calls<'_> {
+    pub(super) const REAL: Self = Self {
+        here: std::env::current_dir,
+        status: |entry| std::fs::metadata(entry),
+        step: &|| {},
+    };
 }
 
 fn record_name(install: &OsStr) -> Option<(PathBuf, PathBuf)> {
@@ -379,12 +401,10 @@ fn record_name(install: &OsStr) -> Option<(PathBuf, PathBuf)> {
     (named.is_absolute() || ahead.as_os_str().is_empty()).then(|| (ahead.to_owned(), below))
 }
 
-/// `lineage_gaps_with` judges as [`lineage_gaps`] does and runs `step` once, between the checks
-/// of the record by name and the read.
 pub(super) fn lineage_gaps_with(
     envelope: &Object,
     top: &Path,
-    step: impl FnOnce(),
+    calls: &Calls<'_>,
 ) -> Result<Vec<Text>, Fault> {
     let native = dict_of(get(envelope, "native"));
     let lineage = get(&native, "lineage");
@@ -392,7 +412,23 @@ pub(super) fn lineage_gaps_with(
         return Ok(Vec::new());
     }
     let install = get(envelope, "install");
-    let name = said(install)
+    let unnamed = |what: &str| {
+        vec![text!(
+            "the envelope names an install ",
+            *what,
+            ", no committed record under ",
+            *INSTALLS
+        )]
+    };
+    let Value::String(spelling) = install else {
+        return Ok(unnamed("that is no text"));
+    };
+    let over = format!("of more than {INSTALL_BYTES} bytes");
+    // A text spells each path byte outside UTF-8 as a surrogate escape of three bytes.
+    if spelling.as_bytes().len() > 3 * INSTALL_BYTES {
+        return Ok(unnamed(&over));
+    }
+    let name = spelling
         .to_os()
         .filter(|name| !name.as_encoded_bytes().contains(&0))
         .ok_or_else(|| {
@@ -401,6 +437,9 @@ pub(super) fn lineage_gaps_with(
                 text!("the install ", shown(install), " names no path"),
             )
         })?;
+    if name.len() > INSTALL_BYTES {
+        return Ok(unnamed(&over));
+    }
     let gap = || {
         vec![text!(
             "the envelope names install ",
@@ -412,32 +451,32 @@ pub(super) fn lineage_gaps_with(
     let Some((ahead, below)) = record_name(&name) else {
         return Ok(gap());
     };
+    // For a relative `top`, resolution and spelling comparison share one working-directory
+    // snapshot.
+    let anchor = if top.is_absolute() {
+        Cow::Borrowed(top)
+    } else {
+        let here = (calls.here)().map_err(|error| Fault::system(Path::new("."), &error))?;
+        Cow::Owned(here.join(top))
+    };
     let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
-    let root = resolved(top)?;
-    if ahead.is_absolute() && ahead != root {
-        let spelled_top = if top.is_absolute() {
-            spelled(top)
-        } else {
-            let here = Path::new(".");
-            let here = std::env::current_dir().map_err(|error| Fault::system(here, &error))?;
-            spelled(&here.join(top))
-        };
-        if ahead != spelled_top {
-            return Ok(gap());
-        }
+    let root = resolved(&anchor)?;
+    if ahead.is_absolute() && ahead != root && ahead != spelled(&anchor) {
+        return Ok(gap());
     }
     let installs = root.join(INSTALLS);
-    let record = resolved(&root.join(&below))?;
+    let named = root.join(&below);
+    let record = resolved(&named)?;
     if resolved(&installs)? != installs || record.parent() != Some(installs.as_path()) {
         return Ok(gap());
     }
-    match std::fs::metadata(&record) {
+    match (calls.status)(&named) {
         Ok(entry) if entry.is_file() => {}
         Ok(_) => return Ok(gap()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(gap()),
-        Err(error) => return Err(Fault::system(&record, &error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(gap()),
+        Err(error) => return Err(Fault::system(&named, &error)),
     }
-    step();
+    (calls.step)();
     let bytes = read_once(&root, &below, READ_LIMIT)?;
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
