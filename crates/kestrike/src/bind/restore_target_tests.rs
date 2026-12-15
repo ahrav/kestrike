@@ -18,6 +18,7 @@ use super::fixture::{
     ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
 };
 use super::host::Kernel;
+use super::replay_control::lists;
 
 /// The wait between two lookup probes, and between a failed replay and its second lookup.
 const INTERVAL: Duration = Duration::from_millis(100);
@@ -308,6 +309,59 @@ fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
         shaped,
         "each batch lists the links and stops at its first command: {:?}",
         seen.runs
+    );
+}
+
+/// One restore runs at most 102 write batches, two for each of its 51 replays. Every replay passes
+/// its batch of the MTU, the link state and the addresses and its route read and is refused its
+/// route command, and every interval renames the device. Each replay is then four `ip` processes:
+/// the link listing, the batch ahead of the route read, the read, and the batch of the routes. The
+/// 51st failure, after the 50th rename, is returned as the network step's error with the record
+/// kept.
+#[test]
+fn a_restore_runs_at_most_two_write_batches_a_replay_and_one_hundred_and_two_across_renames() {
+    const ROUTE: &str =
+        "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6";
+    let (fixture, binder) = bound();
+    binder.kernel.processes.borrow_mut().clear();
+    (binder.kernel.outputs.borrow_mut()).insert(ROUTE.into(), None);
+    let names = ["ens6", "eth0"];
+    let renames = (0..60).map(|turn| {
+        let (from, to) = (
+            net(&fixture, names[turn % 2]),
+            net(&fixture, names[(turn + 1) % 2]),
+        );
+        Box::new(move || fs::rename(&from, &to).unwrap()) as Box<dyn FnOnce()>
+    });
+    binder.kernel.on_settle.borrow_mut().extend(renames);
+    let seen = release(&fixture, &binder);
+    let starts = binder.kernel.processes.borrow().clone();
+    drop(binder);
+    drop(fixture);
+
+    // The first command each `ip` process of the release read.
+    let first: Vec<&str> = (starts.iter())
+        .map(|start| seen.runs[*start].as_str())
+        .collect();
+    let replays = first.iter().filter(|run| **run == LISTING).count();
+    let write_batches = first.iter().filter(|run| !lists(run)).count();
+    assert_eq!(
+        (
+            seen.ended.as_str(),
+            replays,
+            write_batches,
+            first.len(),
+            seen.waits,
+            seen.settles_left,
+            seen.record_kept
+        ),
+        ("step:network", 51, 102, 204, 51, 60 - 51, true),
+        "{seen:?}"
+    );
+    assert!(
+        (first.chunks(4)).all(|replay| replay == [LISTING, MTU, ROUTE_READ[0], ROUTE]),
+        "each replay lists the links, writes its first batch, reads the routes and is refused its \
+         route: {first:?}"
     );
 }
 
