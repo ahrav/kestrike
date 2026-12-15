@@ -2,7 +2,7 @@
 //! cases of the reader: it takes the fixture files and refuses each file that differs from the tape, the
 //! workload or the form in one place.
 
-use super::{LINE_MAX_BYTES, Opened, Raw, Refused, Sample, Which};
+use super::{LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SPAN_MAX_US, Sample, Which};
 use crate::measure::reader::{Value, parse};
 use crate::measure::tape;
 use crate::measure::workload::Workload;
@@ -20,11 +20,49 @@ pub(crate) fn workload() -> Workload {
 
 /// The fixture workload with its rate parts' span set to `saturation_s` seconds.
 pub(crate) fn workload_for(saturation_s: u64) -> Workload {
-    let text = WORKLOAD.replace(
-        "\"saturation_s\":1",
-        &format!("\"saturation_s\":{saturation_s}"),
-    );
+    workload_at(4, saturation_s)
+}
+
+/// The fixture workload with its rate parts' depth set to `concurrency` and their span to `saturation_s`
+/// seconds.
+pub(crate) fn workload_at(concurrency: u64, saturation_s: u64) -> Workload {
+    let text = WORKLOAD
+        .replace(
+            "\"concurrency\":4",
+            &format!("\"concurrency\":{concurrency}"),
+        )
+        .replace(
+            "\"saturation_s\":1",
+            &format!("\"saturation_s\":{saturation_s}"),
+        );
     Workload::read(text.as_bytes()).expect("the fixture workload reads")
+}
+
+/// A row as an accepted file holds it, for the cases of the modules that read an accepted file.
+pub(crate) fn sample(end_us: u64, latency_us: u64, class: u8, above: bool, ok: bool) -> Sample {
+    Sample {
+        end_us,
+        latency_us,
+        class,
+        above,
+        ok,
+    }
+}
+
+/// A part as an accepted file holds it, for the cases of the modules that read an accepted file.
+pub(crate) fn part(
+    name: &'static str,
+    depth: u64,
+    (begin_us, end_us): (u64, u64),
+    samples: Vec<Sample>,
+) -> Part {
+    Part {
+        name,
+        depth,
+        begin_us,
+        end_us,
+        samples,
+    }
 }
 
 /// The tape's rows as this file reads them from the tape's text: the open section's `(offset, above, class)` for
@@ -97,7 +135,18 @@ pub(crate) fn samples(which: Which, seed: u64) -> String {
 /// [`samples`] for the workload whose rate parts span `saturation_s` seconds: each rate part holds the same
 /// rows at equal gaps over exactly that span.
 pub(crate) fn samples_for(which: Which, seed: u64, saturation_s: u64) -> String {
-    let (workload, taped) = (workload_for(saturation_s), taped_for(seed, saturation_s));
+    samples_at(which, seed, (4, saturation_s))
+}
+
+/// [`samples_for`] for the workload whose rate parts have the depth `concurrency`: the parts hold the same rows,
+/// of which no two are in flight together, under that depth.
+pub(crate) fn samples_at(
+    which: Which,
+    seed: u64,
+    (concurrency, saturation_s): (u64, u64),
+) -> String {
+    let workload = workload_at(concurrency, saturation_s);
+    let taped = taped_for(seed, saturation_s);
     let [below, above] = which.ops();
     let facts = match which {
         Which::Volume => r#"{"sector_bytes":512,"transfer_bytes":262144,"large_commands":1}"#,
@@ -148,9 +197,9 @@ pub(crate) fn samples_for(which: Which, seed: u64, saturation_s: u64) -> String 
     for (index, name) in which.parts().iter().enumerate().skip(1) {
         let (depth, section) = match index {
             1 => (1, &taped.saturation),
-            2 => (4, &taped.saturation),
+            2 => (concurrency, &taped.saturation),
             3 => (1, &taped.load),
-            _ => (4, &taped.load),
+            _ => (concurrency, &taped.load),
         };
         let (begin_us, op) = (end_us + 10, if index < 3 { below } else { above });
         let gap = saturation_s * 1_000_000 / rows[index - 1];
@@ -174,21 +223,30 @@ pub(crate) fn samples_for(which: Which, seed: u64, saturation_s: u64) -> String 
 /// ahead of the end of the part's second and ended `lasting_us` behind its start, and the part closed at
 /// `end_us`: a part that drains behind its span.
 pub(crate) fn drained(extra: usize, lasting_us: u64, end_us: u64) -> String {
-    let text = samples(Which::Volume, 3);
-    let closing = "{\"part\":\"write\",\"end_us\":10021040}\n";
+    drained_of(Which::Volume, extra, lasting_us, end_us)
+}
+
+/// [`drained`] for the file of `which`, whose last part holds 400 rows on the volume and 800 on the wire.
+pub(crate) fn drained_of(which: Which, extra: usize, lasting_us: u64, end_us: u64) -> String {
+    let text = samples(which, 3);
+    let (name, op, rows) = match which {
+        Which::Volume => ("write", "write", 400),
+        Which::Wire => ("fill", "fill", 800),
+    };
+    let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
     let mut text = text
-        .strip_suffix(closing)
+        .strip_suffix(closing.as_str())
         .expect("the last part's closing line")
         .to_owned();
     let load = taped(3).load;
     for k in 0..extra {
-        let class = load[(400 + k) % load.len()];
+        let class = load[(rows + k) % load.len()];
         let ended = 10_021_039 + lasting_us;
         text.push_str(&format!(
-            "[10021039,10021039,{ended},\"write\",{class},\"ok\"]\n"
+            "[10021039,10021039,{ended},\"{op}\",{class},\"ok\"]\n"
         ));
     }
-    text.push_str(&format!("{{\"part\":\"write\",\"end_us\":{end_us}}}\n"));
+    text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
     text
 }
 
@@ -201,7 +259,7 @@ pub(crate) fn read_for(which: Which, text: &str, workload: &Workload) -> Result<
     let opened = Opened::open(which, text.as_bytes(), workload)?;
     let schedule =
         Schedule::of(workload, opened.seed()).expect("a header's seed is the workload's");
-    opened.read(workload, &schedule)
+    opened.read(&schedule)
 }
 
 /// `text` with its line `at`, counted from 1, replaced by `with(line)`; `None` drops the line.
@@ -231,10 +289,88 @@ fn refusal(which: Which, text: &str) -> (usize, String) {
     (refused.line, refused.reason)
 }
 
+/// The line `at` of `text`, counted from 1.
+fn line(text: &str, at: usize) -> &str {
+    text.lines().nth(at - 1).expect("the file holds the line")
+}
+
+/// The three stamps of the row `line`.
+fn stamps(line: &str) -> [u64; 3] {
+    let mut fields = line.strip_prefix('[').expect("a row").split(',');
+    [(); 3].map(|()| {
+        let field = fields.next().expect("a row holds three stamps");
+        field.parse().expect("a stamp is a number")
+    })
+}
+
+/// The row `line` with its three stamps replaced by `stamps`.
+fn with_stamps(line: &str, [intended, start, end]: [u64; 3]) -> Option<String> {
+    let inner = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    let fields: Vec<&str> = inner.expect("a row").split(',').collect();
+    let rest = fields[3..].join(",");
+    Some(format!("[{intended},{start},{end},{rest}]"))
+}
+
+/// `text` with the row at its line `at` ended at `end_us`.
+fn ended(text: &str, at: usize, end_us: u64) -> String {
+    changed(text, at, |line| with_member(line, 2, &end_us.to_string()))
+}
+
+/// `text` with `by` added to every stamp from its line `from` on: a row's three stamps, and the begin or the end
+/// of a part's line.
+fn shifted(text: &str, from: usize, by: u64) -> String {
+    let mut out = String::new();
+    for (index, line) in text.lines().enumerate() {
+        let moved = match (index + 1 >= from, line.starts_with('[')) {
+            (false, _) => line.to_owned(),
+            (true, true) => with_stamps(line, stamps(line).map(|stamp| stamp + by)).expect("a row"),
+            (true, false) => {
+                let (held, stamp) = line.trim_end_matches('}').rsplit_once(':').expect("a part");
+                let stamp: u64 = stamp.parse().expect("a part's line ends with its stamp");
+                format!("{held}:{}}}", stamp + by)
+            }
+        };
+        out.push_str(&format!("{moved}\n"));
+    }
+    out
+}
+
+/// The fixture file of `which` with its last open row, at line 3,002, started `wait_us` behind its intended send
+/// and ended `span_us` behind its start, and every line behind that row moved 2^33 microseconds on, so the open
+/// part closes behind the row.
+fn delayed(which: Which, wait_us: u64, span_us: u64) -> String {
+    let text = shifted(&samples(which, 3), 3003, 1 << 33);
+    changed(&text, 3002, |line| {
+        let start = stamps(line)[0] + wait_us;
+        with_stamps(line, [stamps(line)[0], start, start + span_us])
+    })
+}
+
 /// The reader takes both fixture files of either seed: five parts at the depths 0, 1, 4, 1 and 4, the open part
-/// with the tape's 3,000 rows, each row's latency counted from its intended send.
+/// with the tape's 3,000 rows, each row's latency counted from its intended send. A part and a row that the
+/// cases of another module build read back as they were built.
 #[test]
 fn the_reader_takes_the_fixture_files_of_the_tape() {
+    let row = sample(15, 5, 2, true, false);
+    let built = part("write", 4, (10, 20), vec![row]);
+    assert_eq!(
+        (
+            built.name(),
+            built.depth(),
+            built.begin_us(),
+            built.end_us()
+        ),
+        ("write", 4, 10, 20)
+    );
+    assert_eq!(built.samples(), [row]);
+    assert_eq!(
+        (row.end_us(), row.latency_us(), row.class()),
+        (15, 5, 2),
+        "a row that ended at 15, intended at 10"
+    );
+    assert!(row.above() && !row.ok());
     for (which, rows) in [
         (Which::Volume, [3000, 250, 1000, 250, 400]),
         (Which::Wire, [3000, 250, 500, 250, 800]),
@@ -271,7 +407,7 @@ fn the_reader_takes_the_fixture_files_of_the_tape() {
         let latency = if which == Which::Volume { 2000 } else { 2100 };
         let expected = Sample {
             end_us: BEGIN_US + latency,
-            latency_us: latency as u32,
+            latency_us: latency,
             class: 1,
             above: false,
             ok: true,
@@ -483,11 +619,6 @@ fn a_file_of_another_workload_or_form_is_refused() {
             "gives the part write the depth 2, and the workload gives 4",
         ),
         (
-            part(3, "[1000,1002,3000", "[1000,1002,4294968296"),
-            3,
-            "lasts longer than u32 microseconds",
-        ),
-        (
             part(3, "[1000,1002", "[1000,999"),
             3,
             "holds stamps out of their order",
@@ -547,7 +678,7 @@ fn a_part_of_more_rows_than_the_limit_is_refused_at_the_row_above_it() {
         let opened = Opened::open(which, text.as_bytes(), &workload).unwrap();
         assert_eq!((opened.seed(), opened.commit()), (3, COMMIT));
         let schedule = Schedule::of(&workload, opened.seed()).unwrap();
-        opened.read_within(&workload, &schedule, cap)
+        opened.read_within(&schedule, cap)
     };
     let wire = samples(Which::Wire, 3);
     assert!(within(Which::Wire, &wire, 3000).is_ok());
@@ -556,7 +687,7 @@ fn a_part_of_more_rows_than_the_limit_is_refused_at_the_row_above_it() {
         (refused.line, refused.reason.as_str()),
         (3002, "the part open holds more than 2999 rows")
     );
-    let long = drained(2601, 1, 10_021_040);
+    let long = drained(2601, 0, 10_021_040);
     assert!(within(Which::Volume, &long, 3001).is_ok());
     let refused = within(Which::Volume, &long, 3000).unwrap_err();
     assert_eq!(
@@ -634,4 +765,247 @@ fn a_workload_with_an_object_too_long_to_round_is_refused() {
             (1, "belongs to a workload with an object too long to round")
         );
     }
+}
+
+/// An accepted file gives each part by its role, at the workload's concurrency of 4 and at a concurrency of 1,
+/// where the two rate parts of an operation share their depth: the open part and the rate parts at depth
+/// `concurrency` are the parts of those names in the file, each with the count of rows the fixture gives that
+/// name alone.
+#[test]
+fn an_accepted_file_gives_each_part_by_its_role() {
+    for concurrency in [4, 1] {
+        let workload = workload_at(concurrency, 1);
+        for (which, names, rows) in [
+            (
+                Which::Volume,
+                ["open", "read-1", "read", "write-1", "write"],
+                [3000, 250, 1000, 250, 400],
+            ),
+            (
+                Which::Wire,
+                ["open", "hit-1", "hit", "fill-1", "fill"],
+                [3000, 250, 500, 250, 800],
+            ),
+        ] {
+            let text = samples_at(which, 3, (concurrency, 1));
+            let raw = read_for(which, &text, &workload).unwrap();
+            assert_eq!(raw.which(), which);
+            assert_eq!(raw.header(), line(&text, 1));
+            let role = |part: &Part| (part.name(), part.depth(), part.samples().len());
+            let held: Vec<_> = raw.parts().iter().map(role).collect();
+            let depths = [0, 1, concurrency, 1, concurrency];
+            let expected: Vec<_> = (0..5).map(|at| (names[at], depths[at], rows[at])).collect();
+            assert_eq!(held, expected, "concurrency {concurrency}");
+            assert_eq!(role(raw.open()), (names[0], 0, 3000));
+            assert_eq!(role(raw.rate(false)), (names[2], concurrency, rows[2]));
+            assert_eq!(role(raw.rate(true)), (names[4], concurrency, rows[4]));
+            let begun = format!(
+                "{{\"part\":\"{}\",\"depth\":{concurrency},\"begin_us\":{}}}",
+                names[4],
+                raw.rate(true).begin_us()
+            );
+            assert!(text.lines().any(|line| line == begun), "{begun}");
+            assert_eq!(raw.rate(true).end_us(), 10_021_040);
+        }
+    }
+}
+
+/// A file is read against the tape its header names. A file of seed 5 whose header names seed 3 opens, and is
+/// refused at line 1 against the tape of seed 5, which its rows follow; against the tape of seed 3 its rows
+/// differ. A file whose header names the workload of two seconds is refused at line 1 against the tape of the
+/// workload of one second, and its parts of one second are short against the workload it was opened for.
+#[test]
+fn a_file_is_read_against_the_tape_of_its_header_s_workload_and_seed() {
+    let (one, two) = (workload(), workload_for(2));
+    let other = "is read against the tape of another workload or seed than its header names";
+    for which in [Which::Volume, Which::Wire] {
+        let against = |text: &str, opened_for: &Workload, taped: (&Workload, u64)| {
+            let opened = Opened::open(which, text.as_bytes(), opened_for).unwrap();
+            let schedule = Schedule::of(taped.0, taped.1).unwrap();
+            let read = opened.read(&schedule);
+            read.map(|_| ())
+                .map_err(|refused| (refused.line, refused.reason))
+        };
+        let fifth = samples(which, 5);
+        assert_eq!(against(&fifth, &one, (&one, 5)), Ok(()));
+        let relabeled = changed(&fifth, 1, |line| {
+            Some(line.replacen("\"seed\":5", "\"seed\":3", 1))
+        });
+        assert_eq!(
+            against(&relabeled, &one, (&one, 5)),
+            Err((1, other.to_owned()))
+        );
+        let (at, reason) = against(&relabeled, &one, (&one, 3)).unwrap_err();
+        assert!(
+            at > 2 && reason.contains(", and the tape gives "),
+            "{reason}"
+        );
+        let short = changed(&samples(which, 3), 1, |line| {
+            Some(line.replacen(one.sha256(), two.sha256(), 1))
+        });
+        assert_eq!(against(&short, &two, (&one, 3)), Err((1, other.to_owned())));
+        let name = if which == Which::Volume {
+            "read-1"
+        } else {
+            "hit-1"
+        };
+        let reason = format!("the part {name} spans less than saturation_s");
+        assert_eq!(against(&short, &two, (&two, 3)), Err((3255, reason)));
+    }
+}
+
+/// A rate part holds at most its depth of rows in flight, a row from its start up to its end. At depth 1 a row
+/// that ends as the next starts is read, and one that ends a microsecond later is refused at that next row.
+/// At depth 4 four rows in flight together that end out of the order they started are read, and a fifth row
+/// that starts with those four in flight is refused. Line 3,005 is the first row of the part at depth 1 and
+/// line 3,257 the first of the part at depth 4.
+#[test]
+fn a_rate_part_holds_at_most_its_depth_of_rows_in_flight() {
+    for (which, single, rate) in [
+        (Which::Volume, "read-1", "read"),
+        (Which::Wire, "hit-1", "hit"),
+    ] {
+        let text = samples(which, 3);
+        let second = stamps(line(&text, 3006))[1];
+        let touching = ended(&text, 3005, second);
+        assert!(
+            read(which, &touching).is_ok(),
+            "a row ends as the next starts"
+        );
+        let reason = format!("starts with the 1 rows of the part {single} in flight");
+        assert_eq!(
+            refusal(which, &ended(&text, 3005, second + 1)),
+            (3006, reason)
+        );
+        let fifth = stamps(line(&text, 3261))[1];
+        let with_ends = |ends: [u64; 4]| {
+            let rows = (3257..).zip(ends);
+            rows.fold(text.clone(), |text, (at, end_us)| ended(&text, at, end_us))
+        };
+        let four = with_ends([fifth, fifth - 2, fifth, fifth - 1]);
+        assert!(read(which, &four).is_ok(), "four rows in flight at depth 4");
+        let reason = format!("starts with the 4 rows of the part {rate} in flight");
+        assert_eq!(refusal(which, &with_ends([fifth + 1; 4])), (3261, reason));
+    }
+}
+
+/// The rows of a part stand in the order they started. Two rows of a part at depth 4 that exchange their stamps,
+/// with no two rows in flight together, are refused at the second. An open row that starts in the microsecond
+/// of the row behind it is read, and one that starts a microsecond later is refused at the row behind it.
+#[test]
+fn the_rows_of_a_part_stand_in_the_order_they_started() {
+    let reason = "starts ahead of the row before it";
+    for which in [Which::Volume, Which::Wire] {
+        let text = samples(which, 3);
+        let (first, second) = (stamps(line(&text, 3257)), stamps(line(&text, 3258)));
+        assert!(
+            first[2] < second[1],
+            "the first row ends ahead of the second"
+        );
+        let exchanged = changed(&text, 3257, |line| with_stamps(line, second));
+        let exchanged = changed(&exchanged, 3258, |line| with_stamps(line, first));
+        assert_eq!(refusal(which, &exchanged), (3258, reason.to_owned()));
+        let [intended, _, end] = stamps(line(&text, 3));
+        let next = stamps(line(&text, 4))[1];
+        let started = |start: u64| {
+            changed(&text, 3, |line| {
+                with_stamps(line, [intended, start, end.max(start)])
+            })
+        };
+        assert!(
+            read(which, &started(next)).is_ok(),
+            "two rows start together"
+        );
+        assert_eq!(refusal(which, &started(next + 1)), (4, reason.to_owned()));
+    }
+}
+
+/// A row's latency runs from its intended send to its end and holds the wait ahead of a late start: an open row
+/// that waits more than an hour for its start and then lasts 100 microseconds is read with a latency of
+/// `u32::MAX` microseconds and with one of a microsecond more, on the volume and on the wire. A row that failed
+/// behind such a wait is read as not `ok`, the wire's a second behind its start.
+#[test]
+fn a_row_s_latency_holds_its_wait_ahead_of_a_late_start() {
+    let most = u64::from(u32::MAX);
+    for (which, failed, span) in [
+        (Which::Volume, "error", 100),
+        (Which::Wire, "lost", 1_000_000),
+    ] {
+        for latency in [most, most + 1] {
+            let raw = read(which, &delayed(which, latency - 100, 100)).unwrap();
+            let last = raw.open().samples()[2999];
+            assert_eq!((last.latency_us(), last.ok()), (latency, true));
+            assert_eq!(last.end_us(), BEGIN_US + 5_998_000 + latency);
+            let text = changed(&delayed(which, latency - span, span), 3002, |line| {
+                Some(line.replace("\"ok\"", &format!("\"{failed}\"")))
+            });
+            let last = read(which, &text).unwrap().open().samples()[2999];
+            assert_eq!((last.latency_us(), last.ok()), (latency, false));
+        }
+    }
+}
+
+/// A row of the volume ends at most 4,294,967,295 microseconds behind its start, the longest row the raw volume
+/// case writes: an open row and a row of a rate part of that length are read, the open row with the two
+/// microseconds it waited in its latency, and each is refused a microsecond longer. Line 4,911 is the row
+/// behind the last part's 400.
+#[test]
+fn a_row_of_the_volume_lasts_no_longer_than_the_case_writes() {
+    assert_eq!(SPAN_MAX_US, 4_294_967_295);
+    let raw = read(Which::Volume, &delayed(Which::Volume, 2, SPAN_MAX_US)).unwrap();
+    assert_eq!(raw.open().samples()[2999].latency_us(), SPAN_MAX_US + 2);
+    let reason = "ends 4294967296 microseconds behind its start, and the volume's row lasts 4294967295 at most";
+    let longer = delayed(Which::Volume, 2, SPAN_MAX_US + 1);
+    assert_eq!(refusal(Which::Volume, &longer), (3002, reason.to_owned()));
+    let end_us = 10_021_039 + SPAN_MAX_US + 1;
+    let raw = read(Which::Volume, &drained(1, SPAN_MAX_US, end_us)).unwrap();
+    assert_eq!(raw.rate(true).samples()[400].latency_us(), SPAN_MAX_US);
+    let longer = drained(1, SPAN_MAX_US + 1, end_us);
+    assert_eq!(refusal(Which::Volume, &longer), (4911, reason.to_owned()));
+}
+
+/// A row of the wire is `ok` where it ends less than a second behind its start and `lost` from a second on, the
+/// wire case's rule of a lost exchange: each outcome is read on its side of the second and refused on the other
+/// side, for a hit and a fill of the open part and for a fill of a rate part, the row behind the last part's
+/// 800 at line 4,811.
+#[test]
+fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
+    assert_eq!(LOST_US, 1_000_000);
+    let sides = |lasting: &dyn Fn(u64, &str) -> Result<bool, Refused>, at: usize| {
+        let refused = |reason: &str| Refused {
+            line: at,
+            reason: reason.to_owned(),
+        };
+        assert_eq!(lasting(999_999, "ok"), Ok(true), "line {at}");
+        assert_eq!(lasting(1_000_000, "lost"), Ok(false), "line {at}");
+        let late = "holds the outcome \"ok\" 1000000 microseconds behind its start, where the wire's row is \"lost\"";
+        assert_eq!(lasting(1_000_000, "ok"), Err(refused(late)));
+        let early = "holds the outcome \"lost\" 999999 microseconds behind its start, where the wire's row is \"ok\"";
+        assert_eq!(lasting(999_999, "lost"), Err(refused(early)));
+    };
+    let outcome = |line: &str, outcome: &str| line.replace("\"ok\"", &format!("\"{outcome}\""));
+    let text = samples(Which::Wire, 3);
+    let fill = 1 + text
+        .lines()
+        .position(|line| line.contains("\"fill\""))
+        .unwrap();
+    assert!(line(&text, 3).contains("\"hit\"") && fill < 3003);
+    for at in [3, fill] {
+        let [intended, start, _] = stamps(line(&text, at));
+        let lasting = |span: u64, word: &str| {
+            let text = changed(&text, at, |line| {
+                with_stamps(&outcome(line, word), [intended, start, start + span])
+            });
+            let read = read(Which::Wire, &text);
+            read.map(|raw| raw.open().samples()[at - 3].ok())
+        };
+        sides(&lasting, at);
+    }
+    let lasting = |span: u64, word: &str| {
+        let text = drained_of(Which::Wire, 1, span, 10_021_039 + span);
+        let text = changed(&text, 4811, |line| Some(outcome(line, word)));
+        let read = read(Which::Wire, &text);
+        read.map(|raw| raw.rate(true).samples()[800].ok())
+    };
+    sides(&lasting, 4811);
 }

@@ -4,7 +4,8 @@
 //!
 //! `run` returns the exit status: 0 once the plan or the lines are written whole, 1 for an input refused or
 //! unread, 2 for a usage fault, 3 where the lines or the record are not written whole. A run that exits 1 or 2
-//! leaves standard output empty and creates no record.
+//! leaves standard output empty and creates no record. A workload whose open part holds more rows than a part
+//! of a raw samples file may is a refused input, for every word: no raw case's file of it would be read.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -13,7 +14,7 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::raw::{Opened, Which};
-use super::schedule::Schedule;
+use super::schedule::{self, Schedule};
 use super::{NAME, derive, plan, record};
 use crate::measure::input;
 use crate::measure::workload::Workload;
@@ -46,11 +47,13 @@ and one sentence on standard error.
 operation, the counts by outcome, the median, p90 and p99 in microseconds and the rate of a rate part, with
 the large object's count, median and p99 for the open part's reads and hits and, for the hits and the fills
 of the wire's open part, the count and the median of each class.
-A workload file is read up to 1 MiB. Exit 0 once the output is written whole. Exit 1 for an input refused or
-unread and for a record path that holds an entry, with standard output empty and no record created. Exit 2
-for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3
-where a write of the lines or of the record returns an error: the record is written ahead of the lines, so
-FILE can then stand, whole or in part, and a second run takes another path.";
+A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
+than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written
+whole. Exit 1 for an input refused or unread and for a record path that holds an entry, with standard output
+empty and no record created. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or
+aarch64, ahead of the arguments. Exit 3 where a write of the lines or of the record returns an error: the
+record is written ahead of the lines, so FILE can then stand, whole or in part, and a second run takes
+another path.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {
@@ -120,10 +123,10 @@ pub fn judged(workload: &Workload, volume: &Path, wire: &Path) -> Result<Output,
         ));
     }
     let schedule = Schedule::of(workload, seed);
-    let schedule = schedule.map_err(|_| format!("the tape of the seed {seed} is not built"))?;
-    let device = device.read(workload, &schedule);
+    let schedule = schedule.map_err(|unbuilt| format!("the tape of the seed {seed}: {unbuilt}"))?;
+    let device = device.read(&schedule);
     let device = device.map_err(|refused| format!("{volume:?}: {refused}"))?;
-    let transport = transport.read(workload, &schedule);
+    let transport = transport.read(&schedule);
     let transport = transport.map_err(|refused| format!("{wire:?}: {refused}"))?;
     let verdict = derive::derive(workload, &device, &transport);
     Ok(Output {
@@ -141,12 +144,14 @@ pub type Written = (String, Vec<String>, Option<(PathBuf, String)>);
 ///
 /// # Errors
 ///
-/// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused.
+/// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
+/// a workload whose open part holds more rows than a part may among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES)
         .and_then(|bytes| Workload::read(&bytes).map_err(|refusal| refusal.to_string()));
     let workload = workload.map_err(|reason| (1, format!("{path:?}: {reason}")))?;
+    schedule::open_rows(&workload).map_err(|unbuilt| (1, format!("{path:?}: {unbuilt}")))?;
     match word {
         Word::Plan => Ok((plan::text(&workload), Vec::new(), None)),
         Word::Lines {

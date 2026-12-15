@@ -37,13 +37,13 @@ const MICROS: u128 = 1_000_000;
 
 /// The latencies, in ascending order, of the counting rows of `part` whose key stands above the population as
 /// `above` says and that `counts` admits.
-pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> Vec<u32> {
-    let counting = |sample: &&Sample| sample.ok && sample.above == above && counts(sample);
-    let mut sorted: Vec<u32> = part
-        .samples
+pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> Vec<u64> {
+    let counting = |sample: &&Sample| sample.ok() && sample.above() == above && counts(sample);
+    let mut sorted: Vec<u64> = part
+        .samples()
         .iter()
         .filter(counting)
-        .map(|sample| sample.latency_us)
+        .map(|sample| sample.latency_us())
         .collect();
     sorted.sort_unstable();
     sorted
@@ -56,11 +56,11 @@ pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> 
 ///
 /// If a row holds a class at or above `classes`; a file accepted against a workload of `classes` classes holds
 /// none.
-pub fn by_class(part: &Part, above: bool, classes: usize) -> Vec<Vec<u32>> {
+pub fn by_class(part: &Part, above: bool, classes: usize) -> Vec<Vec<u64>> {
     let mut sorted = vec![Vec::new(); classes];
-    let counting = |sample: &&Sample| sample.ok && sample.above == above;
-    for sample in part.samples.iter().filter(counting) {
-        sorted[usize::from(sample.class)].push(sample.latency_us);
+    let counting = |sample: &&Sample| sample.ok() && sample.above() == above;
+    for sample in part.samples().iter().filter(counting) {
+        sorted[usize::from(sample.class())].push(sample.latency_us());
     }
     for latencies in &mut sorted {
         latencies.sort_unstable();
@@ -82,9 +82,9 @@ pub fn quantile(sorted: &[u64], q: Quantile) -> Option<[u64; 3]> {
 }
 
 /// The value of `sorted` at the nearest rank of one half, or `None` where `sorted` is empty.
-pub fn median(sorted: &[u32]) -> Option<u64> {
+pub fn median(sorted: &[u64]) -> Option<u64> {
     let n = u64::try_from(sorted.len()).ok().filter(|n| *n > 0)?;
-    Some(u64::from(sorted[P50.nearest_rank(n) as usize - 1]))
+    Some(sorted[P50.nearest_rank(n) as usize - 1])
 }
 
 /// The body bytes a second of the counting rows of `part` that end inside its first `window_us` microseconds, the
@@ -99,12 +99,12 @@ pub fn median(sorted: &[u32]) -> Option<u64> {
 pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<[u128; 3]> {
     let window = u128::from(window_us);
     let (mut tenths, mut total) = ([0u128; 10], 0u128);
-    for sample in part.samples.iter().filter(|sample| sample.ok) {
-        let offset = u128::from(sample.end_us - part.begin_us);
+    for sample in part.samples().iter().filter(|sample| sample.ok()) {
+        let offset = u128::from(sample.end_us() - part.begin_us());
         if offset >= window {
             continue;
         }
-        let bytes = u128::from(bodies[usize::from(sample.class)]);
+        let bytes = u128::from(bodies[usize::from(sample.class())]);
         tenths[(offset * 10 / window) as usize] += bytes;
         total += bytes;
     }
@@ -121,7 +121,7 @@ pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<[u128; 3]> {
 pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     let bodies = workload.object_bytes();
     let large =
-        |sample: &Sample| bodies[usize::from(sample.class)] == workload.large_object_bytes();
+        |sample: &Sample| bodies[usize::from(sample.class())] == workload.large_object_bytes();
     let every = |_: &Sample| true;
     let (mut lines, mut notes) = (Vec::new(), Vec::new());
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
@@ -131,16 +131,17 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     };
     let (hits, fills) = (medians(false), medians(true));
     // Writes the lines of `rows`, which count the volume's rows that `above` and `counts` select, and returns
-    // how many of those rows carry a class with no counting row on the wire.
+    // how many of those rows carry a class with no counting row on the wire. A sum saturates at the greatest
+    // `u64`, which no two latencies below 2^63 microseconds reach.
     let mut latency = |rows: &[(&'static str, Quantile)],
                        above: bool,
                        counts: &dyn Fn(&Sample) -> bool| {
         let medians = if above { &fills } else { &hits };
-        let counting = |sample: &&Sample| sample.ok && sample.above == above && counts(sample);
+        let counting = |sample: &&Sample| sample.ok() && sample.above() == above && counts(sample);
         let (mut sums, mut unpaired) = (Vec::new(), 0usize);
-        for sample in volume.open().samples.iter().filter(counting) {
-            match medians[usize::from(sample.class)] {
-                Some(median) => sums.push(u64::from(sample.latency_us) + median),
+        for sample in volume.open().samples().iter().filter(counting) {
+            match medians[usize::from(sample.class())] {
+                Some(median) => sums.push(sample.latency_us().saturating_add(median)),
                 None => unpaired += 1,
             }
         }
@@ -184,18 +185,16 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
         }
     }
     for raw in [volume, wire] {
-        let failed = |part: &Part| part.samples.iter().filter(|sample| !sample.ok).count();
+        let failed = |part: &Part| part.samples().iter().filter(|sample| !sample.ok()).count();
         let counts: Vec<String> = raw
-            .which
             .parts()
             .iter()
-            .zip(&raw.parts)
-            .map(|(name, part)| format!("{name} {}", failed(part)))
+            .map(|part| format!("{} {}", part.name(), failed(part)))
             .collect();
         notes.push(format!(
             "{}: rows that are {} count for no measure: {}",
-            raw.which.word(),
-            raw.which.failed(),
+            raw.which().word(),
+            raw.which().failed(),
             counts.join(", ")
         ));
     }

@@ -238,3 +238,42 @@ fn an_input_unread_or_refused_exits_1_with_a_sentence_that_names_its_path() {
     plan.push(missing[0].clone().into());
     assert_eq!(decided("linux", "aarch64", &plan).unwrap_err().0, 1);
 }
+
+/// A workload whose open part holds a row more than a part of a raw samples file may ends the run at status 1
+/// for both words, with a sentence that names the workload file, where one of exactly that count is planned.
+/// `lines` ends there ahead of the tape and of the samples files: its two files are absent, and the sentence
+/// names neither.
+#[test]
+fn a_workload_whose_open_part_passes_a_part_s_rows_exits_1_for_both_words() {
+    let scratch = Scratch::new("raw-pair-rows");
+    let paced = |name: &str, rate: u64, steady_s: u64| {
+        let text = WORKLOAD
+            .replace(
+                "\"requests_per_second\":500",
+                &format!("\"requests_per_second\":{rate}"),
+            )
+            .replace("\"steady_s\":6", &format!("\"steady_s\":{steady_s}"));
+        let path = scratch.0.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let plan = |path: &Path| {
+        let mut args = words(&["plan", "--workload"]);
+        args.push(path.into());
+        decided("linux", "x86_64", &args)
+    };
+    let (most, ..) =
+        plan(&paced("most.json", 524_288, 64)).expect("an open part of 33,554,432 rows is planned");
+    assert!(most.contains("\nsteady_s 64\n") && most.lines().count() == 8);
+    let over = paced("over.json", 133_683, 251);
+    let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
+                    samples file holds at most 33554432";
+    let refused = Err((1, format!("{over:?}: {sentence}")));
+    assert_eq!(plan(&over), refused);
+    let absent = [
+        over,
+        scratch.0.join("no-volume.samples"),
+        scratch.0.join("no-wire.samples"),
+    ];
+    assert_eq!(decided("linux", "aarch64", &lines(&absent, None)), refused);
+}

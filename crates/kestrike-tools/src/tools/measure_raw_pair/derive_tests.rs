@@ -4,13 +4,79 @@
 use super::{ROWS, derive, latencies, median, quantile, rate};
 use crate::measure::bounds::{P50, P90, P99};
 use crate::tools::measure_raw_pair::raw::tests::{
-    drained, read, read_for, samples, samples_for, taped, taped_for, workload, workload_for,
+    drained, part, read, read_for, sample, samples, samples_for, taped, taped_for, workload,
+    workload_for,
 };
-use crate::tools::measure_raw_pair::raw::{Part, Raw, Sample, Which};
+use crate::tools::measure_raw_pair::raw::{LOST_US, Raw, Sample, Which};
 
 fn fixture() -> (Raw, Raw) {
     let read = |which| read(which, &samples(which, 3)).expect("the fixture file reads");
     (read(Which::Volume), read(Which::Wire))
+}
+
+/// The lines of a fixture file, counted from 0, that hold the open part's 3,000 rows.
+const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
+
+/// One line of a fixture file with `us` added to each of its stamps: the three of a row, or the begin or the
+/// end of a part's opening or closing line.
+fn later(line: &str, us: u64) -> String {
+    let moved = |stamp: &str| us + stamp.parse::<u64>().expect("a stamp");
+    match line.strip_prefix('[') {
+        Some(row) => {
+            let fields: Vec<&str> = row.splitn(4, ',').collect();
+            let [intended, start, end] = [0, 1, 2].map(|at| moved(fields[at]));
+            format!("[{intended},{start},{end},{}", fields[3])
+        }
+        None => {
+            let (head, stamp) = line
+                .rsplit_once(':')
+                .expect("a part's line ends with a stamp");
+            format!("{head}:{}}}", moved(stamp.trim_end_matches('}')))
+        }
+    }
+}
+
+/// The wire's fixture file of seed 3 with each row of its open part that `loses` takes by its text lost. A lost
+/// row ends a second behind its start, the wire's rule of a lost exchange, so the open part closes a second
+/// later than the fixture's, and every part behind it stands a second later.
+pub(crate) fn lost(loses: impl Fn(&str) -> bool) -> String {
+    let rewritten = |(at, line): (usize, &str)| {
+        if OPEN_ROWS.contains(&at) && loses(line) {
+            let fields: Vec<&str> = line.split(',').collect();
+            let end = LOST_US + fields[1].parse::<u64>().expect("a row's start");
+            let [intended, start, op, class] = [0, 1, 3, 4].map(|at| fields[at]);
+            format!("{intended},{start},{end},{op},{class},\"lost\"]\n")
+        } else if at >= OPEN_ROWS.end {
+            later(line, LOST_US) + "\n"
+        } else {
+            format!("{line}\n")
+        }
+    };
+    let text = samples(Which::Wire, 3);
+    text.lines().enumerate().map(rewritten).collect()
+}
+
+/// The wire's fixture file of seed 3 whose part `hit`, at depth 4, holds four rows alone, each lost: started at
+/// the part's begin and ended a second behind it, at the part's end. The four rows are the part's depth.
+pub(crate) fn hit_part_lost() -> String {
+    let text = samples(Which::Wire, 3);
+    let opening = "{\"part\":\"hit\",\"depth\":4,\"begin_us\":";
+    let at = text.lines().position(|line| line.starts_with(opening));
+    let at = at.expect("the part's opening line");
+    let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
+    let begin: u64 = begin.unwrap().1.trim_end_matches('}').parse().unwrap();
+    let rewritten = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
+        Some(row) if row < 4 => {
+            let class = line.split(',').nth(4).expect("a row's class");
+            let end = begin + LOST_US;
+            Some(format!(
+                "[{begin},{begin},{end},\"hit\",{class},\"lost\"]\n"
+            ))
+        }
+        Some(row) if row < 500 => None,
+        _ => Some(format!("{line}\n")),
+    };
+    text.lines().enumerate().filter_map(rewritten).collect()
 }
 
 /// The reads and the hits of the open part by class.
@@ -240,7 +306,7 @@ fn a_rate_is_taken_a_second_over_the_workload_s_saturation_span() {
 fn a_part_that_drains_behind_its_span_gives_the_same_lines() {
     let volume = read(Which::Volume, &drained(1, 200_001, 10_271_040)).unwrap();
     let part = volume.rate(true);
-    assert_eq!(part.end_us - part.begin_us, 1_250_000);
+    assert_eq!(part.end_us() - part.begin_us(), 1_250_000);
     let verdict = derive(&workload(), &volume, &fixture().1);
     assert_eq!(verdict.text(), printed());
 }
@@ -248,23 +314,14 @@ fn a_part_that_drains_behind_its_span_gives_the_same_lines() {
 /// A row that is not `ok` counts for no line and is counted in its file's note. With the wire's fills of class 0
 /// lost, the volume's 193 writes of that class give no sum, and the fill line is the p99 of the 596 writes left;
 /// with every fill of its open part lost the fill latency has no line and a note names the cause; with one read
-/// of the large object failed on the volume, the large object's reads count one row fewer; and with every wire
-/// row lost no line is left.
+/// of the large object failed on the volume, the large object's reads count one row fewer; with every row of
+/// the wire's open part lost no latency line is left; and with the four rows of the wire's part at depth 4 lost
+/// the hit throughput has no line.
 #[test]
 fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
     let volume = fixture().0;
-    let lost = |from: &str, to: &str| {
-        let text: String = samples(Which::Wire, 3)
-            .lines()
-            .enumerate()
-            .map(|(at, line)| match at < 3002 {
-                true => line.replace(from, to) + "\n",
-                false => format!("{line}\n"),
-            })
-            .collect();
-        read(Which::Wire, &text).unwrap()
-    };
-    let some = lost("\"fill\",0,\"ok\"", "\"fill\",0,\"lost\"");
+    let wire = |text: String| read(Which::Wire, &text).unwrap();
+    let some = wire(lost(|line| line.contains("\"fill\",0,")));
     let verdict = derive(&workload(), &volume, &some);
     assert_eq!(latencies(some.open(), true, |_| true).len(), 789 - 193);
     assert_eq!(verdict.lines().len(), 7, "the other classes' fills");
@@ -277,15 +334,8 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
     let note = "wire: rows that are lost count for no measure: open 193, hit-1 0";
     assert!(verdict.notes()[1].starts_with(note));
     assert!(verdict.notes()[2].ends_with("latency line: read 0, write 193"));
-    let fills: String = samples(Which::Wire, 3)
-        .lines()
-        .enumerate()
-        .map(|(at, line)| match at < 3002 && line.contains("\"fill\"") {
-            true => line.replace("\"ok\"", "\"lost\"") + "\n",
-            false => format!("{line}\n"),
-        })
-        .collect();
-    let verdict = derive(&workload(), &volume, &read(Which::Wire, &fills).unwrap());
+    let fills = wire(lost(|line| line.contains("\"fill\"")));
+    let verdict = derive(&workload(), &volume, &fills);
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(
         names,
@@ -307,31 +357,42 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
     );
     let failed = text.replacen(large, &large.replace("\"ok\"", "\"error\""), 1);
     let failed = read(Which::Volume, &failed).unwrap();
-    let larges = |sample: &Sample| sample.class == 2;
+    let larges = |sample: &Sample| sample.class() == 2;
     assert_eq!(latencies(failed.open(), false, larges).len(), 689);
     let verdict = derive(&workload(), &failed, &fixture().1);
     assert_eq!(verdict.lines().len(), 7);
     let note = "volume: rows that are error count for no measure: open 1, read-1 0";
     assert!(verdict.notes()[0].starts_with(note));
-    let all: String = samples(Which::Wire, 3).replace("\"ok\"", "\"lost\"");
-    let verdict = derive(&workload(), &volume, &read(Which::Wire, &all).unwrap());
-    assert!(verdict.lines().is_empty(), "a wire with no counting row");
+    let verdict = derive(&workload(), &volume, &wire(lost(|_| true)));
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(
+        names,
+        [ROWS[5], ROWS[6]],
+        "a wire with no counting open row"
+    );
     let notes = verdict.notes();
     assert_eq!(
         notes[0],
         "hit-latency-p50: of the volume's 2211 counting rows of the line, 0 carry a class with a counting row \
          on the wire, too few for a value with its 95 percent ranks"
     );
+    assert_eq!(notes.len(), 5 + 3);
     assert_eq!(
-        notes[5],
-        "hit-throughput: a part at depth concurrency holds no counting row that ends in its saturation_s"
+        notes[6],
+        "wire: rows that are lost count for no measure: open 3000, hit-1 0, hit 0, fill-1 0, fill 0"
     );
-    assert_eq!(notes.len(), ROWS.len() + 3);
+    assert!(notes[7].ends_with("latency line: read 2211, write 789"));
+    let verdict = derive(&workload(), &volume, &wire(hit_part_lost()));
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(names, [&ROWS[..5], &ROWS[6..]].concat());
     assert_eq!(
-        notes[8],
-        "wire: rows that are lost count for no measure: open 3000, hit-1 250, hit 500, fill-1 250, fill 800"
+        verdict.notes()[..3],
+        [
+            "hit-throughput: a part at depth concurrency holds no counting row that ends in its saturation_s",
+            "volume: rows that are error count for no measure: open 0, read-1 0, read 0, write-1 0, write 0",
+            "wire: rows that are lost count for no measure: open 0, hit-1 0, hit 4, fill-1 0, fill 0",
+        ]
     );
-    assert!(notes[9].ends_with("latency line: read 2211, write 789"));
     let few: String = samples(Which::Volume, 3)
         .lines()
         .enumerate()
@@ -377,14 +438,7 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
 fn a_class_with_no_counting_row_on_the_wire_counts_for_no_line_and_is_counted_in_the_note() {
     let (volume, wire) = fixture();
     let whole = derive(&workload(), &volume, &wire);
-    let text: String = samples(Which::Wire, 3)
-        .lines()
-        .enumerate()
-        .map(|(at, line)| match at < 3002 {
-            true => line.replace("\"hit\",0,\"ok\"", "\"hit\",0,\"lost\"") + "\n",
-            false => format!("{line}\n"),
-        })
-        .collect();
+    let text = lost(|line| line.contains("\"hit\",0,"));
     let verdict = derive(&workload(), &volume, &read(Which::Wire, &text).unwrap());
     let left = |rank: u64| u128::from(summed(472 + rank));
     let expected = [
@@ -414,26 +468,16 @@ fn a_class_with_no_counting_row_on_the_wire_counts_for_no_line_and_is_counted_in
 /// Over a span of two seconds the same rows give the bytes of all six over two seconds.
 #[test]
 fn a_rate_counts_the_rows_that_end_inside_the_part_s_saturation_span() {
-    let row = |end_us: u64, class: u8| Sample {
-        end_us,
-        latency_us: 1,
-        class,
-        above: false,
-        ok: true,
-    };
-    let drained = Part {
-        depth: 4,
-        begin_us: 500,
-        end_us: 2_000_500,
-        samples: vec![
-            row(500, 0),
-            row(100_499, 1),
-            row(100_500, 1),
-            row(1_000_499, 3),
-            row(1_000_500, 2),
-            row(2_000_400, 2),
-        ],
-    };
+    let row = |end_us: u64, class: u8| sample(end_us, 1, class, false, true);
+    let rows = vec![
+        row(500, 0),
+        row(100_499, 1),
+        row(100_500, 1),
+        row(1_000_499, 3),
+        row(1_000_500, 2),
+        row(2_000_400, 2),
+    ];
+    let drained = part("read", 4, (500, 2_000_500), rows);
     let bodies = [8192, 15_743, 241_011, 8076];
     let total = 8192 + 2 * 15_743 + 8076;
     assert_eq!(
@@ -447,14 +491,8 @@ fn a_rate_counts_the_rows_that_end_inside_the_part_s_saturation_span() {
         "529,776 bytes in two seconds, and the large object's 241,011 bytes in a tenth of 0.2 seconds"
     );
     assert_eq!(rate(&drained, &bodies, 0), None, "a span of no length");
-    let failed = Sample {
-        ok: false,
-        ..row(600, 0)
-    };
-    let none = Part {
-        samples: vec![failed, row(1_000_500, 2)],
-        ..drained
-    };
+    let failed = sample(600, 1, 0, false, false);
+    let none = part("read", 4, (500, 2_000_500), vec![failed, row(1_000_500, 2)]);
     assert_eq!(
         rate(&none, &bodies, 1_000_000),
         None,

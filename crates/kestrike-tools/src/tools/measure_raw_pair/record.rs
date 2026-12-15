@@ -15,7 +15,7 @@ use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
 
 /// The value of `sorted` at the nearest rank of `q` as JSON, `null` where `sorted` is empty.
-fn ranked(sorted: &[u32], q: Quantile) -> String {
+fn ranked(sorted: &[u64], q: Quantile) -> String {
     match sorted.len() as u64 {
         0 => "null".to_owned(),
         n => sorted[q.nearest_rank(n) as usize - 1].to_string(),
@@ -24,8 +24,11 @@ fn ranked(sorted: &[u32], q: Quantile) -> String {
 
 /// One operation's figures in `part` of a file of `which`, or `None` where the part holds no row of it.
 fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Option<String> {
-    let of = part.samples.iter().filter(|sample| sample.above == above);
-    let (rows, ok) = (of.clone().count(), of.filter(|sample| sample.ok).count());
+    let of = part
+        .samples()
+        .iter()
+        .filter(|sample| sample.above() == above);
+    let (rows, ok) = (of.clone().count(), of.filter(|sample| sample.ok()).count());
     if rows == 0 {
         return None;
     }
@@ -39,10 +42,10 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Optio
         ranked(&sorted, P90),
         ranked(&sorted, P99),
     );
-    let written = match (part.depth, above) {
+    let written = match (part.depth(), above) {
         (0, false) => {
             let large = |sample: &Sample| {
-                bodies[usize::from(sample.class)] == workload.large_object_bytes()
+                bodies[usize::from(sample.class())] == workload.large_object_bytes()
             };
             let sorted = latencies(part, above, large);
             write!(
@@ -61,7 +64,7 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Optio
         }
     };
     written.expect("a string takes every write");
-    if part.depth == 0 && which == Which::Wire {
+    if part.depth() == 0 && which == Which::Wire {
         let classes: Vec<String> = by_class(part, above, bodies.len())
             .iter()
             .map(|sorted| {
@@ -78,19 +81,20 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Optio
 /// One file's member of the record.
 fn file(raw: &Raw, workload: &Workload) -> String {
     let mut parts = Vec::new();
-    for (name, part) in raw.which.parts().iter().zip(&raw.parts) {
+    for part in raw.parts() {
+        let name = part.name();
         let mut ops = Vec::new();
-        for (above, op) in [false, true].into_iter().zip(raw.which.ops()) {
-            if let Some(held) = figures(part, above, raw.which, workload) {
+        for (above, op) in [false, true].into_iter().zip(raw.which().ops()) {
+            if let Some(held) = figures(part, above, raw.which(), workload) {
                 ops.push(format!("{}:{held}", quoted(op)));
             }
         }
-        let mut text = format!("{{\"part\":{},\"depth\":{}", quoted(name), part.depth);
+        let mut text = format!("{{\"part\":{},\"depth\":{}", quoted(name), part.depth());
         write!(
             text,
             ",\"begin_us\":{},\"end_us\":{},\"ops\":{{{}}}}}",
-            part.begin_us,
-            part.end_us,
+            part.begin_us(),
+            part.end_us(),
             ops.join(",")
         )
         .expect("a string takes every write");
@@ -98,7 +102,7 @@ fn file(raw: &Raw, workload: &Workload) -> String {
     }
     format!(
         "{{\"header\":{},\"parts\":[{}]}}",
-        raw.header,
+        raw.header(),
         parts.join(",")
     )
 }

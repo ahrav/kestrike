@@ -3,7 +3,7 @@
 
 use super::text;
 use crate::measure::reader::{Value, parse};
-use crate::tools::measure_raw_pair::derive::tests::{COUNTS, fill_medians, hit_median};
+use crate::tools::measure_raw_pair::derive::tests::{COUNTS, fill_medians, hit_median, lost};
 use crate::tools::measure_raw_pair::raw::Which;
 use crate::tools::measure_raw_pair::raw::tests::{drained, read, samples, taped, workload};
 
@@ -45,11 +45,11 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
     let (device, transport) = (member(&value, "volume"), member(&value, "wire"));
     assert_eq!(
         member(device, "header"),
-        &parse(volume.header.as_bytes()).unwrap()
+        &parse(volume.header().as_bytes()).unwrap()
     );
     assert_eq!(
         member(transport, "header"),
-        &parse(wire.header.as_bytes()).unwrap()
+        &parse(wire.header().as_bytes()).unwrap()
     );
     let whole = |numbers: [u64; 5]| {
         let mut values = numbers.map(Value::Integer).to_vec();
@@ -125,14 +125,7 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         rated.iter().all(|(key, _)| key != "classes"),
         "a rate part holds no figures by class"
     );
-    let lost: String = samples(Which::Wire, 3)
-        .lines()
-        .enumerate()
-        .map(|(at, line)| match at < 3002 {
-            true => line.replace("\"hit\",0,\"ok\"", "\"hit\",0,\"lost\"") + "\n",
-            false => format!("{line}\n"),
-        })
-        .collect();
+    let lost = lost(|line| line.contains("\"hit\",0,"));
     let lost = text(&workload(), &volume, &read(Which::Wire, &lost).unwrap());
     let lost = parse(lost.as_bytes()).unwrap();
     let mut without = hits.to_vec();

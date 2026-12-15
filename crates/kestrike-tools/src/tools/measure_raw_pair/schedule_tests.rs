@@ -1,9 +1,10 @@
 //! The schedule's cases: the rows it keeps of a tape are the tape's own, for the steady span alone.
 
-use super::{Entry, Schedule};
+use super::{Entry, Schedule, Unbuilt, open_rows, open_rows_within};
+use crate::measure::bounds::COUNT_MAX;
 use crate::measure::tape::TapeError;
 use crate::measure::workload::Workload;
-use crate::tools::measure_raw_pair::raw::tests::{taped, workload};
+use crate::tools::measure_raw_pair::raw::tests::{WORKLOAD, taped, workload};
 
 /// The small workload of the plan's case with its open section twice as long as its steady span.
 const SMALL: &str = r#"{"kind":"io2","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"volume_gib":1,"population_objects":4,"keys":"uniform"},"rates":{"concurrency":2,"requests_per_second":8,"miss_share":0.25,"raw_flush":false},"durations":{"steady_s":1,"saturation_s":1,"restart_span_s":2,"refill_cap_s":1},"seeds":[1,2]}"#;
@@ -35,7 +36,62 @@ fn the_schedule_holds_the_tape_s_rows_for_the_steady_span() {
     );
     assert_eq!(schedule.load, [2, 1, 1, 0]);
     assert_eq!(schedule.saturation, [2, 0, 1, 2]);
-    assert!(matches!(Schedule::of(&small, 3), Err(TapeError::Seed)));
+    assert_eq!(
+        (schedule.open(), schedule.load(), schedule.saturation()),
+        (&open[..], &[2, 1, 1, 0][..], &[2, 0, 1, 2][..])
+    );
+    assert_eq!(
+        (schedule.workload_sha256(), schedule.seed()),
+        (small.sha256(), 1),
+        "the schedule names the workload and the seed of its tape"
+    );
+    assert!(matches!(
+        Schedule::of(&small, 3),
+        Err(Unbuilt::Tape(TapeError::Seed))
+    ));
+    let single = SMALL.replace("\"population_objects\":4", "\"population_objects\":1");
+    let single = Schedule::of(&Workload::read(single.as_bytes()).unwrap(), 1).unwrap();
+    assert_eq!(
+        (single.load().len(), single.saturation().len()),
+        (1, 1),
+        "the smallest population gives each cycle one row"
+    );
+}
+
+/// The fixture workload with `rate` requests a second for a steady span of `steady_s` seconds.
+fn paced(rate: u64, steady_s: u64) -> Workload {
+    let text = WORKLOAD
+        .replace(
+            "\"requests_per_second\":500",
+            &format!("\"requests_per_second\":{rate}"),
+        )
+        .replace("\"steady_s\":6", &format!("\"steady_s\":{steady_s}"));
+    Workload::read(text.as_bytes()).expect("the workload reads")
+}
+
+/// The open part of a workload holds `requests_per_second * steady_s` rows, and a part holds at most 33,554,432:
+/// a workload of exactly that count is taken and one of a row more is refused with a sentence. The schedule of
+/// a workload above the count is refused ahead of its tape: the tape of the widest workload the reader admits,
+/// 86,400,000,000 open rows, is never built.
+#[test]
+fn a_workload_whose_open_part_holds_more_rows_than_a_part_may_is_refused_ahead_of_its_tape() {
+    assert_eq!(COUNT_MAX, 33_554_432);
+    assert!(matches!(open_rows(&workload()), Ok(3000)));
+    assert!(matches!(open_rows(&paced(524_288, 64)), Ok(33_554_432)));
+    let over = open_rows(&paced(133_683, 251)).unwrap_err();
+    assert!(matches!(over, Unbuilt::Rows(33_554_433)));
+    assert_eq!(
+        over.to_string(),
+        "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw samples \
+         file holds at most 33554432"
+    );
+    assert!(matches!(open_rows_within(&workload(), 3000), Ok(3000)));
+    let refused = open_rows_within(&workload(), 2999);
+    assert!(matches!(refused, Err(Unbuilt::Rows(3000))));
+    let widest = Schedule::of(&paced(1_000_000, 86_400), 3);
+    assert!(matches!(widest, Err(Unbuilt::Rows(86_400_000_000))));
+    let seed = Schedule::of(&workload(), 4).unwrap_err();
+    assert_eq!(seed.to_string(), "the seed is none of the workload's seeds");
 }
 
 /// The schedule of the fixture workload agrees, for each of its seeds, with the rows the fixture's own reader
