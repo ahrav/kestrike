@@ -128,11 +128,15 @@ pub enum Stage {
 pub enum ReleaseStage {
     /// The burst gives the port back. A burst that holds a quarantined chain
     /// whose recovery deadline has not passed settles it here by stopping
-    /// the port, ahead of the caller's stop; the port's stop then finds the
-    /// port stopped and takes its proof.
+    /// the port, ahead of the caller's stop; the port's stop then takes the
+    /// stopped port's proof. Nothing is released on that stop: the pools
+    /// and the undo wait on each proof.
     PortBack,
     /// The caller's stage gives its stop proof, which the registration takes.
     CallerStop,
+    /// The port stops with its proof. A port that arrives stopped, by its
+    /// body or by the burst's settle, gives the proof it holds and is not
+    /// stopped again.
     PortStop,
     ReceivePool,
     HeaderPool,
@@ -157,6 +161,9 @@ pub enum StartError<E> {
     /// The arena's configuration is invalid; nothing was mapped.
     Config(BufferConfigError),
     Arena(ArenaFailure),
+    /// The environment's initialization failed. A failure behind a started
+    /// EAL leaves the EAL started: the arena's release is safe, since
+    /// nothing registered it, and the process is to exit.
     Environment(EnvError),
     Registration(RegistrationError),
     CallerAttach(E),
@@ -290,7 +297,9 @@ pub trait CallerStage<P: Platform> {
     ///
     /// The attach's refusal. The stage then holds no lease of
     /// `registration`, and the release asks it for neither a stop proof nor
-    /// a detach.
+    /// a detach. A refused attach whose own rollback detach was refused
+    /// leaves its lease counted on the registration, and the release then
+    /// holds at the undo.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Self::Error>;
 
     /// Up, behind verify: checks the device over the verified registration.
@@ -372,9 +381,10 @@ pub enum Returned<'b, 'e> {
     /// The transport; the release takes its port back.
     Transport(Burst<'b, EnaPort<'e>>),
     /// The port the body took back itself, running or stopped through
-    /// [`Port::stop`], with its stop proof still its own: the release's stop
-    /// finds a stopped port stopped and takes the proof. A port whose proof
-    /// the body took holds the release at [`ReleaseStage::PortStop`].
+    /// [`Port::stop`], with its stop proof still its own: the release takes
+    /// a stopped port's proof as it stands and stops a running port. A port
+    /// whose proof the body took holds the release at
+    /// [`ReleaseStage::PortStop`].
     Port(EnaPort<'e>),
 }
 
@@ -1029,10 +1039,14 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         let port = match port {
             None => None,
             Some(mut port) => {
-                let mut stopped = self
-                    .stages
-                    .stop_port(&mut port)
-                    .map_err(|Unproven| (ReleaseStage::PortStop, Cause::Unproven))?;
+                // A stopped port gives the proof it holds: a repeated stop writes the function's configuration again, and a failed write would lose the proven stop.
+                let mut stopped = match port.stop_proof() {
+                    Some(proof) => proof,
+                    None => self
+                        .stages
+                        .stop_port(&mut port)
+                        .map_err(|Unproven| (ReleaseStage::PortStop, Cause::Unproven))?,
+                };
                 self.ran.push(ReleaseStage::PortStop);
                 let stages = [
                     ReleaseStage::ReceivePool,
