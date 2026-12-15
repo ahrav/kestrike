@@ -2860,7 +2860,8 @@ and a guard returns each mode to 0700 ahead of the scratch tree's removal.
 the line `arm-part` prints. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the build case of
 `crates/kestrike-tools/tests/rust_lane_native.rs`, start the tool through the launcher: they fail on a
-host without the pinned toolchain, and the first of them starts the launcher once in the test
-process's own environment, ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
+host without the pinned toolchain. The first case of `select_tests.rs` to start `bash` starts the
+launcher once, in the environment each of those cases gives `bash` and with the test process's `PATH`,
+ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
 refusal.

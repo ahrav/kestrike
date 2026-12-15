@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
@@ -554,37 +556,10 @@ fn homes() -> [(&'static str, PathBuf); 2] {
     })
 }
 
-/// `warmed` starts `native-install` once with the test process's `PATH` before a case runs with
-/// `stub` first on `PATH`.
-fn warmed() {
-    static WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    WARMED.get_or_init(|| {
-        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-        let started = Command::new("bash")
-            .arg(launcher)
-            .args(["native-install", "arm-part", "/dev/null/midr_el1"])
-            .output()
-            .unwrap();
-        assert!(
-            started.status.success(),
-            "`install.sh build` starts the tool native-install through scripts/tool.sh: {}",
-            String::from_utf8_lossy(&started.stderr)
-        );
-    });
-}
-
-/// A caller-exported Bash function can shadow a same-named stub; Bash sources the caller's `BASH_ENV` file
-/// before running the script.
-/// A colon in `stub`'s path would split its `PATH` entry, so `bash` panics on one.
-/// `bash` preserves the caller's toolchain paths when it sets `HOME` to the scratch directory.
-fn bash(stub: &Path) -> Command {
-    let inherited = std::env::var_os("PATH").unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
-    )
-    .unwrap_or_else(|error| std::panic!("{} cannot stand in PATH: {error}", stub.display()));
-    warmed();
-    let scratch = stub.parent().unwrap();
+/// A caller-exported Bash function can shadow a same-named stub, and Bash sources the caller's `BASH_ENV`
+/// file before running the script.
+/// With `HOME` set to `scratch`, rustup and Cargo locate the toolchain through the paths from `homes()`.
+fn cleared(path: &OsStr, scratch: &Path) -> Command {
     let mut bash = Command::new("bash");
     bash.env_clear()
         .env("PATH", path)
@@ -595,10 +570,101 @@ fn bash(stub: &Path) -> Command {
     bash
 }
 
+/// The warm-up and each case use Cargo's default incremental setting, so the first case can reuse the
+/// warm-up build. `/dev/null/midr_el1` names no entry, which `arm-part` answers at exit 0.
+fn warming(launcher: &Path, scratch: &Path) -> Command {
+    let mut bash = cleared(&std::env::var_os("PATH").unwrap(), scratch);
+    bash.arg(launcher)
+        .args(["native-install", "arm-part", "/dev/null/midr_el1"]);
+    bash
+}
+
+/// The warm-up builds the tool with the inherited `PATH` before a case can shadow `cc` with a stub.
+fn warmed(scratch: &Path) {
+    static WARMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    WARMED.get_or_init(|| {
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+        let started = warming(&launcher, scratch).output().unwrap();
+        assert!(
+            started.status.success(),
+            "`install.sh build` starts the tool native-install through scripts/tool.sh: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+    });
+}
+
+/// A colon in `stub`'s path would split its `PATH` entry, so `bash` panics on one.
+fn bash(stub: &Path) -> Command {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap_or_else(|error| std::panic!("{} cannot stand in PATH: {error}", stub.display()));
+    let scratch = stub.parent().unwrap();
+    warmed(scratch);
+    cleared(&path, scratch)
+}
+
 #[test]
 #[should_panic(expected = "/scratch:colon/stub cannot stand in PATH")]
 fn a_stub_directory_whose_path_holds_a_colon_is_refused() {
     let _ = bash(Path::new("/scratch:colon/stub"));
+}
+
+/// `launched` returns the environment that the stand-in launcher of `command` prints.
+fn launched(mut command: Command) -> BTreeMap<OsString, OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let cut = entry.iter().position(|byte| *byte == b'=').unwrap();
+            let (name, value) = (entry[..cut].to_vec(), entry[cut + 1..].to_vec());
+            (OsString::from_vec(name), OsString::from_vec(value))
+        })
+        .collect()
+}
+
+/// The warm-up's launcher and a case's launcher see one environment apart from the stub directory on the
+/// case's `PATH`, so the first case can reuse the warm-up build.
+#[test]
+fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_path() {
+    let tree = Tree::new("install-warm-up");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    executable(root, "launcher", "env -0\n");
+    let launcher = root.join("launcher");
+    let inherited = std::env::var_os("PATH").unwrap();
+    let warm = launched(warming(&launcher, root));
+    let mut case = bash(&stub);
+    case.arg(&launcher);
+    let case = launched(case);
+    let ahead = std::env::join_paths(
+        std::iter::once(stub.clone()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    // A failure prints the names alone: a value of the test process's environment can be a secret.
+    let differing: BTreeSet<&OsString> = warm
+        .keys()
+        .chain(case.keys())
+        .filter(|name| warm.get(*name) != case.get(*name))
+        .collect();
+    assert_eq!(differing, BTreeSet::from([&OsString::from("PATH")]));
+    let path = OsStr::new("PATH");
+    assert!(warm.get(path) == Some(&inherited), "the warm-up's PATH");
+    assert!(case.get(path) == Some(&ahead), "the case's PATH");
+    for name in ["HOME", "TMPDIR"] {
+        assert!(
+            warm.get(OsStr::new(name))
+                .is_some_and(|value| value == root),
+            "{name}"
+        );
+    }
 }
 
 fn pinned(name: &str) -> String {
