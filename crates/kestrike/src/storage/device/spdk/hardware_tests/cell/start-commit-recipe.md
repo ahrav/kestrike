@@ -654,7 +654,7 @@ printf '%s  codegen-units=1\n' "${digest%% *}" >&5
 chmod 0644 /dev/fd/5
 exec 5< /dev/fd/5
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
+test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
 if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
@@ -970,7 +970,7 @@ printf '%s  codegen-units=1\n' "${digest%% *}" >&5
 chmod 0644 /dev/fd/5
 exec 5< /dev/fd/5
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
+test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
 if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
@@ -1660,7 +1660,8 @@ as no pair.
   file whose device and inode it recorded, with the entry there left as it stands; behind both renames it removes the fresh name where that name
   holds that file. Ahead of the link it records, by the fresh name, the device and inode of the empty file
   `mktemp` creates there, so where the link is refused the trap removes that file; behind a link that
-  takes effect the fresh name holds the earlier copy. From the line ahead of that keep to the
+  takes effect the fresh name holds the earlier copy, and the block clears that record, since the link
+  frees the empty file's inode for the next file the directory gets. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell

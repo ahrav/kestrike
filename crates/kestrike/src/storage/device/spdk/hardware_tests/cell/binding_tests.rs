@@ -1654,7 +1654,7 @@ const INSTALLED: [&str; 2] = [
     r#"  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }"#,
 ];
 const BOUND: &str = r#"test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }"#;
-const KEEP: &str = r#"test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
+const KEEP: &str = r#"test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
 const PAIRED: [&str; 2] = [
     r#"cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \"#,
     r#"  || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }"#,
@@ -10854,6 +10854,11 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
         "mv() {\n  case \"${!#}\" in */bind-t-h) return 1 ;; esac\n",
         "  test \"${@: -2:1}\" != \"$earlier\" || return 1\n  command mv \"$@\"\n}\n",
     );
+    let reblanked = concat!(
+        "ln() {\n  command ln -T -- \"${!#}\" \"$KIND-blank\" || return\n  command ln \"$@\"\n}\n",
+        "mv() {\n  case \"${!#}\" in */measure-t-h) command ln -f -T -- \"$KIND-blank\" \"$earlier\"; ",
+        "return 1 ;; esac\n  command mv \"$@\"\n}\n",
+    );
     let fresh_name = |name: &str| {
         let rest = name.strip_prefix("measure.");
         rest.is_some_and(|rest| {
@@ -11108,6 +11113,16 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                 "",
                 &both,
                 entries(&[standing]),
+            ),
+            (
+                "reblanked",
+                "another name of the file `mktemp` made linked at the fresh name behind the keep's link, and the \
+                 measure copy's rename refused",
+                true,
+                reblanked.to_owned(),
+                "",
+                &both,
+                entries(&[standing, ("measure.XXXXXX", "")]),
             ),
         ] {
             let kind = dir.join(format!("kind-{at}-{row}"));
