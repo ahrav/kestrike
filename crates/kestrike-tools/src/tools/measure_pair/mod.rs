@@ -38,11 +38,15 @@ mod schedule;
 #[cfg(target_os = "linux")]
 mod tape;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use command::entered;
 #[cfg(target_os = "linux")]
 pub use command::run;
 
 /// `run` refuses the run with exit 2 on a host other than Linux, where the hit gate's module is
-/// not built.
+/// not built. It catches and blocks no signal: where standard error is a file at its soft file
+/// size limit, the write of its one line raises SIGXFSZ under the action the process started
+/// with.
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;

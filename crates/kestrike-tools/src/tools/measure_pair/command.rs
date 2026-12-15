@@ -17,7 +17,7 @@ use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
-use crate::stream::catch_file_size_signal;
+use crate::stream::{block_file_size_signal, catch_file_size_signal};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -77,11 +77,21 @@ pub(super) struct Ended {
 /// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops,
 /// of the record or of standard output where that is a file, returns an error in place of
 /// ending the run by the signal: a record not written is exit 1 and lines not written whole
-/// are exit 3. Where the signal cannot be caught, `run` writes one line on standard error and
-/// returns 2 ahead of every read.
+/// are exit 3.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    entered(args, catch_file_size_signal)
+}
+
+/// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where
+/// `catch` fails, `entered` blocks SIGXFSZ in the calling thread, writes one line on standard
+/// error and returns 2 ahead of every read. With the signal blocked, that line's write returns
+/// its error where standard error is a file at its soft file size limit, and the run still
+/// returns 2; if the block fails as well, the write runs under the action SIGXFSZ had at the
+/// tool's start.
+pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let mut err = io::stderr();
-    if let Err(error) = catch_file_size_signal() {
+    if let Err(error) = catch() {
+        let _ = block_file_size_signal();
         let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
         return 2;
     }
