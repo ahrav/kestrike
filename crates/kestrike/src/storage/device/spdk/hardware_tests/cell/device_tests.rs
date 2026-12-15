@@ -5308,9 +5308,10 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
 #[test]
 fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock()
  {
-    use super::commands::{tenure_stopped, yielded};
+    use super::commands::{tenure_stopped_by, yielded};
     use super::measure::Stopped;
     use crate::storage::test_platform::Op;
+    let _quiet = super::binding::spawn_quiet();
     let (plan, scratch) = (plan(), BuildScratch::new());
     let dir = scratch.path();
     let own = crate::storage::gate_fixture::own();
@@ -5333,27 +5334,47 @@ fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_enviro
         assert!(rig.registration.is_none(), "{retained}");
         let idle = rig.idle();
         drop(rig);
-        let stopped = tenure_stopped(idle, (env, arena));
+        let mut finished = Vec::new();
+        let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| {
+            let recorder = std::sync::Arc::new(crate::native::registration_tests::Recorder::new());
+            let (watchdog, _clock) = crate::native::watchdog_tests::scripted(recorder);
+            let ended = env.finish_with(&watchdog, |finalizer| {
+                finished.push(format!("{finalizer:?}"))
+            });
+            assert!(ended.is_ok(), "the stand-in's finish ends");
+            match arena.release() {
+                Ok(crate::storage::Released::Complete) => Ok(()),
+                _ => Err("the arena stayed held".to_owned()),
+            }
+        });
         let unmapped = log.calls(Op::Unmap);
         match retained {
             true => {
                 assert!(matches!(stopped, Stopped::Unproven(_)), "{stopped:?}");
                 assert!(unmapped.is_empty(), "the kept arena stays mapped");
+                assert!(finished.is_empty(), "the kept environment is not finished");
             }
             false => {
                 assert_eq!(stopped, Stopped::Clean, "the idle rig's stop finishes both");
                 assert!(!unmapped.is_empty(), "the released arena unmaps");
+                let order = ["Timers", "Environment"];
+                assert_eq!(
+                    finished, order,
+                    "the idle rig's environment is finished once"
+                );
             }
         }
         let custody = (0, Some(BOOT.to_owned()), false);
         let release = |_: OwnerLock| -> Result<(), String> { panic!("no release runs") };
         assert!(!yielded(dir, custody, stopped, lock, release, |_| {}));
-        let again = OwnerLock::acquire(dir).map(drop);
-        assert_eq!(
-            again.is_err(),
-            retained,
-            "the lock stays held behind the latch"
-        );
+        let again = OwnerLock::acquire(dir)
+            .map(drop)
+            .map_err(|error| error.kind());
+        let held = Err(std::io::ErrorKind::WouldBlock);
+        match retained {
+            true => assert_eq!(again, held, "the lock stays held behind the latch"),
+            false => assert_eq!(again, Ok(()), "the lock is free behind the idle rig's stop"),
+        }
     }
 }
 

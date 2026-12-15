@@ -1554,9 +1554,18 @@ fn tenure(
 }
 
 pub(crate) fn tenure_stopped(idle: bool, pair: Teardown) -> Stopped {
+    tenure_stopped_by(idle, pair, |(env, arena)| finish(env, arena))
+}
+
+/// `tenure_stopped_by` calls `finish` exactly once with the environment and arena when `idle` is true; otherwise it returns `Stopped::Unproven`.
+pub(crate) fn tenure_stopped_by(
+    idle: bool,
+    pair: Teardown,
+    finish: impl FnOnce(Teardown) -> Result<(), String>,
+) -> Stopped {
     match released_when(idle, pair) {
         None => Stopped::Unproven("a driver's stop is unproven".to_owned()),
-        Some((env, arena)) => match finish(env, arena) {
+        Some(pair) => match finish(pair) {
             Ok(()) => Stopped::Clean,
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },

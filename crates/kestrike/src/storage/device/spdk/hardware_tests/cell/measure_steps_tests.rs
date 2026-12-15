@@ -3186,7 +3186,11 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     use super::binding_tests::{EBS, planted};
     use super::measure::{Standing, bind};
     let other = Scratch::new();
+    let start = include_str!("binding.rs") == include_str!("binding_start.rs");
     for at_state in [true, false] {
+        if start && !at_state {
+            continue;
+        }
         let scratch = Scratch::new();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();

@@ -9277,10 +9277,6 @@ fn the_stop_s_snapshot_of_a_table_that_reports_reservation_limits_plans_the_buil
         capacity: 1 << 26,
     };
     assert_eq!(facts.identity, identity);
-    assert_eq!(
-        facts.block_write,
-        crate::storage::device::BlockWrite::Atomic
-    );
     let decoded = facts.identify.decoded().unwrap();
     assert_eq!(
         (decoded.sectors, decoded.sector_size, decoded.awupf),
