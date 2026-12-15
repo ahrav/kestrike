@@ -5,6 +5,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use super::binding::OwnerLock;
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
@@ -643,8 +644,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
-    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
-    assert!(sealing.is_some());
+    let sealing = OwnerLock::acquire(scratch.path()).unwrap();
+    let stored = published(&sealing, ran.samples.text());
     let lines = [
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
@@ -2908,8 +2909,9 @@ fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_c
         .1
         .ran;
     assert!(ran.samples.whole(), "every begun phase is closed");
-    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
-    assert!(sealing.is_some() && stored.is_some());
+    let sealing = OwnerLock::acquire(scratch.path()).unwrap();
+    let stored = published(&sealing, ran.samples.text());
+    assert!(stored.is_some());
     let ran = shed(ran);
     assert!(ran.samples.text().is_empty());
     let started = std::cell::Cell::new(false);
@@ -2992,8 +2994,9 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
     let ran = super::phases_tests::drained_in_saturation(&scratch, false)
         .1
         .ran;
-    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
-    assert!(sealing.is_some() && stored.is_some());
+    let sealing = OwnerLock::acquire(scratch.path()).unwrap();
+    let stored = published(&sealing, ran.samples.text());
+    assert!(stored.is_some());
     let ran = shed(ran);
     assert!(ran.samples.text().is_empty());
     let line = r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#;

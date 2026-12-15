@@ -776,7 +776,10 @@ fn unit_run(
     let namespace = format!("nvme{}n1", pair.owner());
     let line = identity(&inputs.base(), serial, &namespace);
     state::publish(dir, IDENTITY, line.as_bytes()).unwrap();
-    let (lock, digest) = published(dir, ran.samples.text(), None);
+    let lock = OwnerLock::acquire(dir).ok();
+    let digest = lock
+        .as_ref()
+        .and_then(|lock| published(lock, ran.samples.text()));
     let provenance = super::record::Provenance {
         samples_sha256: digest,
         cpus: pair,

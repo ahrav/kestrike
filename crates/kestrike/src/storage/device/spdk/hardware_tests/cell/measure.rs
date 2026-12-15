@@ -14,11 +14,12 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Bound, Sessions, arena, bound, drawn, finish, held_dir, no_iommu_allowed, reported, unbound,
+    Bound, Sessions, arena, bound, drawn, finish, held_dir, no_iommu_allowed, reported, state_of,
+    unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
-use super::owner::{Cpus, Shape, cpus, recover_store, startable};
+use super::owner::{Cpus, Shape, cpus, dir_identity, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
@@ -514,10 +515,7 @@ pub(crate) fn claim_kind(
     let Err(unsynced) = sync() else {
         return Ok(true);
     };
-    let removed = match unlink() {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => sync(),
-    };
+    let removed = unlink().and_then(|()| sync());
     Err(match removed {
         Ok(()) => Unclaimed::Refused(format!(
             "{name} was linked, unsynced and removed again: {unsynced}"
@@ -607,11 +605,7 @@ fn linked_claim(
     if linked.is_ok() {
         installed().map_err(unread)?;
     }
-    let rollback = || match state::unlinked_unsynced(state, super::record::IDENTITY, file) {
-        Ok(_) => Ok(()),
-        Err(failed) if failed.kind() == io::ErrorKind::NotFound => Err(io::Error::other(failed)),
-        Err(failed) => Err(failed),
-    };
+    let rollback = || state::unlinked_unsynced(state, super::record::IDENTITY, file).map(drop);
     let claimed = claim_kind(linked, || verdict_sync(state), rollback)?;
     match claimed {
         true => installed().map(|()| true).map_err(unread),
@@ -631,13 +625,9 @@ pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Un
 fn claim_mark(state: &Path, line: &str) -> Result<Option<File>, Unclaimed> {
     let left = |why: String| Unclaimed::Left(format!("{CLAIM_MARK} {why}"));
     let unread = |error: io::Error| left(format!("is unread: {error}"));
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let mark =
-        match (OpenOptions::new().read(true).custom_flags(flags)).open(state.join(CLAIM_MARK)) {
-            Ok(mark) => mark,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(unread(error)),
-        };
+    let Some(mark) = state::unfollowed(state, CLAIM_MARK).map_err(unread)? else {
+        return Ok(None);
+    };
     let meta = mark.metadata().map_err(unread)?;
     if !meta.is_file() {
         return Err(left("is no regular file".to_owned()));
@@ -645,9 +635,7 @@ fn claim_mark(state: &Path, line: &str) -> Result<Option<File>, Unclaimed> {
     if meta.nlink() == 1 {
         return Ok(Some(mark));
     }
-    let mut held = Vec::new();
-    let limit = (line.len() as u64).saturating_add(1);
-    (&mark).take(limit).read_to_end(&mut held).map_err(unread)?;
+    let held = state::head(&mark, line.len()).map_err(unread)?;
     match held == line.as_bytes() {
         true => Err(Unclaimed::Left(format!(
             "{}'s claim of an earlier command has no verdict",
@@ -1577,50 +1565,44 @@ pub(crate) fn finished_held(
     exit
 }
 
-pub(crate) fn published(
-    state: &Path,
-    text: &str,
-    held: Option<OwnerLock>,
-) -> (Option<OwnerLock>, Option<String>) {
-    let lock = held.or_else(|| OwnerLock::acquire(state).ok());
-    let name = super::record::SAMPLES;
-    let held = lock.as_ref().map(binding::held_state);
-    let written = (held.as_ref()).map(|held| state::publish(held, name, text.as_bytes()));
-    if let (Some(held), Some(Err(error))) = (&held, &written)
+pub(crate) fn published(lock: &OwnerLock, text: &str) -> Option<String> {
+    let (held, name) = (binding::held_state(lock), super::record::SAMPLES);
+    let written = state::publish(&held, name, text.as_bytes());
+    if let Err(error) = &written
         && !state::replaced(error)
     {
-        let _ = state::remove(held, name);
+        let _ = state::remove(&held, name);
     }
-    let digest = matches!(written, Some(Ok(()))).then(|| sha256_of(text.as_bytes()));
-    (lock, digest)
+    written.is_ok().then(|| sha256_of(text.as_bytes()))
 }
 
-pub(crate) fn held_identity(lock: &OwnerLock) -> Option<(u64, u64)> {
-    let meta = fs::metadata(binding::held_state(lock)).ok()?;
-    Some((meta.dev(), meta.ino()))
-}
-
+/// `resealed` returns a lock only when the locked directory's device and inode match `admitted`. It leaves a
+/// mismatched custody lock with the caller. When `custody` is empty, it checks `state` before acquisition and
+/// verifies the acquired lock's identity before returning it. The path can change between those checks.
 pub(crate) fn resealed(
     state: &Path,
     admitted: Option<(u64, u64)>,
-    custody: Option<OwnerLock>,
+    custody: &mut Option<OwnerLock>,
 ) -> Option<OwnerLock> {
-    custody.or_else(|| {
-        let lock = OwnerLock::acquire(state).ok()?;
-        (admitted.is_some() && held_identity(&lock) == admitted).then_some(lock)
-    })
+    let admitted = admitted?;
+    let holds = |lock: &OwnerLock| state_of(lock).is_ok_and(|held| held == admitted);
+    if custody.is_some() {
+        return custody.take_if(|lock| holds(lock));
+    }
+    let named = dir_identity(state).is_ok_and(|named| named == admitted);
+    let lock = named.then(|| OwnerLock::acquire(state).ok()).flatten();
+    lock.filter(holds)
 }
 
 pub(crate) fn published_admitted(
     state: &Path,
     admitted: Option<(u64, u64)>,
-    custody: Option<OwnerLock>,
+    custody: &mut Option<OwnerLock>,
     samples: Option<&str>,
 ) -> (Option<OwnerLock>, Option<String>) {
-    match (samples, resealed(state, admitted, custody)) {
-        (Some(text), custody @ Some(_)) => published(state, text, custody),
-        (_, custody) => (custody, None),
-    }
+    let sealing = resealed(state, admitted, custody);
+    let digest = (sealing.as_ref().zip(samples)).and_then(|(lock, text)| published(lock, text));
+    (sealing, digest)
 }
 
 /// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
@@ -2112,7 +2094,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
-    let admitted_dir = held_identity(&lock);
+    let admitted_dir = state_of(&lock).ok();
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -2204,7 +2186,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let samples = inputs.state.join(super::record::SAMPLES);
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
-    let (sealing, digest) = published_admitted(&inputs.state, admitted_dir, custody, text);
+    let (sealing, digest) = published_admitted(&inputs.state, admitted_dir, &mut custody, text);
     provenance.samples_sha256 = digest;
     let ran = ran.map(shed);
     provenance.load_end = load();
@@ -2231,14 +2213,17 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     );
     let locked = sealing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+    // When custody remains, the stop mark belongs in the directory where the driver ran under that lock.
+    let stopped_in =
+        (custody.as_ref()).map_or_else(|| sealed_in.state.clone(), binding::held_state);
     let hold = || {
         if unproven {
             let boot = || Some(device.boot.clone());
-            mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
+            mark_written(&stopped_in, boot, || std::thread::sleep(MARK_PAUSE));
         }
     };
     let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
-    parted(sealing, unstopped);
+    parted(sealing.or(custody), unstopped);
     drop(tools);
     exit
 }

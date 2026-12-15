@@ -393,14 +393,8 @@ pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<O
 /// `opened` returns the regular file at `dir/name` with at most `limit + 1` of its bytes, read through the returned
 /// descriptor, or `None` where the name is absent.
 fn opened(dir: &Path, name: &str, limit: usize) -> io::Result<Option<(fs::File, Vec<u8>)>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(name))
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(file) = unfollowed(dir, name)? else {
+        return Ok(None);
     };
     let kind = file.metadata()?.file_type();
     if !kind.is_file() {
@@ -409,11 +403,27 @@ fn opened(dir: &Path, name: &str, limit: usize) -> io::Result<Option<(fs::File, 
             format!("{name} is no regular file"),
         ));
     }
-    let mut bytes = Vec::new();
-    (&file)
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    let bytes = head(&file, limit)?;
     Ok(Some((file, bytes)))
+}
+
+/// `O_NOFOLLOW` rejects a final symlink. `O_NONBLOCK` lets the caller inspect a FIFO through the descriptor
+/// without waiting for a writer.
+pub(crate) fn unfollowed(dir: &Path, name: &str) -> io::Result<Option<fs::File>> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    match (OpenOptions::new().read(true).custom_flags(flags)).open(dir.join(name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The extra byte distinguishes an oversized file from one exactly `limit` bytes long.
+pub(crate) fn head(file: &fs::File, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {

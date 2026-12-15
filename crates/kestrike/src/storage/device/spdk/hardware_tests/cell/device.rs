@@ -370,7 +370,9 @@ struct Draws {
     latest: BTreeMap<(u64, u64), u64>,
 }
 
-fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
+/// `state_of` reads the device and inode of the directory at `binding::held_state(lock)`: the directory the lock
+/// holds in the head form of the binding file, and the directory at the lock's state path in the start form.
+pub(crate) fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let state = std::fs::metadata(super::binding::held_state(lock))?;
     Ok((state.dev(), state.ino()))
