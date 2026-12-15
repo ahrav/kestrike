@@ -10,11 +10,12 @@
 #
 # PREFIX, LIBDIR, INCLUDEDIR and DIR are absolute paths: the script runs from
 # crates/spdk-sys, where it reads native/patches and src/generated/installs.
-# `build` installs under PREFIX alone, so a `--prefix` or `--libdir` among the
+# `build` measures and records PREFIX, so a `--prefix` or `--libdir` among the
 # CONFIGURE_OPTIONs is refused, and PREFIX starts absent or empty, so the
 # lineage measures this build's archives alone.
 # `build` validates PREFIX before cloning: the tool `native-install` holds the
 # rule, which docs/agents/tools.md states under "The tool native-install".
+# The rule applies to PREFIX alone: every other CONFIGURE_OPTION reaches `configure` as the caller wrote it.
 # `build` configures, installs, measures and records under PREFIX with each
 # link, `.`, `..` and repeated slash resolved.
 # `build` needs rustup and the pinned stable toolchain, with which

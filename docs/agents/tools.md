@@ -2851,7 +2851,12 @@ from PREFIX as spelled, `build-inputs.txt` ends with the line `prefix PREFIX res
 
 The word judges one reading of the file system: an entry made under PREFIX between the word and the
 install is outside it. `access` answers for the real user and group. The byte list holds for the
-prefix; the `CONFIGURE_OPTION`s of `build` reach `configure` as the caller wrote them.
+prefix; the `CONFIGURE_OPTION`s of `build` reach `configure` as the caller wrote them. `build` runs
+`configure`, `make` and the tool under its caller's environment, so exported functions and the
+caller's `DESTDIR`, `libdir`, `includedir`, `CONFIG_PREFIX` and `CONFIG_LIBDIR` reach them as set,
+and the rule holds PREFIX alone. A `prefix` the caller exports reaches the word `prefix` as set;
+`build` keeps the printed path in a shell variable of that name, so `configure` and `make` read the
+printed path under it.
 
 The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` and `prefix_tests.rs`
 hold each acceptance and refusal on directories of their own. The rows of a listing that fails give
