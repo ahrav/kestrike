@@ -178,7 +178,7 @@ pub(crate) struct Transfer {
     /// The state of the target's entry in the zone view of the survey the admitting tick actuated: what that tick
     /// read of the directory, whatever the directory lists later. `None` where that survey holds no zone view or
     /// its view lists no entry of the target.
-    pub(crate) listed: Option<DirectoryState>,
+    pub(crate) target_state: Option<DirectoryState>,
     pub(crate) handed: Option<u64>,
     pub(crate) stopped: Option<(u64, crate::oracle::Tenure)>,
     /// The first recovery the loop read of the target as the shard's owner: the round of the first tick at which
@@ -1209,7 +1209,7 @@ impl<'c> Fleet<'c> {
             }
             (log.admitted).push((round, zone.0, host, shard.get()));
             if let crate::failover::rollout::ActionKind::Transfer { target } = action.kind {
-                let listed = (survey.observation().zone.as_ref().ok())
+                let target_state = (survey.observation().zone.as_ref().ok())
                     .and_then(|view| view.hosts.iter().find(|seen| seen.entry.host == target))
                     .map(|seen| seen.entry.state);
                 (log.transfers).push(Transfer {
@@ -1217,7 +1217,7 @@ impl<'c> Fleet<'c> {
                     shard: shard.get(),
                     from: host,
                     to: target.get(),
-                    listed,
+                    target_state,
                     handed: None,
                     stopped: None,
                     recovered: None,
