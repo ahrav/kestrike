@@ -23,17 +23,17 @@ const OUTPUT: &str = "Output: ";
 /// The lineage line prefixes, in [`Lineage::values`] order. A record with a
 /// lineage holds each of them once with a nonempty value other than
 /// `unrecorded` or `stale`.
-const LINEAGE: [&str; 3] = ["Source: ", "Patches: ", "Build inputs: "];
+const LINEAGE: [&str; 2] = ["Source: ", "Patches: "];
 /// The line prefixes of one build's measurement. The build's receipt
 /// `build.txt` holds these lines, and [`lineage`] refuses a record that
 /// holds one.
-const MEASUREMENT: [&str; 3] = ["Compilers: ", "Configure: ", "Archive: "];
+const MEASUREMENT: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
 
-/// The controlled native build's record of an install's inputs: `values[i]`
-/// is the value of the `LINEAGE[i]` line.
+/// The controlled native build's record of an install's source and patch
+/// set: `values[i]` is the value of the `LINEAGE[i]` line.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Lineage {
-    pub values: [String; 3],
+    pub values: [String; 2],
 }
 
 /// One checked-in install record.
@@ -63,7 +63,7 @@ pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
     {
         return Err(std::format!(
             "the record holds a `{prefix}` line, which measures one build; a lineage holds the \
-             `Source`, `Patches` and `Build inputs` lines alone, as \
+             `Source` and `Patches` lines alone, as \
              crates/spdk-sys/native/install.sh record writes them"
         ));
     }

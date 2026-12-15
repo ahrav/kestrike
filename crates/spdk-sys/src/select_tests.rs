@@ -369,14 +369,11 @@ fn measured(root: &Path) -> std::process::Output {
 
 /// `recorded_lineage` models the lineage section of an `install.sh record` result.
 fn recorded_lineage(measurement: &str) -> String {
-    let inputs: Vec<&str> = measurement
+    let patches: Vec<&str> = measurement
         .lines()
-        .filter(|line| line.starts_with("Patches: ") || line.starts_with("Build inputs: "))
+        .filter(|line| line.starts_with("Patches: "))
         .collect();
-    std::format!("Source: SPDK a DPDK b\n{}\n", inputs.join("\n")).replace(
-        "Build inputs: unrecorded",
-        &std::format!("Build inputs: {}", "3".repeat(64)),
-    )
+    std::format!("Source: SPDK a DPDK b\n{}\n", patches.join("\n"))
 }
 
 const HEAD: &str = "Target: x. Flags: -Inative\nHeader digest: 1\nOutput: o\n";
@@ -437,26 +434,29 @@ fn a_changed_archive_under_unchanged_inputs_keeps_its_lineage() {
         crate::select::lineage(&record).unwrap().unwrap()
     };
     assert_eq!(lineage(&first), lineage(&second));
-    assert_eq!(lineage(&first).values[2], "3".repeat(64));
+    let patches = first
+        .lines()
+        .find_map(|line| line.strip_prefix("Patches: "));
+    assert_eq!(Some(lineage(&first).values[1].as_str()), patches, "{first}");
     let whole = std::format!("{HEAD}Source: SPDK a DPDK b\n{first}");
     let refused = crate::select::lineage(&whole).unwrap_err();
     assert!(
-        refused.contains("holds a `Compilers: ` line, which measures one build"),
+        refused.contains("holds a `Build inputs: ` line, which measures one build"),
         "{refused}"
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
-fn a_lineage_needs_each_of_its_three_lines_once_and_refuses_a_line_of_a_measurement() {
+fn a_lineage_needs_each_of_its_two_lines_once_and_refuses_a_line_of_a_measurement() {
     assert_eq!(crate::select::lineage(HEAD), Ok(None));
     let (patches, inputs) = ("2".repeat(64), "3".repeat(64));
-    let lines = std::format!("Source: SPDK a DPDK b\nPatches: {patches}\nBuild inputs: {inputs}\n");
+    let lines = std::format!("Source: SPDK a DPDK b\nPatches: {patches}\n");
     let whole = std::format!("{HEAD}{lines}");
     let lineage = crate::select::lineage(&whole).unwrap().unwrap();
     assert_eq!(
         lineage.values,
-        ["SPDK a DPDK b".to_string(), patches, inputs.clone()]
+        ["SPDK a DPDK b".to_string(), patches.clone()]
     );
     let archive = std::format!("Archive: {}  librte_eal.a\n", "a".repeat(64));
     for (broken, reason) in [
@@ -470,12 +470,24 @@ fn a_lineage_needs_each_of_its_three_lines_once_and_refuses_a_line_of_a_measurem
             "`Source: ` is empty",
         ),
         (
-            whole.replace(&inputs, "unrecorded"),
-            "`Build inputs: ` names no digest",
+            whole.replace(&patches, "unrecorded"),
+            "`Patches: ` names no digest",
         ),
         (
-            whole.replace(&inputs, "stale"),
-            "`Build inputs: ` names no digest",
+            whole.replace(&patches, "stale"),
+            "`Patches: ` names no digest",
+        ),
+        (
+            std::format!("{HEAD}Source: SPDK a DPDK b\n"),
+            "`Patches: ` 0 times",
+        ),
+        (
+            std::format!("{whole}Build inputs: {inputs}\n"),
+            "holds a `Build inputs: ` line, which measures one build",
+        ),
+        (
+            std::format!("{HEAD}Build inputs: {inputs}\n"),
+            "holds a `Build inputs: ` line, which measures one build",
         ),
         (
             whole.clone() + "Compilers: GCC: (GNU) 11.5.0\n",

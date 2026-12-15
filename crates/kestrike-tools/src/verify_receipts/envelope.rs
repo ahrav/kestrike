@@ -118,10 +118,10 @@ const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 
 /// A line of an install record that starts with one of these states the lineage of the controlled
 /// native build.
-const LINEAGE_LINES: [&str; 3] = ["Source: ", "Patches: ", "Build inputs: "];
+const LINEAGE_LINES: [&str; 2] = ["Source: ", "Patches: "];
 
 /// Each matching line measures a single build.
-const MEASUREMENT_LINES: [&str; 3] = ["Compilers: ", "Configure: ", "Archive: "];
+const MEASUREMENT_LINES: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
 
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
@@ -383,7 +383,7 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
             said(install),
             " holds a line that starts with ",
             prefix.trim_end_matches(": "),
-            ", which measures one build; a record's lineage holds Source, Patches and Build inputs alone"
+            ", which measures one build; a record's lineage holds Source and Patches alone"
         )]);
     }
     let recorded = LINEAGE_LINES.iter().any(|prefix| starts(prefix));

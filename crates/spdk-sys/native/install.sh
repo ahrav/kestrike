@@ -291,7 +291,7 @@ record() (
     || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
   # The complete record is assembled in scratch before the committed file is opened for writing.
   grep -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$install" > "$scratch/record"
-  printf '%s\n' "$source" "${rows[0]}" "${rows[1]}" >> "$scratch/record"
+  printf '%s\n' "$source" "${rows[0]}" >> "$scratch/record"
   cat "$scratch/record" > "$install"
   echo "install.sh: wrote the lineage of $prefix to $install"
 )

@@ -449,20 +449,18 @@ native_identity() {
   archives=$(sha256sum < "$EVIDENCE/native-archives.txt" | cut -c1-64)
   # A record carrying the controlled build's lineage must name the pinned commits and what this install
   # measures; the record's digest is the identity receipts and envelopes bind.
-  grep -qE '^(Compilers|Configure|Archive): ' "${records[0]}" || status=$?
+  grep -qE '^(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
   case $status in
-    0) fail "${records[0]} holds a Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;
+    0) fail "${records[0]} holds a Build inputs, Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;
     1) ;;
     *) fail "reading ${records[0]} failed" ;;
   esac
-  lineage=$(grep -E '^(Source|Patches|Build inputs): ' "${records[0]}" | LC_ALL=C sort || true)
+  lineage=$(grep -E '^(Source|Patches): ' "${records[0]}" | LC_ALL=C sort || true)
   if [ -n "$lineage" ]; then
-    ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$lineage" \
-      || fail "${records[0]} records no digest of its build inputs"
-    { echo "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT"; sed -n -E '/^(Patches|Build inputs): /p' <<<"$measured"; } \
+    { echo "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT"; sed -n '/^Patches: /p' <<<"$measured"; } \
       | LC_ALL=C sort > "$EVIDENCE/native-lineage.txt"
     [ "$lineage" = "$(cat "$EVIDENCE/native-lineage.txt")" ] \
-      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source, patch set or build input needs a new controlled build record"
+      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source or patch set needs a new controlled build record"
     NATIVE_LINEAGE=$(sha256sum < "${records[0]}" | cut -c1-64)
   else
     NATIVE_LINEAGE=unrecorded

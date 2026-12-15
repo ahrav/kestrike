@@ -57,12 +57,11 @@ static OUTPUT: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^Output: ({NONSPACE}+)$")));
 
 /// A line of the controlled native build's lineage in an install record.
-static LINEAGE_LINE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?m)^(Source|Patches|Build inputs): "));
+static LINEAGE_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^(Source|Patches): "));
 
 /// Each matching line measures a single build.
 static MEASUREMENT_LINE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?m)^(Compilers|Configure|Archive): "));
+    LazyLock::new(|| compiled(r"(?m)^(Build inputs|Compilers|Configure|Archive): "));
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
@@ -402,7 +401,7 @@ pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
             record,
             " holds a line that starts with ",
             kind,
-            ", which measures one build; a record's lineage holds Source, Patches and Build inputs alone"
+            ", which measures one build; a record's lineage holds Source and Patches alone"
         )));
     }
     let expected = if LINEAGE_LINE.is_match(&read) {

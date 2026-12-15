@@ -264,12 +264,12 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
     );
     let whole = format!(r#""{}""#, installs.join("built").display());
     assert_eq!(gaps(&top.0, &whole, &format!(r#""{digest}""#)), none);
-    for measurement in ["Compilers", "Configure", "Archive"] {
+    for measurement in ["Build inputs", "Compilers", "Configure", "Archive"] {
         let recorded = format!("Target: t\nSource: SPDK a DPDK b\n{measurement}: m\n");
         fs::write(installs.join("measured"), &recorded).unwrap();
         let gap = format!(
             "the committed {INSTALLS}/measured holds a line that starts with {measurement}, which \
-             measures one build; a record's lineage holds Source, Patches and Build inputs alone"
+             measures one build; a record's lineage holds Source and Patches alone"
         );
         let digest = python::hexdigest(recorded.as_bytes());
         for lineage in [r#""unrecorded""#.to_owned(), format!(r#""{digest}""#)] {

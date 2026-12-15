@@ -1035,21 +1035,23 @@ when the step's test selection or the nightly pin changes.
   taken on Amazon Linux 2023 with GCC 11.5.0; the build of a runner whose
   install's headers digest otherwise fails, naming the record. The record
   holds its target line, header digest and output and no lineage. A
-  record's lineage is three lines, `Source`, `Patches` and `Build inputs`:
-  the pinned SPDK and DPDK commits, the digest of the patch set under
-  `crates/spdk-sys/native/patches/` and the digest of the install's
-  `share/spdk-sys/build-inputs.txt`. The lineage names a build's inputs
-  and no archive, so each `install.sh build` of the same inputs at the
-  same prefix measures the same three lines in whatever tree it builds.
-  The measurement of one build, with its compilers, its configure
+  record's lineage is two lines, `Source` and `Patches`: the pinned SPDK
+  and DPDK commits and the digest of the patch set under
+  `crates/spdk-sys/native/patches/`. The lineage names the source and the
+  patches a build starts from and neither its build inputs nor an archive,
+  so each `install.sh build` of that source and patch set writes the same
+  two lines on whatever host and in whatever tree it builds, a Graviton5
+  build that passes ` -Dplatform=v2` among them.
+  The measurement of one build, with the digest of its
+  `share/spdk-sys/build-inputs.txt`, its compilers, its configure
   settings and a digest for each archive, stays in that install's
-  `share/spdk-sys/build.txt`. The lanes refuse an install whose patch set
-  or build inputs measure otherwise than its record's lineage, and the
-  build script and the lanes refuse a record that holds a `Compilers`,
-  `Configure` or `Archive` line. This record holds no lineage because the
-  lanes would then refuse an install without the recorded
-  `build-inputs.txt`, the stub installs of
-  `crates/kestrike-tools/tests/rust_lane_asan_qemu/` among them.
+  `share/spdk-sys/build.txt`. The lanes end where a record's lineage
+  names other commits than the pinned ones or another digest than the
+  checkout's patch set measures, and the
+  build script and the lanes refuse a record that holds a `Build inputs`,
+  `Compilers`, `Configure` or `Archive` line. This record holds no lineage
+  until `install.sh record` writes one from an install that
+  `install.sh build` made.
   `install.sh build` ends by writing its build's lineage into the
   checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
@@ -1059,7 +1061,7 @@ when the step's test selection or the nightly pin changes.
   `regenerate.sh` writes a record as its target line, header digest and
   output alone, so it takes the lineage out of a record that held one;
   `crates/spdk-sys/native/install.sh record`, run behind it on an install
-  that `install.sh build` made, writes the three lineage lines again.
+  that `install.sh build` made, writes the two lineage lines again.
 - The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
   program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
   and a qemu receipt names its harness scripts/guest-binder.py in
@@ -5471,7 +5473,7 @@ into it. Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage. The `spdk-sys` build script refuses a record
 whose lineage is incomplete or holds a line of one build's measurement, the
-native lanes compare the lineage with what the install measures, and the
+native lanes compare the lineage with the pinned commits and the checkout's patch set, and the
 envelope and receipt tools bind the record's digest. Provision the install
 before a registration takes jobs; the first job that reads it fails otherwise.
 
