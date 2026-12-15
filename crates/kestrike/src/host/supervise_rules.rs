@@ -4,6 +4,10 @@
 //! the protocol: the core in its cases, a planted core in their controls, and the core under the model checker.
 //! The cases plant a core that breaks each rule and the judge names that rule, which is what a pass of the core
 //! under the same judge rests on.
+//!
+//! What the judge leaves to the cases that state exact outputs: that a tick at or past a backoff's end starts the
+//! next incarnation, which backoff between the first value and the cap a streak asks for, and the label a start
+//! carries.
 
 use super::link::Incarnation;
 use super::supervise::{Event, Output, Policy};
@@ -41,7 +45,8 @@ pub(super) const INCREASE: &str = "incarnations increase";
 /// Rule 3: every start but the first answers a tick at least the first backoff past the last end, and each wake
 /// lies from the first backoff to the cap past it.
 pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
-/// Rule 4: no start while a publish try is unanswered.
+/// Rule 4: no start while a publish try is unanswered, and a publish try answers only the end of the running
+/// child or a refused try, for the status of the ended incarnation.
 pub(super) const HAND_OVER: &str = "hand-over precedes Starting";
 /// Rule 4: one hand-over makes at most the policy's tries.
 pub(super) const TRIES: &str = "publish tries are bounded";
@@ -99,18 +104,21 @@ impl Judge {
         output: Option<Output>,
     ) -> Result<(), &'static str> {
         // An end of the running child and an answer to the pending try each owe the run its next step toward
-        // the backoff: a publish try or the wake.
-        let mut owed = false;
+        // the backoff: a publish try or the wake. A publish try may answer that end, and a refused try.
+        let (mut owed, mut tryable) = (false, false);
         match event {
             Event::End { now_us, .. } if self.running => {
                 self.running = false;
                 self.ended_us = Some(now_us);
                 self.tried = 0;
-                owed = true;
+                (owed, tryable) = (true, true);
             }
-            Event::Published { incarnation, .. } if self.pending == Some(incarnation) => {
+            Event::Published {
+                incarnation,
+                accepted,
+            } if self.pending == Some(incarnation) => {
                 self.pending = None;
-                owed = true;
+                (owed, tryable) = (true, !accepted);
             }
             Event::Stop => self.asked = true,
             Event::Tick { .. }
@@ -121,6 +129,10 @@ impl Judge {
         match output {
             Some(Output::Start { incarnation, .. }) => self.start(event, incarnation)?,
             Some(Output::Publish { incarnation }) => {
+                // The ended incarnation is the last one started: no start stands between an end and its tries.
+                if !tryable || Some(incarnation) != self.last {
+                    return Err(HAND_OVER);
+                }
                 self.tried = self.tried.saturating_add(1);
                 if self.tried > self.tries {
                     return Err(TRIES);

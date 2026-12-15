@@ -142,6 +142,45 @@ fn rows() -> Vec<(&'static str, Bounds, Option<Wait>, Option<PolicyError>)> {
             blank(WAIT.name, ""),
             Some(PolicyError::Unnamed),
         ),
+        // Rows that break two checks or more answer with the first error in the constructor's order.
+        (
+            ROW,
+            Bounds {
+                backoff_us: 0,
+                tries: 0,
+                ..inside
+            },
+            blank("", ""),
+            Some(PolicyError::ZeroBackoff),
+        ),
+        (
+            ROW,
+            Bounds {
+                cap_us: BACKOFF_US - 1,
+                tries: 0,
+                ..inside
+            },
+            blank("", ""),
+            Some(PolicyError::CapBelowBackoff),
+        ),
+        (
+            ROW,
+            Bounds {
+                tries: 0,
+                ..summing(SIXTY_S + 1)
+            },
+            blank("", ""),
+            Some(PolicyError::NoTry),
+        ),
+        (
+            ROW,
+            Bounds {
+                tries: 0,
+                ..summing(SIXTY_S + 1)
+            },
+            None,
+            Some(PolicyError::NoTry),
+        ),
     ]
 }
 

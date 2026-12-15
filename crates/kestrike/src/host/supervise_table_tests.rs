@@ -64,7 +64,7 @@ impl Subject {
     pub(super) fn step(&mut self, event: Event) -> Option<Output> {
         match (self.plant, self.core.state, event) {
             (Some(Plant::NoBackoff), State::Running { .. }, Event::End { now_us, .. }) => {
-                self.core.step(event);
+                let _ = self.core.step(event);
                 self.core.state = State::Idle;
                 self.core.step(Event::Tick { now_us })
             }
@@ -361,13 +361,25 @@ fn early_rows() -> Vec<Row> {
             None,
         ),
     ];
-    let quiet = PHASES.into_iter().filter(|phase| *phase != Phase::Serving);
-    rows.extend(quiet.map(|phase| {
+    let quiet = || PHASES.into_iter().filter(|phase| *phase != Phase::Serving);
+    rows.extend(quiet().map(|phase| {
         let incarnation = inc(7);
         stay(
             "a status of the running incarnation in a phase other than Serving changes nothing",
             (CELL, Arm::Note),
             (runs(), Event::Status { incarnation, phase }),
+            None,
+        )
+    }));
+    rows.extend(quiet().map(|phase| {
+        let incarnation = inc(7);
+        stay(
+            "a status in another phase behind a Serving one leaves the incarnation served",
+            (CELL, Arm::Note),
+            (
+                core(running(true), 7, 0, None),
+                Event::Status { incarnation, phase },
+            ),
             None,
         )
     }));
@@ -845,11 +857,89 @@ fn control_a_core_that_idles_behind_a_death_by_signal_fails_every_end_starts_a_b
     assert_eq!(judged(None, None, &signalled), Ok(()));
 }
 
+/// Judges `pairs`, each an event with the output a stepper answered it with, as a run from a core built with
+/// no last incarnation.
+///
+/// # Errors
+///
+/// The rule the first judged pair breaks.
+fn refused(pairs: &[(Event, Option<Output>)]) -> Result<(), &'static str> {
+    let mut judge = Judge::new(&policy(), None);
+    pairs
+        .iter()
+        .try_for_each(|(event, output)| judge.judge(*event, *output))
+}
+
+/// Control of rule 3's two comparisons of time: the judge refuses a start that answers a tick one microsecond
+/// short of the first backoff past the last end, a wake at the end's own time and a wake one microsecond past
+/// the cap, and passes the same run with the wake and the start at the first backoff.
+#[test]
+fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_rule() {
+    let fault = Some(Ended::Fault);
+    let begun = (tick(3 * S), start(3 * S, None));
+    let ended = end(5 * S, fault, None);
+    let due = (tick(6 * S), start(6 * S, fault));
+    assert_eq!(refused(&[begun, (ended, wake(6 * S)), due]), Ok(()));
+    let early = (tick(6 * S - 1), start(6 * S - 1, fault));
+    assert_eq!(
+        refused(&[begun, (ended, wake(6 * S)), early]),
+        Err("a backoff above zero precedes each start")
+    );
+    for at_us in [5 * S, 6 * S - 1, 13 * S + 1] {
+        assert_eq!(
+            refused(&[begun, (ended, wake(at_us))]),
+            Err("a backoff above zero precedes each start"),
+            "a wake at {at_us}"
+        );
+    }
+    assert_eq!(refused(&[begun, (ended, wake(13 * S))]), Ok(()));
+}
+
+/// Control of rule 4's publish window: the judge refuses a publish try that answers neither the running
+/// child's end nor a refused try, here a status of the successor and an accepted try, and a try for another
+/// incarnation than the ended one, and passes the hand-over the core makes.
+#[test]
+fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_hand_over_rule() {
+    let held = Some(Ended::Held);
+    let publish = |of| {
+        Some(Output::Publish {
+            incarnation: inc(of),
+        })
+    };
+    let begun = (tick(3 * S), start(3 * S, None));
+    let ended = end(5 * S, held, Some(3 * S));
+    let tried = (ended, publish(3 * S));
+    let taken = published(3 * S, true);
+    assert_eq!(refused(&[begun, tried, (taken, wake(6 * S))]), Ok(()));
+    let successor = Event::Status {
+        incarnation: inc(6 * S),
+        phase: Phase::Starting,
+    };
+    let late = [
+        begun,
+        (ended, wake(6 * S)),
+        (tick(6 * S), start(6 * S, held)),
+        (successor, publish(3 * S)),
+    ];
+    assert_eq!(refused(&late), Err("hand-over precedes Starting"));
+    assert_eq!(
+        refused(&[begun, tried, (taken, publish(3 * S))]),
+        Err("hand-over precedes Starting")
+    );
+    assert_eq!(
+        refused(&[begun, (ended, publish(2 * S))]),
+        Err("hand-over precedes Starting")
+    );
+}
+
 /// The event a caller builds from a status its child published carries what the core reads of it: the
-/// status's incarnation and its phase.
+/// status's incarnation and its phase, for every phase.
 #[test]
 fn the_event_built_from_a_status_carries_its_incarnation_and_its_phase() {
-    let volume = VolumeId::new("vol-1").unwrap();
-    let status = Status::idle(Shard::new(1).unwrap(), volume, (1, inc(7)), Phase::Serving);
-    assert_eq!(Event::status(&status), serving(7));
+    for phase in PHASES {
+        let volume = VolumeId::new("vol-1").unwrap();
+        let status = Status::idle(Shard::new(1).unwrap(), volume, (1, inc(7)), phase);
+        let incarnation = inc(7);
+        assert_eq!(Event::status(&status), Event::Status { incarnation, phase });
+    }
 }

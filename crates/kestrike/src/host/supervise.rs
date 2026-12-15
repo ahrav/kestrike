@@ -4,11 +4,21 @@
 //! no process and holds no thread: every time is a count of microseconds of the host's `CLOCK_BOOTTIME` that the
 //! caller passes in, so the process that supervises an owner and a simulation that steps one drive the same value.
 //!
-//! The caller's side of the protocol: [`Event::Tick`] with its clock's reading once at its own start and again
-//! when the time of an [`Output::Wake`] has come; [`Event::Status`] for each status its child publishes;
-//! [`Event::End`] once its child has ended; [`Event::Published`] with the cell's answer to each
-//! [`Output::Publish`]; [`Event::Stop`] when it is asked to stop. The core is total: an event that is out of place
-//! in a state changes nothing and has no output.
+//! The caller's side of the protocol:
+//!
+//! - [`Event::Tick`] with its clock's reading once at its own start, and again when the time of an
+//!   [`Output::Wake`] has come. A first tick that reads zero on a core built with no last incarnation starts
+//!   nothing and asks for no wake, so a caller whose clock can read zero ticks again until a start answers.
+//! - [`Event::Status`] for each status its child publishes, every one of them ahead of that child's end.
+//! - One [`Event::End`] for each [`Output::Start`], once that child has ended, through [`Unpublished::end`]. The
+//!   end names no incarnation, so the core takes it for the running child's: a caller reads each end from that
+//!   child's own descriptor and sends it once. A start the caller could not carry out is answered with an end
+//!   at that time, with no label and no status.
+//! - [`Event::Published`] with the cell's answer to each [`Output::Publish`]. A publish whose status
+//!   [`Unpublished::status`] does not hand out is answered as a refused try.
+//! - [`Event::Stop`] when it is asked to stop.
+//!
+//! The core is total: an event that is out of place in a state changes nothing and has no output.
 //!
 //! The core reads two fields of a status, its incarnation and its phase, and holds no status. [`Unpublished`] is
 //! where a caller holds one: it keeps the final status an ended child returned unpublished, names that status's
@@ -28,14 +38,15 @@
 //! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Bounds::backoff_us`], which a policy
 //!   holds above zero, counted from the time of the child's end. The backoff doubles with each consecutive
 //!   incarnation that ended without publishing `Serving`, up to [`Bounds::cap_us`], and no count of ends stops the
-//!   restarts. The clock's range does: a backoff whose end lies past `u64::MAX` never ends, and
-//!   [`Incarnation::next`] assigns nothing after `u64::MAX`.
+//!   restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
+//!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
+//!   `u64::MAX`.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Bounds::tries`]
-//!   times, and the tries end, published or abandoned, before the next start. A death by signal leaves nothing to
-//!   hand over.
+//!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
-//!   exits at that child's end, or exits at once when no child runs, abandoning a pending hand-over: the status
-//!   cell ends with its holder.
+//!   exits at that child's end, with no publish try of the final status that child returned, or exits at once
+//!   when no child runs, abandoning a pending hand-over. The caller that takes the exit ends the holder of the
+//!   volume's status cell, so no status waits for a reader.
 //! - EVERY-END-RESTARTS: every end of a child starts a backoff, whatever its exit label: a stop the child took by
 //!   itself, a held end, a fault and a death by signal alike. Only a stop request ends the core.
 //! - STALE-DROPPED: a status of an incarnation other than the running one changes nothing, an unpublished final
@@ -49,11 +60,11 @@ use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
 use crate::failover::report::{Ended, Phase};
 
-/// The first backoff, 1 s. A working value until the owner adopts another.
+/// A first backoff of 1 s.
 pub const BACKOFF_US: u64 = 1_000_000;
-/// The backoff's cap, 8 s. A working value until the owner adopts another.
+/// A backoff cap of 8 s.
 pub const BACKOFF_CAP_US: u64 = 8_000_000;
-/// The publish tries of one hand-over, 3. A working value until the owner adopts another.
+/// Three publish tries a hand-over.
 pub const PUBLISH_TRIES: u32 = 3;
 
 /// The values a [`Policy`] is built from. Every time is in microseconds.
@@ -305,6 +316,7 @@ impl Unpublished {
 
     /// The event of a child's end at `now_us` under `label`. The keeper takes the final status the child
     /// returned unpublished, or none, in place of the one it held.
+    #[must_use = "the core learns of the end from the event"]
     pub fn end(
         &mut self,
         now_us: u64,
@@ -320,7 +332,8 @@ impl Unpublished {
     }
 
     /// The status to publish for an [`Output::Publish`] that names `incarnation`: the kept status where it
-    /// carries that incarnation, and `None` where the keeper holds another incarnation's status or none.
+    /// carries that incarnation, and `None` where the keeper holds another incarnation's status or none. A
+    /// caller answers a `None` as a refused try, [`Event::Published`] with `accepted` false.
     pub fn status(&self, incarnation: Incarnation) -> Option<&Status> {
         self.0
             .as_deref()
@@ -382,7 +395,8 @@ pub const TABLE: [[Arm; EVENTS]; STATES] = {
 };
 
 // Each arm that reads a state's fields stands only in that state's row, and each that reads an event's fields
-// only in that event's column, so the branch an arm keeps for any other state or event is never taken.
+// only in that event's column, so the branch an arm keeps for any other state or event is never taken. The
+// forwarded stop stands only where a child runs.
 const _: () = {
     let mut row = 0;
     while row < STATES {
@@ -427,10 +441,6 @@ impl Core {
         }
     }
 
-    pub const fn policy(&self) -> &Policy {
-        &self.policy
-    }
-
     pub const fn state(&self) -> &State {
         &self.state
     }
@@ -445,13 +455,15 @@ impl Core {
         self.streak
     }
 
-    /// The exit label of the last end, and `None` before any end and behind a death by signal.
+    /// The exit label of the last end that started a backoff, and `None` before any such end and behind a death
+    /// by signal.
     pub const fn ended(&self) -> Option<Ended> {
         self.ended
     }
 
     /// Takes one event and returns what the caller does for it. The arm is the one [`TABLE`] lists for the
     /// state and the event (TABLE).
+    #[must_use = "the output is the only word of what the caller is to do"]
     pub fn step(&mut self, event: Event) -> Option<Output> {
         match (TABLE[self.state.row()][event.column()], event) {
             (Arm::Start, Event::Tick { now_us }) => self.start(now_us),
@@ -498,6 +510,7 @@ impl Core {
                 until_us: Some(until_us),
             } if now_us >= until_us => {}
             State::Backoff { until_us } => return until_us.map(|at_us| Output::Wake { at_us }),
+            // The table's placement check keeps this arm out of these states' rows.
             State::Running { .. }
             | State::HandingOver { .. }
             | State::Stopping
@@ -555,6 +568,7 @@ impl Core {
             ..
         } = self.state
         else {
+            // The table's placement check keeps this arm in the row of a running incarnation.
             return None;
         };
         self.streak = if served {
@@ -569,6 +583,7 @@ impl Core {
         }
         self.state = State::HandingOver {
             incarnation,
+            // A policy holds one publish try or more (`PolicyError::NoTry`), and this output is the first.
             tries_left: self.policy.bounds.tries - 1,
             until_us,
         };
@@ -585,6 +600,7 @@ impl Core {
             until_us,
         } = &mut self.state
         else {
+            // The table's placement check keeps this arm in the row of a hand-over.
             return None;
         };
         if *pending != incarnation {

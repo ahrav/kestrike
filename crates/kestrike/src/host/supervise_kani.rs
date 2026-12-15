@@ -3,11 +3,14 @@
 //!
 //! The first harness steps a core through six events and has the judge of `supervise_rules` pass every event
 //! with the output that answered it, so every sequence of at most six events keeps rules 1 to 5: no start while
-//! an incarnation runs or a publish try is unanswered, each start numbered `Incarnation::next` of the last one
-//! and its tick, each start but the first at least the first backoff past the last end, at most the policy's
+//! an incarnation runs or a publish try is unanswered, a publish try only in answer to the running child's end
+//! or to a refused try and only for the ended incarnation, each start numbered `Incarnation::next` of the last
+//! one and its tick, each start but the first at least the first backoff past the last end, at most the policy's
 //! tries a hand-over, and no start behind a stop request. The judge reads rule 6 in the same run, as far as six
 //! events show it: an end is answered with a publish try or a wake, and no exit comes without a stop request.
-//! The planted cores of the core's cases break each rule under this judge.
+//! The judge does not hold that a tick at or past a backoff's end starts the next incarnation; the core's
+//! cases state that with exact outputs. The planted cores and the refused pairs of the core's cases break each
+//! rule under this judge.
 //!
 //! Bounds of the first harness: six events, each a tick, a status, an end, an answer or a stop request; every
 //! time any `u64`, in any order; every incarnation any value above zero, so an event names the running
@@ -18,7 +21,8 @@
 //!
 //! The second harness takes every `Bounds`, with a named wait or none, compares the constructor's answer with
 //! the rule written over a 128-bit sum, which no three `u64` bounds overflow, and holds the backoff of an
-//! admitted policy inside its first value and its cap for every streak, twice the streak before it or the cap.
+//! admitted policy inside its first value and its cap for every streak, and from a streak of one on twice the
+//! streak before it or the cap.
 
 #[cfg(kani)]
 mod verification {
@@ -95,6 +99,8 @@ mod verification {
         let (mut starts, mut tries, mut exits) = (0u8, 0u8, 0u8);
         let (mut forwarded, mut published, mut abandoned, mut doubled) =
             (false, false, false, false);
+        // Whether a start followed a hand-over the cell accepted.
+        let mut behind = false;
         // The time of the last end, for the wake behind it.
         let mut ended_us = 0u64;
         for _ in 0..EVENTS {
@@ -115,7 +121,10 @@ mod verification {
                 | Event::Stop => {}
             }
             match output {
-                Some(Output::Start { .. }) => starts += 1,
+                Some(Output::Start { .. }) => {
+                    starts += 1;
+                    behind |= published;
+                }
                 Some(Output::Publish { .. }) => tries += 1,
                 Some(Output::Wake { at_us }) => {
                     doubled |= bounds.backoff_us < bounds.cap_us / 2
@@ -131,7 +140,7 @@ mod verification {
         // A restart from a core that was built with no last incarnation.
         kani::cover!(last.is_none() && starts == 2);
         // A hand-over the cell accepts, and the restart behind it.
-        kani::cover!(published && starts == 2);
+        kani::cover!(behind);
         // A hand-over abandoned at the third of three refused tries, and the restart behind it.
         kani::cover!(abandoned && bounds.tries == 3 && tries == 3 && starts == 2);
         // A stop request forwarded to a running child, and the exit at that child's end.

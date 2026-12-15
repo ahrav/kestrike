@@ -1,8 +1,8 @@
 //! The keeper of an ended child's unpublished final status, [`Unpublished`]: what it keeps at an end and for
-//! which incarnation it hands a status out.
+//! which incarnation it hands a status out, alone and beside a core.
 
-use super::table_tests::{S, inc};
-use super::{Event, Unpublished};
+use super::table_tests::{S, inc, policy, published, start, tick, wake};
+use super::{Core, Event, Output, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Status;
@@ -47,7 +47,7 @@ fn a_publish_for_the_kept_incarnation_gets_the_status_and_one_for_another_gets_n
 #[test]
 fn a_new_end_replaces_the_kept_status() {
     let mut keeper = Unpublished::new();
-    keeper.end(5 * S, None, Some(held(7)));
+    let _ = keeper.end(5 * S, None, Some(held(7)));
     let event = keeper.end(9 * S, None, Some(held(8)));
     let stated = Event::End {
         now_us: 9 * S,
@@ -64,7 +64,7 @@ fn a_new_end_replaces_the_kept_status() {
 #[test]
 fn an_end_with_no_status_leaves_none() {
     let mut keeper = Unpublished::new();
-    keeper.end(5 * S, None, Some(held(7)));
+    let _ = keeper.end(5 * S, None, Some(held(7)));
     let label = Some(Ended::Stopped);
     let event = keeper.end(9 * S, label, None);
     let stated = Event::End {
@@ -75,4 +75,32 @@ fn an_end_with_no_status_leaves_none() {
     assert_eq!(event, stated);
     assert_eq!(keeper.status(inc(7)), None);
     assert_eq!(keeper, Unpublished::new());
+}
+
+/// A core beside a keeper through a hand-over whose status the keeper no longer holds. A second end while the
+/// hand-over is pending is out of place for the core, which keeps its state, and still replaces what the keeper
+/// held, so the pending publish finds no status. The caller answers each such try as refused, and the
+/// hand-over closes within the policy's three tries with the restart behind it.
+#[test]
+fn a_publish_the_keeper_has_no_status_for_is_answered_refused_and_the_hand_over_closes() {
+    let mut core = Core::new(policy(), None);
+    let mut keeper = Unpublished::new();
+    assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
+    let label = Some(Ended::Held);
+    let ended = keeper.end(5 * S, label, Some(held(3 * S)));
+    let publish = Some(Output::Publish {
+        incarnation: inc(3 * S),
+    });
+    assert_eq!(core.step(ended), publish);
+    assert_eq!(keeper.status(inc(3 * S)), Some(&*held(3 * S)));
+    let repeated = keeper.end(5 * S + 1, None, None);
+    let pending = core.clone();
+    assert_eq!(core.step(repeated), None);
+    assert_eq!(core, pending);
+    assert_eq!(keeper.status(inc(3 * S)), None);
+    let refused = published(3 * S, false);
+    assert_eq!(core.step(refused), publish);
+    assert_eq!(core.step(refused), publish);
+    assert_eq!(core.step(refused), wake(6 * S));
+    assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
 }

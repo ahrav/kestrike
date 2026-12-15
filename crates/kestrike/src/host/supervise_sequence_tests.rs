@@ -196,10 +196,10 @@ impl Model {
             0..16 => tick(*now_us),
             16..22 => Event::Status {
                 incarnation: named(rng, running),
-                phase: PHASES[rng.below(8) as usize],
+                phase: PHASES[rng.below(PHASES.len() as u64) as usize],
             },
             22..30 => {
-                let label = LABELS[rng.below(9) as usize];
+                let label = LABELS[rng.below(LABELS.len() as u64) as usize];
                 let unpublished = (rng.below(2) == 0).then(|| named(rng, running).get());
                 end(*now_us, label, unpublished)
             }
