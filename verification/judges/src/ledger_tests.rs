@@ -136,11 +136,11 @@ fn the_tools_list_pins_each_wanted_tool_once() {
         ),
         (
             "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\ntools:\n  - loom 0.7.2\n",
-            ":4: a second tools list, so the file holds 2 tools lists",
+            ":4: a second tools list, so the file holds more than one",
         ),
         (
             "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\ntools:\n    - loom 0.7.2\n",
-            ":4: a second tools list, so the file holds 2 tools lists",
+            ":4: a second tools list, so the file holds more than one",
         ),
         ("system: kestrike\n", "holds no tools list"),
     ];
@@ -407,6 +407,31 @@ fn a_tools_list_keeps_each_character_of_its_lines() {
             format!("tools:\n{both}\u{85}\n"),
             "a line break other than a line feed",
         ),
+        (
+            format!("tools:\n{both}notes: x\u{1c}tools:\n"),
+            "a line break other than a line feed",
+        ),
+        (
+            format!("tools:\n{both}notes: x\u{1d}\n"),
+            "a line break other than a line feed",
+        ),
+        (
+            format!("tools:\n{both}notes: x\u{1e}\n"),
+            "a line break other than a line feed",
+        ),
+        (
+            "tools:\n  - cargo 1.99.0\n\u{a0}\n  - rustc 1.99.0\n".to_owned(),
+            "another character than a space",
+        ),
+        (
+            "tools:\n  - cargo\u{c}1.99.0\n  - rustc 1.99.0\n".to_owned(),
+            "a line break other than a line feed",
+        ),
+        (
+            "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\n  - loom 0.7.2\n  - loom 0.7.2\n"
+                .to_owned(),
+            "holds a repeated tools item loom",
+        ),
     ];
     for (text, reason) in cases {
         let detail = read(&text).expect_err("a refused project").detail;
@@ -512,4 +537,32 @@ fn a_ledger_of_another_shape_of_rows_or_mutant_is_refused() {
     .expect_err("an absolute contract name")
     .detail;
     assert!(detail.contains("resolves outside the root"), "{detail}");
+}
+
+#[test]
+fn a_document_of_more_values_than_the_limit_is_refused() {
+    let scratch = fresh();
+    let dir = canonical(&scratch);
+    let list = |items: usize| format!("[{}0]", "0,".repeat(items - 1));
+    fs::write(dir.join("at.json"), list(VALUE_LIMIT - 1)).expect("a document at the limit");
+    fs::write(dir.join("over.json"), list(VALUE_LIMIT)).expect("a document over the limit");
+    let at = json(&dir.join("at.json")).expect("a document at the limit");
+    assert_eq!(at.as_array().map(Vec::len), Some(VALUE_LIMIT - 1));
+    let detail = json(&dir.join("over.json"))
+        .expect_err("a document over the limit")
+        .detail;
+    assert!(
+        detail.contains(&format!("more than {VALUE_LIMIT} values")),
+        "{detail}"
+    );
+    let nested = format!("{{\"schema\": 1, \"rows\": {}}}", list(VALUE_LIMIT));
+    fs::write(dir.join("ledger.json"), nested).expect("a ledger over the limit");
+    let detail = row(&root(&scratch), "ledger.json", "sample-geometry")
+        .expect_err("a ledger over the limit")
+        .detail;
+    assert!(
+        detail.contains(&format!("more than {VALUE_LIMIT} values")),
+        "{detail}"
+    );
+    assert!(json(&dir.join("at.json")).is_ok());
 }
