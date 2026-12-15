@@ -82,6 +82,7 @@ set -euo pipefail
 # checkout, and Bash prints the directory it takes there.
 unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can leave this checkout" >&2; exit 1; }
 cd "$(dirname "$0")/.."
+CRATE=$PWD
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315
 DPDK_COMMIT=cf36799c473a686fa14fde9af97f917a2125d3d5
@@ -127,7 +128,7 @@ absolute() {
 }
 
 patches() {
-  (shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
+  (shopt -s nullglob; cd "$CRATE/native" && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
     | sha256sum | cut -c1-64
 }
 

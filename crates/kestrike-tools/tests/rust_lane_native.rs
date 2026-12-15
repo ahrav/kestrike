@@ -535,6 +535,9 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
     let (spdk, dpdk) = build_stand_ins(&lane, CONFIGURE, MAKE);
     let krate = scratch_crate(&lane);
+    // `build` measures from the directory it installs into, and the patch set stands in the crate.
+    made(&krate.join("native/patches"));
+    written(&krate.join("native/patches/0001-fix.patch"), PATCH);
     let machine = machine();
     let record = stub_record(&krate, &machine);
     written(&record, record_head(&machine, HEADER_DIGEST));
@@ -625,6 +628,11 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     assert!(recorded.contains(&source), "{recorded}");
     let digest = format!("Build inputs: {}\n", hexdigest(inputs.as_bytes()));
     assert!(recorded.contains(&digest), "{recorded}");
+    let listing = format!("{}  patches/0001-fix.patch\n", hexdigest(PATCH.as_bytes()));
+    let patches = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
+    assert!(recorded.contains(&patches), "{recorded}");
+    let built = read(&install.join("share/spdk-sys/build.txt"));
+    assert!(built.contains(&patches), "{built}");
     removed(&install);
     written(&record, record_head(&machine, HEADER_DIGEST));
     let step = build(&[untrapped]);
