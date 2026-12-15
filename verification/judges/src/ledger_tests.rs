@@ -392,7 +392,7 @@ fn a_tools_list_keeps_each_character_of_its_lines() {
             ":4: a line break other than a line feed",
         ),
         (
-            format!("tools:\r\n{both}"),
+            format!("tools:\r\r\n{both}"),
             ":1: a line break other than a line feed",
         ),
         (
@@ -565,4 +565,15 @@ fn a_document_of_more_values_than_the_limit_is_refused() {
         "{detail}"
     );
     assert!(json(&dir.join("at.json")).is_ok());
+}
+
+#[test]
+fn a_tools_list_with_crlf_line_ends_reads_as_with_line_feeds() {
+    let found = project(
+        "system: kestrike\r\ntools:\r\n  - cargo 1.99.0 # pin\r\n  - rustc 1.99.0\r\n",
+        &["cargo", "rustc"],
+    )
+    .expect("the pins");
+    assert_eq!(found["cargo"], "1.99.0");
+    assert_eq!(found["rustc"], "1.99.0");
 }

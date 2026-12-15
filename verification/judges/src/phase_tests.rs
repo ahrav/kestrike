@@ -1823,3 +1823,13 @@ fn a_relative_path_entry_under_a_relative_phase_directory_is_found_once() {
     assert!(printed.contains("helper: ran: Exited(0)"), "{printed}");
     assert_eq!(recorded(&scratch, "out"), "found\n");
 }
+
+#[test]
+fn a_named_path_below_a_file_reports_the_kernels_error() {
+    let scratch = fresh();
+    std::fs::write(scratch.path().join("file"), "").expect("a file");
+    let status = named_run(&scratch, scratch.path(), "./file/tool", "/usr/bin:/bin");
+    assert_eq!(status, Status::Unstarted);
+    let err = recorded(&scratch, "err");
+    assert!(err.starts_with("./file/tool: Not a directory"), "{err}");
+}
