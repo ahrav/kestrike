@@ -1402,7 +1402,8 @@ impl Fleet<'_> {
     }
 
     /// The fleet's directory of `zone`: each member host with its placement and its state, `Retired` for a host the
-    /// run retired, `Draining` for a host a case names ([`Fleet::draining`]) and `Active` for every other.
+    /// run retired, `Draining` for a host a case names ([`Fleet::draining`]) and `Active` for every other. The
+    /// listing's version rises once, with the run's retirement, and no change of the named draining hosts raises it.
     pub(super) fn directory(&self, zone: Zone) -> Directory<ReconcilerProjection> {
         let state = |host: u64| {
             if self.recon.retired.contains(&host) {

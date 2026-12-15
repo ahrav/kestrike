@@ -175,9 +175,8 @@ pub(crate) struct Transfer {
     pub(crate) shard: u32,
     pub(crate) from: u64,
     pub(crate) to: u64,
-    /// The state of the target's entry in the zone view of the survey the admitting tick actuated: what that tick
-    /// read of the directory, whatever the directory lists later. `None` where that survey holds no zone view or
-    /// its view lists no entry of the target.
+    /// The state of the target's entry in the zone view of the survey the admitting tick actuated. `None` where that
+    /// survey holds no zone view or its view lists no entry of the target.
     pub(crate) target_state: Option<DirectoryState>,
     pub(crate) handed: Option<u64>,
     pub(crate) stopped: Option<(u64, crate::oracle::Tenure)>,
