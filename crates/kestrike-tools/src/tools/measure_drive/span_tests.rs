@@ -16,7 +16,8 @@ use super::{Admission, Client, Decided, Plan, StandIn, Stop, Tape, drive};
 /// The fills of the load of the cases' workload, one decision each.
 const LOADED: usize = 12;
 
-fn tape() -> Tape {
+/// The tape of the cases' workload under the cases' plan.
+pub(super) fn tape() -> Tape {
     let plan = Plan::read(PLAN).expect("the plan reads");
     Tape::read(&tape_text(), plan).expect("the tape reads")
 }
