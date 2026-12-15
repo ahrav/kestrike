@@ -3,8 +3,12 @@
 //! - CAPS: every admission leaves the flight, its hosts and its transfers, within both caps of [`Bounds`], and
 //!   [`room`] refuses while the flight already stands above a cap. A reported exit the gate did not admit counts its
 //!   host in flight and counts as a transfer, since a report does not name an exit's kind.
-//! - APART: no admission puts a shard record's owner host and standby host in flight together, and none makes the
-//!   target of an unreleased transfer the standby of another owner in flight.
+//! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
+//!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
+//!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target reports a volume of
+//!   that shard that may hold a role ([`Reason::Inventory`]). The check reads the action host's fresh report and,
+//!   for a transfer, the target's too. A named standby whose fresh report lists no such volume passes this check
+//!   even while the owner is in flight. The standby's attachment to the shard remains uncertain.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees
 //!   nothing.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
@@ -27,7 +31,7 @@ use std::num::NonZeroU32;
 
 use sha2::{Digest, Sha256};
 
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeState};
 use crate::failover::report::status::positions;
 use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport};
 use crate::failover::rollout::formats::{FormatSet, compatible};
@@ -356,8 +360,10 @@ pub enum Reason {
     HostMove,
     /// The host named in a `HostMove` owns a shard.
     Owns,
-    /// The view holds no verified inventory of the zone's shard records ([`Inputs::inventory`]), so a record
-    /// outside the view's shards may name the host of a `HostMove` owner.
+    /// A `HostMove` requires the view to hold a verified inventory of the zone's shard records
+    /// ([`Inputs::inventory`]). For a restart or transfer, the view must include `entry.shard` for each entry in the
+    /// host's report whose `volume_state` is `None`, `Provisioning`, `Fresh`, or `Active`, and for a transfer in the
+    /// target's report too ([`Gate::check`]).
     Inventory,
 }
 
@@ -633,6 +639,7 @@ pub struct Inputs {
     /// The survey holds a verified inventory of the zone's shard records and the view lists the shard of each.
     /// Without it the view lists the shards of the directory alone, and a shard record the directory omits can name
     /// any host owner unseen. The gate accepts a `HostMove` and stamps a standing move only with it.
+    /// [`Reason::Inventory`] also names the restart and transfer refusal on an omitted shard's volume.
     pub inventory: bool,
 }
 
@@ -2413,7 +2420,8 @@ impl Gate {
     /// standing move of the host or of its transfer's target, the host's unverified action or reported exit, the
     /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
     /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
-    /// stands by for.
+    /// stands by for. The gate checks fresh reports from the host and any transfer target for volumes that may hold a
+    /// role on shards the view omits ([`Reason::Inventory`]).
     fn check(
         &self,
         action: &Action,
@@ -2537,6 +2545,21 @@ impl Gate {
                 owner_ready(record, observation)?;
             }
         }
+        let reports_omitted = |report: &HostReport| {
+            (report.entries.iter())
+                .any(|entry| may_hold_role(entry) && observation.shard(entry.shard).is_none())
+        };
+        let target_report = match target(action) {
+            Some(to) => Some(observation.report(to).ok_or(Reason::Stale)?),
+            None => None,
+        };
+        let omitted = reports_omitted(report) || target_report.is_some_and(reports_omitted);
+        #[cfg(test)]
+        let omitted =
+            !super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) && omitted;
+        if omitted {
+            return Err(Reason::Inventory);
+        }
         Ok(())
     }
 }
@@ -2585,6 +2608,15 @@ fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<()
 /// A serving owner entry with nothing withheld and no refusal.
 fn usable(entry: &crate::failover::report::VolumeEntry) -> bool {
     entry.serving == Some(Serving::Serving) && !entry.withheld && entry.refusal.is_none()
+}
+
+/// `entry`'s volume may hold either role in its shard's pair when `volume_state` is `None`, `Provisioning`,
+/// `Fresh`, or `Active`. A retired volume can stay attached (RETIRE-DISPLACED in `zone_loop::replace`).
+fn may_hold_role(entry: &crate::failover::report::VolumeEntry) -> bool {
+    !matches!(
+        entry.volume_state,
+        Some(VolumeState::Retired | VolumeState::Deleted)
+    )
 }
 
 /// Whether the build of `digest` and the release's target each read every format version the other writes.
