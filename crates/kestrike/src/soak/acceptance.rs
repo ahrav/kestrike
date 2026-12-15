@@ -256,8 +256,8 @@ fn refusal(
 ///
 /// # Errors
 ///
-/// A phase that outlived its deadline where the containment returned, and a stop or an unregistration that failed.
-/// On each the environment still counts the registration, and the caller runs no finish and no release.
+/// The caller skips `finish` and `release` if containment returns after a phase deadline or if stop or
+/// unregistration fails.
 #[expect(
     clippy::too_many_arguments,
     reason = "the step takes the reservation of its deadlines with its host, device, limits and output"

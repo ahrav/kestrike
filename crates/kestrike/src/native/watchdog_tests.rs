@@ -322,7 +322,7 @@ fn a_drop_that_wins_the_locked_race_ends_the_deadline_with_no_clock_reading() {
     assert_eq!(observer.entries(), 0);
     assert!(
         !watchdog::expired(&shared),
-        "the expiry flag stays clear after the disarm"
+        "the expiry flag stays clear after the drop"
     );
     assert_eq!(
         *script.waits.lock().unwrap(),
@@ -496,6 +496,33 @@ fn a_reserved_worker_idles_until_its_begin_and_times_a_full_deadline_from_that_r
         0,
         "a worker dropped idle contains nothing"
     );
+}
+
+#[test]
+fn a_checkpoint_measures_a_deadline_from_a_begin_at_a_later_clock_reading() {
+    for (short, decided) in [
+        (Duration::from_nanos(1), Disarm::Ended),
+        (Duration::ZERO, Disarm::Expired),
+    ] {
+        let script = Arc::new(Script::default());
+        let observer = Observer::new(None);
+        let reserved = Watchdog::reserve_with(DEADLINE, observer.clone(), script.clone()).unwrap();
+        observer.watched.set(reserved.shared());
+        script.until_waiting(1);
+        script.advance(DEADLINE * 3);
+        let watchdog = reserved.begin();
+        script.until_timing();
+        assert!(
+            !watchdog.due(),
+            "a deadline begun at three bounds on the clock has its whole bound left"
+        );
+        script.advance(DEADLINE * 4 - short);
+        assert_eq!(watchdog.due(), decided == Disarm::Expired, "{short:?}");
+        assert_eq!(watchdog.disarm(), decided, "{short:?}");
+        drop(watchdog);
+        let contained = usize::from(decided == Disarm::Expired);
+        assert_eq!(observer.entries(), contained, "{short:?}");
+    }
 }
 
 #[test]

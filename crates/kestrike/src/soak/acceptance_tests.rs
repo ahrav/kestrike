@@ -2161,8 +2161,10 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
             let rows = [
                 ("attach", Deadline::Attach, refused, "0000:5c:1e.7"),
                 ("stop", Deadline::Stop, Live::Recorded, "0000:5c:1f.0"),
+                ("stop", Deadline::Stop, Live::DetachRefused, "0000:5c:1f.1"),
             ];
             for (phase, which, live, bdf) in rows {
+                let detached = !matches!(live, Live::DetachRefused);
                 let setup = recorded_attach(0, live, bdf);
                 let (deadlines, supervisor) =
                     (Deadlines::default(), Arc::new(Contained::default()));
@@ -2192,7 +2194,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                 );
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{phase}");
                 assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
-                assert!(!scripted_attached(bdf), "{phase}: the detach returned zero");
+                assert_eq!(scripted_attached(bdf), !detached, "{phase}: {bdf}");
                 let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
                 assert!(
                     claimed(&locks, bdf),
