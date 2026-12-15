@@ -3182,7 +3182,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
 
 #[test]
 fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
-    use super::binding::{BOOT, Binder, Check, mappings_path};
+    use super::binding::{BOOT, Binder, Check, RecordStep, eio_on, mappings_path};
     use super::binding_tests::{EBS, planted};
     use super::measure::{Standing, bind};
     let scratch = Scratch::new();
@@ -3205,9 +3205,12 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     let manifest = mappings.manifest();
     let mut now = clock();
     let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let bound = with_one_failed_directory_sync(|| {
+    let failed = (RecordStep::DirectorySync, eio_on(&state));
+    let (bound, reached) = super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || {
         bind(&device, &manifest, &binder, lock, limit, &inputs.base())
     });
+    let synced = (RecordStep::DirectorySync, Some(failed.1));
+    assert!(reached.contains(&synced), "the state directory's sync: {reached:?}");
     let (why, standing) = bound.unwrap_err();
     assert!(why.starts_with("mappings: "), "{why}");
     assert_eq!(standing, Standing::None);
