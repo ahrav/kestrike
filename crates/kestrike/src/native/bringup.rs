@@ -244,9 +244,9 @@ pub enum Cause<E> {
     /// body took the proof of the port it handed back, the port holds no
     /// lease and nothing was asked.
     Unproven,
-    /// A pool came back from its release with this report: its device holds
-    /// an object of it, or the proof is another device's.
-    Pool(OpsReport),
+    /// `outstanding` counts objects in use when `release_pool` returns the
+    /// pool.
+    Pool { report: OpsReport, outstanding: u32 },
     /// The registration refused a stop proof, or its undo failed or was cut
     /// short by the watchdog, as the step says.
     Registration(RegistrationError),
@@ -1106,7 +1106,13 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                     stopped = self
                         .stages
                         .release_pool(pool, stopped)
-                        .map_err(|(pool, _)| (stage, Cause::Pool(pool.report())))?;
+                        .map_err(|(pool, _)| {
+                            let cause = Cause::Pool {
+                                report: pool.report(),
+                                outstanding: pool.ops().outstanding(),
+                            };
+                            (stage, cause)
+                        })?;
                     self.ran.push(stage);
                 }
                 registration

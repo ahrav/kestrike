@@ -7,6 +7,7 @@
 //! registration count, the port's stop and close, and the arena's release.
 
 use std::cell::{Cell, RefCell};
+use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -33,8 +34,8 @@ use super::pci::Function;
 use super::pci_tests::Dir;
 use super::recovery::RecoveryWatch;
 use super::registration::{
-    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
-    Unregistered,
+    ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
+    Retained, Unregistered,
 };
 use super::registration_tests::{Call, Fake, Recorder, register};
 use super::watchdog::{Supervisor, Watchdog};
@@ -133,6 +134,8 @@ enum Plant {
     SettledBack,
     /// The caller's stop returns `None` and retains any held lease.
     NoProof,
+    /// The script builds the header pool over the caller's device id.
+    ForeignPool,
 }
 
 /// The calling thread's core under the script.
@@ -153,6 +156,8 @@ struct Script {
     fail: Cell<Option<Stage>>,
     plant: Cell<Option<Plant>>,
     log: RefCell<Vec<Step>>,
+    /// The device the caller's stage leased.
+    caller: Cell<Option<DeviceId>>,
 }
 
 impl Script {
@@ -236,6 +241,30 @@ fn pool(mock: &MockPool, lease: &DeviceLease) -> PacketMempool<'static> {
         );
     }
     PacketMempool::mocked(mock.mp, state, lease.device())
+}
+
+/// The pair gives the refused dequeue count and the outstanding object count for the pool refused at `stage`, in that order.
+fn refusal(stage: ReleaseStage) -> (u64, u32) {
+    match stage {
+        ReleaseStage::ReceivePool => (1, 2),
+        ReleaseStage::HeaderPool => (2, 1),
+        _ => (3, 4),
+    }
+}
+
+fn occupy(state: &OpsState, refused: u64, out: u32) {
+    let mut slots = vec![MaybeUninit::uninit(); state.count() as usize + 1];
+    for _ in 0..refused {
+        assert!(!state.take(&mut slots), "a dequeue above the count");
+    }
+    if state.role() == Role::Header {
+        for _ in 0..out {
+            std::mem::forget(state.pool().acquire().expect("a free header buffer"));
+        }
+    } else {
+        assert!(state.take(&mut slots[..out as usize]), "free objects");
+    }
+    assert_eq!(state.outstanding(), out);
 }
 
 impl Stages<TestPlatform> for Scripted {
@@ -385,6 +414,11 @@ impl Stages<TestPlatform> for Scripted {
         // SAFETY: as for the receive pool's mock: this stage is the header kind's first user, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
+        if self.script.plants(Plant::ForeignPool) {
+            let caller = self.script.caller.get().expect("the caller leased");
+            assert!(mock.state.pool().claim_served());
+            return Ok(PacketMempool::mocked(mock.mp, mock.state, caller));
+        }
         Ok(pool(&mock, device))
     }
 
@@ -531,8 +565,11 @@ impl Stages<TestPlatform> for Scripted {
             // The release is recorded behind the arena's.
             return Ok(stopped);
         }
-        if self.script.down(stage) || stopped.device() != pool.device() || state.outstanding() != 0
-        {
+        if self.script.down(stage) {
+            let (refused, out) = refusal(stage);
+            occupy(state, refused, out);
+        }
+        if stopped.device() != pool.device() || state.outstanding() != 0 {
             return Err((pool, stopped));
         }
         let kept = stage == ReleaseStage::HeaderPool && self.script.plants(Plant::KeptPool);
@@ -636,7 +673,9 @@ impl CallerStage<TestPlatform> for Caller {
         if self.script.up(Stage::CallerAttach) {
             return Err(Refused);
         }
-        self.lease = Some(registration.device_attached());
+        let lease = registration.device_attached();
+        self.script.caller.set(Some(lease.device()));
+        self.lease = Some(lease);
         Ok(())
     }
 
@@ -1168,6 +1207,8 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
 /// each asked the supervisor once; the watchdog's expiry holds ahead of the
 /// undo, of the port's close, of the caller's detach and of the
 /// environment's finish alike.
+/// Each refused pool reports its refused dequeue count and outstanding
+/// object count.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1182,7 +1223,13 @@ fn each_refused_release_stage_ends_the_release_there() {
             retained: true,
         })
     };
-    let pool = Cause::Pool(super::OpsReport::default());
+    let pool = |refused, outstanding| Cause::Pool {
+        report: super::OpsReport {
+            refused,
+            ..Default::default()
+        },
+        outstanding,
+    };
     let blocked = Cause::ReleaseBlocked {
         held: PoolKind::ALL.map(|kind| (kind, 0)),
         served: PoolKind::ALL.map(|kind| (kind, kind == PoolKind::PacketHeader)),
@@ -1205,19 +1252,19 @@ fn each_refused_release_stage_ends_the_release_there() {
         (
             Plant::Refuse(ReleaseStage::ReceivePool),
             ReleaseStage::ReceivePool,
-            pool,
+            pool(1, 2),
             0,
         ),
         (
             Plant::Refuse(ReleaseStage::HeaderPool),
             ReleaseStage::HeaderPool,
-            pool,
+            pool(2, 1),
             0,
         ),
         (
             Plant::Refuse(ReleaseStage::PayloadPool),
             ReleaseStage::PayloadPool,
-            pool,
+            pool(3, 4),
             0,
         ),
         (
@@ -1391,6 +1438,21 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     let port = ReleaseStage::PortStop;
     assert_eq!(ended.release, Err(held(port, Cause::Unproven, &[stop])));
     assert_eq!(downs(&log), [stop, port]);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    // The device mismatch blocks the header pool's release even with zero outstanding objects.
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, Some(Plant::ForeignPool));
+    assert_eq!(ended.body, Err(StartError::Burst(BurstError::Port)));
+    let (receive, header) = (ReleaseStage::ReceivePool, ReleaseStage::HeaderPool);
+    let foreign = Cause::Pool {
+        report: super::OpsReport::default(),
+        outstanding: 0,
+    };
+    let ran = [stop, port, receive];
+    assert_eq!(ended.release, Err(held(header, foreign, &ran)));
+    assert_eq!(downs(&log), [stop, port, receive, header]);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
 }
