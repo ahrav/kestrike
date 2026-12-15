@@ -26,8 +26,9 @@
 //!   answer's kind.
 //! - FLOW: a header also holds its slot where the transport reads a request's wire slot, so an exchange's
 //!   datagrams leave from the source port the transport gives that slot, in both directions. An exchange takes
-//!   the lowest free slot, as a request of the cache does, so a part at depth `d` runs on the slots below `d` and
-//!   spreads over the host's source ports as the cache's requests at that depth do. An exchange stays on one
+//!   the lowest free slot, as a request of the cache does, so a rate part at depth `d` runs on the slots below
+//!   `d`, the open part on the slots below its largest count in flight, and a part spreads over the host's
+//!   source ports as the cache's requests at that depth do. An exchange stays on one
 //!   flow, as a request of the cache of at most [`STRIPE`] DATA datagrams does, and the pinger refuses a plan
 //!   with a longer object.
 //! - SPAN: a row's `start_us` is the clock read at the send of its request, and its `end_us` the clock read

@@ -24,9 +24,10 @@ fn figures(file: &Value, part: usize, op: &str, failed: &str) -> [Value; 6] {
 }
 
 /// The record holds the kind, each file's header as written and five parts in the file's order. A part of the
-/// open section holds both operations with no rate, and a rate part its one operation with its rate: every
-/// rate row of the fixture lasts half its gap, and the volume's 1,000 reads at depth 4 carry their classes'
-/// body bytes in one second.
+/// open section holds both operations with no rate, its reads and hits with the large object's count, median
+/// and p99, and a rate part its one operation with its rate: every rate row of the fixture lasts half its gap,
+/// and the volume's 1,000 reads at depth 4 carry their classes' body bytes in one second. A row that is not
+/// `ok` is counted under its file's word for it.
 #[test]
 fn the_record_holds_both_headers_and_each_part_s_figures() {
     let fixture = |which| read(which, &samples(which, 3)).unwrap();
@@ -62,11 +63,41 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
     );
     assert_eq!(
         figures(transport, 0, "hit", "lost").to_vec(),
-        whole([2211, 0, 2156, 3350, 3549])
+        whole([2211, 0, 4212, 6600, 6998])
     );
     assert_eq!(
         figures(transport, 0, "fill", "lost").to_vec(),
-        whole([789, 0, 5394, 5710, 5781])
+        whole([789, 0, 5788, 6420, 6562])
+    );
+    let Value::Array(opened) = member(device, "parts") else {
+        panic!("parts is no array");
+    };
+    let large = |file: &Value, op: &str| {
+        let Value::Array(parts) = member(file, "parts") else {
+            panic!("parts is no array");
+        };
+        let held = member(member(member(&parts[0], "ops"), op), "large");
+        ["ok", "p50_us", "p99_us"].map(|key| member(held, key).clone())
+    };
+    assert_eq!(large(device, "read"), [690, 3344, 3683].map(Value::Integer));
+    assert_eq!(
+        large(transport, "hit"),
+        [690, 4788, 5466].map(Value::Integer)
+    );
+    let Value::Object(writes) = member(member(&opened[0], "ops"), "write") else {
+        panic!("the writes are no object");
+    };
+    assert!(
+        writes.iter().all(|(key, _)| key != "large"),
+        "the writes hold no large figures"
+    );
+    let failed = samples(Which::Volume, 3).replacen("\"ok\"", "\"error\"", 1);
+    let failed = text(&workload(), &read(Which::Volume, &failed).unwrap(), &wire);
+    let failed = parse(failed.as_bytes()).unwrap();
+    assert_eq!(
+        figures(member(&failed, "volume"), 0, "read", "error")[..2],
+        [2210, 1].map(Value::Integer),
+        "the first read counted as an error"
     );
     let bodies = [8192u64, 15_743, 241_011, 8076];
     let section = taped(3).saturation;

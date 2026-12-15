@@ -26,24 +26,27 @@ plan prints the figures of the workload file that the raw cases of the cache cra
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
 lines reads the raw samples file of the volume and of the wire, builds the tape of their seed again from the
-workload file and refuses a file unless: its header names the workload's kind, its digest, one of its seeds
-and a commit of 40 hexadecimal digits; both headers name one seed; its facts follow the derivation; its open
-part holds the open section's first rate * steady_s rows with their offsets, operations and classes; and its
-rate parts hold the depths 1 and concurrency, run for saturation_s or longer and hold their section's classes
-in order. It then prints one MEASURE line for each of the kind's seven rows. A latency line is the volume's
-nearest-rank quantile plus the wire's median over the same rows of the mix, with low and high the volume's
-values at the ranks of the 95 percent interval plus that median. A throughput line is the smaller of the
-volume's and the wire's body bytes a second at depth concurrency, with low and high the least and greatest
-of ten equal parts of that part. A rate is taken over a rate part's first saturation_s, in which the part
-holds its depth: a row that ends behind it counts for no rate. A row that is not ok counts for no line, and
-a sentence on standard error counts such rows; a line with no value prints no line and one sentence on
-standard error.
+workload file, in memory, and refuses a file unless: its header names the workload's kind, its digest, one of
+its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit; its
+facts follow the derivation; its open part holds the open section's first rate * steady_s rows with their
+offsets, operations and classes; and its rate parts hold the depths 1 and concurrency, span saturation_s or
+longer and hold their section's classes in order. A line of a file holds at most 4096 bytes and a part at
+most 33554432 rows. It then prints one MEASURE line for each of the kind's seven rows. A latency line is the
+volume's nearest-rank quantile plus the wire's median over the same rows of the mix, with low and high the
+volume's values at the ranks of the 95 percent interval plus that median. A throughput line is the smaller
+of the volume's and the wire's body bytes a second at depth concurrency, with low and high the least and
+greatest of ten equal parts. A rate and its ten parts are taken over a rate part's first saturation_s, the
+span in which the part holds its depth: a row that ends behind it counts for no rate. A row that is not ok
+counts for no line, and a sentence on standard error counts such rows; a line with no value prints no line
+and one sentence on standard error.
 --record FILE creates FILE, which holds no entry, with one JSON object: both headers and, for each part and
-operation, the counts by outcome, the median, p90 and p99 in microseconds and the rate of a rate part.
+operation, the counts by outcome, the median, p90 and p99 in microseconds and the rate of a rate part, with
+the large object's count, median and p99 for the open part's reads and hits.
 A workload file is read up to 1 MiB. Exit 0 once the output is written whole. Exit 1 for an input refused or
 unread and for a record path that holds an entry, with standard output empty and no record created. Exit 2
 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3
-where a write of the lines or of the record returns an error.";
+where a write of the lines or of the record returns an error: the record is written ahead of the lines, so
+FILE can then stand, whole or in part, and a second run takes another path.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {
@@ -91,7 +94,7 @@ pub struct Output {
 ///
 /// # Errors
 ///
-/// A file that is unread or refused, with its path, and two headers of two seeds.
+/// A file that is unread or refused, with its path, and two headers of two seeds or of two commits.
 pub fn judged(workload: &Workload, volume: &Path, wire: &Path) -> Result<Output, String> {
     let opened = |which: Which, path: &Path| {
         let file = input::open_regular(path).map_err(|error| format!("{path:?}: {error}"))?;
@@ -104,6 +107,12 @@ pub fn judged(workload: &Workload, volume: &Path, wire: &Path) -> Result<Output,
         let other = transport.seed();
         return Err(format!(
             "{volume:?} names the seed {seed} and {wire:?} the seed {other}"
+        ));
+    }
+    if device.commit() != transport.commit() {
+        let (built, other) = (device.commit(), transport.commit());
+        return Err(format!(
+            "{volume:?} names the commit {built} and {wire:?} the commit {other}"
         ));
     }
     let schedule = Schedule::of(workload, seed);

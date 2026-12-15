@@ -8,10 +8,10 @@
 //!
 //! What an accepted file holds:
 //!
-//! - The header names the workload's kind and digest, one of its seeds and a commit of 40 hexadecimal digits, and
-//!   its `facts` follow the ceiling run's derivation: the volume's block is a power of two from 512 to 4,096
-//!   bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the commands of
-//!   the longest object at that block and transfer; the wire's `data_datagrams` are each class's
+//! - The header names the workload's kind and digest, one of its seeds and a commit of 40 lowercase hexadecimal
+//!   digits, and its `facts` follow the ceiling run's derivation: the volume's block is a power of two from 512
+//!   to 4,096 bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the
+//!   commands of the longest object at that block and transfer; the wire's `data_datagrams` are each class's
 //!   `ceil((body + metadata) / 8192)`.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset, and carries the tape row's operation and class.
@@ -110,13 +110,30 @@ pub struct Part {
     pub samples: Vec<Sample>,
 }
 
-/// An accepted file: its header as written, its seed and its five parts in the file's order.
+/// An accepted file: its header as written and its five parts in the file's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raw {
     pub which: Which,
     pub header: String,
-    pub seed: u64,
     pub parts: Vec<Part>,
+}
+
+impl Raw {
+    /// The part that follows the tape's open section.
+    pub fn open(&self) -> &Part {
+        &self.parts[0]
+    }
+
+    /// The rate part at depth `concurrency` of the operation for a key above the population, as `above` says,
+    /// or below it.
+    pub fn rate(&self, above: bool) -> &Part {
+        &self.parts[if above { 4 } else { 2 }]
+    }
+}
+
+/// The span in which a rate part holds its depth, in microseconds: the workload's `saturation_s`.
+pub fn saturation_us(workload: &Workload) -> u64 {
+    workload.saturation_s() * 1_000_000
 }
 
 /// The file's lines, each read into one buffer and refused above [`LINE_MAX_BYTES`] before it is parsed.
@@ -229,10 +246,11 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             if !whole || !(UNIT_BYTES..=COMMAND_MAX_BYTES).contains(&transfer) {
                 return Err(format!("states a largest transfer of {transfer} bytes"));
             }
-            let longest = totals(workload)
-                .map(|total| total.next_multiple_of(sector))
-                .max();
-            let derived = longest.unwrap_or(0).div_ceil(transfer);
+            let rounded = totals(workload).map(|total| total.checked_next_multiple_of(sector));
+            let Some(rounded) = rounded.collect::<Option<Vec<u64>>>() else {
+                return Err("belongs to a workload with an object too long to round".to_owned());
+            };
+            let derived = rounded.into_iter().max().unwrap_or(0).div_ceil(transfer);
             match commands == derived {
                 true => Ok(()),
                 false => Err(format!(
@@ -261,8 +279,8 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
     }
 }
 
-/// Checks a header line against `workload` and returns its seed.
-fn head(which: Which, header: &Value, workload: &Workload) -> Result<u64, String> {
+/// Checks a header line against `workload` and returns its seed and its commit.
+fn head(which: Which, header: &Value, workload: &Workload) -> Result<(u64, String), String> {
     let keys = [
         "raw",
         "kind",
@@ -287,10 +305,8 @@ fn head(which: Which, header: &Value, workload: &Workload) -> Result<u64, String
     let seed = seed.ok_or("names a seed that is none of the workload's seeds")?;
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let commit = word(built).filter(|text| text.len() == 40 && text.bytes().all(digit));
-    if commit.is_none() {
-        return Err("names no commit of 40 lowercase hexadecimal digits".to_owned());
-    }
-    facts(which, stated, workload).map(|()| seed)
+    let commit = commit.ok_or("names no commit of 40 lowercase hexadecimal digits")?;
+    facts(which, stated, workload).map(|()| (seed, commit.to_owned()))
 }
 
 /// A file whose header is read and accepted.
@@ -299,6 +315,7 @@ pub struct Opened<R> {
     lines: Lines<R>,
     header: String,
     seed: u64,
+    commit: String,
 }
 
 impl<R: BufRead> Opened<R> {
@@ -317,12 +334,14 @@ impl<R: BufRead> Opened<R> {
         };
         let parsed = reader::parse(header.as_bytes());
         let value = parsed.map_err(|fault| lines.refused(format!("is no JSON value: {fault}")))?;
-        let seed = head(which, &value, workload).map_err(|reason| lines.refused(reason))?;
+        let (seed, commit) =
+            head(which, &value, workload).map_err(|reason| lines.refused(reason))?;
         Ok(Self {
             which,
             lines,
             header,
             seed,
+            commit,
         })
     }
 
@@ -330,78 +349,106 @@ impl<R: BufRead> Opened<R> {
         self.seed
     }
 
+    /// The commit the header names under `built_from`.
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+
     /// Reads the five parts against `schedule`, the tape of the header's seed.
     ///
     /// # Errors
     ///
     /// The first line that breaks the file's form or differs from the schedule, as the module's text states.
-    pub fn read(mut self, workload: &Workload, schedule: &Schedule) -> Result<Raw, Refused> {
-        let depths = [0, 1, workload.concurrency(), 1, workload.concurrency()];
-        let mut parts: Vec<Part> = Vec::with_capacity(depths.len());
-        for (index, (name, depth)) in self.which.parts().into_iter().zip(depths).enumerate() {
+    pub fn read(self, workload: &Workload, schedule: &Schedule) -> Result<Raw, Refused> {
+        self.read_within(workload, schedule, COUNT_MAX)
+    }
+
+    /// [`read`](Self::read) with `cap` as the most rows a part holds.
+    fn read_within(
+        mut self,
+        workload: &Workload,
+        schedule: &Schedule,
+        cap: u64,
+    ) -> Result<Raw, Refused> {
+        let depth = workload.concurrency();
+        let followed = [
+            (Follows::Open, 0),
+            (Follows::Saturation, 1),
+            (Follows::Saturation, depth),
+            (Follows::Load, 1),
+            (Follows::Load, depth),
+        ];
+        let mut parts: Vec<Part> = Vec::with_capacity(followed.len());
+        for (name, (follows, depth)) in self.which.parts().into_iter().zip(followed) {
             let after = parts.last().map_or(0, |part| part.end_us);
             let begin_us = self.opening(name, depth, after)?;
-            let mut part = Part {
-                depth,
-                begin_us,
-                end_us: begin_us,
-                samples: Vec::new(),
-            };
-            let mut last_us = begin_us;
-            let end_us = loop {
-                let value = self.lines.value()?;
-                let value = value
-                    .ok_or_else(|| self.lines.refused(format!("the part {name} is not closed")))?;
-                if let Value::Array(row) = &value {
-                    let expected = expected(schedule, index, part.samples.len());
-                    let sample = sample(self.which, row, begin_us, expected);
-                    let sample = sample.map_err(|reason| self.lines.refused(reason))?;
-                    if part.samples.len() as u64 == COUNT_MAX {
-                        return Err(self
-                            .lines
-                            .refused(format!("the part {name} holds more than {COUNT_MAX} rows")));
-                    }
-                    last_us = last_us.max(sample.end_us);
-                    part.samples.push(sample);
-                    continue;
+            let (samples, end_us) = self.rows(name, begin_us, (follows, schedule), cap)?;
+            let fault = match follows {
+                Follows::Open if samples.len() != schedule.open.len() => {
+                    Some("holds another count of rows than the open section's steady span")
                 }
-                let closed = members(&value, ["part", "end_us"]);
-                match closed.map(|[part, end]| (word(part), integer(end))) {
-                    Some((Some(part), Some(end_us))) if part == name => break end_us,
-                    _ => {
-                        return Err(self
-                            .lines
-                            .refused(format!("is no row and no closing line of the part {name}")));
-                    }
+                Follows::Open => None,
+                _ if end_us - begin_us < saturation_us(workload) => {
+                    Some("spans less than saturation_s")
                 }
-            };
-            part.end_us = end_us;
-            let floor_us = match index {
-                0 => 0,
-                _ => workload.saturation_s() * 1_000_000,
-            };
-            let fault = if end_us < last_us {
-                Some("closes ahead of a row's end")
-            } else if index == 0 && part.samples.len() != schedule.open.len() {
-                Some("holds another count of rows than the open section's steady span")
-            } else if end_us - begin_us < floor_us {
-                Some("spans less than saturation_s")
-            } else {
-                None
+                _ => None,
             };
             if let Some(fault) = fault {
                 return Err(self.lines.refused(format!("the part {name} {fault}")));
             }
-            parts.push(part);
+            parts.push(Part {
+                depth,
+                begin_us,
+                end_us,
+                samples,
+            });
         }
         match self.lines.next()? {
             Some(_) => Err(self.lines.refused("stands behind the last part")),
             None => Ok(Raw {
                 which: self.which,
                 header: self.header,
-                seed: self.seed,
                 parts,
             }),
+        }
+    }
+
+    /// Reads the rows of the part `name`, which begins at `begin_us`, up to its closing line, and returns them
+    /// with the part's end. Each row is held to what `schedule` gives it, and a part holds at most `cap` rows.
+    fn rows(
+        &mut self,
+        name: &str,
+        begin_us: u64,
+        (follows, schedule): (Follows, &Schedule),
+        cap: u64,
+    ) -> Result<(Vec<Sample>, u64), Refused> {
+        let (mut samples, mut last_us) = (Vec::new(), begin_us);
+        loop {
+            let value = self.lines.value()?;
+            let value = value
+                .ok_or_else(|| self.lines.refused(format!("the part {name} is not closed")))?;
+            let Value::Array(row) = &value else {
+                let closed = members(&value, ["part", "end_us"]);
+                let fault = match closed.map(|[part, end]| (word(part), integer(end))) {
+                    Some((Some(part), Some(end_us))) if part == name && end_us >= last_us => {
+                        return Ok((samples, end_us));
+                    }
+                    Some((Some(part), Some(_))) if part == name => {
+                        format!("the part {name} closes ahead of a row's end")
+                    }
+                    _ => format!("is no row and no closing line of the part {name}"),
+                };
+                return Err(self.lines.refused(fault));
+            };
+            let expected = expected(schedule, follows, samples.len());
+            let sample = sample(self.which, row, begin_us, expected);
+            let sample = sample.map_err(|reason| self.lines.refused(reason))?;
+            if samples.len() as u64 == cap {
+                let fault = format!("the part {name} holds more than {cap} rows");
+                return Err(self.lines.refused(fault));
+            }
+            last_us = last_us.max(sample.end_us);
+            samples.push(sample);
         }
     }
 
@@ -434,17 +481,38 @@ impl<R: BufRead> Opened<R> {
     }
 }
 
-/// What the schedule gives row `at` of the part at `index`: its offset from the part's begin in the open part,
-/// whether its key stands above the population, and its class. `None` behind the open section's steady span.
-fn expected(schedule: &Schedule, index: usize, at: usize) -> Option<(Option<u64>, bool, usize)> {
-    let cycled = |section: &[usize]| section[at % section.len()];
-    match index {
-        0 => {
-            let entry = schedule.open.get(at)?;
-            Some((Some(entry.offset_us), entry.above, entry.class))
-        }
-        1 | 2 => Some((None, false, cycled(&schedule.saturation))),
-        _ => Some((None, true, cycled(&schedule.load))),
+/// Which rows of the tape a part follows: the open section's steady span row for row, or the classes of the
+/// saturation or of the load section in a cycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follows {
+    Open,
+    Saturation,
+    Load,
+}
+
+/// What the schedule gives one row: its offset from the part's begin in the open part and `None` in a rate part,
+/// whose rows are intended at their start; whether its key stands above the population; and its class.
+struct Expected {
+    offset_us: Option<u64>,
+    above: bool,
+    class: u8,
+}
+
+/// What the schedule gives row `at` of a part, or `None` behind the open section's steady span.
+fn expected(schedule: &Schedule, follows: Follows, at: usize) -> Option<Expected> {
+    let cycled = |section: &[u8], above: bool| Expected {
+        offset_us: None,
+        above,
+        class: section[at % section.len()],
+    };
+    match follows {
+        Follows::Open => schedule.open.get(at).map(|entry| Expected {
+            offset_us: Some(entry.offset_us),
+            above: entry.above,
+            class: entry.class,
+        }),
+        Follows::Saturation => Some(cycled(&schedule.saturation, false)),
+        Follows::Load => Some(cycled(&schedule.load, true)),
     }
 }
 
@@ -453,7 +521,7 @@ fn sample(
     which: Which,
     row: &[Value],
     begin_us: u64,
-    expected: Option<(Option<u64>, bool, usize)>,
+    expected: Option<Expected>,
 ) -> Result<Sample, String> {
     let [intended, start, end, op, class, outcome] = row else {
         return Err("is no row of six members".to_owned());
@@ -465,30 +533,29 @@ fn sample(
     else {
         return Err("is no row of three stamps, an operation, a class and an outcome".to_owned());
     };
-    let Some((offset, above, taped)) = expected else {
+    let Some(expected) = expected else {
         return Err("stands behind the last row of the open section's steady span".to_owned());
     };
     if !(begin_us <= intended && intended <= start && start <= end) {
         return Err("holds stamps out of their order".to_owned());
     }
-    let due = offset.map_or(start, |offset| begin_us.saturating_add(offset));
+    let (due, source) = match expected.offset_us {
+        Some(offset) => (begin_us.saturating_add(offset), "the tape"),
+        None => (start, "its start"),
+    };
     if intended != due {
-        let source = if offset.is_some() {
-            "the tape"
-        } else {
-            "its start"
-        };
         return Err(format!(
             "is intended at {intended}, and {source} gives {due}"
         ));
     }
-    let operation = which.ops()[usize::from(above)];
+    let operation = which.ops()[usize::from(expected.above)];
     if op != operation {
         return Err(format!(
-            "holds the operation {op}, and the tape gives {operation}"
+            "holds the operation {op:?}, and the tape gives {operation:?}"
         ));
     }
-    if class != taped as u64 {
+    if class != u64::from(expected.class) {
+        let taped = expected.class;
         return Err(format!(
             "holds the class {class}, and the tape gives {taped}"
         ));
@@ -496,14 +563,14 @@ fn sample(
     let ok = match outcome {
         "ok" => true,
         failed if failed == which.failed() => false,
-        _ => return Err(format!("holds the outcome {outcome}")),
+        _ => return Err(format!("holds the outcome {outcome:?}")),
     };
     let latency = u32::try_from(end - intended);
     Ok(Sample {
         end_us: end,
         latency_us: latency.map_err(|_| "lasts longer than u32 microseconds")?,
-        class: class as u8,
-        above,
+        class: expected.class,
+        above: expected.above,
         ok,
     })
 }

@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use super::{Word, arguments, decided, judged, recorded};
 use crate::paths::tests::Scratch;
+use crate::tools::measure_raw_pair::derive::tests::printed;
 use crate::tools::measure_raw_pair::raw::Which;
-use crate::tools::measure_raw_pair::raw::tests::{WORKLOAD, samples, workload};
+use crate::tools::measure_raw_pair::raw::tests::{COMMIT, WORKLOAD, samples, workload};
 
 fn words(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
@@ -109,26 +110,39 @@ fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
     );
     assert_eq!((text.lines().count(), notes.len(), record), (8, 0, None));
     let (text, notes, record) = decided("linux", "aarch64", &lines(&paths, None)).unwrap();
-    let targets: Vec<&str> = text
-        .lines()
-        .map(|line| &line[..line.find(", ").unwrap()])
-        .collect();
-    let expected = [
-        r#"MEASURE {"target": "io2.hit-latency-p50""#,
-        r#"MEASURE {"target": "io2.hit-latency-p90""#,
-        r#"MEASURE {"target": "io2.hit-latency-p99""#,
-        r#"MEASURE {"target": "io2.hit-latency-large-p99""#,
-        r#"MEASURE {"target": "io2.fill-latency-p99""#,
-        r#"MEASURE {"target": "io2.hit-throughput""#,
-        r#"MEASURE {"target": "io2.fill-throughput""#,
-    ];
-    assert_eq!(targets, expected);
+    assert_eq!(
+        text,
+        printed(),
+        "the seven lines the derivation's case computes by hand"
+    );
     assert_eq!((notes.len(), record), (2, None));
+    assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
     let output = judged(&workload(), &paths[1], &paths[2]).unwrap();
     assert_eq!((&output.lines, &output.notes), (&text, &notes));
     let path = scratch.0.join("record.json");
     let (_, _, record) = decided("linux", "aarch64", &lines(&paths, Some(&path))).unwrap();
     assert_eq!(record, Some((path.clone(), output.record.clone())));
+    let headers = r#"{"kind":"io2","volume":{"header":{"raw":"volume","#;
+    assert!(
+        output.record.starts_with(headers),
+        "the volume's file under the volume's name"
+    );
+    for (which, name) in [
+        (Which::Volume, "volume-5.samples"),
+        (Which::Wire, "wire-5.samples"),
+    ] {
+        fs::write(scratch.0.join(name), samples(which, 5)).unwrap();
+    }
+    let other = judged(
+        &workload(),
+        &scratch.0.join("volume-5.samples"),
+        &scratch.0.join("wire-5.samples"),
+    );
+    assert_eq!(
+        other.unwrap().lines.lines().count(),
+        7,
+        "the workload's second seed"
+    );
     assert_eq!(recorded(&path, &output.record), Ok(()));
     assert_eq!(fs::read_to_string(&path).unwrap(), output.record);
     let (status, reason) = recorded(&path, "{}\n").unwrap_err();
@@ -189,6 +203,17 @@ fn an_input_unread_or_refused_exits_1_with_a_sentence_that_names_its_path() {
         format!(
             "{:?} names the seed 3 and {:?} the seed 5",
             other[1], other[2]
+        )
+    );
+    let built = samples(Which::Wire, 3).replacen(COMMIT, &COMMIT.replace('0', "f"), 1);
+    let mixed = with(2, "other-commit.samples", Some(&built));
+    assert_eq!(
+        refusal(&mixed),
+        format!(
+            "{:?} names the commit {COMMIT} and {:?} the commit {}",
+            mixed[1],
+            mixed[2],
+            COMMIT.replace('0', "f")
         )
     );
     let mut plan = words(&["plan", "--workload"]);

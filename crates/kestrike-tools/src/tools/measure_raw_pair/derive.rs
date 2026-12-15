@@ -7,11 +7,11 @@
 //! the volume's values at the two ranks of the 95 percent interval plus that median. A throughput line is the
 //! smaller of the volume's and the wire's body bytes a second in the rate part at depth `concurrency`, with
 //! `low` and `high` the least and greatest of ten equal parts of that part. A rate part holds its depth for its
-//! first `saturation_s` and then starts no row, so that span is the part a rate is taken over: a row that ends
-//! behind it counts for no rate. A latency runs from a row's intended send to its end. A row whose outcome is
-//! not `ok` counts for no line, and a note counts such rows.
+//! first `saturation_s` and then starts no row, so that span is what a rate and its ten parts are taken over: a
+//! row that ends behind it counts for no rate. A latency runs from a row's intended send to its end. A row whose
+//! outcome is not `ok` counts for no line, and a note counts such rows.
 
-use super::raw::{Part, Raw, Sample};
+use super::raw::{Part, Raw, Sample, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::workload::Workload;
@@ -45,6 +45,10 @@ pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> 
 
 /// The value of `sorted` at the nearest rank of `q`, with the values at the low and the high rank of its 95
 /// percent interval, or `None` where `sorted` is empty or gives no such rank on a side.
+///
+/// # Panics
+///
+/// If `sorted` holds more values than `bounds::COUNT_MAX`, the most rows of a part of an accepted file.
 pub fn quantile(sorted: &[u32], q: Quantile) -> Option<[u64; 3]> {
     let n = u64::try_from(sorted.len()).ok().filter(|n| *n > 0)?;
     let ranks = bounds::ranks(n, q);
@@ -62,6 +66,11 @@ pub fn median(sorted: &[u32]) -> Option<u64> {
 /// span in which a rate part holds its depth, with the least and the greatest rate of ten equal parts of that
 /// window, each row counted in the tenth its end falls in. A row that ends behind the window belongs to the
 /// part's drain and counts for no rate. `None` where the window has no length or no counting row ends in it.
+///
+/// # Panics
+///
+/// If a row ends ahead of the part's begin or holds a class `bodies` has no entry for; an accepted file holds
+/// neither.
 pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<[u128; 3]> {
     let window = u128::from(window_us);
     let (mut tenths, mut total) = ([0u128; 10], 0u128);
@@ -90,12 +99,13 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
         |sample: &Sample| bodies[usize::from(sample.class)] == workload.large_object_bytes();
     let every = |_: &Sample| true;
     let (mut lines, mut notes) = (Vec::new(), Vec::new());
+    let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
     let mut latency = |name: &'static str,
                        q: Quantile,
                        above: bool,
                        counts: &dyn Fn(&Sample) -> bool| {
-        let device = quantile(&latencies(&volume.parts[0], above, counts), q);
-        let transport = median(&latencies(&wire.parts[0], above, counts));
+        let device = quantile(&latencies(volume.open(), above, counts), q);
+        let transport = median(&latencies(wire.open(), above, counts));
         match (device, transport) {
             (Some(device), Some(median)) => {
                 let [value, low, high] = device.map(|micros| u128::from(micros + median));
@@ -107,16 +117,16 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
             (_, None) => notes.push(format!("{name}: the wire's open part holds no counting row")),
         }
     };
-    latency(ROWS[0], P50, false, &every);
-    latency(ROWS[1], P90, false, &every);
-    latency(ROWS[2], P99, false, &every);
-    latency(ROWS[3], P99, false, &large);
-    latency(ROWS[4], P99, true, &every);
-    let window_us = workload.saturation_s() * 1_000_000;
-    for (name, at) in [(ROWS[5], 2), (ROWS[6], 4)] {
+    latency(p50, P50, false, &every);
+    latency(p90, P90, false, &every);
+    latency(p99, P99, false, &every);
+    latency(large_p99, P99, false, &large);
+    latency(fill_p99, P99, true, &every);
+    let window_us = saturation_us(workload);
+    for (name, above) in [(hit_rate, false), (fill_rate, true)] {
         match (
-            rate(&volume.parts[at], bodies, window_us),
-            rate(&wire.parts[at], bodies, window_us),
+            rate(volume.rate(above), bodies, window_us),
+            rate(wire.rate(above), bodies, window_us),
         ) {
             (Some(device), Some(transport)) => {
                 let [value, low, high] = if transport[0] < device[0] {
@@ -152,4 +162,4 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
 
 #[cfg(test)]
 #[path = "derive_tests.rs"]
-mod tests;
+pub(crate) mod tests;

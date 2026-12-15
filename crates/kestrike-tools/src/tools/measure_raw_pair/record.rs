@@ -1,13 +1,15 @@
 //! [`text`] writes every raw figure of a ceiling run as one JSON object: for each file its header as written
 //! and, for each part and each operation the part holds, the counts by outcome, the nearest-rank median, p90
 //! and p99 of the counting rows' latencies in microseconds, and for a rate part its body bytes a second over
-//! the part's first `saturation_s`, the span in which it holds its depth.
+//! the part's first `saturation_s`, the span in which it holds its depth. The open part's reads and hits also
+//! hold, under `large`, the count, the median and the p99 of the large object's rows, the figures the line
+//! `hit-latency-large-p99` is made of.
 
 use std::fmt::Write;
 
-use super::derive::{latencies, median, rate};
-use super::raw::{Part, Raw};
-use crate::measure::bounds::{P90, P99, Quantile};
+use super::derive::{latencies, rate};
+use super::raw::{Part, Raw, Sample, saturation_us};
+use crate::measure::bounds::{P50, P90, P99, Quantile};
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
 
@@ -19,42 +21,55 @@ fn ranked(sorted: &[u32], q: Quantile) -> String {
     }
 }
 
-/// One operation's figures in `part`, or `None` where the part holds no row of it. `window_us` is the span a
-/// rate part's rate is taken over.
-fn figures(
-    part: &Part,
-    above: bool,
-    failed: &str,
-    (bodies, window_us): (&[u64], u64),
-) -> Option<String> {
+/// One operation's figures in `part`, or `None` where the part holds no row of it.
+fn figures(part: &Part, above: bool, failed: &str, workload: &Workload) -> Option<String> {
     let of = part.samples.iter().filter(|sample| sample.above == above);
     let (rows, ok) = (of.clone().count(), of.filter(|sample| sample.ok).count());
     if rows == 0 {
         return None;
     }
+    let bodies = workload.object_bytes();
     let sorted = latencies(part, above, |_| true);
-    let middle = median(&sorted).map_or("null".to_owned(), |micros| micros.to_string());
-    let bytes = match part.depth {
-        0 => None,
-        _ => rate(part, bodies, window_us).map(|[value, ..]| value),
-    };
-    Some(format!(
-        "{{\"ok\":{ok},{}:{},\"p50_us\":{middle},\"p90_us\":{},\"p99_us\":{},\"bytes_per_s\":{}}}",
+    let mut text = format!(
+        "{{\"ok\":{ok},{}:{},\"p50_us\":{},\"p90_us\":{},\"p99_us\":{}",
         quoted(failed),
         rows - ok,
+        ranked(&sorted, P50),
         ranked(&sorted, P90),
         ranked(&sorted, P99),
-        bytes.map_or("null".to_owned(), |rate| rate.to_string())
-    ))
+    );
+    let written = match (part.depth, above) {
+        (0, false) => {
+            let large = |sample: &Sample| {
+                bodies[usize::from(sample.class)] == workload.large_object_bytes()
+            };
+            let sorted = latencies(part, above, large);
+            write!(
+                text,
+                ",\"bytes_per_s\":null,\"large\":{{\"ok\":{},\"p50_us\":{},\"p99_us\":{}}}}}",
+                sorted.len(),
+                ranked(&sorted, P50),
+                ranked(&sorted, P99)
+            )
+        }
+        (0, true) => write!(text, ",\"bytes_per_s\":null}}"),
+        _ => {
+            let bytes = rate(part, bodies, saturation_us(workload)).map(|[value, ..]| value);
+            let bytes = bytes.map_or("null".to_owned(), |rate| rate.to_string());
+            write!(text, ",\"bytes_per_s\":{bytes}}}")
+        }
+    };
+    written.expect("a string takes every write");
+    Some(text)
 }
 
 /// One file's member of the record.
-fn file(raw: &Raw, rated: (&[u64], u64)) -> String {
+fn file(raw: &Raw, workload: &Workload) -> String {
     let mut parts = Vec::new();
     for (name, part) in raw.which.parts().iter().zip(&raw.parts) {
         let mut ops = Vec::new();
         for (above, op) in [false, true].into_iter().zip(raw.which.ops()) {
-            if let Some(held) = figures(part, above, raw.which.failed(), rated) {
+            if let Some(held) = figures(part, above, raw.which.failed(), workload) {
                 ops.push(format!("{}:{held}", quoted(op)));
             }
         }
@@ -79,12 +94,11 @@ fn file(raw: &Raw, rated: (&[u64], u64)) -> String {
 /// The record of `workload`'s ceiling run: one line that holds one JSON object with the members `kind`,
 /// `volume` and `wire`.
 pub fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
-    let rated = (workload.object_bytes(), workload.saturation_s() * 1_000_000);
     format!(
         "{{\"kind\":{},\"volume\":{},\"wire\":{}}}\n",
         quoted(workload.kind()),
-        file(volume, rated),
-        file(wire, rated)
+        file(volume, workload),
+        file(wire, workload)
     )
 }
 

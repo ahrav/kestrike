@@ -11,7 +11,7 @@ use crate::measure::workload::Workload;
 pub struct Entry {
     pub offset_us: u64,
     pub above: bool,
-    pub class: usize,
+    pub class: u8,
 }
 
 /// The rows a raw samples file follows. `open` holds the open section's first `rate * steady_s` rows; `load` and
@@ -19,8 +19,8 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schedule {
     pub open: Vec<Entry>,
-    pub load: Vec<usize>,
-    pub saturation: Vec<usize>,
+    pub load: Vec<u8>,
+    pub saturation: Vec<u8>,
 }
 
 impl Schedule {
@@ -30,7 +30,8 @@ impl Schedule {
     ///
     /// # Panics
     ///
-    /// If the tape `measure::tape::write` printed holds a line of another form than a tape's.
+    /// If the tape `measure::tape::write` printed holds a line of another form than a tape's, a class above the
+    /// workload's 64 among them.
     pub fn of(workload: &Workload, seed: u64) -> Result<Schedule, TapeError> {
         let mut bytes = Vec::new();
         tape::write(workload, seed, &mut bytes)?;
@@ -53,11 +54,12 @@ impl Schedule {
                 .and_then(|rest| rest.strip_suffix(']'));
             let fields: Vec<&str> = inner.expect("a tape row is an array").split(',').collect();
             let number = |at: usize| fields[at].parse::<u64>().expect("a tape row holds numbers");
-            let (key, class) = (number(2), number(3) as usize);
+            let class = u8::try_from(number(3)).expect("a class stands below the workload's 64");
+            let key = number(2);
             match section {
                 "load" => schedule.load.push(class),
                 "saturation" => schedule.saturation.push(class),
-                _ if u128::from(number(0)) < steady_us => schedule.open.push(Entry {
+                "open" if u128::from(number(0)) < steady_us => schedule.open.push(Entry {
                     offset_us: number(0),
                     above: key >= population,
                     class,
