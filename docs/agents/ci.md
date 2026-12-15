@@ -1021,8 +1021,13 @@ when the step's test selection or the nightly pin changes.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
-  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`;
-  its flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`.
+  The command runs as a user who has `rustup` with the pinned stable toolchain, into a directory
+  that user can write. Root makes the empty directory for that user first
+  (`install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`), since `build` refuses an absent PREFIX
+  under a parent its user cannot write, as
+  [The tool native-install](tools.md#the-tool-native-install) states. The install's
+  flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
@@ -2791,15 +2796,68 @@ holds none: the scan credits a call expression written
 with no outer attribute on an argument, where it reads no spawn guard as held
 in the calling function or in a body around it. It fails under a held guard on
 a call that names the spawner's type with either method or whose path ends in
-`exact_child::run`, on such a call among a macro's tokens, and on a `use` item
-that imports `run` from `exact_child`, renames that module or imports its
-every name. A pass is no proof that a caller holds no guard. The scan reads a
-guard where a path that ends in `spawn_quiet` is called, so a guard taken
-through a function of another name is unread; it reads a closure where the
-closure is defined, whatever is held where it is called; it reads a direct alias of
-the spawner's type in the file that declares it alone; and it leaves unread an
-import of `run` in a `use` item the parser keeps unparsed or among a macro's
-tokens. The cases read
+`exact_child::run`, and on such a call among a macro's tokens whether or not a
+guard is held, except a `spawn` written after `thread::`, which the token rule
+reads as a thread's start even where `thread` aliases the spawner's type. It
+fails on a `use` item, parsed or not, or a macro's tokens that import `run`
+from `exact_child` by its path, rename that module (`exact_child as ec`,
+`exact_child::self as ec`) or import its every name (`exact_child::*`,
+`exact_child::self::*`); a parsed `use` item reads a brace group after
+`exact_child` or `exact_child::self` as its members. Where the tail of a block
+(its last expression, or a macro, with no semicolon, or such a statement that
+only statements of three forms follow, which the scan passes by their syntax:
+a statement under an attribute named `cfg` or `cfg_attr`, whatever that
+attribute holds, since a false `cfg` removes a statement; a macro with no
+semicolon, in braces or as the block's last statement in parentheses or
+brackets, since a macro may expand to no statement; and an item with an
+attribute, since an attribute macro may expand an item to no item) names one
+of the block's
+own guards while that guard is held, an escape in that tail included, the scan
+reads the innermost function, closure or async block around the block as held
+to its end, and a later drop of the binding that takes the block's value
+leaves that hold in place. A statement `PATH(NAME);` with `PATH` ending in
+`drop` ends the hold of the guard `NAME` of its block. A block's tail call
+`PATH(NAME)` has no semicolon and yields the callee's value, so the scan reads
+it, whatever `PATH` is, as a tail that names the guard `NAME`.
+A drop call with an outer attribute on the call or on its argument, as
+`#[allow(unused)] drop(g);`, ends no hold. It compares
+names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
+guard's name hides the guard from that block's tail, apart from a move into a
+binding of the same name (`let g = g;`), which keeps the guard's record and
+its hold with or without an attribute on that `let`; any other such `let` under a `cfg` or
+`cfg_attr` attribute, one that binds the name in a field under such an
+attribute, or one with a macro pattern that holds the name, keeps the guard
+held to the block's end, and so does a statement macro of the block whose
+tokens name the guard while it is held, since the macro's expansion may bind
+that name again. A pass is no proof that a
+caller holds no guard. The scan reads a guard where a path that ends in
+`spawn_quiet` is called, so a guard taken through a function of another name
+is unread; it reads a closure where the closure is defined, whatever is held
+where it is called; it reads a direct alias of the spawner's type in the file
+that declares it alone; it leaves unread an import of `run`, a rename through
+`self` and a glob inside a brace group after `exact_child` or
+`exact_child::self` (`exact_child::{run}`, `exact_child::{self as ec}`,
+`exact_child::{*}`) in a
+`use` item the parser keeps unparsed or among a macro's tokens; it reads a
+guard that a `let` of a block binds to one name (`let g = spawn_quiet();`) and
+whose value leaves that block in a statement other than the block's tail, as
+by `break`, `return`, an assignment to an outer binding, a move into another
+binding or a call, as released at the block's end; it reads a guard that a
+closure or async block binds and yields as released at that body's end; it
+reads the innermost body around any other call of a path that ends in
+`spawn_quiet`, such as `kept = spawn_quiet();`, as held to that body's end,
+and a guard that a closure captures keeps its record in the body that bound
+it; and it reads each body once, in source order apart from these reads: a
+plain assignment's value ahead of its target and the arguments of a call it
+reads as the spawner's ahead of that call, as Rust evaluates them; a `spawn`,
+`output` or `status` method call by its name ahead of its receiver and
+arguments; a statement that names a live guard, all of whose starts it reads
+as behind that naming, so that no guard credits them; and the identifiers the
+walk of the parsed tree leaves unread, as an attribute's arguments, after that walk
+and with no credit. So a call that a loop's next pass runs behind a hold set
+later in the loop's body, or one in a compound assignment's target, reads by
+its place in the text. The
+cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
@@ -5391,7 +5449,10 @@ Every x64 registration that runs preflight, workspace, heavy, hardware, or FIS
 jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
-barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Build native
+barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
+`crates/spdk-sys/native/install.sh build` makes the install, root first makes the empty directory
+for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
+into it. Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install

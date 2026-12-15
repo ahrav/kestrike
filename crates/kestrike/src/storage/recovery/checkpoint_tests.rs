@@ -391,11 +391,26 @@ fn a_slot_round_trips_in_any_arrival_order() {
 
 /// A torn sector fails its unit's check, the damage names that unit alone, and the load keeps every entry with no row
 /// on it: every entry when unit 0, which holds only counts, is torn.
+/// A chunk crc mismatch in unit 1, from one changed byte of its first row, costs only the entries with a row in
+/// unit 1.
 #[test]
 fn a_torn_unit_loses_only_the_entries_with_a_row_on_it() {
     let crc = Crc32c::detect();
     let entries = entries(60);
     let units = encode(crc, checkpoint(5), &entries, u32::MAX).unwrap();
+    // The mutation targets byte 64 of unit 1's first row.
+    let mut changed = units.clone();
+    changed[1][layout().1.header_bytes() + 8 + 64] ^= 1;
+    let slot = decode(&changed, 0..changed.len()).finish();
+    assert_eq!(
+        loaded(slot.load()),
+        outside(&entries, 1),
+        "a row changed under its unit's chunk crc loads with its unit"
+    );
+    assert!(matches!(slot.load(), super::GuardedLoad::Warm(_)));
+    let damage = slot.damage.expect("the changed unit is damaged");
+    assert_eq!(damage.first, UnitDamage::Chunk { unit: 1 });
+    assert_eq!((damage.failed, damage.unread), (vec![1], vec![]));
     for unit in 0..units.len() {
         for sector in 0..UNIT_LEN / 512 {
             let mut torn = units.clone();

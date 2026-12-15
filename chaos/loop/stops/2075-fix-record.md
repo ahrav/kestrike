@@ -10,6 +10,16 @@ Each text named below is frozen, so no pull request changes one before the next 
 `chaos/project.yaml` is a frozen path, and the freeze check lets a ledger row change only
 in its status.
 
+Note of 2026-12-14, added with the change that sets the status of `ks-escape-2075` to
+`open`: from commit `47906d949d68` the committed status of the scenario is `open`, and the
+sentence of item 1 that it "stays `broken`" describes the tree before that commit. The
+three pairs of build `c948fcfa86a0` were retired on 13 December 2026, so the tree holds no
+broken run of the scenario, and runs of the fixed build alone cannot record `fixed`, which
+needs a broken receipt of another build. The question of this note, which record of the
+fix replaces the pairs, stands. The entry of 2026-12-14T18:20Z in `chaos/loop/log.md` gives
+the answer the change rests on and the freeze that corrects the `trusted_base` clause on
+the status.
+
 ## The finding
 
 **1. No run of record on the fixed build.** The refuse-promised-placement-after-close change fixes the cache and flips

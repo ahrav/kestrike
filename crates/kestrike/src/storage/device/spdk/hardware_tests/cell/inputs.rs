@@ -85,6 +85,8 @@ the file that was opened for the copy is read again through that descriptor, und
 other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
 The targets file is read once, ahead of the bind, into a memory file that the kernel seals against every write.
 The judge reads that copy, and a file put at KESTRIKE_CELL_TARGETS behind the copy is not read.
+RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no targets file, and a copy that
+cannot be made or sealed refuses KESTRIKE_CELL_TARGETS as an unreadable targets file does.
 Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
 by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB at none of
 the names this command keeps in the state directory, its last name no symbolic link, that holds one JSON object

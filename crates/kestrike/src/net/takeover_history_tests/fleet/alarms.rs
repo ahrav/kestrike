@@ -459,7 +459,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | Cycles
         | ZonePaused
         | EarlierFormat { .. }
-        | StandbyAcrossFlip => {
+        | StandbyAcrossFlip
+        | ColdFallback { .. } => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)
