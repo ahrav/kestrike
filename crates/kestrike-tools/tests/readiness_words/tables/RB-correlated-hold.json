@@ -219,5 +219,10 @@
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"after": "\n## A volume lost alone\n"}, {"step": "A1", "field": "Deviation"}],
    "in": ["A token EC2 dropped shows as two or more volumes under one token value ([RB-orphan-cleanup](RB-orphan-cleanup.md))."],
-   "out": ["shows as two volumes under"]}
+   "out": ["shows as two volumes under"]},
+  {"case": "the_committed_hold_runbook_names_the_three_acts_a_created_receipt_takes_over_an_unconfirmed_loss",
+   "document": "docs/runbooks/failover/RB-correlated-hold.md",
+   "region": [{"step": "5", "field": "Deviation"}],
+   "in": ["At `Created` it attaches, names and flips nothing, and three acts still run: it retires a created volume that itself reads lost on a complete view over the loss run and opens the next attempt, it retires one whose attachment listing it rejected, and it repeats the receipt's move of an abandon whose retirement it committed and whose receipt write failed, whatever the retired volume then reads ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2)."],
+   "out": ["two acts still run"]}
 ]}

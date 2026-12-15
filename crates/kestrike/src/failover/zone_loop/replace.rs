@@ -1,7 +1,8 @@
 //! The loop replaces a shard's lost active volume through the gated `Reconciler` replacement steps. Each
 //! `Step::Replace` makes at most one replacement effect: the receipt's start or latch, one create, the replacement's
 //! attach record, its attach request, the spare naming, the flip with the retirement of the volume it displaced, the
-//! retirement of a rejected replacement, or the retirement of a lost replacement with the receipt's next attempt.
+//! retirement of a rejected replacement, the retirement of a lost replacement with the receipt's next attempt, or
+//! that receipt write alone (ABANDON-OWED).
 //!
 //! - LOSS-NEEDS-EVIDENCE: an isolated receipt start, a create, the replacement's attach record and request, the spare
 //!   naming and the flip each require `plan::complete_loss` to admit the survey's `VolumeJudgement`; the hold's start
@@ -124,6 +125,17 @@
 //!   it only where its record names the shard (RETIRE-UNDER-NAMED-SHARD in `failover::reconcile`). The next attempt
 //!   opens held only beside another impaired volume while the active volume's loss still reads confirmed
 //!   (CORRELATED-HOLD); over an active volume that no longer reads lost it opens unheld.
+//! - ABANDON-OWED: the abandon retires the lost volume and then writes the receipt. When the retirement returns its
+//!   witness and the receipt's write returns an error, the loop keeps the witness under the shard. Each later
+//!   `Replace` step of that shard sends the receipt's write alone, with the kept witness and the survey's receipt.
+//!   That write comes ahead of the step's reads of the volume's health, the kept rejections and the volume's listing
+//!   row, and behind the receipt's hold and a due latch (CORRELATED-HOLD). The entry ends when the write returns
+//!   `Ok`, or when a survey reads the shard's pending receipt with another created volume or none
+//!   (`ZoneLoop::forget`). The loop keeps at most `OWED_MAX` witnesses: with `OWED_MAX` kept under other shards, an
+//!   abandon raises `Reason::Owed` after `Reconciler::judge_spare` and ahead of its spend and its writes, and every
+//!   kept witness stays. The invariant: a pending receipt that records as created a volume whose record reads
+//!   retired is a rejection, which waits for the operator (VERIFY-BEFORE-NAMING), except where this loop keeps the
+//!   witness of its own abandon's retirement of that volume and owes the receipt's write.
 //! - RETIRE-DISPLACED: `retire` of the displaced volume follows a flip this step committed, which named the shard
 //!   on that volume's record and left the record at or past active, so the retirement's check of that name holds
 //!   and it reads no receipt. It writes the volume's
@@ -133,14 +145,17 @@
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored
 //!   token and records the volume it made, and `Reconciler::retire` retires that volume.
 //!
-//! The create times and failure counts, the kept provider refusals, the displaced volumes and the rejected volumes
-//! live in this loop's memory. A restarted loop repeats an issued token at once, counts failures from zero, and
-//! asks `Provider::admits` for an open receipt's layout ahead of its first spend. A displaced volume whose
-//! retirement the earlier process left unfinished stays
+//! The create times and failure counts, the kept provider refusals, the displaced volumes, the rejected volumes and
+//! the owed abandons live in this loop's memory. A restarted loop repeats an issued token at once, counts failures
+//! from zero, and asks `Provider::admits` for an open receipt's layout ahead of its first spend. A displaced volume
+//! whose retirement the earlier process left unfinished stays
 //! recorded active and named by no shard; while it lists impaired or lost it counts beside every loss of the zone
 //! (CORRELATED-HOLD), and the operator retires it with `Reconciler::retire`. A rejection lasts beyond its process
 //! through the replacement's retired state: a restarted loop judges a replacement whose record reads short of
-//! retired by that record and its own listings, and names and flips it when they read clean.
+//! retired by that record and its own listings, and names and flips it when they read clean. An abandon whose
+//! retirement an earlier process committed ahead of a failed receipt write reads as a rejection to a restarted loop:
+//! its step raises `Reason::Foreign` until the volume reads lost, when ABANDON-ENTRY moves the receipt, or until
+//! the operator settles the shard.
 
 use std::collections::BTreeMap;
 
@@ -148,7 +163,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
     CreateError, Decision, Health, Phase, Provider, Receipt, Request, SettleError, decide,
 };
-use crate::failover::reconcile::{Flip, ReconcileError, StandbyGate, unused};
+use crate::failover::reconcile::{Flip, ReconcileError, Retired, StandbyGate, unused};
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
     VolumeState,
@@ -213,6 +228,19 @@ pub(crate) type Displaced = BTreeMap<(Shard, VolumeId), Option<u64>>;
 /// The replacement volumes whose attachment listing showed a mismatch that retires, each with the trigger of its
 /// retirement, until that retirement settles.
 pub(crate) type Rejected = BTreeMap<VolumeId, Trigger>;
+
+/// The most abandons this loop keeps owed at once (ABANDON-OWED).
+pub const OWED_MAX: usize = 64;
+
+/// An abandon owed: the volume a shard's receipt records as created, with the witness of its retirement.
+#[derive(Debug)]
+pub(crate) struct Owing {
+    pub(super) volume: VolumeId,
+    pub(super) retired: Retired,
+}
+
+/// Per shard, the abandon whose receipt write is owed (ABANDON-OWED), at most [`OWED_MAX`] entries.
+pub(crate) type Owed = BTreeMap<Shard, Owing>;
 
 /// The effect one [`Step::Replace`](crate::failover::zone_loop::plan::Step::Replace) made or observed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,11 +387,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         let health = self.volumes.health(volume, self.ticks);
+        let beside = if lost { others } else { 0 };
+        // ABANDON-OWED
+        if self.owes(shard, volume) {
+            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
+        }
         if health == Some(Health::Lost) {
             if !judged.complete || judged.streak < needed {
                 return (Verdict::Wait(Reason::Unconfirmed), None);
             }
-            let beside = if lost { others } else { 0 };
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         if let Some(trigger) = self.rejected.get(&volume).cloned() {
@@ -954,6 +986,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// Whether this loop keeps the witness of `volume`'s retirement for `shard`'s receipt (ABANDON-OWED).
+    fn owes(&self, shard: Shard, volume: VolumeId) -> bool {
+        (self.owed.get(&shard)).is_some_and(|owing| owing.volume == volume)
+    }
+
+    /// Moves `observed`, the survey's receipt that records `volume` as created, to its next attempt. A witness
+    /// this loop keeps for `volume` (ABANDON-OWED) goes to the receipt's write at once; otherwise
+    /// `Self::retire_lost` retires `volume` first (ABANDON-ENTRY). A receipt write that returns an error keeps
+    /// the witness for the shard's next step.
     fn abandon(
         &mut self,
         gate: &StandbyGate,
@@ -961,29 +1002,58 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (observed, volume, others): (&Receipt, VolumeId, usize),
         budget: &mut Budget,
     ) -> (Verdict, Option<Replaced>) {
-        if let Err(verdict) = self.unmoved(shard, observed) {
-            return (verdict, None);
+        let kept = self.owes(shard, volume);
+        if kept && !budget.spend_write() {
+            return (Verdict::Wait(Reason::Budget), None);
         }
+        let owing = match kept.then(|| self.owed.remove(&shard)).flatten() {
+            Some(owing) => owing,
+            None => match self.retire_lost((shard, target), (observed, volume), budget) {
+                Ok(retired) => Owing { volume, retired },
+                Err(verdict) => return (verdict, None),
+            },
+        };
+        let moved = (self.reconciler).abandon(gate, shard, observed, &owing.retired, others);
+        match moved {
+            Ok(_) => (Verdict::Advance, Some(Replaced::Abandoned)),
+            Err(error) => {
+                self.owed.insert(shard, owing);
+                (self.failed(error), None)
+            }
+        }
+    }
+
+    /// The retirement of an abandon: a receipt read that equals `observed` (`Self::unmoved`), the judgment of
+    /// `Reconciler::judge_spare`, the bound of ABANDON-OWED, the step's write spend and the writes of
+    /// `Reconciler::retire_judged`, in that order. At [`OWED_MAX`] kept witnesses of other shards it returns
+    /// `Alarm(Reason::Owed)` ahead of the spend and of every write.
+    fn retire_lost(
+        &mut self,
+        (shard, target): (Shard, Target),
+        (observed, volume): (&Receipt, VolumeId),
+        budget: &mut Budget,
+    ) -> Result<Retired, Verdict> {
+        self.unmoved(shard, observed)?;
         let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState);
         let Some(request) = request else {
-            return (self.conflicted(), None);
+            return Err(self.conflicted());
         };
         let judged = match self.reconciler.judge_spare(shard, &request) {
             Ok(judged) => judged,
-            Err(error) => return (self.failed(error), None),
+            Err(error) => return Err(self.failed(error)),
         };
+        if self.owed.len() >= OWED_MAX && !self.owed.contains_key(&shard) {
+            return Err(Verdict::Alarm(Reason::Owed));
+        }
         if !budget.spend_write() {
-            return (Verdict::Wait(Reason::Budget), None);
+            return Err(Verdict::Wait(Reason::Budget));
         }
-        let retired = self.reconciler.retire_judged(judged);
-        if retired.is_ok() {
-            self.rejected.remove(&volume);
-        }
-        let abandoned = retired
-            .and_then(|retired| (self.reconciler).abandon(gate, shard, observed, &retired, others));
-        match abandoned {
-            Ok(_) => (Verdict::Advance, Some(Replaced::Abandoned)),
-            Err(error) => (self.failed(error), None),
+        match self.reconciler.retire_judged(judged) {
+            Ok(retired) => {
+                self.rejected.remove(&volume);
+                Ok(retired)
+            }
+            Err(error) => Err(self.failed(error)),
         }
     }
 }

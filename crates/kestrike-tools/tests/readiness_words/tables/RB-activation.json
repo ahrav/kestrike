@@ -183,8 +183,8 @@
                           "let named = (self.reconciler.record_attach(volume, host, era)) .and_then(|attached| self.reconciler.add_spare(shard, target, &attached));": 1,
                           "self.reconciler.retire_spare(shard, &request)": 0,
                           "let judged = match self.reconciler.judge_spare(shard, &request) {": 2,
-                          "match self.reconciler.retire_judged(judged) {": 1,
-                          "let retired = self.reconciler.retire_judged(judged);": 1},
+                          "match self.reconciler.retire_judged(judged) {": 2,
+                          "let retired = self.reconciler.retire_judged(judged);": 0},
                         "crates/kestrike/src/failover/reconcile_tests.rs": {
                           "fn retire_refuses_a_volume_whose_record_names_another_shard() {": 1,
                           "fn retire_refuses_a_volume_whose_record_names_no_shard() {": 1,

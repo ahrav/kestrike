@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -243,8 +243,13 @@
   - A retired volume that a pending receipt still records as created: stop. It is a replacement spare the loop
     rejected (`reject` in `failover/zone_loop/replace.rs` retires the record, keeps the receipt and leaves the shard
     waiting for the operator), or a lost replacement the loop retired before it moved the receipt (`abandon` there
-    retires the volume, then moves the receipt by a second write). It becomes a candidate only once the receipt has
-    moved past it, by `Reconciler::abandon` for that receipt, for which no production command exists:
+    retires the volume, then moves the receipt by a second write). The loop that made that retirement keeps its
+    witness in memory and sends the receipt's write alone on each later step of the shard, whatever the volume
+    then reads, until the write lands (ABANDON-OWED, same file). A restarted loop keeps no witness and reads the
+    receipt as a rejection's: it moves the receipt once the volume reads lost again on a complete view over the
+    loss run, and until then the shard waits for the operator. The records of the two cases are equal, so this
+    step reads both the same way. The volume becomes a candidate only once the receipt has
+    moved past it, by the loop or by `Reconciler::abandon` for that receipt, for which no production command exists:
     `TBD - BLOCKS EXECUTION`. Until then escalate to `{escalation_owner}`; the volume stays attached or billed
     meanwhile.
   - A retired volume that a superseded receipt records: no stop; record the receipt and its version in the evidence.
