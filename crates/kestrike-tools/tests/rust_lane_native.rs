@@ -771,13 +771,15 @@ fn measure_refuses_archive_names_and_digests_it_reads_short() {
     let sums = stand_in(&lane, "sums", "sha256sum", SHORT_SUMS, &[]);
     let sums = sums.to_str().expect("PATH is UTF-8");
     let listing = "read 4 of the 5 names in the listing of the archives in";
+    let digests = "read 3 digests of the 5 archives in";
     let rows = [
         (tee, 5 * name, None),
         (tee, 4 * name, Some(listing)),
         (tee, 5 * name - 3, Some(listing)),
         (sums, 2 * line, None),
-        (sums, line, Some("read 3 digests of the 5 archives in")),
-        (sums, 2 * line - 9, Some("is not that of librte_e02.a in")),
+        (sums, line, Some(digests)),
+        (sums, 2 * line - 9, Some(digests)),
+        (sums, 2 * line - 1, Some(digests)),
     ];
     for (path, kept, reason) in rows {
         let kept = kept.to_string();
@@ -814,6 +816,15 @@ fn measure_refuses_archive_names_and_digests_it_reads_short() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "a relative TMPDIR: {stderr}");
     assert_eq!(text(output.stdout, "measure"), whole, "a relative TMPDIR");
+    recorded_inputs(&install);
+    let recorded = lineage_of(&lane, &script);
+    assert!(!recorded.contains("Build inputs: stale"), "{recorded}");
+    let failing = "#!/usr/bin/env bash\nPATH=${PATH#*:} tr \"$@\"\nexit 1\n";
+    let failing = stand_in(&lane, "failing-tr", "tr", failing, &[]);
+    let failing = failing.to_str().expect("PATH is UTF-8");
+    let step = measured(&lane, &script, &[("PATH", failing)]);
+    refused(&step, "install.sh: hashing the install's build inputs");
+    assert_eq!(step.stdout, "", "a failed read of the build inputs");
 }
 
 #[test]

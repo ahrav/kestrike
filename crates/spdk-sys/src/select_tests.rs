@@ -1320,12 +1320,11 @@ fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory
         "{}",
         includedir.display()
     );
-    assert_eq!(Path::new(&pc), libdir.join("pkgconfig"), "{pc}");
     let copy = root.join("prefix");
     std::fs::create_dir(&copy).unwrap();
     for directory in [&libdir, &includedir] {
         let copied = Command::new("cp")
-            .arg("-a")
+            .arg("-RL")
             .arg(directory)
             .arg(&copy)
             .status()
@@ -1334,10 +1333,21 @@ fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory
     }
     let lib = copy.join(libdir.file_name().unwrap());
     let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
-    for entry in std::fs::read_dir(lib.join("pkgconfig")).unwrap() {
-        let file = entry.unwrap().path();
-        let text = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, text.replace(from, to)).unwrap();
+    let modules = root.join("pkgconfig");
+    std::fs::create_dir(&modules).unwrap();
+    for directory in std::env::split_paths(&pc) {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries {
+            let file = entry.unwrap().path();
+            let rewritten = modules.join(file.file_name().unwrap());
+            if file.extension() != Some(OsStr::new("pc")) || rewritten.exists() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&rewritten, text.replace(from, to)).unwrap();
+        }
     }
     let build = |digest: &str| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
@@ -1345,7 +1355,7 @@ fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory
             .args(["build", "--locked", "--offline", "-p", "spdk-sys"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("CARGO_TARGET_DIR", root.join("target"))
-            .env("SPDK_PKG_CONFIG_PATH", lib.join("pkgconfig"))
+            .env("SPDK_PKG_CONFIG_PATH", &modules)
             .env("SPDK_SYS_ARCHIVES", digest)
             .env_remove("SPDK_SYS_BINDINGS_ONLY")
             .output()

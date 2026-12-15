@@ -121,6 +121,12 @@ read_names() {
   [ "${#names[@]}" -eq "$written" ] || die "read ${#names[@]} of the $written names in the listing of $what"
 }
 
+read_rows() {
+  local row
+  local -n into=$2
+  while IFS= read -r row; do into+=("$row"); done < "$1" || die "reading $1"
+}
+
 # `patch_names ROOT LIST` writes the NUL-terminated names of ROOT/patches/*.patch to LIST in C-locale order and
 # reads them into the caller's array `names`. It exits 1 unless it reads one name per NUL byte written.
 patch_names() {
@@ -150,7 +156,7 @@ build_inputs() {
   [ -f "$inputs" ] || { echo unrecorded; return; }
   # Line checks map NUL to SOH to keep NUL-containing lines distinct from valid options. The digest covers the
   # original bytes.
-  text=$'\n'$(tr '\0' '\1' < "$inputs")$'\n' || true
+  text=$'\n'$(tr '\0' '\1' < "$inputs")$'\n' || return 1
   for option in "${CONFIGURE[@]/#/configure }" "${MAKE_VARIABLES[@]/#/make }"; do
     [[ $text != *$'\n'"$option"$'\n'* ]] || continue
     [[ $option == "make DPDKBUILD_FLAGS="* && $text == *$'\n'"$option $NEOVERSE_V3_PLATFORM"$'\n'* ]] \
@@ -161,7 +167,7 @@ build_inputs() {
 
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
-  local spdk=() rte=() lines patchset inputs configure names written
+  local spdk=() rte=() lines=() patchset inputs configure names written
   scratch=$(mktemp -d) || die "making a scratch directory"
   trap 'wait; rm -rf "$scratch"' EXIT
   (
@@ -191,12 +197,13 @@ measure() (
     wait "$job" || die "measuring the static archives in $libdir"
   done
   for ((i = 0; i < ${#archives[@]}; i += slice)); do
-    mapfile -t -O "${#sums[@]}" sums < "$scratch/sums.$i"
+    read_rows "$scratch/sums.$i" sums
   done
   [ "${#sums[@]}" -eq "${#archives[@]}" ] \
     || die "read ${#sums[@]} digests of the ${#archives[@]} archives in $libdir"
   for i in "${!archives[@]}"; do
-    [[ ${sums[i]} =~ ^[0-9a-f]{64}\ \ (.*)$ && ${BASH_REMATCH[1]} == "${archives[i]}" ]] \
+    [[ ${sums[i]} =~ ^(\\?)[0-9a-f]{64}\ \ (.*)$ ]] \
+      && [[ -n ${BASH_REMATCH[1]} || ${BASH_REMATCH[2]} == "${archives[i]}" ]] \
       || die "the digest line \`${sums[i]}\` is not that of ${archives[i]} in $libdir"
   done
   for line in "${sums[@]}"; do
@@ -210,7 +217,7 @@ measure() (
   compilers=$(LC_ALL=C sort -u "$scratch"/comments.* | paste -sd';')
   [ -n "$compilers" ] || die "the native archives name no compiler"
   wait "$digests" || exit 1
-  mapfile -t lines < "$scratch/digests"
+  read_rows "$scratch/digests" lines
   [ "${#lines[@]}" -eq 3 ] && [[ ${lines[0]} =~ ^Patches:\ [0-9a-f]{64}$ ]] \
     && [[ ${lines[1]} =~ ^Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$ ]] \
     && [[ ${lines[2]} =~ ^Configure:\ [0-9a-f]{64}$ ]] \
