@@ -12915,8 +12915,8 @@ struct Told<'h>(
     Seams<'h>,
 );
 
-struct Recording<'h> {
-    ran: Vec<Vec<String>>,
+pub(super) struct Recording<'h> {
+    pub(super) ran: Vec<Vec<String>>,
     shown: Vec<(String, std::path::PathBuf, u64)>,
     stopped: Vec<String>,
     journal: std::cell::RefCell<Vec<String>>,
@@ -12926,7 +12926,7 @@ struct Recording<'h> {
 }
 
 impl<'h> Recording<'h> {
-    fn new(launch: &'h dyn Fn() -> Result<(), Unlaunched>) -> Self {
+    pub(super) fn new(launch: &'h dyn Fn() -> Result<(), Unlaunched>) -> Self {
         Self {
             ran: Vec::new(),
             shown: Vec::new(),
