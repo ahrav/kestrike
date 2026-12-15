@@ -40,7 +40,7 @@ The measuring driver owns the schedule of intended sends, the stamps, the compar
 
 ## Rows
 
-The kind holds seven rows. Each takes 5 runs, one for each seed of the workload file in the file's order, and the rule `median`.
+The kind holds seven rows. Each takes 5 runs, one for each seed of the workload file in the file's order, and the rule `median`. A run of any class takes one seed of the workload file. The five `baseline` runs take the seeds in the file's order. The `noise` runs of each build take the seeds in the file's order and begin again at the first seed behind the last, and so do the `characterization` runs, so the ceiling run takes the first seed and C rests on that seed's tape; the spread of the ten runs, which enters F, is read across all five. A run ordered again takes the seed of the run it stands beside.
 
 | Id suffix | Unit | Direction | Phase of a candidate run | Start-commit floor |
 |---|---|---|---|---|
@@ -70,7 +70,7 @@ Each row is set against the raw path, with three bounds kept apart. A targets ro
 
 1. The physical lower bound: what the path costs with no software, from the object's bytes, the wire's rate and the device's stated service time. It is arithmetic and is the only figure these rules call a theoretical limit.
 2. The provisioned limit: the volume's provisioned IOPS and throughput, the owner instance's EBS limits, and both instances' network bandwidth and packet rates, as the provider's account states them at the cell's bring-up.
-3. The measured raw path: the kind's ceiling run, the first complete `characterization` run under the kind's first seal. Its result for a row is the row's `ceiling.value`.
+3. The measured raw path: the kind's ceiling run, the first complete `characterization` run under the kind's first seal. Its result for a row is the row's ceiling, C.
 
 The ceiling run measures the raw parts on the cell and prints one line for each row, derived as follows. Every raw part runs on the workload's sizes and weights; a raw latency part runs on the tape's open section at the workload's rate, and a raw rate part in a closed loop at the workload's concurrency.
 
@@ -86,7 +86,7 @@ The ceiling run measures the raw parts on the cell and prints one line for each 
 | `hit-throughput` | the smaller of the raw read's rate and the raw transport's rate of hits, in body bytes a second |
 | `fill-throughput` | the smaller of the raw write's rate and the raw transport's rate of fills, in body bytes a second |
 
-The derivation takes the transport's spread as small against the device's: under that premise the sum of a device quantile and the transport's median is the raw path's quantile to within the transport's own spread. The run's record holds the median, the p90 and the p99 of every raw part, so a reader sees how far the premise holds, and which part of a ceiling is the device's and which the network's.
+The derivation takes the transport's spread as small against the device's: under that premise the sum of a device quantile and the transport's median is the raw path's quantile to within the transport's own spread. Over these sizes the p90 and the p99 of the mix fall among the large object's requests, whose transport is 30 DATA datagrams, while the derivation adds the median transport of the mix, of 2; the ceilings of `hit-latency-p90`, `hit-latency-p99` and `fill-latency-p99` therefore stand below the raw path's own quantile by about the difference of those two transports, which the run's record shows. The run's record holds the median, the p90 and the p99 of every raw part, so a reader sees how far the premise holds, and which part of a ceiling is the device's and which the network's.
 
 ## Inputs of a value
 
@@ -96,7 +96,9 @@ All inputs are read from runs under the kind's first seal, in the order the run 
 - **M**, the noise median of a hit-latency row: the median of the row's values over the cell's first ten complete `noise` runs, five of one build of the start commit and five of a second build of the same source made in another directory. The median of an even count is the mean of its two middle values.
 - **F**, the noise floor of a hit-latency row: the largest distance of a value from M over those ten runs. Where F exceeds 0.10 × M, `noise` runs of the same two builds are ordered, one of each build in turn, until the row holds twenty lines, and M and F are computed over those twenty.
 - **F** of a row the start commit cannot produce (`fill-latency-p99`, `hit-throughput`, `fill-throughput`): ten complete `characterization` runs are ordered under the seal, the ceiling run the first of them. F is the largest distance of the row's figure from its median over the ten, plus C × (F ÷ M of `hit-latency-p99` for `fill-latency-p99`, of `hit-latency-p50` for the two throughput rows). The first term is the raw path's own run-to-run spread on the cell. The second carries the cache path's spread, read where the start commit can show it.
-- **The start-commit floor** of a hit-latency row: the median of the row's values over the cell's five complete `baseline` runs; a further run is ordered only in the place of a void one.
+- **The start-commit floor** of a hit-latency row: the median of the row's values over the cell's first five complete `baseline` runs.
+
+A `noise` or a `baseline` run that ends with no verdict, or that prints no line for a row, is ordered again with its seed and of its build, and stands beside the first, which keeps the lines it printed. A `characterization` run that is not complete is ordered again with its seed and enters no input. The ordering ends: after ten ordered `baseline` runs a hit-latency row that holds fewer than five lines has no start-commit floor; after twenty ordered `noise` runs a row that holds fewer than ten lines takes no F, and after forty a row that holds fewer than twenty where twenty are asked takes none; after twenty ordered `characterization` runs of which fewer than ten are complete, the three rows that take their F from them take none, and where none is complete no row has a ceiling. A row that lacks its ceiling, its F or, for a hit-latency row, its start-commit floor is no row of the kind's seal; it enters by an append once its inputs stand.
 
 ## The value of a row
 
@@ -106,7 +108,7 @@ No value is taken from a candidate's run: a row is sealed before any run of a ca
 
 ## The two names
 
-The start-commit floor is the floor under the four hit-latency rows: a judged median worse than it by more than F reads missed, whatever the row's value. The hit gate's fixture owner serves four records from a store of eight keys with two requests in flight, from a test build, and reads a large record in commands of at most 16,384 bytes issued one behind another. A candidate serves a keyed population through a hosted client. The floor is therefore the same path with another population and another composition, and the report of a head that reads missed by it names what moved: the population and index, the client's composition, or the device. `fill-latency-p99`, `hit-throughput` and `fill-throughput` have a ceiling and a ruled fraction and no start-commit floor.
+The start-commit floor is the floor under the four hit-latency rows: a judged median worse than it by more than F reads missed, whatever the row's value. The hit gate's fixture owner serves four records from a store of eight keys with two requests in flight, from a test build, and reads a large record in commands of at most 16,384 bytes issued one behind another. A candidate serves a keyed population through a hosted client. The floor is therefore the same path with another population and another composition, and the report of a head that reads missed by it names what moved: the population and index, the client's composition, or the device. Two more are facts of the start commit. The gate's schedule holds GETs alone, so M, F and the floor are read with no fill on the volume, while a candidate's steady phase answers its misses with fills. And the gate draws a request's record from its seed and the request's number, so its five seeds give one sequence of records at five offsets. M, F and the floor therefore describe the start commit's GET path on a volume that takes no write, and the ruling of a fraction has that in front of it. `fill-latency-p99`, `hit-throughput` and `fill-throughput` have a ceiling and a ruled fraction and no start-commit floor.
 
 The recorded baseline is the first figures of the measure over the hosted client, written once by a later change. It sets and moves no target.
 
@@ -118,6 +120,6 @@ A candidate run prints a line only for a row that the kind's sealed targets file
 
 ## Rounding, and what stays fixed
 
-F is rounded up to three significant digits. A value is the product of the fraction and C, written with enough digits that it equals the product to one part in a thousand million, and is not rounded toward or away from C.
+F is rounded up to three significant digits once, as its last step: the test of F against 0.10 × M and the quotient F ÷ M in the F of the three other rows read the unrounded F and the unrounded M. A value is the product of the fraction and C, written with enough digits that it equals the product to one part in a thousand million, and is not rounded toward or away from C.
 
 A sealed row stays as sealed. A result changes no value. A row whose inputs are on record later enters by an append for a candidate with no measured run on the kind, under these rules.
