@@ -3871,8 +3871,13 @@ values fails by its field at its state, a first state whose `published` is
 other than 0 fails at that state, a repeated terminal of the upload or of
 its successor fails
 at its second state, and a last
-state's published upload altered fails at the read back. The replay is
-evidence for exactly the schedules these traces record.
+state's published upload altered fails at the read back. One further case
+replays `step_a` with its last state replaced by the model's `differ(1)`
+from the state before it: fragment 1 arrived twice while fragment 0 is
+missing, so the owner compares the differing body with the fragment it
+holds in its receive window; in the committed traces every differing DATA
+names a fragment the owner has consumed. The replay is
+evidence for exactly the schedules these traces and that case record.
 
 ## Request identity model
 
@@ -5549,8 +5554,16 @@ allocator's refusal of its length, and an outcome, a start, the indexed
 runs, the drop count, the free units or an action label altered at one
 state fails at that state. A reservation or a return of the model's own
 `step` outside its draw, a return that spans two reservations and a second
-return of an extent already returned each fail at their state. The
-replay is evidence for exactly the schedules these traces record.
+return of an extent already returned each fail at their state. One further
+case appends four states to `fullIndexDrop`, each with the event, free
+units, indexed runs and drop count the model gives: two reservations of
+two units that take the indexed runs, a reservation of one unit that takes
+the first fit at unit 0 and offers the remainder at unit 1 to the index,
+and the return of unit 0, which joins that remainder; in the committed
+traces the one first fit takes its whole run and is its trace's last
+step. The
+replay is evidence for exactly the schedules these traces and that case
+record.
 
 ## Watermark client model
 
