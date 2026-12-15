@@ -1,6 +1,6 @@
 //! The fill write path's in-flight right and its write-set array over the simulated device: a set's first command of an interval with nothing outstanding installs the set's one right from a zero count on its `Filling` slot before the driver call, in the set's first interval and again in a second one, and panics before that call when the slot's word refuses the install; and when the array is full while an ended fill's write is still at the device, a new fill's first receive leaves two sets in the array, where it leaves one when that write completed first, and once the held write and the new fill's tail write have reached their terminals the ended fill's slot counts no right and the new fill's progress holds its tail's units as completed.
 //!
-//! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, where one failed and one written terminal find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. In the written arm the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. The scenario asserts its premises, judges fill B's read-back in place and returns its other readings; each test judges the readings of its property:
+//! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, ahead of the first service pass or behind it, where one failed and one written terminal find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. In the written arm the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. The scenario asserts its premises, judges fill B's read-back in place and returns its other readings; each test judges the readings of its property:
 //! - until the held command's terminal the slot counts one right, service holds the slot and no reservation receives a unit of the extent, whether its siblings' terminals precede the fill's end or follow it; the terminal, of either status, releases the right, and the extent is granted again;
 //! - a terminal behind the fill's end changes nothing a recovery reads: the metadata region's bytes, the index's sequence word, count of visible keys and bindings, the membership with its entries and the neighbour's bytes are equal before and after it; a written terminal changes the bytes of its own command's range alone, and a terminal of the injected failed status moves no byte;
 //! - after the landing one held slot names the extent, fill B's read ends in the header's identity refusal with no byte delivered, and the neighbour reads its own bytes.
@@ -514,6 +514,10 @@ enum Sibling {
     /// Behind the abort: both payload commands are held with the header's until the fill has ended, so a failed
     /// and a written terminal reach the set of an ended fill while the header's command is still at the device.
     AfterEnd,
+    /// Behind the abort and the first service pass: the payload commands are held as under [`Sibling::AfterEnd`]
+    /// until service has passed over the ended fill's slot once, so their terminals reach the set of a fill whose
+    /// slot a service pass has held. A second service pass runs behind them.
+    AfterService,
 }
 
 /// How far a run goes and which state a negative control plants in it.
@@ -540,11 +544,13 @@ const FREED: ((usize, usize), SlotState) = ((1, 0), SlotState::Free);
 struct Hold {
     /// The slot's count ahead of the abort, with the held command outstanding, and again after the abort, the
     /// service and the reservations. The siblings' terminals precede the first reading under
-    /// [`Sibling::BeforeEnd`] and lie between the two under [`Sibling::AfterEnd`].
+    /// [`Sibling::BeforeEnd`] and lie between the two under [`Sibling::AfterEnd`] and [`Sibling::AfterService`].
     count: [usize; 2],
     /// The volume's write sets after the abort.
     sets: u32,
-    /// Obligations service returned and slots it held after the abort.
+    /// Obligations service returned and slots it held in its last pass ahead of the reservations. Under
+    /// [`Sibling::AfterService`] that is the pass behind the siblings' terminals where the pass ahead of them
+    /// returned nothing and held the slot, and the pass ahead of them where it did not.
     pass: (usize, usize),
     /// Reservations the storage granted before it refused one.
     granted: usize,
@@ -608,7 +614,8 @@ struct Ended {
     /// The write attempt the device recorded for the held command, in the written arm.
     attempt: Option<Attempt>,
     /// The write attempts the device recorded for the siblings' terminals behind the fill's end: the unfaulted
-    /// sibling's one under [`Sibling::AfterEnd`], and none under [`Sibling::BeforeEnd`].
+    /// sibling's one under [`Sibling::AfterEnd`] and [`Sibling::AfterService`], and none under
+    /// [`Sibling::BeforeEnd`].
     siblings: Vec<Attempt>,
 }
 
@@ -648,11 +655,13 @@ struct Run {
 /// 2. Fill A receives its whole payload and submits its record as three write commands. A payload command is given
 ///    a failed status and the command that writes the header at the extent's first byte is held. Under
 ///    [`Sibling::BeforeEnd`] the device is stepped until the held command alone is outstanding; under
-///    [`Sibling::AfterEnd`] both payload commands are held as well, so all three stay outstanding.
-/// 3. The owner aborts the fill. Under [`Sibling::AfterEnd`] a snapshot of what a recovery reads is taken and the
-///    payload commands are released, so a failed and a written terminal reach the set of an ended fill and leave
-///    the held command alone outstanding. Service runs once, and reservations are taken until the storage refuses
-///    one; the reservations are then cancelled, which returns their extents.
+///    [`Sibling::AfterEnd`] and [`Sibling::AfterService`] both payload commands are held as well, so all three
+///    stay outstanding.
+/// 3. The owner aborts the fill. Where the payload commands are held, a snapshot of what a recovery reads is taken
+///    and the payload commands are released, so a failed and a written terminal reach the set of an ended fill and
+///    leave the held command alone outstanding: ahead of the service under [`Sibling::AfterEnd`], and under
+///    [`Sibling::AfterService`] behind a first service pass and ahead of a second. Service runs, and reservations
+///    are taken until the storage refuses one; the reservations are then cancelled, which returns their extents.
 /// 4. Under [`Sibling::BeforeEnd`], a snapshot of what a recovery reads.
 /// 5. The late terminal: the hold ends and the command executes, or it is first given a failed status and moves no
 ///    byte.
@@ -739,7 +748,7 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     );
     dev.control.fault(faulted, FAILED);
     dev.control.hold(header);
-    let behind = sibling == Sibling::AfterEnd;
+    let behind = sibling != Sibling::BeforeEnd;
     if behind {
         dev.control.hold(faulted);
         dev.control.hold(plain);
@@ -776,11 +785,12 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     let ended_at = dev.volume.report();
     // What a recovery reads, with the count of write attempts the device has recorded.
     let reading = |dev: &Device<'_, '_>| (snapshot(dev), dev.control.attempts().len());
-    let mut ahead = None;
-    if behind {
-        ahead = Some(reading(&dev));
+    let ahead = behind.then(|| reading(&dev));
+    // Releases the two payload commands and steps the device until their terminals have reached the volume.
+    let deliver_siblings = |dev: &mut Device<'_, '_>| {
         dev.control.release(faulted);
         dev.control.release(plain);
+        let mut out = Vec::with_capacity(16);
         for _ in 0..64 {
             if dev.control.outstanding() == 1 {
                 break;
@@ -794,10 +804,22 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
             "premise: the device delivers the siblings' terminals behind the fill's end and keeps the held command \
              alone"
         );
+    };
+    let serve = || {
+        let pass = storage
+            .service(&mut WorkBudget::new(1 << 12))
+            .expect("service");
+        (pass.serviced, pass.held)
+    };
+    if sibling == Sibling::AfterEnd {
+        deliver_siblings(&mut dev);
     }
-    let pass = storage
-        .service(&mut WorkBudget::new(1 << 12))
-        .expect("service");
+    let mut pass = serve();
+    // A first pass that broke the hold is the run's reading, and the siblings stay held.
+    if sibling == Sibling::AfterService && pass == KEPT.1 {
+        deliver_siblings(&mut dev);
+        pass = serve();
+    }
     let mut others = Vec::new();
     let refusal = loop {
         match storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
@@ -813,7 +835,7 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     let hold = Hold {
         count: [held_count, pool.refs(slot)],
         sets: dev.volume.write_sets(),
-        pass: (pass.serviced, pass.held),
+        pass,
         granted: others.len(),
         refusal,
         free: partition(&storage).0.free,
@@ -1213,6 +1235,32 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_
     let run = held_write(Late::Failed, key(2), Sibling::AfterEnd, Mode::Reuse);
     let ended = held_until_its_terminal(&run);
     recovery_reads_the_same(ended);
+    terminals_move_their_own_bytes_alone(ended);
+}
+
+/// The siblings' terminals behind the first service pass. Both payload commands are held beside the header's
+/// through the abort and one service pass, which returns nothing and holds the slot, and are then released, so a
+/// failed and a written terminal reach the write set of an ended fill whose slot service has passed over. Those
+/// terminals release nothing and free no set: the service pass behind them holds the slot again, the slot counts
+/// one right, and the reservations lie outside the fill's extent. The held write then ends written, which releases
+/// the right, and a fill of the same size under the ended fill's key takes the extent. The three terminals behind
+/// the fill's end change nothing a recovery reads, and the media differs from its reading ahead of them by the
+/// recorded attempts of the written sibling and of the held command alone.
+#[test]
+fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_behind_a_service() {
+    let run = held_write(
+        Late::Written,
+        key(A_KEY),
+        Sibling::AfterService,
+        Mode::Reuse,
+    );
+    let ended = held_until_its_terminal(&run);
+    recovery_reads_the_same(ended);
+    assert_eq!(
+        (ended.siblings.len(), ended.attempt.is_some()),
+        (1, true),
+        "premise: the written sibling and the held command each record one attempt"
+    );
     terminals_move_their_own_bytes_alone(ended);
 }
 
