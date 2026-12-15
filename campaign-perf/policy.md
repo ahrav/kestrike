@@ -14,10 +14,15 @@ working value here in the head lead's words, and the row's numbers equal it.
 One run is one measure run of the cell's committed measure command on the bound ebs
 volume of c-ebs-6: the workload `campaign-perf/workload.json` with the seed the run file
 names, under the shape record `campaign-perf/shape.json`, class `characterization`, in
-a fresh state directory under a fresh run name. The workload is
-`verification/measurement/targets/workload-ebs.json` with one value changed:
-`rates.concurrency` is 16, the closed-loop depth at which c-ebs-6's raw ceiling sets
-reach their plateau, which also sets the load phase's depth. The shape record is the
+a fresh state directory under a fresh run name. The workload is the short workload the
+head lead ruled: `verification/measurement/targets/workload-ebs.json` with its object
+sizes, weights, keys, miss share and seeds kept, at `rates.concurrency` 16, the
+closed-loop depth at which c-ebs-6's raw ceiling sets reach their plateau (which also
+sets the load phase's depth), with `sizes.population_objects` 60,000 and the
+saturation phase as the one timed phase of length: `durations.steady_s` and
+`durations.restart_span_s` are 1, the least the measure's input check admits, and
+`durations.refill_cap_s` is 300, a bound the refill of 60,000 objects ends well inside,
+since a refill that reaches its cap cuts the run. The shape record is the
 derived shape of the ebs ceiling section at depth 16 (**working**, until the head lead
 rules which shape the ceiling runs read): 16 read operations, 16 read commands, no
 read-ahead, buffers of 262,144 bytes, a command table of 24 and one metadata command.
@@ -64,6 +69,14 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
 - Artifact: `target/campaign-perf/measure`, the measure executable `check build`
   publishes. The bench command is `target/campaign-perf/driver` followed by a run file
   under `campaign-perf/bench/`.
+
+### Confirmation
+
+Each gain the search keeps is confirmed at the sealed shape before its pull request
+leaves draft: `verification/measurement/targets/workload-ebs.json` at depth 16 (its
+600,000 objects and all five phases), five runs a side of the kept change and its base,
+judged against the noise of the floor rows. A kept change counts as a gain of the work
+run once its confirmation holds.
 
 ### What must stay
 
