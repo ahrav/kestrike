@@ -25,13 +25,13 @@ use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::process::{self, INTERRUPT, Interrupt, POLL};
-use crate::tools::lane_supervise::{GRACE, LAUNCH, REAP, TIMED_OUT};
+use crate::tools::lane_supervise::{GRACE, LAUNCH, PROBE, REAP, TIMED_OUT};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const OUTPUT_MAX_BYTES: u64 = 1 << 24;
 
 /// `lane-supervise` has `PROBE_S` seconds to probe state reads before launch.
-const PROBE_S: u64 = 20;
+const PROBE_S: u64 = 2 * PROBE.as_secs();
 const OVERHEAD_S: u64 = PROBE_S + LAUNCH.as_secs() + GRACE.as_secs() + REAP.as_secs();
 const JUDGE_S: u64 = 60;
 const PATIENCE: Patience = Patience {
