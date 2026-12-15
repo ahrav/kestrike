@@ -1066,7 +1066,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Observing the loss through `is_lost` withdraws the storage's readiness attempt.
     /// `is_lost` leaves `self.lost` unchanged even when it returns `true`.
     pub fn is_lost(&self) -> bool {
-        let lost = self.lost || self.armed.get() || Self::armed(self, |volume| volume.table.lost());
+        let lost =
+            self.lost || self.armed.get() || Self::with_arm(self, |volume| volume.table.lost());
         if lost {
             let _ = self
                 .storage
@@ -1520,7 +1521,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
     pub fn close(&mut self) -> QuiesceProgress {
         self.lost =
-            self.lost || self.armed.get() || Self::armed(&*self, |volume| volume.table.lost());
+            self.lost || self.armed.get() || Self::with_arm(&*self, |volume| volume.table.lost());
         let _ = self
             .storage
             .readiness
@@ -1662,7 +1663,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `service_disk` runs the driver's housekeeping after the attach gate passes and while the serving machine's withdrawal cause is `None`; see [`Disk::service`].
     pub fn service_disk(&mut self) {
         if self.metadata.fenced.is_some() && self.authority.machine.cause().is_none() {
-            Self::armed(&mut *self, |volume| {
+            Self::with_arm(&mut *self, |volume| {
                 volume.table.service_disk();
                 volume.observe_driver_loss();
             });

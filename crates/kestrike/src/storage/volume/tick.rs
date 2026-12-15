@@ -183,7 +183,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// A `call` that unwinds leaves the arm set and the readiness withdrawn, so the volume reads lost from then on.
-    pub(super) fn armed<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R
+    /// When `call` returns normally, `with_arm` disarms the withdrawal and restores the arm's prior value.
+    pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R
     where
         V: std::ops::Deref<Target = Self>,
     {

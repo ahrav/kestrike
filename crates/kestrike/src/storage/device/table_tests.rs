@@ -2232,6 +2232,59 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
 }
 
 #[test]
+fn a_simulated_pick_that_unwinds_behind_a_full_sink_keeps_the_completion_it_did_not_push_for_a_later_pick()
+ {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 48);
+    let tokens: Vec<CommandToken> = (0..2)
+        .map(|index| {
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            table.submit_read(buffer, block(index)).unwrap()
+        })
+        .collect();
+    control.tick(64);
+    control.unwind_next(Some(Unwind::Pushed));
+    let mut first = Vec::with_capacity(1);
+    let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        table.poll(&mut first);
+    }));
+    let read = |out: &[Terminal<'_>]| -> Vec<CommandToken> {
+        (out.iter())
+            .map(|terminal| match terminal {
+                Terminal::Read { token, .. } => *token,
+                other => panic!("another terminal: {other:?}"),
+            })
+            .collect()
+    };
+    let delivered = read(&first);
+    assert!(
+        picked.is_err() && delivered.len() == 1 && tokens.contains(&delivered[0]),
+        "premise: the pick filled its one slot of room and then unwound: {delivered:?}"
+    );
+    assert_eq!(
+        (table.report().pending, table.recorded_loss()),
+        (1, true),
+        "the table delivered the pushed completion, recorded the loss and keeps the other command outstanding"
+    );
+    let mut second = Vec::with_capacity(4);
+    let report = table.poll(&mut second);
+    let rest = read(&second);
+    assert_eq!(
+        (rest.len(), report.stale, table.report().pending),
+        (1, 0, 0),
+        "a later pick of the lost table delivers the completion the unwound pick kept, once, and nothing stale"
+    );
+    assert!(
+        tokens.contains(&rest[0]) && rest[0] != delivered[0],
+        "the later pick delivers the other command: {delivered:?} then {rest:?}"
+    );
+    conserved(&table, &arena);
+    stop(&mut table, &control);
+    drop((first, second, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
 fn a_loss_recorded_in_the_admission_behind_an_accepted_submit_stands_through_a_proven_stop() {
     for lost in [true, false] {
         let (arena, _log) = arena();

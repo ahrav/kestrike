@@ -206,6 +206,7 @@ pub(crate) enum Unwind {
     /// [`Disk::lost`]. The device counts the query, then unwinds.
     LossQuery,
     Quiesce,
+    Service,
 }
 
 /// How the device answers a quiesce request.
@@ -1956,7 +1957,9 @@ unsafe impl Disk for SimDisk {
     }
 
     fn service(&mut self) {
-        self.0.borrow_mut().calls += 1;
+        let mut core = self.0.borrow_mut();
+        core.calls += 1;
+        core.unwind_at(Unwind::Service);
     }
 
     fn lost(&self) -> bool {

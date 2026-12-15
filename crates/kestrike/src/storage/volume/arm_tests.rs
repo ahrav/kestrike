@@ -16,37 +16,42 @@ enum Site {
     IsLost,
     Close,
     Service,
+    Housekeeping,
 }
 
 /// When a loss query unwinds on a live device, the volume arm alone carries the loss. The loss persists after `close` returns `Quiesced::AllReturned`.
 #[test]
 fn a_loss_query_that_unwinds_under_the_arm_leaves_the_volume_lost_with_readiness_withdrawn() {
-    for site in [Site::IsLost, Site::Close, Site::Service] {
+    for site in [Site::IsLost, Site::Close, Site::Service, Site::Housekeeping] {
         for unwinds in [true, false] {
             let row = format!("{site:?}, unwinds {unwinds}");
             let storage = storage(1);
             let arena = arena();
             let (mut volume, control) = attach(&storage, &arena, TICK);
             let ready = volume.readiness();
+            let at = match site {
+                Site::Housekeeping => Unwind::Service,
+                Site::IsLost | Site::Close | Site::Service => Unwind::LossQuery,
+            };
             if unwinds {
-                control.unwind_next(Some(Unwind::LossQuery));
+                control.unwind_next(Some(at));
             }
             let queries = control.loss_queries();
             let called = catch_unwind(AssertUnwindSafe(|| match site {
                 Site::IsLost => _ = volume.is_lost(),
                 Site::Close => _ = volume.close(),
-                Site::Service => volume.service_disk(),
+                Site::Service | Site::Housekeeping => volume.service_disk(),
             }));
             assert_eq!(
                 (called.is_err(), control.gone()),
                 (unwinds, false),
-                "premise: {row}: the call unwound where its loss query was scripted to, on a live device"
+                "premise: {row}: the call unwound where it was scripted to, on a live device"
             );
             if unwinds {
                 assert_eq!(
                     control.loss_queries() - queries,
-                    1,
-                    "premise: {row}: the call's first loss query unwound"
+                    usize::from(at == Unwind::LossQuery),
+                    "premise: {row}: the call unwound in its first loss query, or in the driver's housekeeping ahead of any"
                 );
             }
             assert!(
@@ -63,10 +68,24 @@ fn a_loss_query_that_unwinds_under_the_arm_leaves_the_volume_lost_with_readiness
                 readiness,
                 "{row}: the readiness the call leaves, withdrawn where it unwound"
             );
+            if unwinds {
+                let queries = control.loss_queries();
+                volume.service_disk();
+                assert_eq!(
+                    control.loss_queries() - queries,
+                    1,
+                    "premise: {row}: a later housekeeping call returns behind its loss query on the live device"
+                );
+                assert_eq!(
+                    volume.readiness(),
+                    State::Withheld,
+                    "{row}: the later armed call keeps the readiness withdrawn"
+                );
+            }
             assert_eq!(
                 volume.is_lost(),
                 unwinds,
-                "{row}: the arm the unwound call left set reads the volume lost"
+                "{row}: the arm the unwound call left set reads the volume lost, behind a later armed call that returned"
             );
             control.set_quiesce(QuiesceMode::Reset);
             assert_eq!(
@@ -199,9 +218,9 @@ fn a_pick_that_pushes_its_terminal_and_then_unwinds_hands_the_terminal_to_the_vo
             );
             volume.poll_storage(0, &mut out);
             assert_eq!(
-                dones(&mut out),
-                [(op, ReadStatus::Lost)],
-                "{row}: the next tick applies the delivered terminal and ends the read Lost once, ahead of any stop"
+                (dones(&mut out), volume.report().stale),
+                (vec![(op, ReadStatus::Lost)], 0),
+                "{row}: the next tick applies the delivered terminal and ends the read Lost once, ahead of any stop, and the pick reports nothing stale"
             );
             control.set_quiesce(QuiesceMode::Reset);
             assert!(

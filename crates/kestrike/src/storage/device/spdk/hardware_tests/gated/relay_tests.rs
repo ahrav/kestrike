@@ -115,7 +115,6 @@ fn a_table_over_the_relay_records_a_sample_s_unwound_query_behind_a_later_sample
     }
 }
 
-/// The relay queries the inner driver's loss once after `geometry`, `submit_read`, `submit_write`, `submit_reservation`, `admit_medium`, `service`, and `quiesce`. On a fresh relay with a live device, `lost()` returns `true` exactly when that query unwinds.
 #[test]
 fn each_sampled_call_of_the_relay_keeps_the_loss_its_one_sample_reads() {
     #[derive(Debug, Clone, Copy)]

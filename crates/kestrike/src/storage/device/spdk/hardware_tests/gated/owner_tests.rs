@@ -4350,7 +4350,8 @@ fn certified_to_its_end(setup: &Setup) -> crate::storage::store::Read<ShardRecor
 fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardRecord; 2], Tenured) {
     let OverSuffix {
         refusing,
-        reads: [named, behind, _],
+        named,
+        behind,
         successor,
         ..
     } = a_tenure_over_a_suffix(suffix, None);
@@ -4372,8 +4373,9 @@ fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardReco
 /// All three tenures share one rig and store. `refusing` encounters the first tenure's suffix; `successor` follows `refusing`.
 struct OverSuffix {
     refusing: Tenured,
-    /// `reads` holds three shard-record snapshots in order: before `refusing`, after `refusing`, and after `successor`.
-    reads: [crate::storage::store::Read<ShardRecord>; 3],
+    named: crate::storage::store::Read<ShardRecord>,
+    behind: crate::storage::store::Read<ShardRecord>,
+    after: crate::storage::store::Read<ShardRecord>,
     successor: Tenured,
     /// `stops` counts driver stops during `refusing`.
     stops: u32,
@@ -4410,11 +4412,11 @@ fn a_tenure_over_a_suffix(suffix: Suffix, fault: Option<crate::soak::Fault>) -> 
             *hook.borrow_mut() = Some(Box::new(move || crate::soak::FAULT.set(Some(fault))));
         });
     }
-    let stops = rig.stops;
-    super::owner::UNBROUGHT_EXIT.with(|cell| drop(cell.borrow_mut().take()));
+    let stops_before = rig.stops;
+    super::owner::UNBROUGHT_EXIT.set(None);
     let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
-    let stops = rig.stops - stops;
-    let exit = super::owner::UNBROUGHT_EXIT.with(|cell| cell.borrow_mut().take());
+    let stops = rig.stops - stops_before;
+    let exit = super::owner::UNBROUGHT_EXIT.take();
     super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
     assert_eq!(
         crate::soak::FAULT.take(),
@@ -4447,7 +4449,9 @@ fn a_tenure_over_a_suffix(suffix: Suffix, fault: Option<crate::soak::Fault>) -> 
     );
     OverSuffix {
         refusing,
-        reads: [named, behind, after],
+        named,
+        behind,
+        after,
         successor,
         stops,
         exit,
@@ -4461,7 +4465,8 @@ fn a_clear_the_store_committed_whose_watermark_write_failed_is_recorded_as_dropp
     let fault = Some(crate::soak::Fault::RaiseFails);
     let OverSuffix {
         refusing,
-        reads: [named, behind, _],
+        named,
+        behind,
         successor,
         ..
     } = a_tenure_over_a_suffix(Suffix::Certified, fault);
@@ -4506,7 +4511,8 @@ fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_fina
     );
     let OverSuffix {
         refusing,
-        reads: [named, behind, _],
+        named,
+        behind,
         successor,
         exit,
         ..
@@ -4570,7 +4576,8 @@ fn a_clear_the_store_committed_and_answered_as_unknown_or_as_a_regression_is_rec
     ] {
         let OverSuffix {
             refusing,
-            reads: [named, behind, _],
+            named,
+            behind,
             successor,
             ..
         } = a_tenure_over_a_suffix(Suffix::Certified, Some(fault));
@@ -4840,6 +4847,10 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
         ),
         "the loss latched while the last of {reads} reads is delivered stops the bootstrap with no outcome, and the fallback holds"
     );
+    assert!(
+        held.iter().all(|(_, fallback)| fallback == "held"),
+        "each restart whose loss was latched holds its fallback ahead of any clear: {held:?}"
+    );
     latch.set(None);
     let successor = tenure_of(&mut rig, &mut doubled, &setup, ordinal + 1);
     assert_eq!(successor.open, Opened::Cold, "{successor:?}");
@@ -4858,7 +4869,9 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
         );
         let OverSuffix {
             refusing,
-            reads: [named, behind, after],
+            named,
+            behind,
+            after,
             successor,
             stops,
             exit,

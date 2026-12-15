@@ -120,7 +120,7 @@ thread_local! {
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
     /// `UNBROUGHT_EXIT` holds the exit the gated owner last gave a tenure whose bring-up ended short of serving on
     /// this thread, after its fallback ran.
-    pub(super) static UNBROUGHT_EXIT: RefCell<Option<Exit>> = const { RefCell::new(None) };
+    pub(super) static UNBROUGHT_EXIT: Cell<Option<Exit>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -1273,7 +1273,7 @@ where
                 unpublished,
                 ..
             } = *unbrought;
-            UNBROUGHT_EXIT.with(|cell| *cell.borrow_mut() = Some(exit.clone()));
+            UNBROUGHT_EXIT.set(Some(exit.clone()));
             let last = unpublished.map(|last| *last);
             let handed = last.filter(|last| hand_over(&link.status, *last, 1).is_ok());
             // Like the agent's caller, the gated owner takes the status from `link.status`. Only a take that
