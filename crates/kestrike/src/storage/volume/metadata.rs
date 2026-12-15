@@ -852,7 +852,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if let Some(block) = self.metadata.wide_a
                     && !invalid(&probed)
                 {
-                    self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                    self.metadata.wider = Some(Wide::candidate(block));
                 }
                 self.metadata.phase = Phase::ProbeB(probed);
                 return;
@@ -983,7 +983,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match (next, warm) {
             (Some(block), _) => {
                 if self.metadata.area.block_write() == BlockWrite::Sealed {
-                    self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                    self.metadata.wider = Some(Wide::candidate(block));
                 }
                 self.metadata.phase = Phase::Scan { pair, block, warm };
             }
@@ -1066,7 +1066,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         match (invalid(&a), self.metadata.wide_a) {
             (false, Some(block)) => {
-                self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                self.metadata.wider = Some(Wide::candidate(block));
                 self.metadata.phase = Phase::ProbeB(a);
             }
             _ => {

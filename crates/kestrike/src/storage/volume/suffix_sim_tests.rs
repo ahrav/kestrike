@@ -2293,17 +2293,34 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
 fn open_below_the_cut(
     write: super::super::super::device::BlockWrite,
     mine: Suffix,
+    pairs: (
+        (crate::net::ownership::Shard, u64),
+        (crate::net::ownership::Shard, u64),
+    ),
+) -> (Storage<TestPlatform>, Shared) {
+    open_below_the_cut_naming(write, mine, pairs, named())
+}
+
+fn named_by(derived: bool) -> NamedCheckpoint {
+    let session = named().session - 2 * u64::from(derived);
+    NamedCheckpoint { session, ..named() }
+}
+
+fn open_below_the_cut_naming(
+    write: super::super::super::device::BlockWrite,
+    mine: Suffix,
     (attached, logged): (
         (crate::net::ownership::Shard, u64),
         (crate::net::ownership::Shard, u64),
     ),
+    checkpoint: NamedCheckpoint,
 ) -> (Storage<TestPlatform>, Shared) {
     let storage = storage(1);
     storage.set_attached_pair(attached).unwrap();
     storage.set_block_write(write).unwrap();
     let records = restart_tests::store(
         ShardRecord {
-            checkpoint: Some(named()),
+            checkpoint: Some(checkpoint),
             cut: 4,
             ancestry: Ancestry::new(&[mine]).unwrap(),
             ..restart_tests::shard_record(4)
@@ -2359,13 +2376,17 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         generation,
         tenure,
     ];
-    for (write, logged, seeded) in [BlockWrite::Atomic, BlockWrite::Sealed]
+    for ((write, logged, seeded), derived) in [BlockWrite::Atomic, BlockWrite::Sealed]
         .into_iter()
         .flat_map(|write| logs.map(|logged| (write, logged)))
         .flat_map(|(write, logged)| [true, false].map(|seeded| (write, logged, seeded)))
+        .flat_map(|arm| [false, true].map(|derived| (arm, derived)))
     {
-        let arm = format!("{write:?}: the log of {logged:?}, inherited {seeded}");
-        let (storage, records) = open_below_the_cut(write, mine, (tenure, logged));
+        let arm =
+            format!("{write:?}: the log of {logged:?}, inherited {seeded}, derived {derived}");
+        let checkpoint = named_by(derived);
+        let (storage, records) =
+            open_below_the_cut_naming(write, mine, (tenure, logged), checkpoint);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
         let mut host = client(&records);
@@ -2401,8 +2422,8 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         assert_eq!(requests(), sent, "{arm}: no store request");
         assert_eq!(
             inherited(),
-            seeded && logged != tenure,
-            "{arm}: the flag stays for a log of another pair, and the control clears it"
+            if logged == tenure { derived } else { seeded },
+            "{arm}: the flag stays for a log of another pair, and the control takes the record's"
         );
     }
 }
@@ -2685,15 +2706,18 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         (generation, tenure),
         (tenure, tenure),
     ];
-    for (write, (attached, logged), seeded) in [BlockWrite::Atomic, BlockWrite::Sealed]
+    for ((write, (attached, logged), seeded), derived) in [BlockWrite::Atomic, BlockWrite::Sealed]
         .into_iter()
         .flat_map(|write| pairs.map(|pair| (write, pair)))
         .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
+        .flat_map(|arm| [false, true].map(|derived| (arm, derived)))
     {
         let arm = format!(
-            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}"
+            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, derived {derived}"
         );
-        let (storage, records) = open_below_the_cut(write, mine, (attached, logged));
+        let checkpoint = named_by(derived);
+        let (storage, records) =
+            open_below_the_cut_naming(write, mine, (attached, logged), checkpoint);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(keys[0]).unwrap();
@@ -2770,7 +2794,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             assert_eq!(due, Some(signals), "{arm}: the control samples the handoff");
             assert_eq!(requests(), [sent[0] + 2, sent[1]], "{arm}");
             let after = Flags {
-                inherited: false,
+                inherited: derived,
                 capacity: 26,
                 recorded: committed,
                 ..premise
@@ -2847,14 +2871,16 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         let state = || {
             let capture = storage.pool().capture_lock().unwrap();
             let log = &capture.suffix;
-            (log.tenure(), log.capacity(), log.recorded())
+            let ends = (log.capacity(), log.recorded());
+            (log.tenure(), log.block_write(), log.required(), ends)
         };
         let requests = || records.0.borrow().requests(&record);
         let (before, sent) = (state(), requests());
+        let packer = verdict.unwrap_or(BlockWrite::Atomic);
         assert_eq!(
             before,
-            (None, 0, Suffix::default()),
-            "{arm}: premise: never opened"
+            (None, packer, false, (0, Suffix::default())),
+            "{arm}: premise: never opened, unrequired, packing under the verdict"
         );
         if matching {
             let other = Own {
@@ -2884,7 +2910,7 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
             assert_eq!(
                 state(),
                 before,
-                "{arm}: the pair, the capacity and the ends stay"
+                "{arm}: the pair, the verdict, the required flag, the capacity and the ends stay"
             );
             assert_eq!(whole(), unchanged, "{arm}: the log and its flag stay");
             assert_eq!(format!("{possible:?}"), set, "{arm}: the set stays");
@@ -2903,7 +2929,11 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
             "{arm}: the step returns its read"
         );
         assert_eq!(requests(), sent, "{arm}: no store request");
-        assert_eq!(state(), before, "{arm}: the capacity and the ends stay");
+        assert_eq!(
+            state(),
+            before,
+            "{arm}: the verdict, the required flag, the capacity and the ends stay"
+        );
         record_changes(&storage, session, &layout());
         let inherited = storage.with_suffix(|log| log.past_entry_cap(0, slots));
         let inherited = inherited.unwrap();

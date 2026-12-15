@@ -1701,3 +1701,31 @@ fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one
     assert_eq!(atomic.append(0, &records[40]), Ok(position(0, 0)));
     refused(&mut sealed, 0, &records[40], SuffixRefusal::Queue);
 }
+
+#[test]
+fn a_reader_that_finds_the_verdict_finds_the_pair_the_attach_stored_ahead_of_it() {
+    for session in 1..=2_000u64 {
+        let words = JournalWords::default();
+        let start = std::sync::Barrier::new(2);
+        let found = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                start.wait();
+                loop {
+                    if let Some(found) = words.attachment() {
+                        break found;
+                    }
+                    std::hint::spin_loop();
+                }
+            });
+            start.wait();
+            words.set_attached((shard(), session));
+            words.set_block_write(BlockWrite::Sealed);
+            reader.join().expect("the reader ends")
+        });
+        assert_eq!(
+            found,
+            (BlockWrite::Sealed, Some((shard(), session))),
+            "session {session}: the reader that finds the verdict finds the pair"
+        );
+    }
+}
