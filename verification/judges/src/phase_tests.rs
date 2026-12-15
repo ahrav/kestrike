@@ -1614,11 +1614,8 @@ fn a_descriptor_the_judge_holds_without_cloexec_stays_out_of_the_phase() {
 
 #[test]
 fn a_program_with_no_interpreter_line_is_unstarted_and_runs_no_shell() {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = fresh();
-    let plain = scratch.path().join("plain");
-    std::fs::write(&plain, "touch ran\n").expect("a program");
-    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    program(scratch.path(), "plain", "touch ran\n");
     let argv = vec!["./plain".to_owned()];
     let phase = Phase {
         name: "stand-in",
@@ -1766,11 +1763,21 @@ fn a_last_group_sigkill_the_kernel_refuses_refuses_an_ended_phase() {
 }
 
 fn program(dir: &Path, name: &str, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir).expect("a directory");
     let path = dir.join(name);
-    std::fs::write(&path, text).expect("a program");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("a writer");
+    writer
+        .stdin
+        .take()
+        .expect("the writer's input")
+        .write_all(text.as_bytes())
+        .expect("the program's text");
+    assert!(writer.wait().expect("the writer").success());
 }
 
 fn named_run(scratch: &Scratch, cwd: &Path, program: &str, path: &str) -> Status {
