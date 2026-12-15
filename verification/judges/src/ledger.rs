@@ -186,6 +186,15 @@ pub fn row(ledger: &Path, id: &str) -> Judged<Row> {
     Ok(Row { judge, mutant })
 }
 
+/// `uncommented` treats the first `#` that opens `line` or follows whitespace as a comment
+/// delimiter, even inside quoted text.
+fn uncommented(line: &str) -> &str {
+    let opens = line
+        .char_indices()
+        .find(|&(at, c)| c == '#' && (at == 0 || line[..at].ends_with(char::is_whitespace)));
+    opens.map_or(line, |(at, _)| &line[..at])
+}
+
 pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>> {
     let text = text(project)?;
     let shown = project.display();
@@ -194,7 +203,7 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
     let mut inside = false;
     for (number, line) in text.lines().enumerate() {
         let number = number + 1;
-        let content = line.split('#').next().unwrap_or_default().trim_end();
+        let content = uncommented(line).trim_end();
         if content.trim().is_empty() {
             continue;
         }
@@ -215,13 +224,18 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
         if *dash != "-" {
             return Err(refuse(format!("{shown}:{number}: a malformed tools item")));
         }
-        let version = words[2..].join(" ");
-        if content.trim_start() != format!("- {name} {version}") {
+        let named = content.trim_start()[dash.len()..].trim_start();
+        let version = named[name.len()..].trim_start();
+        let spaced = version
+            .split(' ')
+            .any(|part| part.is_empty() || part.contains(char::is_whitespace));
+        if spaced {
             return Err(refuse(format!(
-                "{shown}:{number}: a tools item holds other space than one between its words"
+                "{shown}:{number}: a tools item's version holds other space than one between \
+                 its words"
             )));
         }
-        if found.insert(name.to_string(), version).is_some() {
+        if found.insert(name.to_string(), version.to_owned()).is_some() {
             return Err(refuse(format!("{shown}:{number}: a repeated tools item")));
         }
     }
