@@ -32,7 +32,8 @@
 //!   row states a layout when exactly one of its items is under
 //!   the key `LAYOUT_TAG`, that item is readable and its value is the
 //!   text `VolumeActions` writes for a layout; a row with no such item,
-//!   with several or with another value states none. An unreadable item
+//!   with several, with another value or with that item's `value` field
+//!   absent or repeated states none. An unreadable item
 //!   can hide a layout tag, so a view lists a volume with no stated
 //!   layout in every row when one of its rows holds such an item. The
 //!   listing compares layout readings within each volume. A row reads as
@@ -268,7 +269,10 @@ fn capacity(volume: &Element) -> Result<u64, Unlisted> {
 /// of its fields holds text alone. A layout item is
 /// one whose single key is the text `LAYOUT_TAG`. The row states a layout
 /// when it holds exactly one layout item, that item is readable and its
-/// value is a layout's tag text. A row reads as the layout or absence it
+/// value is a layout's tag text.
+/// A row whose readable layout item has no `value` field or more than
+/// one reads as stating none.
+/// A row reads as the layout or absence it
 /// states when all its items are readable or a layout item is readable;
 /// a row with no `tagSet` reads as stating none. Any other row's layout
 /// is unknown, since an unreadable item can be its layout tag. A `tagSet`

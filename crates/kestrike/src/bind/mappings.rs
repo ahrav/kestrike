@@ -130,6 +130,28 @@ impl std::fmt::Display for Unconfirmed {
 
 impl std::error::Error for Unconfirmed {}
 
+#[derive(Debug)]
+pub(crate) struct Unsynced(io::Error);
+
+impl Unsynced {
+    #[cfg(test)]
+    pub(crate) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+
+    fn error(failed: io::Error) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed))
+    }
+}
+
+impl std::fmt::Display for Unsynced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unsynced {}
+
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
 
@@ -489,7 +511,7 @@ impl Mappings {
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
         }));
-        Self::confirmed(installed, synced)?;
+        Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
     }
 

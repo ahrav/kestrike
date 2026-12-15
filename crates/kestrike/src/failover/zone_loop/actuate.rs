@@ -249,7 +249,8 @@ pub enum Reason {
     /// host's instance and the step's own listing omits that instance. A `Replace` step whose replacement's attach
     /// event names a host other than the step's waits `Moved` too.
     Moved,
-    /// A store read failed.
+    /// A store read failed, or a store write ended before its first request byte (`Refusal::Unsent`) and left its
+    /// record unchanged.
     Store,
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
     /// limit. A `Conflict` from the reread after its write leaves the attach entry recorded.
@@ -388,9 +389,9 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
         ReconcileError::Store(StoreError::Refused(Refusal::Condition) | StoreError::Stale(_))
         | ReconcileError::Stale
         | ReconcileError::Conflict => Verdict::Wait(Reason::Moved),
-        ReconcileError::Store(StoreError::Unavailable | StoreError::Absent) => {
-            Verdict::Wait(Reason::Store)
-        }
+        ReconcileError::Store(
+            StoreError::Unavailable | StoreError::Absent | StoreError::Refused(Refusal::Unsent),
+        ) => Verdict::Wait(Reason::Store),
         ReconcileError::Store(
             StoreError::Regression(_)
             | StoreError::Withdrawn
