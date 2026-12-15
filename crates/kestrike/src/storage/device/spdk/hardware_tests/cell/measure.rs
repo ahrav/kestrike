@@ -535,9 +535,9 @@ pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
     claimed_by(state, line, super::ledger::linked, state::sync_directory)
 }
 
-/// [`claimed_by`] links the written file at `CLAIM_MARK` before attempting the identity link. After `Ok(true)`,
-/// `Ok(false)` or `Refused`, it calls [`state::unlinked`] on `CLAIM_MARK`.
-pub(crate) const CLAIM_MARK: &str = "cell-identity.tmp";
+/// `CLAIM_MARK` is the identity's name with `.tmp` appended. [`claimed_by`] links the written file at it before
+/// attempting the identity link and keeps it through a `Left` verdict.
+const CLAIM_MARK: &str = "cell-identity.tmp";
 
 /// `claimed_by` returns `Ok(true)` where the verdict's directory sync succeeded and the identity's name then holds the
 /// written file, and `Ok(false)` where another entry stood at the identity's name. It links the written file at
@@ -568,8 +568,8 @@ pub(crate) fn claimed_by(
             "{CLAIM_MARK} was linked and unsynced: {error}"
         ))),
     };
-    if let Err(Unclaimed::Left(why)) = verdict {
-        return Err(Unclaimed::Left(why));
+    if matches!(verdict, Err(Unclaimed::Left(_))) {
+        return verdict;
     }
     let Err(error) = state::unlinked(state, CLAIM_MARK, &file) else {
         return verdict;
@@ -579,7 +579,7 @@ pub(crate) fn claimed_by(
     Err(match verdict {
         Ok(true) => Unclaimed::Left(unproven),
         Ok(false) => Unclaimed::Refused(format!("{} stood; {unproven}", super::record::IDENTITY)),
-        Err(unclaimed) => Unclaimed::Refused(format!("{}; {unproven}", unclaimed.why())),
+        Err(refused) => Unclaimed::Refused(format!("{}; {unproven}", refused.why())),
     })
 }
 
@@ -620,24 +620,30 @@ pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Un
     admitted_by(state, line, step, || claimed(state, line))
 }
 
-/// `unresolved` opens the entry at [`CLAIM_MARK`] once and takes its metadata through that descriptor. It returns
-/// `Ok(())` if the mark is absent or if [`state::unlinked`] succeeds on a regular file with one link. It returns `Left`
-/// for a mark of another link count or kind, an open error other than `NotFound`, or a metadata or removal error.
-fn unresolved(state: &Path) -> Result<(), Unclaimed> {
+/// `unmarked` checks the opened file's kind and link count even if another entry replaces [`CLAIM_MARK`] after the
+/// open. It returns `Ok(())` if the mark is absent or if [`state::unlinked`] succeeds on a regular file with one link.
+/// It returns `Left` for a mark of another link count or kind, an open error other than `NotFound`, or a metadata or
+/// removal error.
+fn unmarked(state: &Path) -> Result<(), Unclaimed> {
     let left = |why: String| Unclaimed::Left(format!("{CLAIM_MARK} {why}"));
+    let unread = |error: io::Error| left(format!("is unread: {error}"));
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let mark =
         match (OpenOptions::new().read(true).custom_flags(flags)).open(state.join(CLAIM_MARK)) {
+            Ok(mark) => mark,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            opened => opened.map_err(|error| left(format!("is unread: {error}")))?,
+            Err(error) => return Err(unread(error)),
         };
-    let meta = (mark.metadata()).map_err(|error| left(format!("is unread: {error}")))?;
+    let meta = mark.metadata().map_err(unread)?;
     if !meta.is_file() {
         return Err(left("is no regular file".to_owned()));
     }
     if meta.nlink() != 1 {
-        let why = "'s claim of an earlier command has no verdict";
-        return Err(Unclaimed::Left(format!("{}{why}", super::record::IDENTITY)));
+        let why = format!(
+            "{}'s claim of an earlier command has no verdict",
+            super::record::IDENTITY
+        );
+        return Err(Unclaimed::Left(why));
     }
     match state::unlinked(state, CLAIM_MARK, &mark) {
         Ok(_) => Ok(()),
@@ -647,6 +653,8 @@ fn unresolved(state: &Path) -> Result<(), Unclaimed> {
     }
 }
 
+/// When the stored identity differs from `line.as_bytes()`, `admitted_by` gives the identity mismatch precedence over
+/// the result of [`unmarked`].
 pub(crate) fn admitted_by(
     state: &Path,
     line: &str,
@@ -661,15 +669,15 @@ pub(crate) fn admitted_by(
         let why = "the state directory is of another run, cycle, size or device";
         Err(Unclaimed::Refused(why.to_owned()))
     };
-    unresolved(state)?;
+    let unmarked = unmarked(state);
     match held()? {
-        Some(held) if held == line.as_bytes() => synced(),
-        Some(_) => other(),
+        Some(held) if held != line.as_bytes() => other(),
+        Some(_) => unmarked.and_then(|()| synced()),
         None if step == Binding::Reuse => {
             let why = "the state directory holds a bound volume and no identity record";
             Err(Unclaimed::Refused(why.to_owned()))
         }
-        None => match claim() {
+        None => match unmarked.and_then(|()| claim()) {
             Ok(true) => Ok(()),
             Ok(false) => match held()? {
                 Some(held) if held == line.as_bytes() => synced(),

@@ -991,23 +991,12 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
     let inputs = inputs(scratch.path());
     let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
     let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
-    let entries = |dir: &Path| {
-        let mut names: Vec<String> = (std::fs::read_dir(dir).unwrap())
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    };
     let mismatch = |dir: &Path| {
         let named = format!(
             "{} is another entry than the file written",
             dir.join("cell-identity").display()
         );
         Err(Unclaimed::Refused(named))
-    };
-    let identity_of = |path: &Path| {
-        let meta = std::fs::symlink_metadata(path).unwrap();
-        (meta.dev(), meta.ino())
     };
 
     let scratch = Scratch::new();
@@ -1019,6 +1008,8 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
             "the written file has the mark's name"
         );
         assert_eq!(entries(dir), ["cell-identity.tmp"], "the mark stands alone");
+        let written = (file.metadata()?.dev(), file.metadata()?.ino());
+        assert_eq!(identity_of(&dir.join("cell-identity.tmp")), written);
         linked(file, named)
     };
     assert_eq!(
@@ -1061,6 +1052,11 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
     assert_eq!(refused, mismatch(dir), "a link to the written file");
     let link = std::fs::symlink_metadata(dir.join("cell-identity")).unwrap();
     assert!(link.file_type().is_symlink(), "the link is kept");
+    assert_eq!(
+        entries(dir),
+        ["alias", "cell-identity"],
+        "the mark is removed"
+    );
 
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1100,25 +1096,18 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
     assert_eq!(entries(&dir), ["cell-identity"], "the mark is removed");
 }
 
-/// If a claim stops after linking `cell-identity` and before its verdict, or ends `Left`, admission treats the claim as
-/// unresolved. A claim cut before that link leaves a mark of one link, which admission removes before it claims.
+/// If a claim stops after linking `cell-identity` but before removing `cell-identity.tmp`, or ends `Left` with
+/// `cell-identity` still linking its file, admission treats the claim as unresolved. A claim cut before that link, or a
+/// `Left` claim whose `cell-identity` was unlinked again, leaves a mark of one link, which admission removes before it
+/// claims.
 #[test]
 fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_next_command() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let scratch = Scratch::new();
-    let line = identity(&inputs(scratch.path()).base(), "vol0abc", "nvme1n1");
-    let entries = |dir: &Path| {
-        let mut names: Vec<String> = (std::fs::read_dir(dir).unwrap())
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    };
+    let inputs = inputs(scratch.path());
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
     let both = ["cell-identity", "cell-identity.tmp"];
-    let unresolved = || {
-        let why = "cell-identity's claim of an earlier command has no verdict";
-        Err(Unclaimed::Left(why.to_owned()))
-    };
     let next = |dir: &Path| admitted(dir, &line, Binding::Bind);
     let held = |dir: &Path| state::read(dir, "cell-identity").unwrap();
 
@@ -1128,7 +1117,7 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
     let ended = catch_unwind(AssertUnwindSafe(|| {
         super::measure::claimed_by(dir, &line, super::ledger::linked, killed)
     }));
-    assert!(ended.is_err(), "the claim ends at its kill");
+    assert_eq!(killed_at(ended), "killed behind the identity's link");
     assert_eq!(next(dir), unresolved(), "the killed claim");
     assert_eq!(entries(dir), both, "both names stay");
     let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
@@ -1137,13 +1126,7 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
 
     let scratch = Scratch::new();
     let dir = scratch.path();
-    let cut =
-        |_: &File, _: &Path| -> io::Result<()> { panic!("killed ahead of the identity's link") };
-    let ended = catch_unwind(AssertUnwindSafe(|| {
-        super::measure::claimed_by(dir, &line, cut, state::sync_directory)
-    }));
-    assert!(ended.is_err(), "the claim ends at its kill");
-    assert_eq!(entries(dir), ["cell-identity.tmp"], "the cut claim's mark");
+    cut(dir, &line);
     assert_eq!(
         next(dir),
         Ok(()),
@@ -1163,6 +1146,15 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
     assert_eq!(next(dir), Ok(()), "the resolved claim is admitted");
 
     let scratch = Scratch::new();
+    let dir = scratch.path();
+    let removing = || panic!("killed ahead of the mark's removal");
+    state::TAKING.set(Some(Box::new(removing)));
+    let ended = catch_unwind(AssertUnwindSafe(|| claimed(dir, &line)));
+    assert_eq!(killed_at(ended), "killed ahead of the mark's removal");
+    assert_eq!(next(dir), unresolved(), "a claim killed behind its verdict");
+    assert_eq!(entries(dir), both);
+
+    let scratch = Scratch::new();
     let (dir, moved) = (scratch.path().join("state"), scratch.path().join("moved"));
     std::fs::create_dir(&dir).unwrap();
     let unread = |file: &File, named: &Path| {
@@ -1173,21 +1165,70 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
     let left = super::measure::claimed_by(&dir, &line, unread, state::sync_directory);
     std::fs::remove_file(&dir).unwrap();
     std::fs::rename(&moved, &dir).unwrap();
-    assert!(matches!(&left, Err(Unclaimed::Left(_))), "{left:?}");
+    let unread_entry = "cell-identity was linked, and the entry at its name is unread: ";
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why)) if why.starts_with(unread_entry)),
+        "the identity's name read as no directory's entry: {left:?}"
+    );
     assert_eq!(entries(&dir), both, "a Left claim keeps its mark");
     assert_eq!(next(&dir), unresolved(), "the Left claim");
     assert_eq!(entries(&dir), both);
 
-    for (what, opening) in [
-        ("a directory", "is no regular file"),
-        ("a link", "is unread: "),
-    ] {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let unsynced = |_: &Path| -> io::Result<()> { Err(io::Error::from_raw_os_error(libc::EIO)) };
+    let left = super::measure::claimed_by(dir, &line, super::ledger::linked, unsynced);
+    let unproven = "cell-identity was linked and unsynced, and its removal is unproven: ";
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why)) if why.starts_with(unproven)),
+        "{left:?}"
+    );
+    assert_eq!(
+        entries(dir),
+        ["cell-identity.tmp"],
+        "the identity is unlinked"
+    );
+    let mark = std::fs::symlink_metadata(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(mark.nlink(), 1, "the kept mark has one link");
+    assert_eq!(next(dir), Ok(()), "no identity of the Left claim stands");
+    assert_eq!(entries(dir), ["cell-identity"]);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    std::fs::write(dir.join("cell-identity"), &other).unwrap();
+    let another = "the state directory is of another run, cycle, size or device";
+    assert_eq!(next(dir), Err(Unclaimed::Refused(another.to_owned())));
+    assert_eq!(entries(dir), ["cell-identity"], "the cut mark is removed");
+    assert_eq!(
+        held(dir).as_deref(),
+        Some(other.as_str()),
+        "another run's identity"
+    );
+
+    type Plant = fn(&Path);
+    let fifo: Plant = |path| {
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    };
+    let planted: [(&str, Plant, &str); 3] = [
+        (
+            "a directory",
+            |mark| std::fs::create_dir(mark).unwrap(),
+            "is no regular file",
+        ),
+        (
+            "a link",
+            |mark| symlink("cell-identity", mark).unwrap(),
+            "is unread: ",
+        ),
+        ("a fifo", fifo, "is no regular file"),
+    ];
+    for (what, plant, opening) in planted {
         let scratch = Scratch::new();
-        let (dir, mark) = (scratch.path(), scratch.path().join("cell-identity.tmp"));
-        match what {
-            "a directory" => std::fs::create_dir(&mark).unwrap(),
-            _ => symlink("cell-identity", &mark).unwrap(),
-        }
+        let dir = scratch.path();
+        plant(&dir.join("cell-identity.tmp"));
         let refused = next(dir);
         let opened = format!("cell-identity.tmp {opening}");
         assert!(
@@ -1195,6 +1236,156 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
             "{what}: {refused:?}"
         );
         assert_eq!(entries(dir), ["cell-identity.tmp"], "{what} stays");
+    }
+}
+
+/// Claim and admission remove `cell-identity.tmp` only when the path still names the file they hold. A failed removal
+/// turns a claimed verdict and the admission into `Left` and an already claimed verdict into `Refused`.
+#[test]
+fn a_mark_is_removed_only_as_the_claim_s_file_and_a_failed_removal_reaches_the_verdict() {
+    use super::binding::{RecordStep, Scripted};
+    let sync = RecordStep::DirectorySync;
+    let (pass, eio) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let scratch = Scratch::new();
+    let line = identity(&inputs(scratch.path()).base(), "vol0abc", "nvme1n1");
+    let unproven = "cell-identity.tmp's removal behind the claim's verdict is unproven: ";
+    let unremoved = "cell-identity.tmp of a cut claim has an unproven removal: ";
+    let replaced = |dir: &Path| {
+        let mark = dir.join("cell-identity.tmp").display().to_string();
+        format!("{mark} is another entry than the file written")
+    };
+    let only_mark = vec!["cell-identity.tmp".to_owned()];
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let outcomes = vec![(sync, pass), (sync, pass), (sync, eio)];
+    let claim = || claimed(dir, &line);
+    let (left, _) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), claim);
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why))
+            if why.starts_with(unproven) && why.ends_with("(os error 5)")),
+        "the removal's sync fails behind a claimed verdict: {left:?}"
+    );
+    assert_eq!(entries(dir), ["cell-identity"]);
+    assert_eq!(admitted(dir, &line, Binding::Bind), Ok(()));
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    std::fs::write(dir.join("cell-identity"), &line).unwrap();
+    let outcomes = vec![(sync, pass), (sync, eio)];
+    let claim = || claimed(dir, &line);
+    let (refused, _) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), claim);
+    let stood = format!("cell-identity stood; {unproven}");
+    assert!(
+        matches!(&refused, Err(Unclaimed::Refused(why)) if why.starts_with(&stood)),
+        "the removal's sync fails behind an already claimed verdict: {refused:?}"
+    );
+    assert_eq!(entries(dir), ["cell-identity"]);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mark = dir.join("cell-identity.tmp");
+    std::fs::write(&mark, "another\n").unwrap();
+    let planted = identity_of(&mark);
+    let refused = claimed(dir, &line);
+    assert!(
+        matches!(&refused, Err(Unclaimed::Refused(why))
+            if why.starts_with("cell-identity.tmp: ") && why.contains("os error 17")),
+        "an entry at the mark's name: {refused:?}"
+    );
+    assert_eq!(
+        (entries(dir), identity_of(&mark)),
+        (only_mark.clone(), planted)
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let mark = dir.join("cell-identity.tmp");
+    let (named, side, at) = (dir.join("cell-identity"), dir.join("side"), mark.clone());
+    let mut planted = false;
+    let observe = Box::new(move |step| {
+        if step == RecordStep::DirectorySync && named.exists() && !planted {
+            std::fs::write(&side, "another\n").unwrap();
+            std::fs::rename(&side, &at).unwrap();
+            planted = true;
+        }
+    });
+    let (left, _) = super::owner_tests::scripted(Vec::new(), observe, || claimed(&dir, &line));
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why))
+            if why.starts_with(unproven) && why.ends_with(&replaced(&dir))),
+        "a mark replaced behind the identity's link: {left:?}"
+    );
+    let kept = std::fs::read_to_string(&mark).unwrap();
+    assert_eq!(kept, "another\n", "the other mark stays");
+    let held = state::read(&dir, "cell-identity").unwrap();
+    assert_eq!(held.as_deref(), Some(line.as_str()));
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    let left = with_one_failed_directory_sync(|| admitted(dir, &line, Binding::Bind));
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why)) if why.starts_with(unremoved)),
+        "the admission's removal is unsynced: {left:?}"
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    cut(&dir, &line);
+    let (mark, side) = (dir.join("cell-identity.tmp"), dir.join("side"));
+    let swap = move || {
+        std::fs::write(&side, "another\n").unwrap();
+        std::fs::rename(&side, &mark).unwrap();
+    };
+    state::TAKING.set(Some(Box::new(swap)));
+    let left = admitted(&dir, &line, Binding::Bind);
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why))
+            if why.starts_with(unremoved) && why.ends_with(&replaced(&dir))),
+        "a mark replaced between the admission's check and its rename: {left:?}"
+    );
+    let kept = std::fs::read_to_string(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!((entries(&dir), kept.as_str()), (only_mark, "another\n"));
+}
+
+/// Where a claim killed before its verdict holds the device's serial, the measure reports `identity-unsynced` and
+/// removes `cell-samples`. Where it holds another serial, the measure refuses the directory as another run's and
+/// `cell-samples` stays.
+#[test]
+fn the_measure_cuts_its_own_unresolved_claim_and_refuses_another_run_s() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let _quiet = super::binding::spawn_quiet();
+    let own = "identity-unsynced: cell-identity's claim of an earlier command has no verdict";
+    let another = "the state directory is of another run, cycle, size or device";
+    for (serial, refusal, samples) in [
+        ("vol0abc", own, None),
+        ("vol0abd", another, Some("samples\n")),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+        std::fs::write(dir.join("cell-samples"), "samples\n").unwrap();
+        let earlier = identity(&inputs.base(), serial, "nvme1n1");
+        let killed = |_: &Path| -> io::Result<()> { panic!("killed behind the identity's link") };
+        let ended = catch_unwind(AssertUnwindSafe(|| {
+            super::measure::claimed_by(dir, &earlier, super::ledger::linked, killed)
+        }));
+        assert_eq!(killed_at(ended), "killed behind the identity's link");
+        let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+        let run = || {
+            let admitted = admit_by(&inputs.base(), owner(dir), fresh, claimed)?;
+            let begun = begun(dir, &admitted.device, admitted.left);
+            begun.map_err(|(why, _)| why)
+        };
+        assert_eq!(freed(run), Err(refusal.to_owned()), "{serial}");
+        let kept = std::fs::read_to_string(dir.join("cell-samples")).ok();
+        assert_eq!(kept.as_deref(), samples, "{serial}");
+        let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
+        assert_eq!(
+            identity_of(&named),
+            identity_of(&mark),
+            "{serial}: both names stay"
+        );
     }
 }
 
@@ -2324,10 +2515,14 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     );
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
     let linked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (seen, name) = (linked.clone(), dir.join("cell-identity"));
+    let (seen, mark, name) = (
+        linked.clone(),
+        dir.join("cell-identity.tmp"),
+        dir.join("cell-identity"),
+    );
     let observe = move |step: super::binding::RecordStep| {
         if step == super::binding::RecordStep::DirectorySync {
-            seen.borrow_mut().push(name.exists());
+            seen.borrow_mut().push((mark.exists(), name.exists()));
         }
     };
     let (passed, failed) = (
@@ -2342,15 +2537,23 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
         matches!(&unsynced, Err(Unclaimed::Refused(why)) if why.contains("removed again")),
         "{unsynced:?}"
     );
-    assert_eq!(linked.take(), [false, true, false, false]);
+    let marked = [(true, false), (true, true), (true, false), (false, false)];
+    assert_eq!(
+        linked.take(),
+        marked,
+        "the mark stands at the sync ahead of the link"
+    );
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
-    let refused = with_one_failed_directory_sync(|| admitted(dir, &first, Binding::Bind));
+    let outcomes = vec![(sync, passed), (sync, failed)];
+    let admission = || admitted(dir, &first, Binding::Bind);
+    let (refused, _) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), admission);
     let refused = refused.unwrap_err();
     assert!(
-        matches!(&refused, Unclaimed::Refused(why) if why.starts_with("KESTRIKE_CELL_STATE: ")),
+        matches!(&refused, Unclaimed::Refused(why)
+            if why.starts_with("KESTRIKE_CELL_STATE: ") && why.contains("removed again")),
         "{refused:?}"
     );
-    assert!(!dir.join("cell-identity").exists());
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
     assert_eq!(admitted(dir, &second, Binding::Bind), Ok(()));
     let standing = with_one_failed_directory_sync(|| admitted(dir, &second, Binding::Bind));
     let standing = standing.unwrap_err();
@@ -2510,6 +2713,37 @@ pub(crate) fn identity_of(path: &Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn unresolved() -> Result<(), Unclaimed> {
+    let why = "cell-identity's claim of an earlier command has no verdict";
+    Err(Unclaimed::Left(why.to_owned()))
+}
+
+fn killed_at(ended: std::thread::Result<Result<bool, Unclaimed>>) -> String {
+    let stopped = ended.expect_err("the claim ends at its kill");
+    match stopped.downcast::<&str>() {
+        Ok(said) => (*said).to_owned(),
+        Err(stopped) => *stopped.downcast::<String>().expect("the kill's words"),
+    }
+}
+
+fn cut(dir: &Path, line: &str) {
+    let cut =
+        |_: &File, _: &Path| -> io::Result<()> { panic!("killed ahead of the identity's link") };
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        super::measure::claimed_by(dir, line, cut, state::sync_directory)
+    }));
+    assert_eq!(killed_at(ended), "killed ahead of the identity's link");
+    assert_eq!(entries(dir), ["cell-identity.tmp"], "the cut claim's mark");
+}
+
 #[test]
 fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_alone() {
     use super::binding::{RecordStep, Scripted};
@@ -2594,6 +2828,10 @@ fn an_identity_replaced_at_a_failed_directory_sync_is_left_in_place() {
     let kept = std::fs::read_to_string(&named).ok();
     assert_eq!(kept.as_deref(), Some("another\n"), "replaced at the link");
     assert_eq!(Some(identity_of(&named)), planted.get(), "at the link");
+    assert!(
+        !dir.join("cell-identity.tmp").exists(),
+        "the mark is unlinked"
+    );
 
     for (bytes, what) in [
         ("another\n", "other bytes"),
@@ -2616,6 +2854,11 @@ fn an_identity_replaced_at_a_failed_directory_sync_is_left_in_place() {
         let kept = std::fs::read_to_string(&named).ok();
         assert_eq!(kept.as_deref(), Some(bytes), "{what}");
         assert_eq!(Some(identity_of(&named)), planted.get(), "{what}");
+        assert_eq!(
+            entries(&dir),
+            ["cell-identity"],
+            "{what}: the mark is removed"
+        );
     }
 }
 
@@ -2652,11 +2895,16 @@ fn an_identity_replaced_at_a_failed_sync_refuses_the_run_and_retires_nothing() {
     }
     assert!(
         refused.starts_with("KESTRIKE_CELL_STATE: ")
+            && refused.contains("was linked and unsynced, and another entry stands at its name: ")
             && refused.ends_with("is another entry than the file written"),
-        "{refused}"
+        "the verdict's sync fails with the identity replaced: {refused}"
     );
     let other = std::fs::read_to_string(dir.join("cell-identity")).ok();
     assert_eq!(other.as_deref(), Some("another\n"), "the other entry");
+    assert!(
+        !dir.join("cell-identity.tmp").exists(),
+        "the mark is removed"
+    );
 }
 
 #[test]
