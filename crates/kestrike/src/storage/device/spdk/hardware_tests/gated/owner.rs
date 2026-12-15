@@ -1493,11 +1493,15 @@ where
                 }
                 super::instants::turned(|| super::instants::Turn {
                     now_us: now,
-                    acts: serving.wire.acts(),
+                    acts: serving.wire.counts(),
                     report: owner.volume_report(),
                     table_commands: u64::from(owner.report().retained.commands),
                     storage,
                     session: session.1,
+                    stopping: exit.is_some()
+                        || serving.drain.is_some()
+                        || gated.requested.load(Ordering::Acquire)
+                        || gated.stop.load(Ordering::Acquire),
                     dir: &scope.dir,
                     publish: &published,
                 });

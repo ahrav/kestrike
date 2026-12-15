@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant as Reading};
 
+use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::fill;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Op, Request};
@@ -19,6 +20,7 @@ use super::ops::{Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::storage::device::sim::Stage;
 use crate::storage::owner_fixture::TestPlatform;
 
 fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
@@ -52,8 +54,13 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
     for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
-        let refused = given(&[("INSTANT", word)]);
-        assert_eq!(refused, Err("KESTRIKE_CELL_INSTANT".to_owned()), "{word:?}");
+        let refused = given(&[("INSTANT", word)]).unwrap_err();
+        let words = "payload-write-outstanding, suffix-write-outstanding, streaming";
+        assert_eq!(
+            refused,
+            format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
+            "{word:?}"
+        );
     }
 }
 
@@ -86,11 +93,24 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         ("STREAM_ROUNDS", "0"),
         ("STREAM_ROUNDS", "two"),
         ("STREAM_PACE_MS", "-1"),
+        ("STREAM_PACE_MS", "60001"),
     ] {
-        let refused = given(&[("INSTANT", "streaming"), (name, value)]);
-        assert_eq!(refused, Err(format!("KESTRIKE_CELL_{name}")), "{value}");
+        let refused = given(&[("INSTANT", "streaming"), (name, value)]).unwrap_err();
+        let admitted = format!("KESTRIKE_CELL_{name}: it admits a whole number");
+        assert!(refused.starts_with(&admitted), "{value}: {refused}");
+        for instant in [None, Some(("INSTANT", "suffix-write-outstanding"))] {
+            let vars: Vec<_> = instant.into_iter().chain([(name, value)]).collect();
+            let unread = given(&vars).unwrap();
+            assert_eq!(
+                (unread.rounds, unread.pace_ms),
+                (20, 5),
+                "{vars:?}: a start that streams nothing reads no variable of the stream"
+            );
+        }
     }
     let acts = acts();
+    let longest = given(&[("INSTANT", "streaming"), ("STREAM_PACE_MS", "60000")]).unwrap();
+    assert_eq!(longest.pace_ms, 60_000, "the longest pace a stream admits");
     let filled = super::instants::refilled(&acts);
     let last_fills = (0..KEYS).filter(|key| {
         let last = acts.steps().filter(|act| act.key == *key).last().unwrap();
@@ -101,30 +121,45 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
     assert_eq!(held.refills(&acts), Some(0));
 }
 
-/// What the watch's park saw on the owner's thread: how often it ran, and the owner's record at its first run.
+/// What the watch's park saw on the owner's thread: how often it ran, the owner's record at its first run, and
+/// the start units of the writes the simulated device held unexecuted at that run.
 #[derive(Default)]
 struct Parked {
     times: Cell<u32>,
     record: RefCell<Option<Record>>,
+    writes: RefCell<Vec<u64>>,
 }
 
 /// `first` runs start 1 under the watch of `instant` while a client fills the pattern and then does as `after`
 /// says. A park ends the tenure as a kill does: no device command executes from then on, and the stop is raised.
-/// From the turn the wire takes `stalled` until it takes a get, no write of a journal block executes.
+/// From the turn the wire takes `stalled` until it takes a get, no write of a journal block executes. With
+/// `failing`, every publication of the owner's record fails: ahead of its rename, with nothing written, where
+/// it holds `false`, and behind it, with the record at its name, where it holds `true`. From the turn the wire
+/// takes `stopping`, a stop of the tenure is requested.
 fn first<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
-    (instant, stalled): (Option<Instant>, Option<Request>),
+    (instant, stalled, failing, stopping): (
+        Option<Instant>,
+        Option<Request>,
+        Option<bool>,
+        Option<Request>,
+    ),
     after: impl FnOnce(&mut Clocked, Result<(), String>) -> T + Send,
 ) -> (Tenured, Result<T, String>, Rc<Parked>) {
     let acts = acts();
     let held = Held::default();
     held.hook(rig, delta_region(&acts));
-    if let Some(stalled) = stalled {
-        let writes = Rc::clone(&held.removals);
+    let stop = Arc::new(AtomicBool::new(false));
+    let requested = Arc::new(AtomicBool::new(false));
+    if stalled.is_some() || stopping.is_some() {
+        let (writes, asked) = (Rc::clone(&held.removals), Arc::clone(&requested));
         let link: Link = Box::new(move |(request, ended), _| match request {
-            Some(request) if request == stalled && ended.is_none() => writes.set(true),
+            Some(request) if Some(request) == stalled && ended.is_none() => writes.set(true),
+            Some(request) if Some(request) == stopping && ended.is_none() => {
+                asked.store(true, Ordering::Release);
+            }
             Some(request) if request.op == Op::Get => writes.set(false),
             _ => {}
         });
@@ -135,7 +170,6 @@ fn first<T: Send>(
             }
         });
     }
-    let (stop, requested) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let parked = Rc::new(Parked::default());
     let (seen, killing, raised) = (
         Rc::clone(&parked),
@@ -144,12 +178,32 @@ fn first<T: Send>(
     );
     let dir = setup.state.clone();
     let recorded = dir.clone();
+    let control = Rc::clone(&held.control);
     let park = Box::new(move || {
         seen.times.set(seen.times.get() + 1);
         *seen.record.borrow_mut() = Record::read(&recorded, &based(&recorded), 1).unwrap();
+        let unexecuted = (control.borrow().as_ref())
+            .map(|control| control.candidates(Stage::Execute))
+            .unwrap_or_default();
+        let writes = unexecuted.iter().map(|candidate| candidate.0);
+        let writes = writes.filter(|bytes| bytes[10] == 1);
+        *seen.writes.borrow_mut() = writes
+            .map(|bytes| u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]))
+            .collect();
         killing.set(true);
         raised.store(true, Ordering::Release);
     });
+    let refusing = move |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        let failing = failing.filter(|_| name.starts_with("cell-instant."));
+        let written = match failing {
+            Some(false) => Ok(()),
+            _ => put(dir, name, bytes, form),
+        };
+        match failing {
+            Some(_) => written.and(Err(std::io::ErrorKind::StorageFull.into())),
+            None => written,
+        }
+    };
     let watch = Watch::of(&dir, &based(&dir), (1, KEYS), instant, park).unwrap();
     let watching = watching(watch);
     let (tenured, answered) = std::thread::scope(|threads| {
@@ -165,6 +219,7 @@ fn first<T: Send>(
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
+            publish: &refusing,
             patience_us: match instant {
                 Some(instant) if instant.held() => 200_000,
                 _ => 10_000_000,
@@ -198,7 +253,7 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let held = (Some(instant), None);
+        let held = (Some(instant), None, None, None);
         let (tenured, filled, parked) =
             first(&setup, &mut rig, &mut doubled, held, |_, filled| filled);
         let word = instant.word();
@@ -234,10 +289,115 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
                 assert_eq!(record.ranges.len(), 1, "the fill's one extent: {record:?}");
                 let [start, end] = record.ranges[0];
                 assert!(start < end && (end - start).is_multiple_of(4096));
+                let writes = parked.writes.borrow();
+                let held = |unit: &u64| (start / 4096..end / 4096).contains(unit);
+                assert!(
+                    writes.len() == 1 && writes.iter().all(held),
+                    "the device holds one write unexecuted, inside the recorded range: {writes:?}"
+                );
             }
-            _ => assert!(record.journal.persisted < record.journal.head, "{record:?}"),
+            _ => {
+                assert!(record.journal.persisted < record.journal.head, "{record:?}");
+                let journal = delta_region(&acts());
+                let writes = parked.writes.borrow();
+                assert!(
+                    writes.iter().any(|unit| journal.contains(unit)),
+                    "the device holds a journal block's write unexecuted: {writes:?} in {journal:?}"
+                );
+            }
         }
     }
+}
+
+#[test]
+fn a_hold_parks_the_owner_behind_a_publication_that_failed_ahead_of_its_rename_or_behind_it() {
+    for behind in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let held = (Some(Instant::PayloadWrite), None, Some(behind), None);
+        let (tenured, filled, parked) =
+            first(&setup, &mut rig, &mut doubled, held, |_, filled| filled);
+        assert_eq!(
+            parked.times.get(),
+            1,
+            "{behind}: the owner parks behind its attempt: {tenured:?}"
+        );
+        assert!(
+            matches!(tenured.stopped, Stopped::Unproven(_)),
+            "{behind}: {tenured:?}"
+        );
+        assert!(
+            filled.unwrap().is_err(),
+            "{behind}: the act in flight at the hold has no reply"
+        );
+        assert_eq!(
+            parked.writes.borrow().len(),
+            1,
+            "{behind}: the write stays held"
+        );
+        let seen = parked.record.borrow().clone();
+        let left = Record::read(&setup.state, &based(&setup.state), 1).unwrap();
+        assert_eq!(seen, left, "{behind}: no publication follows the park");
+        match behind {
+            false => assert_eq!(left, None, "no record stands, and none is relayed"),
+            true => {
+                let record = left.expect("the record stands behind its rename");
+                let word = Instant::PayloadWrite.word();
+                assert_eq!((record.instant.as_str(), record.ask), (word, None));
+                assert!(record.outstanding.payload_writes > 0, "{record:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_start_behind_a_refused_open_alone_stands_behind_no_earlier_start_and_arms_its_hold() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    rig.driver_refused = Some(super::super::cell::owner::Refused::new("driver-start"));
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let behind = earlier(&dir, &base, 2).map(|found| found.map(|(before, _)| before));
+    assert_eq!(behind, Ok(None), "a refused open is no earlier start");
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (2, KEYS), held, Box::new(|| ())).unwrap();
+    assert!(
+        watch.armed(KEYS / 2) && !watch.armed(KEYS / 2 - 1),
+        "the start behind the refused open arms at half of the first fills"
+    );
+}
+
+#[test]
+fn a_tenure_that_is_stopping_holds_at_no_instant() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = acts();
+    let armed = acts.steps().nth(KEYS as usize / 2).unwrap();
+    let stopping = (
+        Some(Instant::PayloadWrite),
+        None,
+        None,
+        Some(asked(&acts, armed)),
+    );
+    let (tenured, _, parked) = first(&setup, &mut rig, &mut doubled, stopping, |_, _| ());
+    assert_eq!(
+        parked.times.get(),
+        0,
+        "the stop was requested on the turn the wire took the first fill behind the arming: {tenured:?}"
+    );
+    let left = Record::read(&setup.state, &based(&setup.state), 1);
+    assert_eq!(left, Ok(None), "{tenured:?}");
+    let rows = ledger(&setup.state).lines.len() as u64;
+    assert!(
+        rows >= KEYS / 2,
+        "the tenure was armed when its stop was requested: {rows} rows"
+    );
 }
 
 #[test]
@@ -247,7 +407,7 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
-    let unarmed = (None, None);
+    let unarmed = (None, None, None, None);
     let (tenured, asked, parked) = first(&setup, &mut rig, &mut doubled, unarmed, |_, filled| {
         filled?;
         let unasked = Record::read(&dir, &base, 1)?;
@@ -297,6 +457,11 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
             .map(|(before, _)| before)
     };
     assert_eq!((behind(1), behind(2), behind(3)), (None, Some(1), Some(1)));
+    assert_eq!(
+        behind(u64::MAX),
+        Some(1),
+        "the lookup reads the open records that stand, whatever the ordinal"
+    );
     let armed = |ordinal: u64, instant: Instant| {
         let of = (ordinal, KEYS);
         let watch = Watch::of(&dir, &base, of, Some(instant), Box::new(|| ())).unwrap();
@@ -313,6 +478,118 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "a start behind an earlier accepted open arms no hold"
     );
     assert_eq!(armed(1, Instant::Streaming), [false; 3]);
+    // The record of start 1 as a hold wrote it, in turn with another session, with a reversed range and with an
+    // empty one: the watch of the start behind it takes the first and refuses each other.
+    let held = |session: u64, range: [u64; 2]| {
+        let mut record = last.clone();
+        record.instant = Instant::PayloadWrite.word().to_owned();
+        (record.ask, record.session, record.ranges) = (None, session, vec![range]);
+        let text = super::instants::line(&record);
+        super::super::cell::state::publish(&dir, "cell-instant.1", text.as_bytes()).unwrap();
+        let behind = Watch::of(&dir, &base, (2, KEYS), None, Box::new(|| ()));
+        behind.map(drop)
+    };
+    assert_eq!(held(last.session, [4096, 8192]), Ok(()));
+    for (session, range, why) in [
+        (last.session + 1, [4096, 8192], "another session"),
+        (last.session, [8192, 4096], "empty or reversed"),
+        (last.session, [4096, 4096], "empty or reversed"),
+    ] {
+        let refused = held(session, range).unwrap_err();
+        assert!(
+            refused.starts_with("cell-instant.1 ") && refused.contains(why),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_range_is_under_resident_ranges_that_cover_its_every_byte() {
+    use super::instants::under;
+    let range = 8..16;
+    let rows: [(&[(u64, u64)], bool); 11] = [
+        (&[(8, 16)], true),
+        (&[(0, 32)], true),
+        (&[(0, 12), (12, 16)], true),
+        (&[(0, 10), (9, 20)], true),
+        (&[(0, 4), (8, 12), (12, 14), (14, 24)], true),
+        (&[], false),
+        (&[(0, 8), (16, 24)], false),
+        (&[(8, 11), (12, 16)], false),
+        (&[(9, 16)], false),
+        (&[(8, 15)], false),
+        (&[(0, 15), (16, 32)], false),
+    ];
+    for (resident, covered) in rows {
+        let sorted: Vec<_> = resident.iter().map(|&(start, end)| start..end).collect();
+        assert_eq!(under(&range, &sorted), covered, "{resident:?}");
+    }
+}
+
+#[test]
+fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let publish = |name: &str, text: &str| {
+        super::super::cell::state::publish(&dir, name, text.as_bytes()).unwrap();
+    };
+    let stream = [("INSTANT", "streaming"), ("STREAM_ROUNDS", "3")];
+    let streaming = Armed::of((&base, 1), &given(&stream).unwrap()).unwrap();
+    let whole = super::instants::line(&streaming);
+    publish("cell-armed.1", &whole);
+    assert_eq!(Armed::read(&dir, &base, 1), Ok(Some(streaming)));
+    assert_eq!(Armed::of((&base, 1), &Given::default()), None);
+    let run = format!("\"run\":\"{}\"", base.run);
+    let cycle = format!("\"cycle\":{}", base.cycle);
+    for (member, other) in [
+        ("\"form\":1", "\"form\":2".to_owned()),
+        (run.as_str(), "\"run\":\"another\"".to_owned()),
+        (cycle.as_str(), format!("\"cycle\":{}", base.cycle + 1)),
+        ("\"ordinal\":1", "\"ordinal\":2".to_owned()),
+        (
+            "\"instant\":\"streaming\"",
+            "\"instant\":\"asked\"".to_owned(),
+        ),
+        ("\"rounds\":3", "\"rounds\":0".to_owned()),
+        ("\"rounds\":3", "\"rounds\":null".to_owned()),
+        ("\"pace_ms\":5", "\"pace_ms\":null".to_owned()),
+        ("\"pace_ms\":5", "\"pace_ms\":5,\"pace_ms\":5".to_owned()),
+        ("\"pace_ms\":5", "\"pace_ms\":5,\"more\":1".to_owned()),
+        (",\"pace_ms\":5", String::new()),
+        ("\"pace_ms\":5", "\"pace_ms\": 5".to_owned()),
+        ("}\n", "}".to_owned()),
+        ("}\n", "}\n\n".to_owned()),
+        (
+            "\"instant\":\"streaming\"",
+            "\"instant\":\"payload-write-outstanding\"".to_owned(),
+        ),
+    ] {
+        assert!(whole.contains(member), "{member}");
+        publish("cell-armed.1", &whole.replace(member, &other));
+        let refused = Armed::read(&dir, &base, 1).unwrap_err();
+        assert!(
+            refused.starts_with("cell-armed.1 ") && !refused.contains("more"),
+            "{other}: {refused}"
+        );
+    }
+    // An ask is numbered above the ask that stands and above the ask that the owner's record answers, and no
+    // ask is numbered above the last number.
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    let numbered = |number: u64| format!("\"ask\":{number}");
+    let standing = super::super::cell::state::read(&dir, "cell-ask.1").unwrap();
+    let standing = standing.unwrap();
+    publish(
+        "cell-ask.1",
+        &standing.replace(&numbered(1), &numbered(u64::MAX - 1)),
+    );
+    assert_eq!(ask(&dir, &base, 1), Ok(u64::MAX));
+    let refused = ask(&dir, &base, 1).unwrap_err();
+    assert!(refused.starts_with("cell-ask.1: no ask"), "{refused}");
+    let last = super::super::cell::state::read(&dir, "cell-ask.1").unwrap();
+    assert_eq!(
+        last,
+        Some(standing.replace(&numbered(1), &numbered(u64::MAX)))
+    );
 }
 
 #[test]
@@ -324,7 +601,7 @@ fn an_act_acknowledged_ahead_of_its_journal_block_s_write_is_owed_once_the_block
     let (dir, base) = (setup.state.clone(), based(&setup.state));
     let acts = acts();
     let last = acts.steps().last().unwrap();
-    let stalled = (None, Some(asked(&acts, last)));
+    let stalled = (None, Some(asked(&acts, last)), None, None);
     let (tenured, records, _) = first(&setup, &mut rig, &mut doubled, stalled, |remote, filled| {
         use super::super::cell::channel::Call;
         filled?;
@@ -350,6 +627,10 @@ fn an_act_acknowledged_ahead_of_its_journal_block_s_write_is_owed_once_the_block
     assert!(
         unwritten.journal.persisted < unwritten.journal.head && unwritten.owed < sent,
         "the last act is acknowledged and its journal block is unwritten: {unwritten:?}"
+    );
+    assert!(
+        unwritten.owed >= 1,
+        "the acts whose blocks were written ahead of the stall are owed: {unwritten:?}"
     );
     assert_eq!((written.acked, written.owed), (sent, sent), "{written:?}");
     assert_eq!(written.journal.persisted, written.journal.head);
@@ -409,17 +690,25 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
     );
     log.seal_cut();
     assert_eq!((log.head(), end(&log), log.durable()), (1, 1, 0));
+    assert!(log.pending(), "the sealed block waits to be taken");
     assert_eq!(
         owed(&[first], log.durable()),
         0,
-        "the record's block is sealed and its write is outstanding"
+        "the record's block is sealed and no write of it is submitted"
     );
+    let (taken, _) = take(&mut log).expect("a sealed block");
+    assert!(!log.pending(), "the block's write is outstanding");
+    assert_eq!(
+        owed(&[first], log.durable()),
+        0,
+        "the record's block is taken and its write is outstanding"
+    );
+    log.written(taken);
+    assert_eq!(owed(&[first], log.durable()), 1, "the block is written");
     let written = |log: &mut SuffixLog| {
         let (lsn, _) = take(log).expect("a sealed block");
         log.written(lsn);
     };
-    written(&mut log);
-    assert_eq!(owed(&[first], log.durable()), 1, "the block is written");
     let rest = end(&log);
     assert_eq!((log.head(), rest, log.durable()), (1, 1, 1));
     assert_eq!(
@@ -430,6 +719,11 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
     log.append(2, &Change::Insert(wide(1, 8, 1))).unwrap();
     let late = end(&log);
     assert_eq!((late, owed(&[late], log.durable())), (2, 0));
+    assert_eq!(
+        owed(&[first, late], log.durable()),
+        1,
+        "the prefix lies between two samples: the earlier act is owed and the later is not"
+    );
     log.seal_cut();
     written(&mut log);
     assert_eq!(

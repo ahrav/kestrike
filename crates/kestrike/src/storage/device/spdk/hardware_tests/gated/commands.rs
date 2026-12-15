@@ -23,8 +23,8 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::Systemd;
-use super::instants::{self, Armed, Given, Instant};
+use super::super::cell::units::{Systemd, unit_name};
+use super::instants::{self, Armed, Given};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
 use crate::failover::record::Binding;
@@ -663,8 +663,7 @@ fn start_command(var: Var<'_>) -> i32 {
 
 /// `start_under` launches the owner of a cycle whose crash `var` names. It exits 2 ahead of the launch where
 /// [`Given::read`] refuses a variable and where the sizing refuses the pattern with the stream's refills. Its binder
-/// hands the owner's unit what `var` names. Behind a launch that returned 0 it publishes `cell-armed.<ordinal>` for a
-/// start that was given an instant, and exits 1 where that record is not written.
+/// hands the owner's unit what `var` names. Behind the launch it exits as [`behind_launch`] does.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -687,31 +686,60 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
                 return usage(&why);
             }
             let exit = launch(exercise, held, manifest, units, binder, workload_sha256);
-            match (exit, crash.instant) {
-                (0, Some(instant)) => armed(exercise, (instant, &crash)),
-                _ => exit,
-            }
+            behind_launch(exit, exercise, &crash)
         },
     )
 }
 
-/// `armed` publishes the armed record of the start that just launched, the state directory's last start.
-pub(super) fn armed(exercise: &Exercise, (instant, crash): (Instant, &Given)) -> i32 {
+/// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that
+/// returned 0, and `exit` behind every other, which writes no armed record.
+pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i32 {
+    match exit {
+        0 => armed(exercise, crash),
+        _ => exit,
+    }
+}
+
+/// `armed` publishes the armed record of the start that just launched, the state directory's last start, where
+/// `crash` names an instant. It is the record's first write: an entry that stands at the record's name stays, and
+/// counts as written only where it reads as the record this start writes.
+///
+/// It exits 0 behind the record and for a start that was given no instant. Where the record is not written it
+/// exits 1 and tells that the owner's unit stays active with its instant, which `stop` or `kill` ends.
+pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
+    if crash.instant.is_none() {
+        return 0;
+    }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()));
-    let recorded = last.and_then(|ordinal| {
-        if ordinal == 0 {
-            return Err("the launch left no start record".to_owned());
-        }
-        let record = Armed::of((base, ordinal), (instant, crash));
+    let unread = |error: std::io::Error| (0, format!("the start history: {:?}", error.kind()));
+    let recorded = last_start(dir).map_err(unread).and_then(|ordinal| {
+        let record = (ordinal > 0).then(|| Armed::of((base, ordinal), crash));
+        let unstarted = || (ordinal, "the launch left no start record".to_owned());
+        let record = record.flatten().ok_or_else(unstarted)?;
         let name = record_name("armed", ordinal);
-        state::publish(dir, &name, instants::line(&record).as_bytes())
-            .map_err(|error| format!("{name}: {:?}", error.kind()))
+        match state::lodged_first(dir, &name, instants::line(&record).as_bytes()) {
+            Ok(()) => Ok(()),
+            Err(error) if state::replaced(&error) => match Armed::read(dir, base, ordinal) {
+                Ok(Some(standing)) if standing == record => Ok(()),
+                _ => Err((
+                    ordinal,
+                    format!("{name} holds another record than this start's"),
+                )),
+            },
+            Err(error) => Err((ordinal, format!("{name}: {:?}", error.kind()))),
+        }
     });
     match recorded {
         Ok(()) => 0,
-        Err(why) => {
+        Err((ordinal, why)) => {
             told(format_args!("{why}"));
+            let unit = match ordinal {
+                0 => "of this start".to_owned(),
+                _ => unit_name(base, ordinal),
+            };
+            told(format_args!(
+                "the owner's unit {unit} stays active with its instant and no armed record: stop or kill ends it"
+            ));
             1
         }
     }
