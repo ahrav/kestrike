@@ -4025,12 +4025,28 @@ fn held_beside_the_original_at_the_merge_s_name(root: &Path, label: &str) {
     assert_eq!(snapshot(&root.join("corpus.new")), corpus("old"), "{label}");
 }
 
-/// Recovery on `root` must return `InvalidData` and preserve the names,
+/// Recovery on `root` must return `InvalidData` before reaching any
+/// `Rename`, `Write`, `Unlink` or `Mkdir` step, and preserve the names,
 /// bytes and top-level inodes of `root`.
 fn held_as_it_stood(root: &Path, label: &str) -> io::Error {
     let before = standing(root);
-    let held = recovered(root).expect_err(label);
+    let (held, reached) = scripted([], || recovered(root));
+    let held = held.expect("the start returns").expect_err(label);
     assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{label}: {held}");
+    let changing: Vec<&Step> = reached
+        .iter()
+        .filter(|step| {
+            matches!(
+                step,
+                Step::Rename | Step::Write | Step::Unlink | Step::Mkdir
+            )
+        })
+        .collect();
+    assert_eq!(
+        changing,
+        Vec::<&Step>::new(),
+        "{label}: the steps of the next start that rename, write, remove or create"
+    );
     assert_eq!(
         standing(root),
         before,
