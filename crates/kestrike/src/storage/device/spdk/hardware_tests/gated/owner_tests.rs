@@ -2644,18 +2644,29 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
 #[test]
 fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuser_s_name_and_leaves_the_state_directory_and_no_other()
  {
-    use std::os::unix::fs::MetadataExt;
     let setup = owner_setup();
     let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
-    std::fs::write(state.join("kept"), b"the state's file").unwrap();
+    let file: &[u8] = b"the state's file";
+    std::fs::write(state.join("kept"), file).unwrap();
+    let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
     let stood = || {
-        let directory = std::fs::symlink_metadata(&state).ok();
-        let directory = directory.map(|directory| (directory.dev(), directory.ino()));
-        let file = std::fs::read(state.join("kept")).ok();
-        (directory, file)
+        let directory = std::fs::symlink_metadata(&state).map_err(|error| error.kind());
+        let held = directory.map(|directory| lock.directory().is(&directory).unwrap());
+        let kept = state::read_bounded(&state, "kept", file.len()).map_err(|error| error.kind());
+        let relocked = crate::bind::OwnerLock::acquire(&state).map(drop);
+        (held, kept, relocked.map_err(|error| error.kind()))
     };
-    let (beside, before) = (listed(&setup.state), stood());
-    assert!(before.0.is_some() && before.1.is_some(), "{before:?}");
+    let whole = (
+        Ok(true),
+        Ok(Some(file.to_vec())),
+        Err(io::ErrorKind::WouldBlock),
+    );
+    let beside = listed(&setup.state);
+    assert_eq!(
+        stood(),
+        whole,
+        "premise: the state path leads to the held directory, which keeps its file and its lock"
+    );
     let at = state.display();
     let rows = [
         (
@@ -2680,12 +2691,12 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuse
         );
         assert_eq!(
             stood(),
-            before,
-            "errno {errno}: the state directory's device and inode and its file"
+            whole,
+            "errno {errno}: the state path leads to the held directory, which keeps its file and its lock"
         );
         assert_eq!(
             listed(&state),
-            ["kept"],
+            ["bind.lock", "kept"],
             "errno {errno}: the state's entries"
         );
     }
