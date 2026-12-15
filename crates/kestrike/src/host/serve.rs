@@ -148,8 +148,9 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
     /// commit.
     pub unpublished: Option<Box<Status>>,
-    /// The typed cause of a setup step's refusal, where the step returned one: a refused [`Volume::attach`]'s
-    /// `AttachError`, as [`OpenReason::Attach`]. `None` for every other end, which the exit and the custody name.
+    /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. `None` for
+    /// every other end. A refused facade issue, registration, owner start or coverage install reaches the result
+    /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
     pub cause: Option<cause::Cause>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
     /// [`fall_back`](super::fallback::fall_back) settles it.
@@ -855,17 +856,7 @@ where
             }
         }
     });
-    let exit = turns.unwrap_or_else(|_| {
-        // The turn that unwound takes the reading a completed turn takes: the line of a span its poll closed,
-        // then the exits, whose first reading of a lost volume withdraws the storage's readiness.
-        let _ = contain(|| {
-            if !recorded {
-                record_line(&owner, &mut recorded, record);
-            }
-            ended(&owner)
-        });
-        Exit::Rerun(Rerun::Unwound)
-    });
+    let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
             exit,
@@ -881,13 +872,17 @@ where
 /// [`Exit::Stopped`] when `stop` reads set. `recorded` is the tenure's: false at its first turn, and set by the turn
 /// that writes the line.
 ///
+/// `owner` is the `Live` owner [`bring_up`] returned, with its tenure's coverage installed: a serving turn
+/// advances no bring-up. The exit is returned once and latched nowhere: a later turn polls and runs the duties
+/// again and may return `None`, so the caller acts on the first exit and calls no turn behind it.
+///
 /// A caller that steps turns itself owes what [`serve`] owes for `at`, `duties` and `record`, contains a turn's
-/// unwind as `serve` does, and tears the owner down behind the first exit. Behind a turn that unwound it makes
-/// the readings `serve` makes before its teardown: the tenure's attempt at its [`recovery_line`] where no turn
-/// made it, and [`ended`], whose first reading of a lost volume withdraws the storage's readiness.
+/// unwind as `serve` does, and tears the owner down behind the first exit. Behind a turn that unwound it calls
+/// [`unwound`], which makes the readings `serve` makes before its teardown and returns the tenure's exit.
 ///
 /// The turn inlines into its caller, so the serving loop holds no call of it.
 #[inline(always)]
+#[must_use = "the exit ends the tenure, and no later turn returns it again"]
 pub fn turn<'s, 'a, 'm, P, D, T>(
     _gate: &HostGate,
     owner: &mut Owner<'s, 'a, 'm, P, D, T>,
@@ -909,22 +904,50 @@ where
     if let Some(exit) = ended(owner).or(duty) {
         return Some(exit);
     }
-    stop.load(Ordering::Acquire).then_some(Exit::Stopped)
+    if stop.load(Ordering::Acquire) {
+        return Some(Exit::Stopped);
+    }
+    None
+}
+
+/// The readings behind a serving turn that unwound, and the exit that ends its tenure, [`Rerun::Unwound`]:
+/// [`serve`] calls this behind its unwind boundary, and a caller that steps [`turn`] itself calls it behind a
+/// turn whose unwind it contained, ahead of its teardown. The turn that unwound takes the readings a completed
+/// turn takes: the tenure's one attempt at its [`recovery_line`], for a span that turn's poll closed and no turn
+/// wrote, and then [`ended`], whose first reading of a lost volume withdraws the storage's readiness. Each
+/// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the exits' reading.
+pub fn unwound<'a, P, D, T>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),
+) -> Exit
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    if !*recorded {
+        let _ = contain(|| record_line(owner, recorded, record));
+    }
+    let _ = contain(|| ended(owner));
+    Exit::Rerun(Rerun::Unwound)
 }
 
 /// Writes `owner`'s [`recovery_line`] to `record` once the line exists. It sets `recorded` before the write, so a
-/// write that unwinds is still the tenure's one attempt. It inlines into the serving loop, where a turn before the
-/// first safe hit costs the one read [`recovery_line`] starts with.
+/// write that unwinds is still the tenure's one attempt, and offers the line in one `write` call, so a sink that
+/// answers `Interrupted` or takes a part of the line is offered it no second time. It inlines into the serving
+/// loop, where a turn before the first safe hit costs the one read [`recovery_line`] starts with.
 #[inline(always)]
 fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     recorded: &mut bool,
     record: &mut dyn std::io::Write,
 ) {
-    if let Some(line) = recovery_line(owner) {
+    if let Some(mut line) = recovery_line(owner) {
         *recorded = true;
-        // The line is an operator record; a sink that refuses it changes no serving decision.
-        let _ = writeln!(record, "{line}");
+        line.push('\n');
+        // The line is an operator record; a sink that refuses it changes no serving decision. `writeln!` would
+        // go through `write_all`, which offers the line again for as long as the sink answers `Interrupted`.
+        let _ = record.write(line.as_bytes());
     }
 }
 
