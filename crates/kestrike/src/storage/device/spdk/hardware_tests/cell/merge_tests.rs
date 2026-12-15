@@ -3666,6 +3666,21 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
         refusal, "units 1 and 2 hold one device",
         "unit 2's kind reads unit 2's serial"
     );
+    let again = refused(&pair, None);
+    assert_eq!(again, refusal, "a merge over its own mixed-kind refusal");
+    drop(pair);
+    let (mut pair, third) = (Pair::golden(), Scratch::new());
+    recast(&mut pair, 0, "kind", super::binding::KIND.into());
+    planted(third.path(), SAMPLES, "vol-0b", 4);
+    let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
+    let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
+    for merge in ["first", "second"] {
+        state::publish(pair.run.path(), CELL_SAMPLES, b"stale\n").unwrap();
+        let (exit, record) = merging(pair.run.path(), &units, None);
+        let read_back = (exit, &record["refusal"]);
+        assert_eq!(read_back, (1, &other_kind.as_str().into()), "{merge}: {record}");
+        assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{merge}");
+    }
     drop(pair);
     let serials = [
         ("vol-0a", "vol0a"),

@@ -891,11 +891,14 @@ impl Merged {
         admitted_header(run, &header, class, commit) && digests && arenas
     }
 
-    fn devices(&self) -> Vec<Device<'_>> {
-        let volume = volume_kind(self.kind.as_deref());
-        (self.units.iter())
-            .map(|Keyed(unit)| Device {
-                volume,
+    fn devices(&self, later: Option<bool>) -> Vec<Device<'_>> {
+        let first = volume_kind(self.kind.as_deref());
+        (self.units.iter().enumerate())
+            .map(|(k, Keyed(unit))| Device {
+                volume: match k {
+                    0 => first,
+                    _ => later.unwrap_or(first),
+                },
                 serial: &unit.serial,
                 namespace: &unit.namespace,
                 owner: unit.cpus.0.owner,
@@ -907,7 +910,7 @@ impl Merged {
         let units = || self.units.iter().map(|Keyed(unit)| unit);
         let shaped = units().all(|unit| unit.shape_sha256.is_some() == self.shape.is_some());
         let pages: Vec<_> = units().map(MergedUnit::pages).collect();
-        distinct(&self.devices()).is_ok() && shaped && paged(&pages).is_ok()
+        distinct(&self.devices(None)).is_ok() && shaped && paged(&pages).is_ok()
     }
 
     fn caused(&self, refusal: &str) -> bool {
@@ -923,10 +926,24 @@ impl Merged {
         if !self.phases.is_empty() {
             return noted(cause);
         }
-        match distinct(&self.devices()) {
-            Err(why) => cause == why,
-            Ok(()) => self.later(cause),
+        let reading = |later| distinct(&self.devices(later)).err();
+        if [None, Some(true)].map(reading).iter().flatten().any(|why| why == cause) {
+            return true;
         }
+        match (reading(None), reading(Some(false))) {
+            (None, _) => self.later(cause),
+            (Some(_), None) => self.kinded(cause),
+            (Some(_), Some(_)) => false,
+        }
+    }
+
+    fn kinded(&self, cause: &str) -> bool {
+        let kind = COMPARED.iter().position(|&key| key == "kind");
+        let keys = &COMPARED[..kind.map_or(0, |at| at + 1)];
+        (self.units.iter().enumerate().skip(1)).any(|(k, Keyed(unit))| {
+            let dir = Path::new(&unit.state);
+            (keys.iter()).any(|key| named(k, dir)(unlike(key)) == cause)
+        })
     }
 
     fn later(&self, cause: &str) -> bool {
