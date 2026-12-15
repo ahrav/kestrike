@@ -1015,6 +1015,10 @@ impl Resolved {
 
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+pub(crate) fn eio_on(_dir: &Path) -> Scripted {
+    Scripted::Errno(libc::EIO)
+}
+
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
