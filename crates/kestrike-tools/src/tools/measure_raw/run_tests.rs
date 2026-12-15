@@ -172,6 +172,22 @@ fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a
     reader.read_to_end(&mut read).expect("the pipe reads");
     assert_eq!(read, lines);
 
+    let (reader, writer) = io::pipe().expect("a pipe opens");
+    let past = Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let late = printed(
+        Ok(OwnedFd::from(writer)),
+        lines.clone(),
+        past,
+        &Interrupt::new(),
+    );
+    let late = late.expect_err("a write behind its bound is refused");
+    assert!(
+        late.ends_with("the last 1 s of KESTRIKE_CELL_LIMIT_S"),
+        "{late}"
+    );
+    drop(reader);
+
     let closed = printed(
         Err(io::Error::from_raw_os_error(libc::EBADF)),
         lines,

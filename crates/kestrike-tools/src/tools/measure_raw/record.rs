@@ -2,6 +2,7 @@ use crate::measure::fio;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
+use crate::measure::workload::Workload;
 
 use super::inputs::Inputs;
 
@@ -26,11 +27,14 @@ const RECEIPT_MEMBERS: [&str; 5] = [
     "status",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) struct Held<'h> {
-    pub(super) workload_sha256: &'h str,
+    pub(super) workload: &'h Workload,
     pub(super) job_sha256: &'h str,
     pub(super) device: &'h str,
+    pub(super) fio: &'h str,
+    pub(super) output: &'h str,
+    pub(super) job: &'h str,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,6 +42,12 @@ pub(super) struct Collected {
     samples_sha256: Option<String>,
     receipt: Option<[String; 5]>,
     fio_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Judged(usize),
+    Refused,
 }
 
 pub(super) struct Facts<'f> {
@@ -129,7 +139,7 @@ pub(super) fn bound(
     if digest(output, "output_sha256")? != samples_sha256 {
         return Err("the receipt is of another output than the samples read".to_owned());
     }
-    if digest(workload, "workload_sha256")? != held.workload_sha256 {
+    if digest(workload, "workload_sha256")? != held.workload.sha256() {
         return Err("the receipt is of another workload file than the one read".to_owned());
     }
     if digest(job, "job_sha256")? != held.job_sha256 {
@@ -137,12 +147,6 @@ pub(super) fn bound(
     }
     if *status != Value::Integer(0) {
         return Err("the receipt's status is not fio's exit status 0".to_owned());
-    }
-    let worded = |words: &[Value]| {
-        !words.is_empty() && words.iter().all(|word| matches!(word, Value::Text(_)))
-    };
-    if !matches!(arguments, Value::Array(words) if worded(words)) {
-        return Err("the receipt's arguments are no array of one string or more".to_owned());
     }
     let (Value::Text(path), Value::Text(word)) = (path, word) else {
         return Err("the receipt's device.path and device.word are not both strings".to_owned());
@@ -154,6 +158,22 @@ pub(super) fn bound(
     }
     if fio::device_word(path).as_ref() != Some(word) {
         return Err("the receipt's device.word is not the word of its device.path".to_owned());
+    }
+    let span = u128::from(held.workload.volume_gib()) << 30;
+    let command = [
+        Value::Text(held.fio.to_owned()),
+        Value::Text(format!("--filename={word}")),
+        Value::Text(format!("--size={span}")),
+        Value::Text("--output-format=json".to_owned()),
+        Value::Text(format!("--output={}", held.output)),
+        Value::Text(held.job.to_owned()),
+    ];
+    if !matches!(arguments, Value::Array(words) if words.as_slice() == command.as_slice()) {
+        return Err(
+            "the receipt's arguments are not the fio command of this run for its device word \
+             and the span"
+                .to_owned(),
+        );
     }
     for (key, value) in [
         ("dev", dev),
@@ -188,6 +208,10 @@ fn version(samples: &[u8]) -> Result<String, String> {
 }
 
 impl Collected {
+    fn whole(&self) -> bool {
+        self.samples_sha256.is_some() && self.receipt.is_some() && self.fio_version.is_some()
+    }
+
     pub(super) fn of(
         samples: Result<&[u8], String>,
         receipt: Result<&[u8], String>,
@@ -195,21 +219,37 @@ impl Collected {
     ) -> (Collected, Result<(), String>) {
         let mut kept = Collected::default();
         let mut faults = Vec::new();
-        match samples {
+        let output = match samples {
             Ok(bytes) => {
                 kept.samples_sha256 = Some(sha256::hex(bytes));
                 match version(bytes) {
                     Ok(version) => kept.fio_version = Some(version),
                     Err(fault) => faults.push(fault),
                 }
+                Some(bytes)
             }
-            Err(fault) => faults.push(fault),
-        }
-        match (receipt, &kept.samples_sha256) {
-            (Ok(bytes), Some(digest)) => match bound(bytes, digest, held) {
-                Ok(members) => kept.receipt = Some(members),
-                Err(fault) => faults.push(fault),
-            },
+            Err(fault) => {
+                faults.push(fault);
+                None
+            }
+        };
+        match (receipt, output.zip(kept.samples_sha256.as_deref())) {
+            (Ok(bytes), Some((output, digest))) => {
+                let named = bound(bytes, digest, held).and_then(|members| {
+                    let word = fio::device_word(held.device);
+                    match fio::global_name(held.workload, output) {
+                        Some(name) if Some(&name) != word.as_ref() => Err(format!(
+                            "the samples' global file name {name:?} is not the receipt's \
+                             device word"
+                        )),
+                        _ => Ok(members),
+                    }
+                });
+                match named {
+                    Ok(members) => kept.receipt = Some(members),
+                    Err(fault) => faults.push(fault),
+                }
+            }
             (Ok(_), None) => {}
             (Err(fault), _) => faults.push(fault),
         }
@@ -218,24 +258,22 @@ impl Collected {
     }
 }
 
-fn number(value: &Value) -> Option<(u128, usize, String)> {
-    match value {
-        Value::Integer(whole) => Some((u128::from(*whole), 0, whole.to_string())),
-        Value::Decimal(token) => {
-            let (whole, fraction) = token.split_once('.')?;
-            let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-            let canonical = whole == "0" || !whole.starts_with('0');
-            if !digits(whole) || !digits(fraction) || !canonical {
-                return None;
-            }
-            if ![3, 6].contains(&fraction.len()) {
-                return None;
-            }
-            let scaled = format!("{whole}{fraction}").parse::<u128>().ok()?;
-            Some((scaled, fraction.len(), token.clone()))
-        }
-        _ => None,
+fn number(token: &str) -> Option<(u128, usize)> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = match token.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (token, ""),
+    };
+    let canonical = whole == "0" || !whole.starts_with('0');
+    let parted = token.contains('.');
+    if !digits(whole) || !canonical || (parted && !digits(fraction)) {
+        return None;
     }
+    if parted && ![3, 6].contains(&fraction.len()) {
+        return None;
+    }
+    let scaled = format!("{whole}{fraction}").parse::<u128>().ok()?;
+    Some((scaled, fraction.len()))
 }
 
 fn measured(line: &str, kind: &str) -> Result<String, String> {
@@ -246,24 +284,19 @@ fn measured(line: &str, kind: &str) -> Result<String, String> {
     let body = whole
         .strip_prefix("MEASURE ")
         .ok_or_else(|| refused("is no MEASURE line"))?;
-    let Ok(Value::Object(members)) = reader::parse(body.as_bytes()) else {
-        return Err(refused("holds no JSON object"));
+    let framed = || {
+        let rest = body.strip_prefix("{\"target\": \"")?.strip_suffix('}')?;
+        let (target, rest) = rest.split_once("\", \"value\": ")?;
+        let (value, rest) = rest.split_once(", \"low\": ")?;
+        let (low, high) = rest.split_once(", \"high\": ")?;
+        Some((target, [value, low, high]))
     };
-    let [target, value, low, high] = exactly(
-        &Value::Object(members),
-        ["target", "value", "low", "high"],
-        "the judge's line",
-    )
-    .map_err(|_| refused("holds other members than target, value, low and high"))?
-    .map(Value::clone);
-    let Value::Text(target) = target else {
-        return Err(refused("holds a target that is no string"));
-    };
+    let (target, tokens) = framed().ok_or_else(|| refused("is not in the judge's form"))?;
     let name = target
         .strip_prefix(kind)
         .and_then(|rest| rest.strip_prefix('.'))
         .ok_or_else(|| refused("names a target of another kind than the workload's"))?;
-    let [Some(value), Some(low), Some(high)] = [&value, &low, &high].map(number) else {
+    let [Some(value), Some(low), Some(high)] = tokens.map(number) else {
         return Err(refused("holds a number in another form than the judge's"));
     };
     if value.1 != low.1 || value.1 != high.1 {
@@ -281,12 +314,10 @@ fn measured(line: &str, kind: &str) -> Result<String, String> {
             "holds numbers in another form than the judge prints for its target",
         ));
     }
+    let [value, low, high] = tokens;
     let printed = format!(
-        "MEASURE {{\"target\": {}, \"value\": {}, \"low\": {}, \"high\": {}}}",
-        quoted(&target),
-        value.2,
-        low.2,
-        high.2
+        "MEASURE {{\"target\": {}, \"value\": {value}, \"low\": {low}, \"high\": {high}}}",
+        quoted(target),
     );
     match printed == whole {
         true => Ok(name.to_owned()),
@@ -312,9 +343,19 @@ pub(super) fn lines(output: &[u8], kind: &str, expected: &[&str]) -> Result<usiz
 pub(super) fn text(
     facts: &Facts<'_>,
     collected: &Collected,
-    measures: usize,
-    exit: u8,
+    outcome: Outcome,
 ) -> Result<String, String> {
+    let (measures, exit) = match outcome {
+        Outcome::Judged(measures) if collected.whole() => (measures, 0),
+        Outcome::Judged(_) => {
+            return Err(
+                "the record of a judged run states every member, and the run's files gave \
+                 not all of them"
+                    .to_owned(),
+            );
+        }
+        Outcome::Refused => (0, 1),
+    };
     let null = || "null".to_owned();
     let stated = |text: Option<&str>| text.map_or_else(null, quoted);
     let receipt = match &collected.receipt {
@@ -350,6 +391,19 @@ pub(super) fn text(
         )),
         false => Ok(text),
     }
+}
+
+pub(super) fn refusal(facts: &Facts<'_>, collected: &Collected) -> Result<String, String> {
+    let mut kept = collected.clone();
+    if let Ok(text) = text(facts, &kept, Outcome::Refused) {
+        return Ok(text);
+    }
+    kept.fio_version = None;
+    if let Ok(text) = text(facts, &kept, Outcome::Refused) {
+        return Ok(text);
+    }
+    kept.receipt = None;
+    text(facts, &kept, Outcome::Refused)
 }
 
 #[cfg(test)]

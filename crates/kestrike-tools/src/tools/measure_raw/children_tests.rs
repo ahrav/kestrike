@@ -179,6 +179,16 @@ fn a_child_s_exit_code_comes_back_with_its_kept_standard_output() {
 }
 
 #[test]
+fn a_child_that_a_signal_ends_is_refused_with_its_status() {
+    let own = own(shell("kill -KILL $$", &[], Stdio::null()));
+    let reason = ended(own, later(), &Interrupt::new(), &PATIENT).expect_err("a signal's end");
+    assert!(
+        reason.starts_with("the supervisor of own ended with signal: 9"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn a_standard_output_held_open_behind_the_child_s_exit_is_refused_inside_the_drain_wait() {
     let own = own(shell("sleep 4 & echo line", &[], Stdio::piped()));
     let begun = Instant::now();

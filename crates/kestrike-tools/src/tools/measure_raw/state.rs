@@ -1,11 +1,11 @@
-//! `State` holds the state directory open from its admission and reaches every entry of it
-//! relative to that descriptor. `State::admitted` opens the path with `O_NOFOLLOW`, requires a
-//! directory owned by the effective user with both group and other write bits clear, takes an
-//! exclusive `flock` on it that stands until the `State` drops, and requires it empty. `State`
-//! creates each file with `O_EXCL` and `O_NOFOLLOW`. For each read, `State` opens the entry with
-//! `O_PATH` and `O_NOFOLLOW`, requires a regular file through that descriptor, and opens the same
-//! file through it for the bytes. `State::publish` moves the record into
-//! place with `renameat2` and `RENAME_NOREPLACE`, preserving any existing destination.
+//! `State` holds the state directory open from its admission.
+//! `State` reaches every entry relative to the held directory descriptor.
+//! Admission opens the state directory with `O_NOFOLLOW` on the final path component.
+//! Admission requires a directory of mode 0700 owned by the effective user.
+//! Admission locks the directory exclusively before checking that it is empty.
+//! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
+//! A read opens the entry with `O_PATH` and `O_NOFOLLOW` and requires a regular file.
+//! The command reopens the verified file through its descriptor, reads it, and syncs it.
 
 use std::ffi::CString;
 use std::fs::{self, File, Permissions};
@@ -15,7 +15,6 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::measure::sha256;
-use crate::ownership::SHARED;
 
 pub(super) const SAMPLES: &str = "cell-samples";
 pub(super) const RECORD: &str = "cell-record";
@@ -24,6 +23,7 @@ pub(super) const RECEIPT: &str = "cell-receipt";
 pub(super) const WORKLOAD: &str = "cell-workload";
 pub(super) const TARGETS: &str = "cell-targets";
 
+const STATE_MODE: u32 = 0o700;
 const COPY_MODE: u32 = 0o400;
 const RECORD_MODE: u32 = 0o600;
 
@@ -36,12 +36,40 @@ pub(super) struct State {
     held: File,
 }
 
+type Synced<'s> = &'s dyn Fn(&File) -> io::Result<()>;
+
 fn named(name: &str) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 fn procfs_name(held: &File) -> String {
     format!("/proc/self/fd/{}", held.as_raw_fd())
+}
+
+pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let unread = |error: io::Error| error.to_string();
+    let longer = || format!("the file is longer than {limit} bytes");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(unread)?;
+    let meta = file.metadata().map_err(unread)?;
+    if !meta.is_file() {
+        return Err("the path names no regular file".to_owned());
+    }
+    if meta.len() > limit {
+        return Err(longer());
+    }
+    let mut bytes = Vec::new();
+    let read = (&file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(unread)?;
+    match read as u64 > limit {
+        true => Err(longer()),
+        false => Ok(bytes),
+    }
 }
 
 /// If `name` names a symlink, `identity` identifies the link itself.
@@ -113,6 +141,14 @@ fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
 impl State {
     pub(super) fn admitted(path: &Path) -> Result<State, String> {
         let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let text = path.as_os_str().as_encoded_bytes();
+        let last = text.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+        if last.is_empty() || last == b"." || last == b".." {
+            return Err(format!(
+                "the state directory {path:?} ends in no name of its own: the command opens \
+                 the path's last name with no link followed"
+            ));
+        }
         let held = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -121,10 +157,10 @@ impl State {
         let meta = held.metadata().map_err(named)?;
         // SAFETY: `geteuid` takes no argument and always succeeds.
         let user = unsafe { libc::geteuid() };
-        if meta.uid() != user || meta.mode() & SHARED != 0 {
+        if meta.uid() != user || meta.mode() & 0o7777 != STATE_MODE {
             return Err(format!(
                 "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
-                 directory of user {user} that its group and others cannot write",
+                 directory of user {user} with mode {STATE_MODE:o}",
                 meta.uid(),
                 meta.mode() & 0o7777
             ));
@@ -201,28 +237,36 @@ impl State {
         let mut bytes = Vec::new();
         let read = match meta.len() > limit {
             true => limit.saturating_add(1),
-            false => file
+            false => (&file)
                 .take(limit.saturating_add(1))
                 .read_to_end(&mut bytes)
                 .map_err(unread)? as u64,
         };
-        match read > limit {
-            true => Err(format!("{name} holds more than {limit} bytes")),
-            false => Ok(bytes),
+        if read > limit {
+            return Err(format!("{name} holds more than {limit} bytes"));
         }
+        file.sync_all()
+            .map_err(|error| format!("{name} is not synced: {error}"))?;
+        Ok(bytes)
     }
 
     pub(super) fn copy(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
         let unmade = |error: io::Error| format!("{name}: {error}");
         let mut file = self.create(name, COPY_MODE).map_err(unmade)?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(unmade)?;
-        let digest = sha256::hex(&self.read(name, bytes.len() as u64)?);
-        match own(&self.held, name, &file).map_err(unmade)? && digest == sha256::hex(bytes) {
-            true => Ok(digest),
-            false => Err(format!("{name} holds other bytes than the ones admitted")),
-        }
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        let copied = written
+            .map_err(unmade)
+            .and_then(|()| self.read(name, bytes.len() as u64))
+            .and_then(|read| {
+                match own(&self.held, name, &file).map_err(unmade)? && read == bytes {
+                    true => Ok(sha256::hex(&read)),
+                    false => Err(format!("{name} holds other bytes than the ones admitted")),
+                }
+            });
+        copied.map_err(|reason| match self.retire(name, &file) {
+            Ok(()) => format!("{reason}; the copy is removed again"),
+            Err(left) => format!("{reason}; the copy is not removed: {left}"),
+        })
     }
 
     fn retire(&self, name: &str, file: &File) -> io::Result<()> {
@@ -240,6 +284,10 @@ impl State {
     }
 
     pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.published(name, bytes, &File::sync_all)
+    }
+
+    fn published(&self, name: &str, bytes: &[u8], synced: Synced<'_>) -> Result<(), String> {
         self.stands()?;
         let staging = format!("{name}.tmp");
         let mut file = self
@@ -261,9 +309,7 @@ impl State {
         }
         let another = || io::Error::other("the name holds another file than the one written");
         let confirmed = match own(held, name, &file) {
-            Ok(true) => held
-                .sync_all()
-                .and_then(|()| self.stands().map_err(io::Error::other)),
+            Ok(true) => synced(held).and_then(|()| self.stands().map_err(io::Error::other)),
             Ok(false) => Err(another()),
             Err(error) => Err(error),
         };
@@ -274,7 +320,7 @@ impl State {
             |error: io::Error| io::Error::other(format!("its removal is not synced: {error}"));
         let withdrawn = self
             .retire(name, &file)
-            .and_then(|()| held.sync_all().map_err(unsynced));
+            .and_then(|()| synced(held).map_err(unsynced));
         Err(match withdrawn {
             Ok(()) => format!("{name}: {error}; the installed entry is removed again"),
             Err(left) => format!(

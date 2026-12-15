@@ -15,31 +15,42 @@ fn device() -> String {
     )
 }
 
+const COMMAND: &str = "[\"/usr/bin/fio\", \"--filename=/dev/nvme1n1\", \"--size=1073741824\", \
+                       \"--output-format=json\", \"--output=./cell-samples\", \"./cell-job\"]";
+
+fn golden() -> Workload {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json");
+    let bytes = std::fs::read(&path).expect("the golden workload reads");
+    Workload::read(&bytes).expect("the golden workload is taken")
+}
+
 fn receipt(output: &str) -> String {
     format!(
         "{{\"form\": 1, \"workload_sha256\": \"{}\", \"job_sha256\": \"{}\", \"arguments\": \
-         [\"/usr/bin/fio\", \"--filename={DEVICE}\"], \"device\": {}, \"output_sha256\": \
-         \"{output}\", \"status\": 0}}\n",
-        digits("a"),
+         {COMMAND}, \"device\": {}, \"output_sha256\": \"{output}\", \"status\": 0}}\n",
+        golden().sha256(),
         digits("c"),
         device()
     )
 }
 
-fn held<'h>(workload: &'h str, job: &'h str) -> Held<'h> {
+fn held<'h>(workload: &'h Workload, job: &'h str) -> Held<'h> {
     Held {
-        workload_sha256: workload,
+        workload,
         job_sha256: job,
         device: DEVICE,
+        fio: "/usr/bin/fio",
+        output: "./cell-samples",
+        job: "./cell-job",
     }
 }
 
 fn collected(samples: &[u8], receipt: &str) -> (Collected, Result<(), String>) {
-    let (workload, job) = (digits("a"), digits("c"));
+    let (workload, job) = (golden(), digits("c"));
     Collected::of(Ok(samples), Ok(receipt.as_bytes()), &held(&workload, &job))
 }
 
-fn record(collected: &Collected, targets: Option<&str>, measures: usize, exit: u8) -> String {
+fn record(collected: &Collected, targets: Option<&str>, outcome: Outcome) -> String {
     let inputs = read(&complete()).expect("the inputs are read");
     let (tools, workload) = (digits("b"), digits("a"));
     let facts = Facts {
@@ -49,7 +60,7 @@ fn record(collected: &Collected, targets: Option<&str>, measures: usize, exit: u
         workload_sha256: &workload,
         targets_sha256: targets,
     };
-    text(&facts, collected, measures, exit).expect("the record fits its bound")
+    text(&facts, collected, outcome).expect("the record fits its bound")
 }
 
 fn opening(targets: &str) -> String {
@@ -67,12 +78,11 @@ fn a_judged_record_holds_its_members_on_one_line_with_exit_0() {
     let samples_sha256 = sha256::hex(SAMPLES);
     let (kept, refusal) = collected(SAMPLES, &receipt(&samples_sha256));
     assert_eq!(refusal, Ok(()));
-    let record = record(&kept, None, 7, 0);
+    let record = record(&kept, None, Outcome::Judged(7));
     let expected = format!(
         "{}\"samples_sha256\": \"{samples_sha256}\", \"job_sha256\": \"{}\", \"arguments\": \
-         [\"/usr/bin/fio\", \"--filename={DEVICE}\"], \"device\": {}, \"output_sha256\": \
-         \"{samples_sha256}\", \"status\": 0, \"fio_version\": \"fio-3.32\", \"measures\": 7, \
-         \"exit\": 0}}\n",
+         {COMMAND}, \"device\": {}, \"output_sha256\": \"{samples_sha256}\", \"status\": 0, \
+         \"fio_version\": \"fio-3.32\", \"measures\": 7, \"exit\": 0}}\n",
         opening("null"),
         digits("c"),
         device()
@@ -86,7 +96,7 @@ fn a_judged_record_holds_its_members_on_one_line_with_exit_0() {
 #[test]
 fn a_record_with_nothing_collected_holds_null_members_and_its_targets_digest() {
     let targets = digits("d");
-    let record = record(&Collected::default(), Some(&targets), 0, 1);
+    let record = record(&Collected::default(), Some(&targets), Outcome::Refused);
     let expected = format!(
         "{}\"samples_sha256\": null, \"job_sha256\": null, \"arguments\": null, \"device\": \
          null, \"output_sha256\": null, \"status\": null, \"fio_version\": null, \"measures\": \
@@ -99,14 +109,14 @@ fn a_record_with_nothing_collected_holds_null_members_and_its_targets_digest() {
 #[test]
 fn a_refused_run_keeps_the_members_its_samples_and_receipt_give() {
     let samples_sha256 = sha256::hex(SAMPLES);
-    let (workload, job) = (digits("a"), digits("c"));
+    let (workload, job) = (golden(), digits("c"));
     let held = held(&workload, &job);
     let (kept, refusal) = collected(SAMPLES, &receipt(&digits("d")));
     assert_eq!(
         refusal,
         Err("the receipt is of another output than the samples read".to_owned())
     );
-    let record = record(&kept, None, 0, 1);
+    let record = record(&kept, None, Outcome::Refused);
     let stated = format!(
         "\"samples_sha256\": \"{samples_sha256}\", \"job_sha256\": null, \"arguments\": null, \
          \"device\": null, \"output_sha256\": null, \"status\": null, \"fio_version\": \
@@ -161,7 +171,7 @@ fn the_samples_give_their_fio_version_from_their_first_brace() {
 fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
     let samples_sha256 = sha256::hex(SAMPLES);
     let good = receipt(&samples_sha256);
-    let (workload, job) = (digits("a"), digits("c"));
+    let (workload, job) = (golden(), digits("c"));
     let held = held(&workload, &job);
     let refused = |receipt: &str| {
         bound(receipt.as_bytes(), &samples_sha256, &held).expect_err("the receipt is refused")
@@ -174,7 +184,9 @@ fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
     let cut = refused("{\"form\": 1,\n");
     assert!(cut.starts_with("the receipt is unreadable: byte "), "{cut}");
     let device = device();
-    let rows: [(&str, &str, &str); 16] = [
+    let unbound = "the receipt's arguments are not the fio command of this run for its device \
+                   word and the span";
+    let rows: [(&str, &str, &str); 23] = [
         (
             "\"form\": 1",
             "\"form\": 2",
@@ -197,16 +209,27 @@ fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
             "\"status\": 1",
             "the receipt's status is not fio's exit status 0",
         ),
+        (COMMAND, "[\"/usr/bin/fio\", 7]", unbound),
+        (COMMAND, "[]", unbound),
+        ("[\"/usr/bin/fio\", ", "[\"/usr/bin/fio2\", ", unbound),
         (
-            "[\"/usr/bin/fio\", \"--filename=/dev/nvme1n1\"]",
-            "[\"/usr/bin/fio\", 7]",
-            "the receipt's arguments are no array of one string or more",
+            "\"--filename=/dev/nvme1n1\"",
+            "\"--filename=/dev/nvme2n1\"",
+            unbound,
+        ),
+        ("\"--size=1073741824\"", "\"--size=1073741825\"", unbound),
+        (
+            "\"--output-format=json\"",
+            "\"--output-format=terse\"",
+            unbound,
         ),
         (
-            "[\"/usr/bin/fio\", \"--filename=/dev/nvme1n1\"]",
-            "[]",
-            "the receipt's arguments are no array of one string or more",
+            "\"--output=./cell-samples\"",
+            "\"--output=./cell-other\"",
+            unbound,
         ),
+        ("\"./cell-job\"]", "\"./cell-other\"]", unbound),
+        ("\"./cell-job\"]", "\"./cell-job\", \"--loops=2\"]", unbound),
         (
             "\"path\": \"/dev/nvme1n1\", \"word\": \"/dev/nvme1n1\"",
             "\"path\": \"/dev/nvme2n1\", \"word\": \"/dev/nvme2n1\"",
@@ -260,8 +283,15 @@ fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
         refused(&receipt(&digits("d"))),
         "the receipt is of another output than the samples read"
     );
+    let golden = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json"),
+    )
+    .expect("the golden workload reads");
+    assert_eq!(golden.matches("\"steady_s\": 2").count(), 1);
+    let longer = golden.replacen("\"steady_s\": 2", "\"steady_s\": 3", 1);
+    let longer = Workload::read(longer.as_bytes()).expect("the other workload is taken");
     let other = Held {
-        workload_sha256: &job,
+        workload: &longer,
         ..held
     };
     assert_eq!(
@@ -301,30 +331,27 @@ fn lines_of_another_form_or_of_other_targets_are_refused() {
     let refused = |output: &str| lines(output.as_bytes(), "made", &named).expect_err("refused");
     assert_eq!(lines(first.as_bytes(), "made", &named), Ok(1));
     let form = "holds numbers in another form than the judge prints for its target";
-    let rows: [(&str, &str, &str); 14] = [
+    let rows: [(&str, &str, &str); 15] = [
         ("\"high\": 1.581", "\"high\": 1.582", form),
         ("MEASURE ", "NOTE ", "is no MEASURE line"),
         ("}\n", "}", "ends in no line feed"),
-        ("}\n", "\n", "holds no JSON object"),
+        ("}\n", "\n", "is not in the judge's form"),
         (
             "made.",
             "other.",
             "names a target of another kind than the workload's",
         ),
+        ("\"made.raw-read-p50\"", "7", "is not in the judge's form"),
         (
-            "\"made.raw-read-p50\"",
-            "7",
-            "holds a target that is no string",
+            "made.raw-read-p50",
+            "made.raw-read-\\u0070\\u0035\\u0030",
+            "is not in the judge's form",
         ),
-        (
-            ", \"high\": 1.581",
-            "",
-            "holds other members than target, value, low and high",
-        ),
+        (", \"high\": 1.581", "", "is not in the judge's form"),
         (
             "\"high\": 1.581",
             "\"high\": 1.581, \"members\": {}",
-            "holds other members than target, value, low and high",
+            "holds a number in another form than the judge's",
         ),
         (
             "\"low\": 1.581",
@@ -375,6 +402,14 @@ fn lines_of_another_form_or_of_other_targets_are_refused() {
     }
     let refusal = lines(parted.as_bytes(), "made", &["raw-read-rate"]).expect_err("fractions");
     assert!(refusal.ends_with(form), "{refusal}");
+    let wide = rate.replacen("1258291200", "18446744073709551616", 1);
+    assert_eq!(lines(wide.as_bytes(), "made", &["raw-read-rate"]), Ok(1));
+    let wider = rate.replacen("1258291200", &"9".repeat(40), 1);
+    let refusal = lines(wider.as_bytes(), "made", &["raw-read-rate"]).expect_err("above u128");
+    assert!(
+        refusal.ends_with("holds a number in another form than the judge's"),
+        "{refusal}"
+    );
     let twice = refused(&format!("{first}{first}"));
     assert!(
         twice.starts_with("the judge printed the targets"),
@@ -400,13 +435,15 @@ fn lines_of_another_form_or_of_other_targets_are_refused() {
 #[test]
 fn a_record_above_its_bound_is_refused() {
     let samples_sha256 = sha256::hex(SAMPLES);
-    let long = format!(
-        "\"--filename={DEVICE}\", \"{}\"",
-        "w".repeat(RECORD_MAX_BYTES)
-    );
-    let wide = receipt(&samples_sha256).replacen(&format!("\"--filename={DEVICE}\""), &long, 1);
-    let (kept, refusal) = collected(SAMPLES, &wide);
-    assert_eq!(refusal, Ok(()));
+    let program = format!("/{}", "w".repeat(RECORD_MAX_BYTES));
+    let wide = receipt(&samples_sha256).replacen("/usr/bin/fio", &program, 1);
+    let (golden, job) = (golden(), digits("c"));
+    let held = Held {
+        fio: &program,
+        ..held(&golden, &job)
+    };
+    let (kept, fault) = Collected::of(Ok(SAMPLES), Ok(wide.as_bytes()), &held);
+    assert_eq!(fault, Ok(()));
     let inputs = read(&complete()).expect("the inputs are read");
     let (tools, workload) = (digits("b"), digits("a"));
     let facts = Facts {
@@ -416,11 +453,66 @@ fn a_record_above_its_bound_is_refused() {
         workload_sha256: &workload,
         targets_sha256: None,
     };
-    let reason = text(&facts, &kept, 7, 0).expect_err("the record is above its bound");
+    let reason =
+        text(&facts, &kept, Outcome::Judged(7)).expect_err("the record is above its bound");
     assert!(
         reason.starts_with("the record of the run holds "),
         "{reason}"
     );
     assert!(reason.ends_with("bytes, above 65536"), "{reason}");
-    assert!(text(&facts, &Collected::default(), 0, 1).is_ok());
+    let narrowed = refusal(&facts, &kept).expect("a refused run's record fits");
+    let samples = format!("\"samples_sha256\": \"{samples_sha256}\", \"job_sha256\": null, ");
+    assert!(narrowed.contains(&samples), "{narrowed}");
+    assert!(
+        narrowed.ends_with("\"fio_version\": null, \"measures\": 0, \"exit\": 1}\n"),
+        "{narrowed}"
+    );
+    let version = Collected {
+        fio_version: Some("w".repeat(RECORD_MAX_BYTES)),
+        ..collected(SAMPLES, &receipt(&samples_sha256)).0
+    };
+    let narrowed = refusal(&facts, &version).expect("a refused run's record fits");
+    let bound = format!(
+        "\"arguments\": {COMMAND}, \"device\": {}, \"output_sha256\": \"{samples_sha256}\", \
+         \"status\": 0, \"fio_version\": null, \"measures\": 0, \"exit\": 1}}\n",
+        device()
+    );
+    assert!(narrowed.ends_with(&bound), "{narrowed}");
+    let partial = text(&facts, &Collected::default(), Outcome::Judged(7));
+    assert_eq!(
+        partial,
+        Err(
+            "the record of a judged run states every member, and the run's files gave not all \
+             of them"
+                .to_owned()
+        )
+    );
+    assert!(text(&facts, &Collected::default(), Outcome::Refused).is_ok());
+}
+
+#[test]
+fn samples_that_name_another_device_than_the_receipt_s_word_leave_the_receipt_unbound() {
+    let named = |name: &str| {
+        format!(
+            "{{\n  \"fio version\" : \"fio-3.32\",\n  \"global options\" : {{\n    \"filename\" : \
+             \"{name}\"\n  }},\n  \"jobs\" : []\n}}\n"
+        )
+    };
+    let own = named(DEVICE);
+    let (kept, refusal) = collected(own.as_bytes(), &receipt(&sha256::hex(own.as_bytes())));
+    assert_eq!(refusal, Ok(()));
+    assert!(kept.receipt.is_some());
+    let other = named("/dev/nvme2n1");
+    let digest = sha256::hex(other.as_bytes());
+    let (kept, refusal) = collected(other.as_bytes(), &receipt(&digest));
+    assert_eq!(
+        refusal,
+        Err(
+            "the samples' global file name \"/dev/nvme2n1\" is not the receipt's device word"
+                .to_owned()
+        )
+    );
+    assert_eq!(kept.receipt, None);
+    assert_eq!(kept.samples_sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(kept.fio_version.as_deref(), Some("fio-3.32"));
 }

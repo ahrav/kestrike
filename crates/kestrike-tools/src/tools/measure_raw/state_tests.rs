@@ -33,10 +33,16 @@ fn an_empty_private_directory_is_admitted_and_any_other_is_refused() {
     fs::write(held.join(".hidden"), b"").expect("the entry is made");
     let reason = refused(&held);
     assert!(reason.contains("holds \".hidden\""), "{reason}");
-    for mode in [0o720, 0o702, 0o777] {
+    for mode in [0o720, 0o702, 0o777, 0o750, 0o705, 0o500, 0o1700] {
         let shared = directory(&scratch, &format!("shared-{mode:o}"), mode);
         let reason = refused(&shared);
-        assert!(reason.contains(&format!("with mode {mode:o}")), "{reason}");
+        assert!(
+            reason.contains(&format!(
+                "with mode {mode:o}: it must be a directory of user"
+            )),
+            "{reason}"
+        );
+        assert!(reason.ends_with(" with mode 700"), "{reason}");
     }
     let absent = refused(&scratch.0.join("absent"));
     assert!(absent.contains("No such file or directory"), "{absent}");
@@ -54,6 +60,17 @@ fn a_link_at_the_state_path_s_last_name_is_refused_and_its_directory_gets_no_ent
     symlink(&real, &link).expect("the link is made");
     let reason = refused(&link);
     assert!(reason.starts_with("the state directory"), "{reason}");
+    for tail in ["/", "/.", "//", "/./"] {
+        let mut spelled = link.clone().into_os_string();
+        spelled.push(tail);
+        let reason = refused(Path::new(&spelled));
+        assert!(
+            reason.contains("ends in no name of its own"),
+            "{tail}: {reason}"
+        );
+    }
+    let parent = refused(&real.join(".."));
+    assert!(parent.contains("ends in no name of its own"), "{parent}");
     assert!(names(&real).is_empty());
     assert!(
         State::admitted(&real).is_ok(),
@@ -233,4 +250,83 @@ fn the_record_is_moved_by_the_system_call_number_of_renameat2() {
         "{wrapper} is the C library's wrapper"
     );
     assert_eq!(text.matches("libc::SYS_renameat2,").count(), 1);
+}
+
+#[test]
+fn an_input_file_is_one_regular_file_within_its_limit_with_no_link_at_its_last_name() {
+    let scratch = Scratch::new("measure-raw-state-input");
+    let path = scratch.0.join("workload.json");
+    fs::write(&path, b"0123456789").expect("the file is written");
+    assert_eq!(file(&path, 10), Ok(b"0123456789".to_vec()));
+    assert_eq!(
+        file(&path, 9),
+        Err("the file is longer than 9 bytes".to_owned())
+    );
+    let link = scratch.0.join("link");
+    symlink(&path, &link).expect("the link is made");
+    let looped = io::Error::from_raw_os_error(libc::ELOOP).to_string();
+    assert_eq!(file(&link, 10), Err(looped));
+    assert_eq!(
+        file(&scratch.0, 10),
+        Err("the path names no regular file".to_owned())
+    );
+    let absent = file(&scratch.0.join("absent"), 10).expect_err("an absent path is refused");
+    assert!(absent.contains("No such file or directory"), "{absent}");
+}
+
+#[test]
+fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
+    let scratch = Scratch::new("measure-raw-state-withdrawn");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let calls = std::cell::Cell::new(0_u32);
+    let first = |held: &File| {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            1 => Err(io::Error::from_raw_os_error(libc::EIO)),
+            _ => held.sync_all(),
+        }
+    };
+    let reason = state
+        .published(RECORD, b"own\n", &first)
+        .expect_err("the record is withdrawn");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        reason,
+        format!("cell-record: {failed}; the installed entry is removed again")
+    );
+    assert_eq!(calls.get(), 2, "the removal is synced");
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+
+    let every = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+    let reason = state
+        .published(RECORD, b"own\n", &every)
+        .expect_err("the record is withdrawn");
+    assert_eq!(
+        reason,
+        format!(
+            "cell-record: {failed}; the installed entry is not removed for certain: its removal \
+             is not synced: {failed}, so cell-record may stand"
+        )
+    );
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+
+    let moved = scratch.0.join("moved");
+    let swapped = |held: &File| {
+        if !moved.exists() {
+            fs::rename(&path, &moved).expect("the directory is moved");
+            fs::create_dir(&path).expect("another directory takes the path");
+            fs::write(path.join("kept"), b"another's\n").expect("its entry is written");
+        }
+        held.sync_all()
+    };
+    let reason = state
+        .published(RECORD, b"own\n", &swapped)
+        .expect_err("the record is withdrawn");
+    assert!(
+        reason.ends_with("; the installed entry is removed again"),
+        "{reason}"
+    );
+    assert!(names(&moved).is_empty(), "{:?}", names(&moved));
+    assert_eq!(names(&path), ["kept"]);
 }

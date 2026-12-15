@@ -17,8 +17,8 @@ use super::NAME;
 use super::children::{self, Output, Patience, Step};
 use super::image::Image;
 use super::inputs::Inputs;
-use super::record::{self, Collected, Facts, Held};
-use super::state::{JOB, RECEIPT, RECORD, SAMPLES, State, TARGETS, WORKLOAD};
+use super::record::{self, Collected, Facts, Held, Outcome};
+use super::state::{self, JOB, RECEIPT, RECORD, SAMPLES, State, TARGETS, WORKLOAD};
 use crate::measure::fio;
 use crate::measure::input;
 use crate::measure::sha256;
@@ -60,20 +60,22 @@ these variables, each UTF-8:
                           keeps that name bound to one disposable device that nothing else
                           uses until no process of the run uses it
   KESTRIKE_CELL_BYTES     the workload's span, sizes.volume_gib * 2^30, in decimal digits
-  KESTRIKE_CELL_STATE     the state directory, an absolute path whose last name is a directory
-                          of the command's user that its group and others cannot write, with
-                          no entry. It stays at that path until the command exits
+  KESTRIKE_CELL_STATE     the state directory, an absolute path that ends in the name of a
+                          directory of the command's user with mode 0700 and no entry, with
+                          no slash, . or .. behind that name. It stays at that path until
+                          the command exits
   KESTRIKE_CELL_LIMIT_S   seconds of CLOCK_MONOTONIC the command may take, in decimal digits,
                           1 to 604800 and above 365 plus the workload's timed sections
-  KESTRIKE_CELL_WORKLOAD  the workload file, an absolute path, of at most 1 MiB
+  KESTRIKE_CELL_WORKLOAD  the workload file, an absolute path whose last name is no symbolic
+                          link, of at most 1 MiB
   KESTRIKE_CELL_FIO       the fio program, an absolute path: an executable regular file. The
                           judge takes the output of fio 3.32 alone, and reads the release from
                           the output, behind fio's writes
   KESTRIKE_CELL_TOOLS     the kestrike-tools binary whose measure-judge runs, an absolute path:
                           an executable regular file of at most 1 GiB that the command's
                           user may execute and that starts as an ELF program
-  KESTRIKE_CELL_TARGETS   the targets file, an absolute path, of at most 1 MiB, with the class
-                          candidate and no other
+  KESTRIKE_CELL_TARGETS   the targets file, an absolute path whose last name is no symbolic
+                          link, of at most 1 MiB, with the class candidate and no other
 The two numbers take leading zeros.
 Admission, in order; each refusal of it writes no file and exits 1. The command refuses a
 KESTRIKE_CELL_LIMIT_S of 365 or less; catches SIGXFSZ, so that a write past a file size limit
@@ -83,22 +85,24 @@ and its children, is not recorded and stops no child; refuses a SIGCHLD that is 
 with SA_NOCLDWAIT, a SIGTERM that is ignored, which a supervisor would inherit and so take no
 stop from the command, and a kernel that opens no process descriptor; makes itself a child
 subreaper (PR_SET_CHILD_SUBREAPER), so that a process of the run whose parent exits becomes a
-child of the command, and refuses a start at which it already holds a child; reads and fits the
-workload file; refuses a KESTRIKE_CELL_BYTES other than the span; looks up and then opens
-KESTRIKE_CELL_TOOLS once as a regular file, asks the kernel whether the command's user may
-execute the opened file (faccessat2 with X_OK on that descriptor), copies it into a sealed
-memory file and takes the SHA-256 of that copy; requires the fio program and the device to
-stand; reads the targets file where one is given; opens the state directory with no link
-followed at its last name, takes an exclusive lock on it, which a second run meets as a
-refusal, and requires it empty; and refuses a limit whose seconds left, less 365, are not above
-the workload's timed sections, three of durations.steady_s and two of durations.saturation_s. A
-signal recorded during the admission refuses the run there.
+child of the command, reaps each child it holds at its start that has ended and refuses a start
+at which one still runs; reads and fits the workload file; refuses a KESTRIKE_CELL_BYTES other
+than the span; refuses a limit whose seconds left, less 365, are not above the workload's timed
+sections, three of durations.steady_s and two of durations.saturation_s; requires the fio
+program and the device to stand; reads the targets file where one is given; opens the state
+directory with no link followed at its last name, takes an exclusive lock on it, which a second
+run meets as a refusal, and requires it empty; looks up and then opens KESTRIKE_CELL_TOOLS once
+as a regular file, asks the kernel whether the command's user may execute the opened file
+(faccessat2 with X_OK on that descriptor), copies it into a sealed memory file and takes the
+SHA-256 of that copy; and holds the limit to the timed sections once more with the seconds then
+left. A signal recorded during the admission refuses the run there.
 The 365 seconds are 120 for each step's supervisor beside its limit (its probe, launch, stop
 grace and reap), 60 for the judge, 55 for one stop of a child by the command and 10 for the
 record, the lines and the command's last diagnostic.
 Behind its admission the command creates in the state directory, each exclusively at mode 0400,
 cell-workload and, for a candidate, cell-targets: the bytes it admitted, read back and hashed
-there. Both steps read those copies. The command's own working directory stays as it was: it
+there. A copy that fails behind its creation is removed again where it is the file the command
+made. Both steps read those copies. The command's own working directory stays as it was: it
 gives each step's supervisor the state directory as that child's working directory, under the
 name of the descriptor it holds (/proc/self/fd/<n>), which the kernel resolves at the child's
 start and no word of a step holds. It starts measure-judge fio-run under lane-supervise --drain
@@ -142,9 +146,12 @@ MiB) and cell-receipt (at most 1 MiB): it opens each through the held directory 
 (O_PATH) with no link followed, requires a regular file through that descriptor and opens that
 file through it for the read. It requires a receipt of form 1 with exactly that form's members,
 status 0, the SHA-256 of the samples, of the workload read and of the fio-job text it derives,
-and KESTRIKE_CELL_DEVICE as its device. It requires both copies to hold their admitted bytes,
-cell-job to hold the fio-job text the workload derives, as read at that moment, no signal
-recorded and the limit's last 10 seconds unreached.
+KESTRIKE_CELL_DEVICE as its device, and as its arguments the six words of fio's command for
+this run: the fio program, the device's word, the span, the JSON format, ./cell-samples and
+./cell-job. Samples that state a global file name state the device's word. It syncs each file
+it reads there. It requires both copies to hold their admitted bytes, cell-job to hold the
+fio-job text the workload derives, as read at that moment, no signal recorded and the limit's
+last 10 seconds unreached.
 It then publishes cell-record: one line of JSON and a line feed of at most 65,536 bytes,
 created as cell-record.tmp at mode 0600, synced, and renamed to cell-record where no entry
 stands there, with the directory synced behind the rename. The record holds form (1), run, kind
@@ -154,7 +161,9 @@ receipt's job_sha256, arguments, device, output_sha256 and status, fio_version (
 fio version), measures (the count of the judge's lines) and exit.
 A run refused behind its admission publishes the record with exit 1 and measures 0. Its
 samples_sha256 and fio_version are those of a cell-samples that reads, its five receipt members
-those of a cell-receipt that binds those samples, and each other one is null.
+those of a cell-receipt that binds those samples, and each other one is null. Where those
+members put the record above 65,536 bytes, fio_version is null, and then the five receipt
+members as well.
 Where the directory sync or the check behind the rename fails, the command moves the record it
 installed to cell-record.withdrawn, removes it there where it is the file it wrote, says so,
 and exits 1. Where that removal or its sync fails in turn, it says that cell-record may stand.
@@ -197,6 +206,7 @@ struct Bounds {
 
 struct Admitted {
     kind: String,
+    read: Workload,
     workload: Vec<u8>,
     workload_sha256: String,
     job_sha256: String,
@@ -208,6 +218,9 @@ struct Admitted {
     timed_s: u64,
     bounds: Bounds,
 }
+
+type Closed = (String, Collected);
+type Unclosed = (String, Option<Box<Collected>>);
 
 #[derive(Debug)]
 enum Unfinished {
@@ -357,6 +370,10 @@ fn printed(
     }
 }
 
+fn at(name: &str) -> String {
+    format!("./{name}")
+}
+
 fn read(args: &[OsString]) -> Result<Inputs, String> {
     match args.is_empty() {
         true => Inputs::read(&|name| std::env::var_os(name)),
@@ -414,15 +431,15 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
         .map_err(|error| format!("the command's children cannot be read: {error}"))?;
     if !childless {
         return Err(
-            "the command holds a child at its start: it waits for every child of its own, so \
-             it starts with none"
+            "the command holds a child that runs at its start: it waits for every child of \
+             its own, so it starts with none"
                 .to_owned(),
         );
     }
     let named = |path: &str, reason: String| format!("{path:?}: {reason}");
     let path = inputs.workload();
     let workload =
-        input::file(Path::new(path), FILE_MAX_BYTES).map_err(|reason| named(path, reason))?;
+        state::file(Path::new(path), FILE_MAX_BYTES).map_err(|reason| named(path, reason))?;
     let read = Workload::read(&workload).map_err(|refusal| named(path, refusal.to_string()))?;
     let job = fio::job_file(&read).map_err(|refusal| named(path, refusal.to_string()))?;
     let span = u128::from(read.volume_gib()) << 30;
@@ -433,11 +450,12 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
             inputs.bytes()
         ));
     }
-    let image = Image::of(Path::new(inputs.tools()))?;
+    let timed = timed_s(&read);
+    budget(inputs.limit_s(), begun.elapsed(), timed)?;
     standing(inputs)?;
     let (targets, expected) = match inputs.targets() {
         Some(path) => {
-            let bytes = input::file(Path::new(path), FILE_MAX_BYTES)
+            let bytes = state::file(Path::new(path), FILE_MAX_BYTES)
                 .map_err(|reason| named(path, reason))?;
             let targets = Targets::read(&bytes, read.kind())
                 .map_err(|refusal| named(path, refusal.to_string()))?;
@@ -451,7 +469,8 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;
     let state = State::admitted(Path::new(inputs.state()))?;
-    let budget = budget(inputs.limit_s(), begun.elapsed(), timed_s(&read))?;
+    let image = Image::of(Path::new(inputs.tools()))?;
+    let budget = budget(inputs.limit_s(), begun.elapsed(), timed)?;
     let bounds = bounds(begun, &budget)
         .ok_or("the monotonic clock cannot hold KESTRIKE_CELL_LIMIT_S from the command's start")?;
     if let Some(signal) = INTERRUPT.recorded() {
@@ -461,13 +480,14 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
         kind: read.kind().to_owned(),
         workload_sha256: read.sha256().to_owned(),
         job_sha256: sha256::hex(job.as_bytes()),
+        timed_s: timed,
+        read,
         workload,
         targets,
         expected,
         image,
         top,
         state,
-        timed_s: timed_s(&read),
         bounds,
     })
 }
@@ -484,10 +504,14 @@ impl Admitted {
     }
 
     fn collected(&self, inputs: &Inputs) -> (Collected, Result<(), String>) {
+        let (output, job) = (at(SAMPLES), at(JOB));
         let held = Held {
-            workload_sha256: &self.workload_sha256,
+            workload: &self.read,
             job_sha256: &self.job_sha256,
             device: inputs.device(),
+            fio: inputs.fio(),
+            output: &output,
+            job: &job,
         };
         let samples = self.state.read(SAMPLES, OUTPUT_MAX_BYTES);
         let receipt = self.state.read(RECEIPT, FILE_MAX_BYTES);
@@ -524,23 +548,31 @@ impl Admitted {
         }
     }
 
-    fn closing(&self, inputs: &Inputs, lines: &[u8]) -> Result<String, String> {
+    fn kept(&self, lines: &[u8]) -> Result<usize, String> {
         let measures = record::lines(lines, &self.kind, &self.expected)?;
         self.unchanged(WORKLOAD, &self.workload_sha256)?;
         if let Some((_, digest)) = &self.targets {
             self.unchanged(TARGETS, digest)?;
         }
         self.unchanged(JOB, &self.job_sha256)?;
+        Ok(measures)
+    }
+
+    fn closing(&self, inputs: &Inputs, lines: &[u8]) -> Result<Closed, Unclosed> {
+        let measures = self.kept(lines).map_err(|reason| (reason, None))?;
         let (collected, bound) = self.collected(inputs);
-        bound?;
-        record::text(&self.facts(inputs), &collected, measures, 0)
+        let text = bound.and_then(|()| {
+            record::text(&self.facts(inputs), &collected, Outcome::Judged(measures))
+        });
+        match text {
+            Ok(text) => Ok((text, collected)),
+            Err(reason) => Err((reason, Some(Box::new(collected)))),
+        }
     }
 
     fn refusal(&self, inputs: &Inputs) -> Result<String, String> {
-        let facts = self.facts(inputs);
         let (collected, _) = self.collected(inputs);
-        record::text(&facts, &collected, 0, 1)
-            .or_else(|_| record::text(&facts, &Collected::default(), 0, 1))
+        record::refusal(&self.facts(inputs), &collected)
     }
 
     fn stepped(
@@ -613,7 +645,6 @@ impl Run {
         let bounds = &admitted.bounds;
         let copies = "the write of the admitted copies";
         self.held(copies, bounds.fio, |admitted, _| admitted.copies())?;
-        let at = |name: &str| format!("./{name}");
         let (workload, targets) = (at(WORKLOAD), at(TARGETS));
         let (job, samples, receipt) = (at(JOB), at(SAMPLES), at(RECEIPT));
         let run = [
@@ -656,8 +687,12 @@ impl Run {
         )
     }
 
-    fn closed(&self, lines: &[u8]) -> Result<String, String> {
+    fn closed(&self, lines: &[u8]) -> Result<String, Option<Box<Collected>>> {
         let bounds = &self.admitted.bounds;
+        let failed = |reason: String, collected: Option<Box<Collected>>| {
+            self.say(&reason);
+            collected
+        };
         let late = || {
             format!(
                 "the command reached the last {CLOSE_S} s of KESTRIKE_CELL_LIMIT_S ahead of its \
@@ -665,31 +700,40 @@ impl Run {
             )
         };
         if Instant::now() >= bounds.close {
-            return Err(late());
+            return Err(failed(late(), None));
         }
         let kept = lines.to_vec();
         let read = "the read of the run's files";
-        let text = self.held(read, bounds.close, move |admitted, inputs| {
-            admitted.closing(inputs, &kept)
-        })?;
+        let closing = self.held(read, bounds.close, move |admitted, inputs| {
+            Ok(admitted.closing(inputs, &kept))
+        });
+        let (text, collected) = match closing {
+            Ok(Ok(closed)) => closed,
+            Ok(Err((reason, collected))) => return Err(failed(reason, collected)),
+            Err(reason) => return Err(failed(reason, None)),
+        };
         if let Some(signal) = INTERRUPT.recorded() {
-            return Err(format!("signal {signal} arrived ahead of the record"));
+            let reason = format!("signal {signal} arrived ahead of the record");
+            return Err(failed(reason, Some(Box::new(collected))));
         }
         match Instant::now() >= bounds.close {
-            true => Err(late()),
+            true => Err(failed(late(), Some(Box::new(collected)))),
             false => Ok(text),
         }
     }
 
-    fn refusal(&self) -> Result<String, String> {
+    fn refusal(&self, collected: Option<Box<Collected>>) -> Result<String, String> {
+        let facts = self.admitted.facts(&self.inputs);
+        if let Some(collected) = collected {
+            return record::refusal(&facts, &collected);
+        }
         let read = "the read of the refused run's files";
         let collected = self.held(read, self.admitted.bounds.last, |admitted, inputs| {
             admitted.refusal(inputs)
         });
         collected.or_else(|reason| {
             self.say(&reason);
-            let facts = self.admitted.facts(&self.inputs);
-            record::text(&facts, &Collected::default(), 0, 1)
+            record::refusal(&facts, &Collected::default())
         })
     }
 
@@ -729,15 +773,12 @@ impl Run {
             }
         };
         let judged = match lines {
-            Ok(lines) if alone => self
-                .closed(&lines)
-                .map(|text| (text, lines))
-                .map_err(|reason| self.say(&reason)),
-            _ => Err(()),
+            Ok(lines) if alone => self.closed(&lines).map(|text| (text, lines)),
+            _ => Err(None),
         };
         let (text, lines) = match judged {
             Ok((text, lines)) => (Ok(text), Some(lines)),
-            Err(()) => (self.refusal(), None),
+            Err(collected) => (self.refusal(collected), None),
         };
         if let Err(reason) = text.and_then(|text| self.published(text)) {
             self.say(&format!("{RECORD} is not published: {reason}"));

@@ -84,6 +84,13 @@ fi
 if [ -f "$dir/tamper" ]; then
   echo "; a line the fio-job text does not hold" >> cell-job || exit 1
 fi
+if [ -f "$dir/replace" ]; then
+  chmod u+w cell-targets || exit 1
+  cat "$dir/replace" > cell-targets || exit 1
+fi
+if [ -f "$dir/image" ]; then
+  sha256sum < "/proc/$PPID/exe" > "$dir/parent.sha256" || exit 1
+fi
 if [ -f "$dir/plant" ]; then
   echo "another writer's" > cell-record || exit 1
 fi
@@ -114,6 +121,7 @@ fn golden(name: &str) -> Vec<u8> {
 #[derive(Debug, PartialEq, Eq)]
 enum Shown {
     Gone,
+    Leaving,
     Unreaped,
     Running,
 }
@@ -144,7 +152,14 @@ fn shown(root: &Path, id: u32) -> io::Result<Shown> {
     }
     match fs::read_link(format!("/proc/{id}/cwd")) {
         Ok(cwd) if cwd == root => Ok(Shown::Running),
-        _ => Ok(Shown::Gone),
+        Ok(_) => Ok(Shown::Gone),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            Ok(Shown::Leaving)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -479,12 +494,18 @@ fn a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines() {
     let tools = cell.path("tools");
     cell.set("KESTRIKE_CELL_TOOLS", &tools);
     let input = File::open(cell.at("workload.json")).expect("a file for standard input");
+    cell.mark("image");
     let child = cell.started(Stdio::from(input), Stdio::piped());
     let run = crate::restart::bounded_started(child, Duration::from_secs(240));
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(run.stdout, golden("raw-measures.txt"));
     let read = |name: &str| fs::read_to_string(cell.at(name)).expect("the stand-in's note reads");
     assert_eq!(read("parent.exe").trim_end(), "/memfd:raw-tools (deleted)");
+    assert_eq!(
+        read("parent.sha256").split_whitespace().next(),
+        Some(hexdigest(&image).as_str()),
+        "fio's parent runs the bytes the record names"
+    );
     assert_eq!(read("parent.stdin").trim_end(), "/dev/null");
     assert_eq!(read("cwd").trim_end(), cell.path("state"));
     let words = read("parent.words");
@@ -623,7 +644,7 @@ fn both_steps_read_the_admitted_copies_whatever_the_given_files_then_hold() {
 #[test]
 fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
     type Change = fn(&mut Cell);
-    let rows: [(&str, Change, i32, &str); 23] = [
+    let rows: [(&str, Change, i32, &str); 26] = [
         (
             "a byte count above the span",
             |cell| cell.set("KESTRIKE_CELL_BYTES", &(SPAN + 4096).to_string()),
@@ -756,7 +777,34 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             "a state directory its group can write",
             |cell| fs::set_permissions(cell.at("state"), Permissions::from_mode(0o770)).unwrap(),
             1,
-            "that its group and others cannot write",
+            ": it must be a directory of user ",
+        ),
+        (
+            "a state path that ends in a slash",
+            |cell| {
+                let spelled = format!("{}/", cell.path("state"));
+                cell.set("KESTRIKE_CELL_STATE", &spelled);
+            },
+            1,
+            "ends in no name of its own",
+        ),
+        (
+            "a workload file behind a link at its last name",
+            |cell| {
+                fs::rename(cell.at("workload.json"), cell.at("real.json")).unwrap();
+                symlink(cell.at("real.json"), cell.at("workload.json")).unwrap();
+            },
+            1,
+            "workload.json\": ",
+        ),
+        (
+            "a fio that is a directory",
+            |cell| {
+                fs::remove_file(cell.at("fio")).unwrap();
+                fs::create_dir(cell.at("fio")).unwrap();
+            },
+            1,
+            "is no executable regular file",
         ),
         (
             "a link at the state path",
@@ -872,6 +920,32 @@ fn a_run_whose_fio_or_judge_fails_records_exit_1_with_what_it_collected() {
     assert_eq!(*member(&record, "output_sha256"), digest(newer.as_bytes()));
     assert_eq!(*member(&record, "status"), Value::Integer(0));
     assert_eq!(cell.state(), FILES);
+}
+
+#[test]
+fn a_copy_that_holds_other_bytes_behind_the_run_refuses_the_record_of_exit_0() {
+    let mut cell = Cell::new();
+    let named = ["raw-read-p50", "raw-write-rate"];
+    cell.candidate(&targets(&named));
+    let spaced = targets(&named).replacen("{\"kind\"", "{ \"kind\"", 1);
+    assert_ne!(spaced, targets(&named));
+    fs::write(cell.at("replace"), &spaced).expect("the other targets are written");
+    let run = cell.run(&[]);
+    let reason = "measure-raw: cell-targets holds other bytes behind the run than the run admitted";
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    let record = cell.record();
+    assert_eq!(*member(&record, "exit"), Value::Integer(1));
+    assert_eq!(*member(&record, "measures"), Value::Integer(0));
+    assert_eq!(
+        *member(&record, "targets_sha256"),
+        digest(targets(&named).as_bytes())
+    );
+    assert_eq!(
+        fs::read(cell.at("state/cell-targets")).expect("the replaced copy reads"),
+        spaced.as_bytes()
+    );
 }
 
 #[test]

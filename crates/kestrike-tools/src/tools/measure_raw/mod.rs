@@ -1,27 +1,57 @@
-//! On Linux, `run` is `run::run`. On other targets, `run` writes one line to standard error and
-//! returns 2.
-
 pub const NAME: &str = "measure-raw";
 
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod children;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod image;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod inputs;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod record;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod run;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod state;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub use run::run;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
-    let _ = std::io::stderr().write_all(b"measure-raw: a raw measure runs on a Linux host\n");
+    let line = b"measure-raw: a raw measure runs on 64-bit Linux for x86-64 or aarch64\n";
+    let _ = std::io::stderr().write_all(line);
     2
 }

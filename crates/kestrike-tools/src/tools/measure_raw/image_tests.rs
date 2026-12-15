@@ -75,6 +75,18 @@ fn a_tools_path_that_is_no_executable_regular_file_is_refused() {
         reason.ends_with("is no regular file of at most 1073741824 bytes"),
         "{reason}"
     );
+    let wide = file(&scratch, "wide", BYTES, 0o700);
+    let sparse = fs::File::options().write(true).open(&wide);
+    let sparse = sparse.expect("the file opens");
+    sparse
+        .set_len(IMAGE_MAX_BYTES + 1)
+        .expect("the file is sized");
+    let reason = refused(&wide);
+    assert!(
+        reason.ends_with("is no regular file of at most 1073741824 bytes"),
+        "{reason}"
+    );
+    sparse.set_len(0).expect("the file is emptied");
     let reason = refused(&scratch.0.join("absent"));
     assert!(reason.contains("No such file or directory"), "{reason}");
     let reason = refused(Path::new("/dev/null"));
