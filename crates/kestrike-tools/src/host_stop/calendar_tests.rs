@@ -1,4 +1,4 @@
-use super::posix_seconds;
+use super::{civil_from_days, days_from_civil, days_in, posix_seconds};
 
 /// Each calendar second reads as its POSIX seconds, and a second `time.strptime` refuses reads as
 /// none: values recorded from `calendar.timegm(time.strptime(text, format))`, `format` being
@@ -31,5 +31,29 @@ fn a_calendar_second_is_its_posix_seconds_and_a_missing_day_is_none() {
     ];
     for (text, seconds) in cases {
         assert_eq!(posix_seconds(text), seconds, "{text}");
+    }
+}
+
+#[test]
+fn each_day_of_the_years_1_to_9999_converts_both_ways() {
+    let first = days_from_civil(1, 1, 1);
+    let last = days_from_civil(9999, 12, 31);
+    assert_eq!(
+        (first, days_from_civil(1970, 1, 1), last),
+        (-719_162, 0, 2_932_896)
+    );
+    let mut expected = (1, 1, 1);
+    for day in first..=last {
+        let date = civil_from_days(day);
+        assert_eq!(date, expected, "day {day}");
+        assert_eq!(days_from_civil(date.0, date.1, date.2), day);
+        let (year, month, of_month) = date;
+        expected = if of_month < days_in(year, month).unwrap() {
+            (year, month, of_month + 1)
+        } else if month < 12 {
+            (year, month + 1, 1)
+        } else {
+            (year + 1, 1, 1)
+        };
     }
 }

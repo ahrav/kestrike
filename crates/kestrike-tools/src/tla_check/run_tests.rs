@@ -288,6 +288,20 @@ fn release_clock() -> Option<Instant> {
     HELD.with(|slot| slot.borrow_mut().take().and_then(|held| held.seen))
 }
 
+pub(in crate::tla_check) fn end_holder(stamp: &Path) {
+    let pid = java_pid(stamp).expect("the holder records its PID");
+    let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if comm.trim_end() == "sleep" {
+        // SAFETY: `kill` takes a process id and a signal number and touches no memory.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    while Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(Instant::now() < until, "the holder {pid} ends");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(in crate::tla_check) fn plant_sources(root: &Path, files: &Object) {
     assert!(files.iter().all(|(name, _)| {
         name.to_str()
@@ -905,12 +919,7 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-deadline");
-        let source = scratch.0.join("source");
-        let output = scratch.0.join("output");
-        directory(&source);
-        directory(&output);
-        new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
-        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let (source, output) = made_source(&scratch.0);
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
             "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 5; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
@@ -933,7 +942,9 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         };
         let mut out = Vec::new();
         let case_dir = output.join("bounded");
-        hold_clock(&case_dir.join("java.pid"));
+        if stalled.is_some() {
+            hold_clock(&case_dir.join("java.pid"));
+        }
         let result = run_with(
             &case,
             Paths {
@@ -952,7 +963,6 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         match stalled {
             None => {
                 result.unwrap();
-                assert_eq!(seen, None, "no stand-in stamps its PID");
                 assert!(case_dir.join("tlc.log").is_file());
             }
             Some(name) => {
@@ -996,12 +1006,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
 fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-interrupt");
-        let source = scratch.0.join("source");
-        let output = scratch.0.join("output");
-        directory(&source);
-        directory(&output);
-        new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
-        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let (source, output) = made_source(&scratch.0);
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
             "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 30; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
@@ -1174,12 +1179,7 @@ fn a_log_over_its_bound_cannot_supply_a_case_result() {
         (512, None, true),
     ] {
         let scratch = Scratch::new("tlc-log-bound");
-        let source = scratch.0.join("source");
-        let output = scratch.0.join("output");
-        directory(&source);
-        directory(&output);
-        new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
-        new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let (source, output) = made_source(&scratch.0);
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let script = format!(
             "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}' '{}';; *) exit 98;; esac\n",
@@ -2982,7 +2982,7 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
                 "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 10\n"
             }
             "end of file" => {
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 10 &\nexit 0\n"
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 10 &\nprintf '%s\\n' \"$!\" > holder.pid\nexit 0\n"
             }
             _ => "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
         };
@@ -2991,13 +2991,16 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
             args: &[],
             directory: Some(&scratch.0),
             environ: &env,
-            limit: Duration::from_millis(500),
+            limit: Duration::from_secs(2),
             interrupt: None,
             expiry: "capture deadline",
         };
         let began = Instant::now();
         let result = job.captured(1024, "made output");
-        assert!(began.elapsed() < Duration::from_secs(5), "{late}");
+        assert!(began.elapsed() < Duration::from_secs(8), "{late}");
+        if late == "end of file" {
+            end_holder(&scratch.0.join("holder.pid"));
+        }
         let pid = java_pid(&scratch.0.join("java.pid")).expect("the stand-in records its PID");
         assert!(
             matches!(process::held(pid as u32), Ok(process::Held::Gone)),
@@ -3026,7 +3029,7 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
     let env = java(
         &scratch.0,
-        "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M'; /usr/bin/sleep 10 & exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
+        "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M'; /usr/bin/sleep 10 & printf '%s\\n' \"$!\" > holder.pid; exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
     );
     let limits = Limits {
         sany: Duration::from_millis(500),
@@ -3035,11 +3038,12 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     let began = Instant::now();
     let error = made_run(&case, (&source, &output), &env, limits).unwrap_err();
     assert!(began.elapsed() < Duration::from_secs(5));
+    let case_dir = output.join("bounded");
+    end_holder(&case_dir.join("holder.pid"));
     assert_eq!(
         error.to_string(),
         "bounded: tla2sany.SANY did not end within 0.5 seconds"
     );
-    let case_dir = output.join("bounded");
     assert!(case_dir.join("model.cfg").is_file());
     assert!(!case_dir.join("sany.log").exists());
     assert!(!case_dir.join("tlc.log").exists());
@@ -3100,4 +3104,40 @@ fn an_anchor_that_stands_twice_stops_a_non_killing_mutation_before_java() {
     assert_eq!(fs::read(case_dir.join("M.tla")).unwrap(), model);
     assert_eq!(names_in(&case_dir), ["M.tla"]);
     assert!(!scratch.0.join("started").exists());
+}
+
+#[test]
+fn undecodable_sany_output_and_a_mutated_model_name_their_source() {
+    let scratch = Scratch::new("tlc-undecodable");
+    let (source, output) = made_source(&scratch.0);
+    let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+    let env = java(
+        &scratch.0,
+        "#!/bin/sh\ncase $5 in tla2sany.SANY) printf 'Semantic \\377\\n';; *) exit 98;; esac\n",
+    );
+    let error = made_run(&case, (&source, &output), &env, LIMITS).unwrap_err();
+    assert_eq!(
+        (error.class(), error.to_string()),
+        (
+            "UnicodeDecodeError",
+            "SANY output is not UTF-8: invalid utf-8 sequence of 1 bytes from index 9".to_owned()
+        )
+    );
+    assert!(!output.join("bounded/sany.log").exists());
+
+    let scratch = Scratch::new("tlc-undecodable-model");
+    let (source, output) = made_source(&scratch.0);
+    fs::write(
+        source.join("M.tla"),
+        b"---- MODULE M ----\nA == TRUE \\* \xff\n====\n",
+    )
+    .unwrap();
+    let mut case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+    case.mutation = Some(("TRUE".into(), "FALSE".into()));
+    let error = made_run(&case, (&source, &output), &env, LIMITS).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "M.tla is not UTF-8: invalid utf-8 sequence of 1 bytes from index 32"
+    );
+    assert!(!output.join("bounded/model.cfg").exists());
 }

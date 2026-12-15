@@ -94,14 +94,7 @@ fn jar<'a>(values: &'a Values, environ: &'a Environ) -> Result<&'a Path, Unselec
     match fs::metadata(jar) {
         Ok(found) if found.is_file() => Ok(jar),
         Ok(_) => Err(absent()),
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-            ) =>
-        {
-            Err(absent())
-        }
+        Err(error) if crate::ownership::ignored(&error) => Err(absent()),
         Err(error) => Err(Unselected::Lookup(at(jar)(error))),
     }
 }
@@ -162,15 +155,22 @@ fn select<'a>(
     })
 }
 
-fn output(path: Option<&Path>, environ: &Environ) -> io::Result<PathBuf> {
+fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure> {
     if let Some(path) = path {
-        if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
+        let made = || DirBuilder::new().mode(0o700).create(path);
+        match made() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+                    fs::create_dir_all(parent).map_err(at(parent))?;
+                }
+                made().map_err(at(path))?;
+            }
+            made => made.map_err(at(path))?,
         }
-        DirBuilder::new().mode(0o700).create(path)?;
-        return path.canonicalize();
+        return path.canonicalize().map_err(at(path));
     }
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let temporary = Path::new("temporary output");
     ["TMPDIR", "TEMP", "TMP"]
         .into_iter()
         .filter_map(|var| environ::get(environ, var))
@@ -183,8 +183,9 @@ fn output(path: Option<&Path>, environ: &Environ) -> io::Result<PathBuf> {
             here,
         ])
         .find_map(|parent| temp_dir::make_temp_dir("kestrike-tlc-", &parent).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no usable temporary directory"))?
-        .canonicalize()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no usable temporary directory"))
+        .and_then(|made| made.canonicalize())
+        .map_err(at(temporary))
 }
 
 fn timestamp(now: SystemTime) -> Result<String, RunFailure> {
@@ -284,10 +285,7 @@ fn execute(
     err: &mut dyn Write,
 ) -> Result<(), RunFailure> {
     check_interrupt(facts.interrupt)?;
-    let evidence = output(selection.output.as_deref(), facts.environ).map_err(at(selection
-        .output
-        .as_deref()
-        .unwrap_or(Path::new("temporary output"))))?;
+    let evidence = output(selection.output.as_deref(), facts.environ)?;
     let source = top.join("tla");
     let source = crate::paths::resolve(&source).map_err(at(&source))?;
     let jar = crate::paths::resolve(selection.jar).map_err(at(selection.jar))?;
@@ -453,19 +451,17 @@ fn command(
         Parsed::Help(text) => return emitted(out, text.as_bytes(), 0),
         Parsed::Refused { code, text } => return emitted(err, text.as_bytes(), code),
     };
-    let selection = match select(&values, facts.available, facts.environ) {
-        Ok(selection) => selection,
+    let ran = match select(&values, facts.available, facts.environ) {
+        Ok(selection) => execute(top, &selection, facts, out, err),
         Err(Unselected::Usage(error)) => {
             let Parsed::<()>::Refused { code, text } = reader.refuse(error) else {
                 unreachable!("a usage fault always returns Refused");
             };
             return emitted(err, text.as_bytes(), code);
         }
-        Err(Unselected::Lookup(error)) => {
-            return emitted(err, format!("tla-check: {error}\n").as_bytes(), 1);
-        }
+        Err(Unselected::Lookup(error)) => Err(error),
     };
-    match execute(top, &selection, facts, out, err) {
+    match ran {
         Ok(()) => 0,
         Err(RunFailure::Stream(_)) => 120,
         Err(RunFailure::Interrupted(signal)) => {

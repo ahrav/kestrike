@@ -116,12 +116,6 @@ impl std::error::Error for RunFailure {
     }
 }
 
-impl From<io::Error> for RunFailure {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
 impl From<Error> for RunFailure {
     fn from(error: Error) -> Self {
         Self::Case(error)
@@ -139,11 +133,8 @@ pub(super) fn at(path: &Path) -> impl FnOnce(io::Error) -> RunFailure + '_ {
     }
 }
 
-fn step(step: &str) -> impl FnOnce(io::Error) -> RunFailure + '_ {
-    |error| RunFailure::Step {
-        step: step.to_owned(),
-        error,
-    }
+fn during(step: String) -> impl FnOnce(io::Error) -> RunFailure {
+    |error| RunFailure::Step { step, error }
 }
 
 fn component(name: &str) -> Result<&Path, RunFailure> {
@@ -163,7 +154,8 @@ pub(super) fn read_limited(
     let mut bytes = Vec::new();
     reader
         .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(|error| during(format!("the read of {name}"))(error))?;
     if bytes.len() as u64 > limit {
         return Err(over_limit(name, limit));
     }
@@ -178,7 +170,7 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
     let mut digests = BTreeMap::new();
     let mut target = None;
     for entry in fs::read_dir(source).map_err(at(source))? {
-        let entry = entry?;
+        let entry = entry.map_err(at(source))?;
         let name = entry.file_name();
         if !name.as_encoded_bytes().ends_with(b".tla") {
             continue;
@@ -213,10 +205,10 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
     }
     if let Some((old, new)) = &case.mutation {
         let (bytes, copy) = target.ok_or_else(|| {
-            io::Error::new(
+            RunFailure::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{}: no copied mutation target", case.target),
-            )
+            ))
         })?;
         let text = normalized(bytes, &case.target)?;
         if text.matches(old).count() != 1 {
@@ -380,8 +372,10 @@ fn capture_end(result: &CaptureResult) -> Option<CaptureEnd> {
     slot.take().or_else(|| {
         (Arc::strong_count(result) == 1).then(|| {
             (
-                Instant::now(),
-                Err(io::Error::other("the Java capture reader exited without a result").into()),
+                now(),
+                Err(RunFailure::Io(io::Error::other(
+                    "the Java capture reader exited without a result",
+                ))),
             )
         })
     })
@@ -402,11 +396,10 @@ fn drain(
                 return Err(over_limit(name, limit));
             }
             Ok(count) => bytes.extend_from_slice(&buf[..count]),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                wait_for_pipe(&reader).map_err(step(&format!("the wait for {name}")))?;
-            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait_for_pipe(&reader)
+                .map_err(|error| during(format!("the wait for {name}"))(error))?,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(step(&format!("the read of {name}"))(error)),
+            Err(error) => return Err(during(format!("the read of {name}"))(error)),
         }
     }
     Ok(bytes)
@@ -651,7 +644,7 @@ impl Java<'_> {
         let descriptor = match pin(child.id()) {
             Ok(descriptor) => descriptor,
             Err(error) => {
-                ended_by_id(&mut child, REAP).map_err(step("the end of java"))?;
+                ended_by_id(&mut child, REAP).map_err(during("the end of java".into()))?;
                 return Err(at(Path::new("java"))(error));
             }
         };
@@ -687,10 +680,13 @@ impl Java<'_> {
             }),
         );
         if outcome.is_err() {
-            if status.is_none() {
-                launched.end().map_err(step("the end of java"))?;
-            }
+            let ended = if status.is_none() {
+                launched.end()
+            } else {
+                Ok(())
+            };
             check_interrupt(self.interrupt)?;
+            ended.map_err(during("the end of java".into()))?;
         }
         outcome
     }
@@ -708,7 +704,7 @@ impl Java<'_> {
         loop {
             if status.is_none() {
                 *status = poll()
-                    .map_err(step("the wait for java"))?
+                    .map_err(during("the wait for java".into()))?
                     .map(|status| (status, now()));
             }
             check_interrupt(self.interrupt)?;
@@ -780,7 +776,8 @@ impl Java<'_> {
         wrap: impl FnOnce(io::PipeReader) -> R,
         release: impl FnOnce(io::PipeWriter) + Send + 'static,
     ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
-        let (reader, writer) = io::pipe().map_err(step(&format!("the pipe of {name}")))?;
+        let pipe = || format!("the pipe of {name}");
+        let (reader, writer) = io::pipe().map_err(|error| during(pipe())(error))?;
         // SAFETY: The new reader owns its descriptor, and F_SETFL takes an integer flag mask.
         if unsafe {
             libc::fcntl(
@@ -790,9 +787,7 @@ impl Java<'_> {
             )
         } == -1
         {
-            return Err(step(&format!("the pipe of {name}"))(
-                io::Error::last_os_error(),
-            ));
+            return Err(during(pipe())(io::Error::last_os_error()));
         }
         let (launching, handoff) = mpsc::channel::<()>();
         // Reverse drop order also releases the launcher's writer before the sender on unwind.
@@ -802,7 +797,7 @@ impl Java<'_> {
             let _ = handoff.recv();
             release(Arc::into_inner(held_writer).expect("the launcher released the writer"));
         })
-        .map_err(step(&format!("the reader of {name}")))?;
+        .map_err(|error| during(format!("the reader of {name}"))(error))?;
         let launched = self.spawn(|| writer.try_clone().map(Stdio::from));
         drop(writer);
         drop(launching);

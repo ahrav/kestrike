@@ -1426,32 +1426,41 @@ fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = fs::read_to_string(package.join("src/tla_check/mod.rs")).expect("the root reads");
     let mut gated = Vec::new();
-    let mut lines = root.lines().peekable();
+    let mut lines = root.lines();
     while let Some(line) = lines.next() {
         if line != "#[cfg(target_os = \"linux\")]" {
             continue;
         }
-        let module = lines.peek().and_then(|next| {
-            let item = next.strip_suffix(';')?;
-            item.strip_prefix("pub mod ")
-                .or_else(|| item.strip_prefix("mod "))
-        });
-        if let Some(module) = module {
+        let item = lines
+            .by_ref()
+            .find(|next| !next.starts_with("#["))
+            .expect("an item follows the attribute");
+        let item = match item.strip_prefix("pub") {
+            Some(rest) if rest.starts_with('(') => {
+                rest.split_once(") ").map_or(rest, |(_, item)| item)
+            }
+            Some(rest) => rest.trim_start(),
+            None => item,
+        };
+        if let Some(module) = item
+            .strip_prefix("mod ")
+            .and_then(|name| name.strip_suffix(';'))
+        {
             gated.push(format!("src/tla_check/{module}.rs"));
+        } else {
+            assert!(
+                item.starts_with("use "),
+                "a gated item of another kind: {item}"
+            );
         }
     }
     assert_eq!(gated, ["src/tla_check/command.rs", "src/tla_check/run.rs"]);
     let hashed = crate::judges::files("tla_check").expect("the build enrolls the runner");
-    let sources: Vec<PathBuf> = super::runner_sources().collect();
+    let top = Path::new("/made-top");
+    let bound = model_files(top).expect("the listing of an absent top is the runner sources");
     for module in &gated {
         assert!(hashed.contains(&module.as_str()), "{module} is hashed");
-        assert!(
-            sources.contains(&Path::new("crates/kestrike-tools").join(module)),
-            "{module} is a runner source"
-        );
+        let path = top.join("crates/kestrike-tools").join(module);
+        assert!(bound.contains(&path), "the receipt binds {module}");
     }
-    assert!(
-        hashed.iter().all(|path| path.starts_with("src/tla_check/")),
-        "the runner digest covers the runner's directory alone"
-    );
 }

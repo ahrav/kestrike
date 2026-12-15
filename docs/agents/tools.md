@@ -1195,11 +1195,12 @@ a failed write.
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
 The runner reads `--output` and each of `TMPDIR`, `TEMP` and `TMP` in its lexical form, with empty
 and `.` components dropped, so a trailing slash or a `.` component names the directory the other
-components name; it makes a missing parent of `--output` and creates the evidence directory with
-mode 0700. A jar whose lookup fails with `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`, and a jar path
-that names no regular file, are a usage error; any other failed lookup of the jar, `EACCES` and
-`ENAMETOOLONG` among them, ends the command with exit 1 and the path's error ahead of the
-`--workers` and `--case` checks.
+components name. It creates the `--output` directory with mode 0700 and, where its parent is
+missing, makes the parents and creates it again; each failure names the path whose step failed. A
+jar whose lookup fails with `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`, and a jar path that names no
+regular file, are a usage error; any other failed lookup of the jar, `EACCES` and `ENAMETOOLONG`
+among them, ends the command with exit 1 and the path's error ahead of the checks that `--workers`
+is positive and that each `--case` is known.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
@@ -1219,8 +1220,8 @@ the final probe and both the capture timestamp and the observed exit meet the or
 deadline.
 
 The observation rule holds for every Java child, `java -version`, SANY and TLC alike. Each
-reading is of the monotonic clock. The count starts at the reading the supervisor takes once the
-child runs and its process descriptor is open. The supervisor observes the exit at the reading it
+reading is of the monotonic clock. The count starts at the reading the supervisor takes when the
+spawn returns, ahead of the open of the child's process descriptor. The supervisor observes the exit at the reading it
 takes behind the poll that reaps the exit status, and the end of captured output at the reading
 the capture reader takes when its read meets end of file, its byte bound or an error. The child
 ends in time when the exit and, for captured output, its end both stand at readings no later than
