@@ -2256,7 +2256,9 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// tenure of the shard activated, at or before the tenure the version itself names. Each pair of versions that
 /// `drop_of` recognizes, in any generation's run, is an admitted clear, and the shard's recorded drops number the
 /// admitted clears of each of its history rows. A history row admits a clear when [`paired`] returns store
-/// versions for that row. The rule fails a shard if two history rows that name it hold different records. From an
+/// versions for that row. The rule fails a shard if two history rows that name it hold different records or if a
+/// version that names a checkpoint immediately precedes a lower-generation version with a different checkpoint
+/// field. From an
 /// admitted clear on,
 /// each version of that generation has an
 /// empty checkpoint field or a published checkpoint later, in (session, capture) order, than the checkpoint the
@@ -2297,6 +2299,11 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
                         && captured_by(report, shard.get(), named).is_some()
                 })
         };
+        let fell = versions.windows(2).any(|pair| {
+            let (named, lower) = (&pair[0], &pair[1]);
+            let unkept = named.checkpoint.is_some() && lower.checkpoint != named.checkpoint;
+            lower.generation < named.generation && unkept
+        });
         let runs: Vec<&[ShardRecord]> = versions
             .chunk_by(|a, b| a.generation == b.generation)
             .collect();
@@ -2353,7 +2360,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         });
         let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
         let clears: usize = admitted.iter().map(Vec::len).sum();
-        if split || changed || receipts != clears {
+        if split || fell || changed || receipts != clears {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
         }
