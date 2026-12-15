@@ -1,15 +1,11 @@
 //! The nearest-rank property of the latency lines, with its control, and the throughput lines.
 
-use super::super::fixtures::{Desk, driver, errored, gate, member, rows};
+use super::super::fixtures::{Desk, driver, errored, gate, number, rows};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 
 /// A latency row: its name, its quantile, the quantile's fraction and its ascending samples.
 type Figure<'s> = (&'static str, Quantile, (u64, u64), &'s [u64]);
-
-fn number(line: &str, at: usize) -> u64 {
-    member(line, at).parse().expect("the member is a number")
-}
 
 /// The ascending latencies, end less intended send, of the steady rows of a driver fixture's
 /// `lines` that hold `mark`.

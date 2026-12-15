@@ -1,15 +1,20 @@
 //! The same-schedule property for the hit gate's form: each point the workload file and the
 //! header's seed fix, changed alone in the fixture, refuses the file.
 
-use super::super::fixtures::{Desk, SEED, WORKLOAD, gate, gate_of, member, text, with, workload};
+use super::super::fixtures::{
+    Desk, SEED, WORKLOAD, flying, gate, gate_of, member, text, with, workload,
+};
 use crate::hit_gate::{self, HEADER_KEYS};
 use crate::measure::workload::Workload;
 
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
-/// source, length, text or order of times, and the last line's line feed. The command prints
+/// source, length, text or order of times, the last line's line feed, and one line's admission
+/// where both of the header's slots hold a GET. The command prints
 /// no line for it and exits 1 with the point's refusal. A line past the header's plan is
 /// counted and not read: the file that holds one, whatever its text, is refused by its count.
+/// The fixture's GETs wait for a slot: no more than the header's two stand between admission
+/// and end at one instant, and more than two between first attempt and end.
 #[test]
 fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let base = gate();
@@ -52,6 +57,12 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let moved = (0..3200).find(|i| drawn(SEED, *i) != drawn(2, *i));
     let moved = moved.expect("the two seeds draw apart");
     assert_ne!(number(2, 0), number(2, 1), "sample 1 is first tried late");
+    assert_eq!(flying(&base[1..], 2), 2, "both slots fill and no third");
+    assert!(flying(&base[1..], 1) > 2, "a GET waits for a slot");
+    let waited = (1..base.len()).find(|at| number(*at, 2) > number(*at, 1) + 2);
+    let waited = waited.expect("a GET is admitted behind its first attempt");
+    let crowded = lined(waited, 2, number(waited, 1));
+    assert_eq!(flying(&crowded[1..], 2), 3, "the GET no longer waits");
     let members = format!("the header's members are not {HEADER_KEYS:?}");
     let other_seed = format!("sample {moved}: names another record than the seeded draw");
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
@@ -135,6 +146,14 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (padded(room + 1), "sample 2: is longer than 4096 bytes"),
         (lined(4, 3, number(4, 2) - 1), unordered),
+        (
+            crowded,
+            "the file holds 3 requests in flight, above the 2 slots its header states",
+        ),
+        (
+            headed("\"slots\":2", "\"slots\":1"),
+            "the file holds 2 requests in flight, above the 1 slots its header states",
+        ),
     ];
     let desk = Desk::new();
     for (lines, reason) in cases {
@@ -158,6 +177,10 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         (
             headed("\"previous\":\"none\"", &digest),
             "a header that names the run before",
+        ),
+        (
+            headed("\"slots\":2", "\"slots\":3"),
+            "a header of more slots than the GETs fill",
         ),
         (
             gate_of(&workload(), 2),

@@ -28,9 +28,10 @@ is the file of the open-loop hit gate's client cell, which gives the four hit-la
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
 workload file and the header's seed, where it holds no closing line, and where it ends in a
 failed line, which the refusal names. The hit gate's file is refused where its header differs
-from the workload file, where it holds another count of lines than its header plans, and where a
+from the workload file, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
-the header's.
+the header's, and where more of its GETs stand between admission and end at one instant than its
+header's slots.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line of the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the

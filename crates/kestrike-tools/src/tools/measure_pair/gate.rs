@@ -12,13 +12,16 @@
 //! and `started_unix_ms` are whole numbers and its `previous` is `none` or a SHA-256, as the
 //! judge holds them; the file holds one line
 //! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0;
-//! line `i`'s record is the judge's seeded draw for `i`; and each line's `source` is the
-//! header's, the label of the run's one routed owner, which the cell writes on every line.
+//! line `i`'s record is the judge's seeded draw for `i`; each line's `source` is the
+//! header's, the label of the run's one routed owner, which the cell writes on every line; and
+//! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
+//! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
+//! and frees the slot behind the GET's end.
 //!
 //! A line holds no count of compared bytes: the cell gives a GET the stratum `hit` only behind
 //! its own comparison of every returned byte with the record it generates.
 
-use super::run::{Form, Request, Run, Stage};
+use super::run::{Form, Request, Run, Stage, in_flight};
 use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
@@ -211,6 +214,14 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             start_us: sample.admitted(),
             end_us: sample.end(),
         });
+    }
+    let flights = run.requests.iter();
+    let most = in_flight(flights.map(|request| (request.start_us, request.end_us)));
+    if most > header.slots {
+        let slots = header.slots;
+        return Err(format!(
+            "the file holds {most} requests in flight, above the {slots} slots its header states"
+        ));
     }
     Ok(run)
 }

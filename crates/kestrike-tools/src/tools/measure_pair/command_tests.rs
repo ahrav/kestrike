@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fs;
 
-use super::super::fixtures::{Desk, counted, driver, gate, member, rows, with, workload};
+use super::super::fixtures::{Desk, counted, driver, flying, gate, number, rows, with, workload};
 use super::super::rows::ROWS;
 use super::ended;
 use crate::json::{self, Value};
@@ -258,15 +258,16 @@ fn table(latencies: impl Iterator<Item = u64>) -> String {
 /// The latencies, the end at `end` less the intended send, of the rows of `lines` that hold
 /// `mark`.
 fn latencies<'a>(lines: &'a [String], end: usize, mark: &'a str) -> impl Iterator<Item = u64> + 'a {
-    let number = |line: &str, at| member(line, at).parse::<u64>().expect("a number");
     let marked = lines.iter().filter(move |line| line.contains(mark));
     marked.map(move |line| number(line, end) - number(line, 0))
 }
 
 /// `--record` creates one JSON object with the run's counts, its table by object size, its lag,
 /// its closed-loop rates and its counts in flight, changes no line and no note, and refuses an
-/// entry that stands at its path. The hit gate's record states its slots and its byte comparison
-/// and counts each row under its header's source. A refused input creates no record.
+/// entry that stands at its path. The hit gate's record states its slots and its byte comparison,
+/// counts each row under its header's source, and counts a GET in flight from its admission,
+/// where the fixture's GETs that wait for a slot make the count from first attempts larger. A
+/// refused input creates no record.
 #[test]
 fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     let desk = Desk::new();
@@ -340,16 +341,8 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     assert_eq!(ended, desk.lines(&gate, &[]));
     let text = fs::read_to_string(&path).expect("the record stands");
     let record = json::parse(&text).expect("the record is JSON");
-    let number = |line: &str, at| member(line, at).parse::<u64>().expect("a number");
-    let flights: Vec<(u64, u64)> = gate[1..]
-        .iter()
-        .map(|line| (number(line, 2), number(line, 3)))
-        .collect();
-    let flown = |at: u64| {
-        let held = flights.iter();
-        held.filter(move |(start, end)| (*start..*end).contains(&at))
-    };
-    let most = flights.iter().map(|(start, _)| flown(*start).count()).max();
+    let most = flying(&gate[1..], 2);
+    assert!(most < flying(&gate[1..], 1), "a GET waits for a slot");
     let empty = r#"{"count": 0, "p50_us": null, "p90_us": null, "p99_us": null, "p999_us": null}"#;
     for (path, expected) in [
         (&["form"][..], r#""hit-gate""#.to_owned()),
@@ -367,10 +360,7 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         (&["sizes", "8192", "fills"], empty.to_owned()),
         (&["lag_us"], "2".to_owned()),
         (&["rates"], "{}".to_owned()),
-        (
-            &["in_flight"],
-            format!(r#"{{"steady": {}}}"#, most.expect("a sample")),
-        ),
+        (&["in_flight"], format!(r#"{{"steady": {most}}}"#)),
         (&["slots"], "2".to_owned()),
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");

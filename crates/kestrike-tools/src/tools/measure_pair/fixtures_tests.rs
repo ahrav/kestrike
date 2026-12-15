@@ -68,6 +68,28 @@ pub(crate) fn member(line: &str, at: usize) -> &str {
     members.clone().nth(at).expect("the row holds the member")
 }
 
+/// The whole number that is the member `at` of the row `line`.
+pub(crate) fn number(line: &str, at: usize) -> u64 {
+    member(line, at).parse().expect("the member is a number")
+}
+
+/// The largest count of the hit gate's rows `lines` in flight at one instant, each from its
+/// member `start` to its `end_us`: a row is in flight from that start to the instant before
+/// its end, and the count is the most rows that hold some row's start.
+pub(crate) fn flying(lines: &[String], start: usize) -> usize {
+    let flights: Vec<(u64, u64)> = lines
+        .iter()
+        .map(|line| (number(line, start), number(line, 3)))
+        .collect();
+    let held = |at: u64| {
+        let over = flights.iter();
+        over.filter(|(start, end)| (*start..*end).contains(&at))
+            .count()
+    };
+    let most = flights.iter().map(|(start, _)| held(*start)).max();
+    most.expect("a row")
+}
+
 /// The row `line` with `value` as its member `at`.
 pub(crate) fn with(line: &str, at: usize, value: impl Display) -> String {
     let mut members: Vec<String> = line
@@ -138,8 +160,11 @@ pub(crate) fn gate() -> Vec<String> {
 /// The lines of a samples file in the hit gate's form for `workload`, whose sizes and weights
 /// are [`WORKLOAD`]'s, and `seed`: the header with its members in the cell's order, then one
 /// GET a request, intended on the fixed-interval schedule of the workload's rate, 8 of them
-/// misses, 16 refusals and 24 errors where the rate is [`WORKLOAD`]'s and the others hits, no
-/// two samples of one latency.
+/// misses, 16 refusals and 24 errors where the rate is [`WORKLOAD`]'s and the others hits. A
+/// GET is first tried up to 2 microseconds behind its intended send, admitted into the one of
+/// the header's two slots that is free first, at or behind that slot's last end, and ended
+/// 300 to 6,300 microseconds later, so at [`WORKLOAD`]'s rate runs of long GETs fill both
+/// slots and the GETs behind them wait for one.
 pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
     let rate = workload.requests_per_second();
     let requests = rate * workload.steady_s();
@@ -148,10 +173,14 @@ pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
          [8076,0]],\"requests\":{requests},\"seed\":{seed},\"slots\":2,\"source\":0,\
          \"started_unix_ms\":1700000000000,\"weights\":[1,1,1,1],\"workload\":\"request-weighted\"}}"
     )];
+    let mut free = [0u64; 2];
     for i in 0..requests {
         let intended = 5_000_000 + i * 1_000_000 / rate;
-        let (attempted, admitted) = (intended + i % 3, intended + i % 3 + i % 2);
-        let end = admitted + 300 + 4 * (i * 7919 % 4001);
+        let attempted = intended + i % 3;
+        let slot = usize::from(free[1] < free[0]);
+        let admitted = attempted.max(free[slot]) + i % 2;
+        let end = admitted + 300 + (i * 7919 % 4001) * 3 / 2;
+        free[slot] = end;
         let record = hit_gate::draw(seed, i, workload.weights()).expect("the weights sum above 0");
         let stratum = match i % 400 {
             7 => "miss",
