@@ -256,7 +256,7 @@ const STATUS_BYTES: u64 = 1 << 20;
 
 fn filters() -> std::io::Result<u64> {
     let mut status = Vec::new();
-    File::open("/proc/thread-self/status")?
+    (&status_file()?)
         .take(STATUS_BYTES + 1)
         .read_to_end(&mut status)?;
     if u64::try_from(status.len()).map_or(true, |length| length > STATUS_BYTES) {
@@ -268,6 +268,48 @@ fn filters() -> std::io::Result<u64> {
     let field = field.ok_or_else(|| std::io::Error::other("no Seccomp_filters field"))?;
     let count = std::str::from_utf8(field).map_err(std::io::Error::other)?;
     count.trim().parse().map_err(std::io::Error::other)
+}
+
+/// `status_file` opens `/proc/thread-self/status` and wraps the returned
+/// descriptor in a `File` after `fstatfs` confirms procfs and `fstat`
+/// confirms a regular file. If either check fails, `status_file` returns an
+/// error and leaves the descriptor open.
+fn status_file() -> std::io::Result<File> {
+    // SAFETY: `open` reads the NUL-terminated path, which is static.
+    let number = unsafe {
+        libc::open(
+            c"/proc/thread-self/status".as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        )
+    };
+    if number < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut system = mem::MaybeUninit::<libc::statfs>::zeroed();
+    let mut kind = mem::MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: `system` and `kind` provide aligned, writable storage for the
+    // `statfs` and `stat` records, respectively.
+    let checked = unsafe {
+        (
+            libc::fstatfs(number, system.as_mut_ptr()),
+            libc::fstat(number, kind.as_mut_ptr()),
+        )
+    };
+    // SAFETY: both records start zeroed, and all-zero bytes form a valid
+    // `statfs` and a valid `stat`.
+    let (system, kind) = unsafe { (system.assume_init(), kind.assume_init()) };
+    let regular = kind.st_mode & libc::S_IFMT == libc::S_IFREG;
+    if checked != (0, 0) || system.f_type != libc::PROC_SUPER_MAGIC || !regular {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("the status open returned {number}, which names no regular file of procfs"),
+        ));
+    }
+    // SAFETY: an `open` that the kernel runs returns a new descriptor that
+    // its caller alone owns. A filter that answers `open` in the kernel's
+    // place can return an existing regular procfs descriptor that passes
+    // both checks.
+    Ok(unsafe { File::from_raw_fd(number) })
 }
 
 /// Answers the reports of the filter a running thread installed, letting
@@ -386,7 +428,7 @@ const ADOPTED: &str = "the watch adopted a listener";
 fn a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a_listener() {
     let id = "source::joined_tests::a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a_listener";
     let Some((status, printed)) = ran_in_child(id, || {
-        answer_seccomp_with_0();
+        answer_with_0(libc::SYS_seccomp);
         let (listener, _) = watched();
         println!("{ADOPTED} at descriptor {}", listener.as_raw_fd());
     }) else {
@@ -409,28 +451,75 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let planted =
         scratch("child-a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands");
     let sentinel = scratch("transcript-sentinel");
-    if !child {
-        fs::OpenOptions::new()
+    let held = (!child).then(|| {
+        let mut held = fs::OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&sentinel)
-            .and_then(|mut file| file.write_all(b"sentinel"))
             .unwrap();
+        held.write_all(b"sentinel").unwrap();
         std::os::unix::fs::symlink(&sentinel, &planted).unwrap();
-    }
+        held
+    });
     in_child(id, || {});
-    if child {
+    let Some(mut held) = held else {
         return;
-    }
+    };
     let link = fs::symlink_metadata(&planted).map(|link| link.file_type().is_symlink());
-    let kept = fs::read(&sentinel);
+    let mut kept = Vec::new();
+    let read = held
+        .rewind()
+        .and_then(|()| (&held).take(TRANSCRIPT_BYTES).read_to_end(&mut kept));
     let _ = fs::remove_file(&planted);
     let _ = fs::remove_file(&sentinel);
     assert_eq!(link.ok(), Some(true), "the planted link stands");
-    assert_eq!(kept.ok().as_deref(), Some(&b"sentinel"[..]));
+    assert!(read.is_ok(), "the sentinel reads: {read:?}");
+    assert_eq!(kept, b"sentinel");
 }
 
-fn answer_seccomp_with_0() {
+#[test]
+fn a_watch_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0() {
+    in_child(
+        "source::joined_tests::a_watch_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0",
+        || {
+            let mut ends = [0; 2];
+            // SAFETY: `pipe2` writes two descriptor numbers into `ends`.
+            let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
+            assert_eq!(made, 0, "the child makes a pipe");
+            let held = b"held";
+            // SAFETY: `write` reads `held.len()` bytes of `held`; `dup2` and
+            // `close` take descriptor numbers by value.
+            let placed = unsafe {
+                (
+                    libc::write(ends[1], held.as_ptr().cast(), held.len()),
+                    libc::dup2(ends[0], 0),
+                    libc::close(ends[0]),
+                    libc::close(ends[1]),
+                )
+            };
+            assert_eq!(placed, (4, 0, 0, 0), "descriptor 0 holds the pipe");
+            answer_with_0(libc::SYS_openat);
+            let refused = panic::catch_unwind(watched)
+                .expect_err("the watch refuses a status that names no procfs file");
+            let text = refused
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            let premise = "premise: this thread reads its filter count ahead of the install";
+            assert!(text.starts_with(premise), "{text}");
+            let mut read = [0u8; 8];
+            // SAFETY: `read` writes at most `read.len()` bytes into `read`.
+            let got = unsafe { libc::read(0, read.as_mut_ptr().cast(), read.len()) };
+            assert_eq!(got, 4, "descriptor 0 still reads the pipe");
+            assert_eq!(&read[..4], held, "descriptor 0 still reads the pipe");
+        },
+    );
+}
+
+/// `answer_with_0` installs a filter on the calling thread that returns 0
+/// for system call `call`.
+fn answer_with_0(call: libc::c_long) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: code as u16,
         jt: 0,
@@ -443,7 +532,7 @@ fn answer_seccomp_with_0() {
             code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
             jt: 1,
             jf: 0,
-            k: libc::SYS_seccomp as u32,
+            k: u32::try_from(call).expect("a system call's number fits 32 bits"),
         },
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ERRNO),

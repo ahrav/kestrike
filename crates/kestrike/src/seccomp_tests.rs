@@ -215,13 +215,39 @@ fn a_plain_install_returns_behind_its_own_filter_that_answers_fcntl_with_ebadf()
         CHILD_DEADLINE,
         || {
             let refused = libc::SECCOMP_RET_ERRNO | libc::EBADF.unsigned_abs();
-            let fcntl_fails = answering(&[(libc::SYS_fcntl, refused)]);
+            let fcntl =
+                u32::try_from(libc::SYS_fcntl).expect("a system call's number fits 32 bits");
+            let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+            let command = std::mem::offset_of!(libc::seccomp_data, args) + 8 + low;
+            let command = u32::try_from(command).expect("an offset in seccomp_data fits 32 bits");
+            let get_fd = u32::try_from(libc::F_GETFD).expect("F_GETFD fits 32 bits");
+            let get_fd_fails = [
+                statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+                statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 3, fcntl),
+                statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, command),
+                statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, get_fd),
+                statement(libc::BPF_RET, 0, refused),
+                statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+            ];
             let before = filters();
             assert!(
-                install(&fcntl_fails, 0).is_none(),
+                install(&get_fd_fails, 0).is_none(),
                 "a plain install returns no listener"
             );
             assert_eq!(filters(), before + 1, "a plain install adds one filter");
+            // SAFETY: `F_GETFD` requires only the descriptor and command
+            // arguments to `fcntl`.
+            let probed = unsafe { libc::fcntl(2, libc::F_GETFD) };
+            let error = io::Error::last_os_error().raw_os_error();
+            assert_eq!(
+                (probed, error),
+                (-1, Some(libc::EBADF)),
+                "the filter answers F_GETFD"
+            );
+            // SAFETY: `F_GETFL` requires only the descriptor and command
+            // arguments to `fcntl`.
+            let flags = unsafe { libc::fcntl(2, libc::F_GETFL) };
+            assert!(flags >= 0, "the filter lets F_GETFL through");
         },
     );
 }

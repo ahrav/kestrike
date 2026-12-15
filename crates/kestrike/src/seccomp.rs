@@ -60,8 +60,8 @@ use crate::bind::{Host, STATUS_BYTES};
 /// with the kernel's error; and when `filter.len()` exceeds `u16::MAX`.
 /// Ahead of the `seccomp` call, when a status open or the first count's
 /// read fails, with each result. After a plain install, when a count read
-/// fails or the count does not rise by one, with both counts; `filter` then
-/// stays in force on the thread.
+/// fails or the count differs from the pre-install count plus one; `filter`
+/// can then be in force on the thread.
 pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Option<OwnedFd> {
     let listening = flags == libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
     assert!(
