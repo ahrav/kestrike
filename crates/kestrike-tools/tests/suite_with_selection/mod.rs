@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
@@ -935,7 +935,7 @@ fn stopped(number: i32) -> String {
 
 /// The first line the tool prints on standard output, once it stands there, and the reader behind it.
 /// The case fails where no line has come in [`LIMIT`].
-fn first_line(mut reader: BufReader<ChildStdout>) -> (String, BufReader<ChildStdout>) {
+fn first_line<R: Read + Send + 'static>(mut reader: BufReader<R>) -> (String, BufReader<R>) {
     within("the tool printed no line", move || {
         let mut line = String::new();
         reader
@@ -1582,16 +1582,25 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     planned.suite.sleep = Some(LONG);
     planned.suite.sleep_behind = 1;
     planned.suite.trap = true;
-    let mut started = case.start(&planned, &[]);
-    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-    let (first, reader) = first_line(reader);
+    let (output, write) = io::pipe().expect("the pipe is made");
+    let kept = write
+        .try_clone()
+        .expect("the pipe's write end is duplicated");
+    let (errors, second) = pipe();
+    let write = File::from(std::os::fd::OwnedFd::from(write));
+    let mut started = case.start_on(&planned, write, second);
+    let (first, reader) = first_line(BufReader::new(output));
     assert_eq!(first, planned.suite.chunks[0].text);
     let (suite, _) = case.suite_call();
-    drop(reader);
+    crate::model_links::runs::unread(
+        (reader.into_inner(), kept),
+        "a_caller_that_closes_standard_output_does_not_leave_the_suite_running",
+        crate::model_links::runs::UNREAD_WITHIN,
+    );
     File::create(&released).expect("the release is made");
     let code = ends(&mut started, "a closed standard output");
     assert!(gone(suite));
-    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
         err,

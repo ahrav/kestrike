@@ -4109,7 +4109,10 @@ three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. The TLC row runs `--lib --test tools` and names the runner
+which no row names. One suite case takes the helper `unread` from
+`crates/kestrike-tools/tests/model_links/runs.rs`, which selects the links row
+and not the suite row. Run the suite row's command by hand for a change to
+that helper. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
 A change to that helper alone does not select the TLC hook row. The workspace test job

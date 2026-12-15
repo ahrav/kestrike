@@ -394,9 +394,7 @@ fn shaped(tree: &Tree, row: &Object, start: &Object) -> Result<Outcome, String> 
     let mut files = [None, None];
     for (at, name) in ["stdout", "stderr"].into_iter().enumerate() {
         let stream = if end(name) == "broken" {
-            let (reader, writer) = std::io::pipe().expect("a pipe is made");
-            drop(reader);
-            Stdio::from(writer)
+            Stdio::from(super::roots::broken())
         } else if let (0, Some(columns)) = (at, &columns) {
             let columns = columns.clone().expect("a terminal's columns fit");
             let (end, other) = terminal(columns);
