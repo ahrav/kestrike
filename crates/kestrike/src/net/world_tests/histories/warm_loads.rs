@@ -172,14 +172,15 @@
 //! key 1 was served its exact bytes; and the GET of key 2 ended `Missing`
 //! with no byte. The judgment writes the publications, the captured
 //! entries, the INVALIDATE of key 2 the run marked acknowledged, the
-//! activation, a restore row for each key the load restored and each
+//! activation, a restore row for each key the successor holds and for key
+//! 2 where the probe under the successor's coverage held it, and each
 //! look-up, and requires the whole verdict to pass with Restart and
-//! History activated. The acknowledged INVALIDATE row accounts
-//! for the omitted entry, and a restore of key 2 or a hit of it fails the
-//! run. The control `wl7-covered-live-entry-judged-restored` runs the same
-//! steps and hands the judgment a restore row of key 2. The proven stop
-//! stands for the self preempt of a same-host restart. The obligation
-//! record `a-warm-load-omits-a-covered-live-entry` of
+//! History activated. The acknowledged INVALIDATE row accounts for the
+//! omitted entry, and a restore of key 2 or a hit of it fails the run. The
+//! control `wl7-covered-live-entry-judged-restored` runs the same steps
+//! and hands the judgment a restore row of key 2. The proven stop stands
+//! for the self preempt of a same-host restart. The obligation record
+//! `a-warm-load-omits-a-covered-live-entry` of
 //! `verification/obligations.json` states the class and the limits.
 
 use std::rc::Rc;
@@ -400,6 +401,9 @@ pub(super) struct Warm {
     /// The published keys resident in the probe's storage after the probe
     /// read the successor's load.
     pub(super) probed: Option<Vec<u8>>,
+    /// The published keys resident in the probe that `relaunched_after`
+    /// last read: the probe of the successor's load under the coverage the
+    /// successor then loads under, at that load's end.
     probe_kept: Option<Vec<u8>>,
     /// Key 2's portable deadline in nanoseconds since the Unix epoch, read
     /// from the entry the capture pass staged.
@@ -1866,14 +1870,15 @@ fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// The judgment of a load that was offered key 2's covered entry. Its rows
 /// hold each publication, each captured entry, the INVALIDATE of key 2
 /// where the run marked its acknowledgment, the successor's activation, a
-/// restore row for each published key the load restored and for key
+/// restore row for each published key the successor holds and for key
 /// `handed`, and each look-up: a hit with its complete delivery for a key
-/// served its exact bytes, a miss for every other. A key counts as
-/// restored when the probe under the successor's coverage held it at its
-/// load's end or the successor holds it at the judgment. The whole verdict
-/// is judged: any violation fails the run under its rule, and a pass marks
-/// the two checks once it activated Restart and History. The omission and
-/// the read with no byte are marked ahead of the verdict.
+/// served its exact bytes, a miss for every other. Key 2 also counts as
+/// restored where the probe under the successor's coverage held it at its
+/// load's end, so an entry the load restored and a later turn dropped
+/// keeps its row. The whole verdict is judged: any violation fails the run
+/// under its rule, and a pass marks the two checks once it activated
+/// Restart and History. The omission and the read with no byte are marked
+/// ahead of the verdict.
 fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
     let storage = world.storage();
     let warm = world.history.warm.as_ref().expect("the warm-load state");
@@ -1886,7 +1891,7 @@ fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
             .as_ref()
             .is_some_and(|kept| kept.contains(&n))
     };
-    let restored = |n: u8| loaded(n) || resident_unit(storage, n).is_some();
+    let restored = |n: u8| resident_unit(storage, n).is_some() || (n == 2 && loaded(n));
     let omitted = !restored(2) && warm.served.contains(&1);
     let missing = warm.missed.contains(&2);
     let mut rows = Script::new();
