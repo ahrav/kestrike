@@ -2795,7 +2795,8 @@ reading matches the call by its path's last segment alone: a call that the
 build resolves to another macro of that name, through a plain or glob import, a
 macro outside the directory or a binding file's re-export of another macro
 under that name, reads as items too. Where such a call's tokens parse to a file
-that opens with an inner attribute, a `//!` line or `#![...]`, the scan fails on
+that opens with an inner attribute, as a `//!` line, a `/*! .. */` block or
+`#![...]`, the scan fails on
 the call, as `head_form! with an inner attribute`, and reads its tokens as any
 macro's. Rust refuses an inner attribute at the head of an item-position
 expansion, so the head form's macro cannot expand such a call, and a macro that
@@ -2812,11 +2813,11 @@ one. The case
 `the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth`
 finds those sequences, a macro call's tokens included, in those two files
 alone among the directory's sources. Both cases read tokens: neither reads
-which macro a call resolves to, a cast written `as head_form` counts as a
-match, and a `head_form` macro that another macro's expansion defines counts
-only where the source spells one of the sequences, as in that macro's body: one
-whose name alone reaches the expansion through the call's tokens spells
-neither. The
+which macro a call resolves to or what a macro expands its tokens to. A cast
+written `as head_form` counts as a match, and so does either sequence that a
+macro's body or a call's tokens write, as `make!(as head_form)`; a call that
+passes the bare name to a macro whose expansion defines a macro of that name,
+as `make!(head_form)`, writes neither sequence and counts as none. The
 scan and both cases parse a source's tokens as a file,
 so each refuses a source that opens with a shebang line. A `head_form!` call
 in any other place, under an outer attribute, with a name between its `!` and
