@@ -129,6 +129,7 @@ fn a_host_move_is_refused_and_a_standing_move_keeps_its_stamp_on_a_view_without_
     let both = [(3, Some(1_001), true), (4, Some(1_001), true)];
     let neither = [(3, Some(1_001), false), (4, Some(1_001), false)];
     assert_eq!(evidence(&gate), both);
+    assert_eq!(starts(&gate), [(3, true, None), (4, true, None)]);
     world.inputs.inventory = false;
     let repeated = tick(&mut gate, &mut world, vec![host_move(4)]);
     assert_eq!(repeated.decisions, [Decision::Accepted]);
@@ -688,9 +689,11 @@ fn a_tick_stamps_a_standing_move_only_when_its_store_reads_are_whole() {
     let mut gate = gate();
     tick(&mut gate, &mut world, vec![host_move(4)]);
     assert_eq!(evidence(&gate), [(4, Some(1_000), true)]);
+    assert_eq!(starts(&gate), [(4, true, None)]);
     world.later(5);
     tick(&mut gate, &mut world, Vec::new());
     assert_eq!(evidence(&gate), [(4, Some(1_005), true)]);
+    assert_eq!(starts(&gate), [(4, true, None)]);
     world.later(5);
     world.inputs.store = false;
     world.unread.push(shard(2));
