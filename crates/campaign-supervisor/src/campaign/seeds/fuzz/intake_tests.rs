@@ -546,15 +546,9 @@ fn a_corpus_entry_whose_status_query_reports_no_file_holds_intake() {
         std::fs::write(base.join("corpus/same"), "the input").unwrap();
         let input = artifacts.join("first-failure.input");
         std::fs::write(&input, "the input").unwrap();
-        let found = Evidence {
-            key: "a claim".to_owned(),
-            input: Some(input.clone()),
-            claimed: true,
-            files: vec![input.clone()],
-        };
         let at = at.map(|at| (at, Outcome::Errno(libc::ENOENT)));
         let (discarded, reached) = crate::store::fixture::scripted(at, || {
-            discarded(&base, &artifacts, &found, Some(b"the input"))
+            discarded(&base, &artifacts, &[input.as_path()], Some(b"the input"))
         });
         let kept = (base.join("corpus/same").exists(), input.exists());
         (discarded.expect("the discard returns"), reached, kept)
@@ -1534,25 +1528,32 @@ fn a_failed_comparison_of_a_workers_file_holds_intake_with_its_claim_in_place() 
     use crate::step::{Outcome, Step};
     let files = [
         ("crash-1", "a"),
-        ("crash-2", "b"),
+        ("crash-2", "bb"),
         ("first-failure.claim", "a claim\n"),
         ("first-failure.input", "a"),
     ];
-    let read = {
+    let compared = {
         session!(case, plan, worker, session);
         let artifacts = left(&session, "merge", &files);
         let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
         assert_eq!(filed.expect("the filing returns").unwrap().key, "a claim");
         assert_eq!(names(&artifacts), ["crash-2"]);
-        let read = reached.iter().rposition(|step| *step == Step::Read);
-        let read = read.expect("the copy's bytes are read");
-        assert_eq!(
-            reached[read - 2..=read],
-            [Step::Open, Step::Stat, Step::Read]
+        let pair = [Step::Open, Step::Stat, Step::Open, Step::Stat, Step::Read];
+        let compared = reached.windows(pair.len()).position(|steps| steps == pair);
+        let compared = compared.expect("crash-2 is opened and crash-1 is read");
+        let written = reached.iter().position(|step| {
+            matches!(
+                step,
+                Step::Unlink | Step::Mkdir | Step::Write | Step::Rename
+            )
+        });
+        assert!(
+            written.is_some_and(|written| compared + pair.len() <= written),
+            "the comparisons precede the filing's first change: {reached:?}"
         );
-        read
+        compared
     };
-    for (at, errno) in [(read - 1, libc::ENOENT), (read, libc::EIO)] {
+    for (at, errno) in [(compared + 3, libc::ENOENT), (compared + 4, libc::EIO)] {
         session!(case, plan, worker, session);
         let artifacts = left(&session, "merge", &files);
         let fault = [(at, Outcome::Errno(errno))];
@@ -1563,16 +1564,19 @@ fn a_failed_comparison_of_a_workers_file_holds_intake_with_its_claim_in_place() 
             "{errno}: the comparison's fault holds intake: {held:?}"
         );
         assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{errno}");
+        assert!(findings(&plan.root).is_empty(), "{errno}");
+        let directory = plan.root.join("failures").join(id("a claim"));
+        assert!(!directory.exists(), "{errno}");
         let again = filed(&session, &artifacts).unwrap();
         assert_eq!(again.key, "a claim", "{errno}");
-        assert_eq!(count(&plan.root, "a claim"), Some(2), "{errno}");
+        assert_eq!(count(&plan.root, "a claim"), Some(1), "{errno}");
         assert_eq!(names(&artifacts), ["crash-2"], "{errno}");
         let other = filed(&session, &artifacts).unwrap();
         assert_eq!(other.key, "libfuzzer: crash", "{errno}");
         let stored = plan.root.join("failures").join(id("libfuzzer: crash"));
         assert_eq!(
             std::fs::read(stored.join("input")).unwrap(),
-            b"b",
+            b"bb",
             "{errno}"
         );
         assert!(names(&artifacts).is_empty(), "{errno}");

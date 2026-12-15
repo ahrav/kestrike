@@ -350,40 +350,21 @@ pub(super) fn caught(base: &Path, filed: &Filed) -> Result<bool, Error> {
 }
 
 /// Removes each file of `corpus/` and `corpus.new/` under `base` whose
-/// bytes equal the failing input of `found`, which would fail every
-/// worker that loads it, then the worker's kept files and each file of
-/// `artifacts` with those bytes, in the order of [`Evidence::files`]. A
+/// contents match the failing input `bytes`, then removes `owned` in its
+/// order. A
 /// file of other bytes stays: it is another input's, or no failure's. A
 /// corpus file a running worker removed meanwhile and an absent corpus
 /// directory are passed over; a corpus that is no directory or cannot be
 /// listed, a corpus entry that cannot be read, or an `artifacts` that is
 /// no directory any more holds the intake before it removes an artifact
-/// file. A failed read in an artifact's comparison holds the intake too.
-/// Every comparison resolves before the first removal of a worker's file,
-/// so a comparison error preserves every worker artifact.
+/// file.
 fn discarded(
     base: &Path,
     artifacts: &Path,
-    found: &Evidence,
+    owned: &[&Path],
     bytes: Option<&[u8]>,
 ) -> Result<(), Error> {
     present(artifacts, true).map_err(held)?;
-    // Whether the file at `path` holds the input's bytes; a path with no
-    // entry does not.
-    let same = |path: &Path| {
-        let Some(bytes) = bytes else {
-            return Ok(false);
-        };
-        let Some(opened) = opened_host(path)? else {
-            return Ok(false);
-        };
-        if opened.len() != bytes.len() as u64 {
-            return Ok(false);
-        }
-        let mut read = vec![0; bytes.len()];
-        opened.read_exact_at(&mut read, 0).map_err(held)?;
-        Ok::<_, Error>(read == bytes)
-    };
     let corpora = ["corpus", "corpus.new"].map(|corpus| base.join(corpus));
     for corpus in corpora.iter().filter(|_| bytes.is_some()) {
         if !present(corpus, true).map_err(held)? {
@@ -391,25 +372,54 @@ fn discarded(
         }
         let entries = names_host(corpus).map_err(held)?;
         for path in entries.iter().map(|name| corpus.join(name)) {
-            if same(&path)? {
+            if same(&path, bytes)? {
                 crate::store::remove_host(&path).map_err(held)?;
             }
         }
     }
     present(artifacts, true).map_err(held)?;
+    owned
+        .iter()
+        .try_for_each(|file| crate::store::remove_host(file))
+        .map_err(held)
+}
+
+/// `owned` selects the worker's files for the failing input in
+/// [`Evidence::files`] order: its kept files, its input, and each file of
+/// `artifacts` whose contents equal `bytes`.
+fn owned<'a>(
+    artifacts: &Path,
+    found: &'a Evidence,
+    bytes: Option<&[u8]>,
+) -> Result<Vec<&'a Path>, Error> {
+    present(artifacts, true).map_err(held)?;
     let mut owned = Vec::new();
     for file in &found.files {
         if KEPT.iter().any(|kept| file.ends_with(kept))
             || found.input.as_ref() == Some(file)
-            || same(file)?
+            || same(file, bytes)?
         {
-            owned.push(file);
+            owned.push(file.as_path());
         }
     }
-    owned
-        .into_iter()
-        .try_for_each(|file| crate::store::remove_host(file))
-        .map_err(held)
+    Ok(owned)
+}
+
+/// `same` returns `Ok(false)` if `path` is missing at open time and
+/// propagates other open errors and all read errors.
+fn same(path: &Path, bytes: Option<&[u8]>) -> Result<bool, Error> {
+    let Some(bytes) = bytes else {
+        return Ok(false);
+    };
+    let Some(opened) = opened_host(path)? else {
+        return Ok(false);
+    };
+    if opened.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut read = vec![0; bytes.len()];
+    opened.read_exact_at(&mut read, 0).map_err(held)?;
+    Ok(read == bytes)
 }
 
 /// Publishes the failure staged by [`Session::staged`], appends its
@@ -465,7 +475,10 @@ impl Session<'_> {
     /// another base `fuzz.json` and standard output stay as they are.
     /// `intake` reads the failing input before acquiring the record lock
     /// and retains its bytes through cleanup. If the read fails, `intake`
-    /// holds the failure before incrementing its count.
+    /// holds the failure before incrementing its count. It compares the
+    /// worker's files with those bytes before acquiring the record lock. A
+    /// failed comparison causes `intake` to hold the failure before
+    /// incrementing its count.
     pub(super) fn intake(
         &self,
         base: &Path,
@@ -480,6 +493,7 @@ impl Session<'_> {
             }
             None => None,
         };
+        let owned = owned(failure.artifacts, &found, input.as_deref())?;
         let rooted = base == self.plan.root;
         let entry = |key: &str| (base.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on
@@ -539,7 +553,7 @@ impl Session<'_> {
             let _ = self.stop.set("key table full");
         }
         if !(repeat && key == OTHER) {
-            discarded(base, failure.artifacts, &found, input.as_deref())?;
+            discarded(base, failure.artifacts, &owned, input.as_deref())?;
         }
         // With a pen and an input, a stop alone leaves a rerun `not run`.
         let cut = rerun == Some("not run") && pen.is_some() && found.input.is_some();
