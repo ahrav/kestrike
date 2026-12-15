@@ -803,11 +803,8 @@ fn aggregate() -> &'static Value {
         let top = top();
         let inventory = top.join(selector::INVENTORY);
         let committed = read_json(&inventory).expect("the committed inventory reads");
-        let qualified: Vec<_> = declared_lanes(&committed, true)
-            .expect("the inventory declares its qualified lanes")
-            .into_iter()
-            .cloned()
-            .collect();
+        let qualified =
+            declared_lanes(&committed, true).expect("the inventory declares its qualified lanes");
         let declared = selector::load_inventory(
             &inventory,
             &top.join(selector::REGISTRY),
