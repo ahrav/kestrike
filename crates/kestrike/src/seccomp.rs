@@ -4,7 +4,10 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::mem::MaybeUninit;
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+
+use crate::bind::{Host, STATUS_BYTES};
 
 /// Installs `filter` on the calling thread with `flags` and returns the
 /// listener if `flags` is `SECCOMP_FILTER_FLAG_NEW_LISTENER`.
@@ -26,7 +29,15 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// for one of these calls, `install` waits at that call for the listener's
 /// response.
 ///
-/// When the check fails, `install` writes the premise and each read's result
+/// The filters in force before the call govern both status opens, the
+/// `fstatfs` and `fstat` calls on each opened number and the first count's
+/// read. `install` owns an opened number only where `fstatfs` reports the
+/// process file system and `fstat` a regular file, and it refuses any other
+/// number ahead of the `seccomp` call. An owned number is the open's new
+/// descriptor where the kernel answered the open.
+///
+/// When a listener install fails the count or link check, `install` writes
+/// the premise and each read's result
 /// to standard error and ends the process with `_exit` and status
 /// `EXIT_FAILURE`. `filter` can then be in force with no reader of its
 /// listener, so an unwinding thread would wait without end at the first call
@@ -47,6 +58,10 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// When `flags` is neither 0 nor `SECCOMP_FILTER_FLAG_NEW_LISTENER`; when
 /// `prctl(PR_SET_NO_NEW_PRIVS)` fails or `seccomp` refuses the filter, each
 /// with the kernel's error; and when `filter.len()` exceeds `u16::MAX`.
+/// Ahead of the `seccomp` call, when a status open or the first count's
+/// read fails, with each result. After a plain install, when a count read
+/// fails or the count does not rise by one, with both counts; `filter` then
+/// stays in force on the thread.
 pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Option<OwnedFd> {
     let listening = flags == libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
     assert!(
@@ -76,8 +91,15 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     let asked = flags as libc::c_long;
     let address = (&raw const program) as usize as libc::c_long;
     let zero: libc::c_long = 0;
-    let [first, second] = [STATUS, STATUS].map(File::open);
-    let before = first.and_then(counted);
+    let [first, second] = [status(), status()];
+    let before = first.and_then(|first| counted(&first));
+    let (before, second) = match (before, second) {
+        (Ok(before), Ok(second)) => (before, second),
+        (before, second) => panic!(
+            "premise: this thread reads its filter count ahead of the install: filters {before:?}, second status {:?}",
+            second.map(|_| ())
+        ),
+    };
     // SAFETY: `program` and the `program.len` statements it points at live
     // through the call, during which the kernel reads and copies both and
     // writes neither.
@@ -90,10 +112,11 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
             "premise: this thread installs a seccomp filter: {}",
             io::Error::last_os_error()
         );
-        let after = second.and_then(counted);
+        let after = counted(&second);
+        closed(second);
         assert!(
-            added(&before, &after),
-            "premise: this seccomp call adds one filter: filters {before:?} then {after:?}"
+            added(before, &after),
+            "premise: this seccomp call adds one filter: filters Ok({before}) then {after:?}"
         );
         return None;
     }
@@ -108,13 +131,14 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     // can name a listener the process already holds. A call that installs
     // `filter` raises the thread's count of filters by one, and the link of
     // a listener's descriptor is `anon_inode:seccomp notify`.
-    let after = second.and_then(counted);
+    let after = counted(&second);
+    closed(second);
     let named = std::fs::read_link(format!("/proc/thread-self/fd/{listener}"));
     let notifies = matches!(&named, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify");
-    if !added(&before, &after) || !notifies {
+    if !added(before, &after) || !notifies {
         let premise = "premise: this seccomp call adds one filter and returns its listener";
         let read =
-            format!("filters {before:?} then {after:?}, descriptor {listener} names {named:?}");
+            format!("filters Ok({before}) then {after:?}, descriptor {listener} names {named:?}");
         let _ = writeln!(io::stderr(), "{premise}: {read}");
         // SAFETY: `_exit` accepts any `c_int` status.
         unsafe { libc::_exit(libc::EXIT_FAILURE) };
@@ -126,17 +150,63 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     Some(unsafe { OwnedFd::from_raw_fd(listener) })
 }
 
-const STATUS: &str = "/proc/thread-self/status";
+const STATUS: &std::ffi::CStr = c"/proc/thread-self/status";
 
-const STATUS_BYTES: u64 = 1 << 20;
-
-fn added(before: &io::Result<u64>, after: &io::Result<u64>) -> bool {
-    matches!((before, after), (Ok(before), Ok(after)) if before.checked_add(1) == Some(*after))
+fn added(before: u64, after: &io::Result<u64>) -> bool {
+    matches!(after, Ok(after) if before.checked_add(1) == Some(*after))
 }
 
-fn counted(status: File) -> io::Result<u64> {
-    let mut bytes = Vec::new();
-    status.take(STATUS_BYTES).read_to_end(&mut bytes)?;
+/// Opens the calling thread's status and owns the number the open returns
+/// once `fstatfs` reports the process file system for it and `fstat` a
+/// regular file. If either check fails, `status` returns an error and
+/// leaves the number unclosed.
+fn status() -> io::Result<File> {
+    // SAFETY: `open` reads the NUL-terminated `STATUS`, which is static.
+    let number = unsafe { libc::open(STATUS.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if number < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut system = MaybeUninit::<libc::statfs>::zeroed();
+    let mut kind = MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: each call takes `number` by value and writes one record into
+    // storage sized for it.
+    let checked = unsafe {
+        (
+            libc::fstatfs(number, system.as_mut_ptr()),
+            libc::fstat(number, kind.as_mut_ptr()),
+        )
+    };
+    // SAFETY: both records start zeroed, and all-zero bytes form a valid
+    // `statfs` and a valid `stat`.
+    let (system, kind) = unsafe { (system.assume_init(), kind.assume_init()) };
+    let regular = kind.st_mode & libc::S_IFMT == libc::S_IFREG;
+    if checked != (0, 0) || system.f_type != libc::PROC_SUPER_MAGIC || !regular {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the status open returned {number}, which names no regular file of procfs"),
+        ));
+    }
+    // SAFETY: an `open` that the kernel runs returns a new descriptor that
+    // its caller alone owns. A filter that answers `open` in the kernel's
+    // place can return an existing regular procfs descriptor that passes
+    // both checks.
+    Ok(unsafe { File::from_raw_fd(number) })
+}
+
+fn closed(status: File) {
+    let number = status.into_raw_fd();
+    // SAFETY: `into_raw_fd` gave up the one owner of `number`, so this
+    // `close` releases it once.
+    unsafe { libc::close(number) };
+}
+
+pub(crate) fn counted(status: impl Read) -> io::Result<u64> {
+    let bytes = Host::bytes_within(status, STATUS_BYTES)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the status holds more than {STATUS_BYTES} bytes"),
+        )
+    })?;
     filter_count(&bytes)
 }
 

@@ -207,3 +207,72 @@ fn a_count_is_read_beside_a_name_that_is_no_utf8_and_a_missing_or_malformed_coun
     let malformed = "invalid digit found in string".to_owned();
     assert_eq!(count(b"Seccomp_filters:\tmany\n"), Err(malformed));
 }
+
+#[test]
+fn a_plain_install_returns_behind_its_own_filter_that_answers_fcntl_with_ebadf() {
+    exact_child::run(
+        "seccomp_tests::a_plain_install_returns_behind_its_own_filter_that_answers_fcntl_with_ebadf",
+        CHILD_DEADLINE,
+        || {
+            let refused = libc::SECCOMP_RET_ERRNO | libc::EBADF.unsigned_abs();
+            let fcntl_fails = answering(&[(libc::SYS_fcntl, refused)]);
+            let before = filters();
+            assert!(
+                install(&fcntl_fails, 0).is_none(),
+                "a plain install returns no listener"
+            );
+            assert_eq!(filters(), before + 1, "a plain install adds one filter");
+        },
+    );
+}
+
+#[test]
+fn a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0() {
+    exact_child::run(
+        "seccomp_tests::a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0",
+        CHILD_DEADLINE,
+        || {
+            let status = fs::File::open("/proc/thread-self/status").expect("the status opens");
+            let counted = || {
+                let mut bytes = Vec::new();
+                io::Seek::rewind(&mut &status).expect("the status rewinds");
+                io::Read::read_to_end(&mut &status, &mut bytes).expect("the status reads");
+                filter_count(&bytes).expect("the status counts the thread's seccomp filters")
+            };
+            let mut ends = [0; 2];
+            // SAFETY: `pipe2` writes two descriptor numbers into `ends`.
+            let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
+            assert_eq!(made, 0, "the child makes a pipe");
+            let held = b"held";
+            // SAFETY: `write` reads `held.len()` bytes of `held`; `dup2` and
+            // `close` take descriptor numbers by value.
+            let placed = unsafe {
+                (
+                    libc::write(ends[1], held.as_ptr().cast(), held.len()),
+                    libc::dup2(ends[0], 0),
+                    libc::close(ends[0]),
+                    libc::close(ends[1]),
+                )
+            };
+            assert_eq!(placed, (4, 0, 0, 0), "descriptor 0 holds the pipe");
+            let returns_0 = answering(&[(libc::SYS_openat, libc::SECCOMP_RET_ERRNO)]);
+            install(&returns_0, 0);
+            let before = counted();
+            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+            let refused = panic::catch_unwind(|| install(&allow, 0))
+                .expect_err("the install refuses a status that names no procfs file");
+            let text = refused
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            let premise = "premise: this thread reads its filter count ahead of the install";
+            assert!(text.starts_with(premise), "{text}");
+            let mut read = [0u8; 8];
+            // SAFETY: `read` writes at most `read.len()` bytes into `read`.
+            let got = unsafe { libc::read(0, read.as_mut_ptr().cast(), read.len()) };
+            assert_eq!(got, 4, "descriptor 0 still reads the pipe");
+            assert_eq!(&read[..4], held, "descriptor 0 still reads the pipe");
+            assert_eq!(counted(), before, "the refused install adds no filter");
+        },
+    );
+}

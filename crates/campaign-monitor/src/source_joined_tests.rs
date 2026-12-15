@@ -36,7 +36,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::panic;
@@ -94,14 +94,13 @@ fn ran_in_child(id: &str, body: impl FnOnce()) -> Option<(Option<ExitStatus>, St
         body();
         return None;
     }
-    let log = scratch(&format!("child-{}", id.rsplit("::").next().unwrap_or(id)));
-    let output = File::create(&log).unwrap();
+    let mut output = transcript();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", id, "--test-threads=1", "--nocapture"])
         .env(MARKER, id)
         .stdin(Stdio::null())
         .stdout(output.try_clone().unwrap())
-        .stderr(output)
+        .stderr(output.try_clone().unwrap())
         .spawn()
         .unwrap();
     let deadline = Instant::now() + CHILD_DEADLINE;
@@ -116,9 +115,37 @@ fn ran_in_child(id: &str, body: impl FnOnce()) -> Option<(Option<ExitStatus>, St
             None => thread::sleep(Duration::from_millis(10)),
         }
     };
-    let printed = fs::read_to_string(&log).unwrap_or_default();
-    let _ = fs::remove_file(&log);
-    Some((status, printed))
+    let mut printed = Vec::new();
+    output
+        .rewind()
+        .expect("the parent rewinds the child's transcript");
+    output
+        .take(TRANSCRIPT_BYTES + 1)
+        .read_to_end(&mut printed)
+        .expect("the parent reads the child's transcript");
+    assert!(
+        u64::try_from(printed.len()).is_ok_and(|length| length <= TRANSCRIPT_BYTES),
+        "{id} in a fresh child printed more than {TRANSCRIPT_BYTES} bytes"
+    );
+    Some((status, String::from_utf8_lossy(&printed).into_owned()))
+}
+
+/// The limit applies to the child's combined standard output and error.
+const TRANSCRIPT_BYTES: u64 = 16 << 20;
+
+/// An anonymous file captures the child's standard output and error, and
+/// the parent reads it through the descriptor it keeps.
+fn transcript() -> File {
+    // SAFETY: `memfd_create` reads the NUL-terminated name, which is static.
+    let made = unsafe { libc::memfd_create(c"case-transcript".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(
+        made >= 0,
+        "premise: the parent makes a transcript file: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: `memfd_create` returned `made`, its new descriptor, which the
+    // returned `File` owns from here on.
+    unsafe { File::from_raw_fd(made) }
 }
 
 /// The seccomp listener of a thread that runs commands, and the thread's
@@ -160,22 +187,16 @@ fn watched() -> Watch {
         filter: filter.as_mut_ptr(),
     };
     let before = filters();
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` and `gettid` take no memory arguments,
-    // and the kernel copies the filter `program` points at during the call.
-    let (unprivileged, listener, caller) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                &raw const program,
-            ),
-            libc::gettid(),
-        )
-    };
     assert!(
-        unprivileged == 0 && listener >= 0,
+        before.is_ok(),
+        "premise: this thread reads its filter count ahead of the install: {before:?}"
+    );
+    unprivileged();
+    let listener = seccomp(&program, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
+    // SAFETY: `gettid` takes no argument.
+    let caller = unsafe { libc::gettid() };
+    assert!(
+        listener >= 0,
         "premise: this thread installs a seccomp filter with a listener"
     );
     let listener = i32::try_from(listener).expect("a listener descriptor fits an i32");
@@ -194,13 +215,53 @@ fn watched() -> Watch {
         // SAFETY: `_exit` accepts any `c_int` status.
         unsafe { libc::_exit(libc::EXIT_FAILURE) };
     }
-    // SAFETY: a nonnegative result is a descriptor this process now owns.
+    // SAFETY: the `seccomp` call above raised the thread's filter count by
+    // one and the link of `listener` names a seccomp listener, so `listener`
+    // is the listener that call created, and the returned `OwnedFd` is its
+    // only owner.
     let listener = unsafe { OwnedFd::from_raw_fd(listener) };
     (listener, caller as u32)
 }
 
+fn unprivileged() {
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `prctl` reads its four operands after the option as `unsigned
+    // long` values, the `c_ulong` type of each operand here, and
+    // `PR_SET_NO_NEW_PRIVS` takes each of them by value.
+    let set = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        set,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+fn seccomp(program: &libc::sock_fprog, flags: libc::c_ulong) -> libc::c_long {
+    // `libc::syscall` is variadic and reads each operand after the number as
+    // a `long`, so the mode, the flags and the program's address each pass
+    // as a `c_long`.
+    let mode: libc::c_long = libc::SECCOMP_SET_MODE_FILTER.into();
+    let asked = flags as libc::c_long;
+    let address = std::ptr::from_ref(program) as usize as libc::c_long;
+    let zero: libc::c_long = 0;
+    // SAFETY: `program` and the statements it points at live through the
+    // call, during which the kernel reads and copies both.
+    unsafe { libc::syscall(libc::SYS_seccomp, mode, asked, address, zero, zero, zero) }
+}
+
+/// `filters` reads one byte past this bound to tell a status record that
+/// fits from a longer one.
+const STATUS_BYTES: u64 = 1 << 20;
+
 fn filters() -> std::io::Result<u64> {
-    let status = fs::read("/proc/thread-self/status")?;
+    let mut status = Vec::new();
+    File::open("/proc/thread-self/status")?
+        .take(STATUS_BYTES + 1)
+        .read_to_end(&mut status)?;
+    if u64::try_from(status.len()).map_or(true, |length| length > STATUS_BYTES) {
+        return Err(std::io::Error::other("the status passes its bound"));
+    }
     let field = status
         .split(|&byte| byte == b'\n')
         .find_map(|line| line.strip_prefix(b"Seccomp_filters:"));
@@ -341,6 +402,34 @@ fn a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a
     );
 }
 
+#[test]
+fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
+    let id = "source::joined_tests::a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands";
+    let child = std::env::var_os(MARKER).is_some();
+    let planted =
+        scratch("child-a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands");
+    let sentinel = scratch("transcript-sentinel");
+    if !child {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&sentinel)
+            .and_then(|mut file| file.write_all(b"sentinel"))
+            .unwrap();
+        std::os::unix::fs::symlink(&sentinel, &planted).unwrap();
+    }
+    in_child(id, || {});
+    if child {
+        return;
+    }
+    let link = fs::symlink_metadata(&planted).map(|link| link.file_type().is_symlink());
+    let kept = fs::read(&sentinel);
+    let _ = fs::remove_file(&planted);
+    let _ = fs::remove_file(&sentinel);
+    assert_eq!(link.ok(), Some(true), "the planted link stands");
+    assert_eq!(kept.ok().as_deref(), Some(&b"sentinel"[..]));
+}
+
 fn answer_seccomp_with_0() {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: code as u16,
@@ -363,22 +452,10 @@ fn answer_seccomp_with_0() {
         len: filter.len() as u16,
         filter: filter.as_mut_ptr(),
     };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory arguments, and the
-    // kernel copies the filter `program` points at during the call.
-    let (unprivileged, installed) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                0,
-                &raw const program,
-            ),
-        )
-    };
+    unprivileged();
     assert_eq!(
-        (unprivileged, installed),
-        (0, 0),
+        seccomp(&program, 0),
+        0,
         "premise: this thread installs a seccomp filter"
     );
 }

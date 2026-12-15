@@ -515,6 +515,10 @@ const MOUNTS: &str = "/proc/self/mountinfo";
 fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     opened_at(path, PREMISE_FLAGS)
         .and_then(|held| {
+            // SAFETY: `fcntl` takes `held` and `F_GETFD` by value.
+            if unsafe { libc::fcntl(held, libc::F_GETFD) } == -1 {
+                return Err(io::Error::last_os_error());
+            }
             // SAFETY: `opened_at` must transfer exclusive ownership of an
             // open `held` to `premise_file` for `OwnedFd::from_raw_fd` to
             // take ownership.
@@ -524,6 +528,65 @@ fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             bounded(held.as_fd(), limit)
         })
         .map_err(|error| format!("premise: {path:?} is unread: {error}"))
+}
+
+#[test]
+fn a_premise_file_whose_open_answers_a_number_that_names_no_descriptor_is_refused() {
+    let id = "child::tests::descriptor::a_premise_file_whose_open_answers_a_number_that_names_no_descriptor_is_refused";
+    run(id, DEADLINE, || {
+        let status = fs::File::open("/proc/thread-self/status").unwrap();
+        let count = || {
+            let mut text = String::new();
+            (&status).rewind().unwrap();
+            (&status).read_to_string(&mut text).unwrap();
+            let counted = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Seccomp_filters:"));
+            counted.and_then(|counted| counted.trim().parse::<usize>().ok())
+        };
+        let mut filter = [
+            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+            libc::sock_filter {
+                jf: 1,
+                ..statement(
+                    libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                    u32::try_from(libc::SYS_openat).unwrap(),
+                )
+            },
+            statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+            statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        ];
+        let flags =
+            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+        let before = count();
+        let number = RawFd::try_from(installed(&mut filter, flags)).unwrap();
+        let added = count();
+        let names = fs::read_link(format!("/proc/thread-self/fd/{number}"));
+        assert!(
+            before
+                .and_then(|before| before.checked_add(1))
+                .is_some_and(|after| Some(after) == added)
+                && names
+                    .as_ref()
+                    .is_ok_and(|names| names.as_os_str() == "anon_inode:seccomp notify"),
+            "{NO_LISTENER}: {before:?} filters before, {added:?} after, and {number} names {names:?}"
+        );
+        // SAFETY: `number` names a seccomp listener, which the `seccomp`
+        // call above created with the one filter it added, and this value
+        // alone owns it.
+        let listener = unsafe { OwnedFd::from_raw_fd(number) };
+        let vacant = RawFd::MAX;
+        let answers = answering(id, listener, libc::SYS_openat, 1, move |_| {
+            Ok(Some(value(i64::from(vacant))))
+        });
+        let read = premise_file(Path::new(OVERFLOW), 16);
+        assert_eq!(answers.join().unwrap(), Ok(()));
+        let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
+        assert!(
+            read.as_ref().is_err_and(|told| told.starts_with(&refused)),
+            "{read:?}"
+        );
+    });
 }
 
 fn mount_info_at(path: &Path) -> Result<Vec<u8>, String> {
