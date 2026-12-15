@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::fixture::{Case, Snapshot, name, observed, recovered, replace, scripted, snapshot};
 use super::{Error, Refusal, Store, Unreadable};
 use crate::exit::{Exit, Supervisor};
-use crate::step::{Outcome, Step};
+use crate::step::{self, Outcome, Script, Step};
 use crate::sys;
 
 /// A second controller on a locked state directory gets `Busy`, which
@@ -364,6 +364,57 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
         &case.state,
         &Refusal::Ancestor(case.root.display().to_string()),
     );
+}
+
+/// Under the lock, both open paths reject a state directory whose mode
+/// changed to `0o750` or whose path now names a replacement, before any
+/// sync or new entry.
+#[test]
+fn a_change_completed_before_the_lock_call_is_refused_before_the_first_write() {
+    type Open = fn(&Path) -> Result<Store, Error>;
+    fn traced<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
+        step::install(Some(Script {
+            observe: Some(Box::new(observe)),
+            ..Script::default()
+        }));
+        let result = op();
+        let script = step::install(None).expect("the script stays installed");
+        (result, script.reached)
+    }
+    let opens: [Open; 2] = [Store::open, Store::for_collection];
+    for open in opens {
+        let case = Case::new();
+        let before = snapshot(&case.state);
+        let state = case.state.clone();
+        let chmod = move |at| {
+            if at == Step::Lock {
+                fs::set_permissions(&state, fs::Permissions::from_mode(0o750))
+                    .expect("the mode changes");
+            }
+        };
+        let (opened, reached) = traced(chmod, || open(&case.state));
+        assert!(
+            matches!(opened, Err(Error::Refused(Refusal::Mode(0o750)))),
+            "{opened:?}"
+        );
+        assert!(reached.contains(&Step::Lock), "{reached:?}");
+        assert!(!reached.contains(&Step::Sync), "{reached:?}");
+        assert_eq!(snapshot(&case.state), before);
+
+        let case = Case::new();
+        let (state, old) = (case.state.clone(), case.root.join("old"));
+        let moved = move |at| {
+            if at == Step::Lock {
+                replace(&state, &old);
+            }
+        };
+        let (opened, reached) = traced(moved, || open(&case.state));
+        assert!(matches!(opened, Err(Error::Replaced)), "{opened:?}");
+        assert!(reached.contains(&Step::Lock), "{reached:?}");
+        assert!(!reached.contains(&Step::Sync), "{reached:?}");
+        assert!(snapshot(&case.state).is_empty());
+        assert!(snapshot(&case.root.join("old")).is_empty());
+    }
 }
 
 /// A fault or a kill at every startup step leaves a directory the next

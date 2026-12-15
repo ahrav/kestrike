@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString};
-use std::fs::{OpenOptions, TryLockError};
+use std::fs::{File, Metadata, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -265,19 +265,16 @@ fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
     // change leaves the identity check on the same directory, and its
     // `.` components and trailing separator are dropped, so
     // `O_NOFOLLOW` applies to the real final name.
-    let path: PathBuf = step::call(Step::Open, || std::path::absolute(path))?
+    let spelled: PathBuf = step::call(Step::Open, || std::path::absolute(path))?
         .components()
         .collect();
     let file = step::call(Step::Open, || {
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&path)
+            .open(&spelled)
     })?;
-    super::view::ancestors(&path)?;
-    let path = step::call(Step::Open, || path.canonicalize())?;
-    let status = step::call(Step::Stat, || file.metadata())?;
-    mount::check(&file, &status)?;
+    admitted(&spelled, &file)?;
     let locked = step::call(Step::Lock, || match file.try_lock() {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -286,13 +283,25 @@ fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
     if !locked {
         return Err(Error::Busy);
     }
+    let status = admitted(&spelled, &file)?;
+    let path = step::call(Step::Open, || spelled.canonicalize())?;
     let pinned = (status.dev(), status.ino());
+    if !names(&path, pinned)? {
+        return Err(Error::Replaced);
+    }
     let root = Dir {
         file,
         ino: status.ino(),
         state: pinned,
     };
     Ok((Lock(root), path))
+}
+
+fn admitted(path: &Path, file: &File) -> Result<Metadata, Error> {
+    super::view::ancestors(path)?;
+    let status = step::call(Step::Stat, || file.metadata())?;
+    mount::check(file, &status)?;
+    Ok(status)
 }
 
 fn sync_root(root: &Dir) -> Result<(), Error> {
