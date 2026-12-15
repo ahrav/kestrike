@@ -1275,8 +1275,15 @@ struct Sighting {
     now: u64,
 }
 
-/// Step b calls `release_driver` only when `released` is true.
-fn relock(bdf: &str, released: bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepB {
+    /// `release_driver` returns a closed volume that refuses the read at 30 as `ReadRefusal::Closed`.
+    Releases,
+    /// The open volume admits the read at 30: the negative control.
+    SkipsRelease,
+}
+
+fn relock(bdf: &str, step_b: StepB) {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1384,7 +1391,7 @@ fn relock(bdf: &str, released: bool) {
         "step a: the serving volume's driver holds the device lock"
     );
 
-    if released {
+    if step_b == StepB::Releases {
         let Err(returned) = volume.release_driver() else {
             panic!("step b: a release whose stop is unproven returns the volume")
         };
@@ -1395,16 +1402,16 @@ fn relock(bdf: &str, released: bool) {
     }
     now.set(30);
     assert!(!volume.is_lost(), "step b: the volume is not lost");
-    let read = volume.read_raw(&request, u64::MAX).map(drop);
-    if !released {
+    let behind_release = volume.read_raw(&request, u64::MAX).map(drop);
+    if step_b == StepB::SkipsRelease {
         assert_eq!(
-            read,
+            behind_release,
             Ok(()),
             "control: the volume that skipped its release admits the read at 30"
         );
     }
     assert_eq!(
-        read,
+        behind_release,
         Err(ReadRefusal::Closed),
         "step b: behind the first release the volume refuses a read as closed"
     );
@@ -1415,9 +1422,9 @@ fn relock(bdf: &str, released: bool) {
         "step b: the serving authority admits a read at 30, so the close refused it: {admitted:?}"
     );
     crate::host::renewal::read_naming(&mut volume);
-    let read = volume.read_raw(&request, u64::MAX).map(drop);
+    let behind_renewal = volume.read_raw(&request, u64::MAX).map(drop);
     assert_eq!(
-        read,
+        behind_renewal,
         Err(ReadRefusal::Closed),
         "step b: a further naming read reopens no admission"
     );
@@ -1529,13 +1536,13 @@ fn relock(bdf: &str, released: bool) {
 
 #[test]
 fn a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock() {
-    relock("0000:5d:1b.4", true);
+    relock("0000:5d:1b.4", StepB::Releases);
 }
 
 #[test]
 #[should_panic(expected = "step b: behind the first release the volume refuses a read as closed")]
 fn negative_control_a_volume_that_skips_its_release_admits_the_read_of_step_b() {
-    relock("0000:5d:1b.5", false);
+    relock("0000:5d:1b.5", StepB::SkipsRelease);
 }
 
 #[test]
@@ -2781,9 +2788,7 @@ fn each_single_reach_entry_point_refuses_a_namespace_id_of_zero_or_the_all_names
  {
     for supplied in [false, true] {
         entry_points_refuse_namespace(0, supplied, ["0000:5e:12.1", "0000:5e:12.2"]);
-        SCRIPT.take();
         entry_points_refuse_namespace(u32::MAX, supplied, ["0000:5e:13.6", "0000:5e:13.7"]);
-        SCRIPT.take();
     }
 }
 
