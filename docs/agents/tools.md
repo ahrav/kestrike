@@ -2954,7 +2954,10 @@ behind its creation can leave part of the object at FILE.
 The tool exits 0 once the lines are written whole, a targets file of no row included; 1 for an input
 refused or unread and for a record not written, with standard output empty; 2 for a usage fault or a
 target other than 64-bit Linux on x86-64 or aarch64; and 3 where a write of the lines returns an error,
-with a record standing.
+with a record standing. An allocation the allocator refuses ends the process by a signal, with no exit
+status of the tool's; the reservations of an input file's buffer and of the rows of the hit gate's
+file, one for each line its header plans, are the allocations whose refusal the tool detects, as
+exit 1.
 
 The cases stand beside the tool's files and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape

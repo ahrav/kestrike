@@ -40,7 +40,10 @@ rates; an entry at FILE is refused, and a failed write can leave part of the obj
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault or a target other than 64-bit
 Linux on x86-64 or aarch64. Exit 3 where a write of the lines returns an error; standard output
-may then hold part of them, and a record stands.";
+may then hold part of them, and a record stands.
+An allocation the allocator refuses ends the process by a signal, with no exit status of the
+tool's. The reservations of an input file's buffer and of the rows of the hit gate's file, one
+for each line its header plans, are the allocations whose refusal the tool detects, as exit 1.";
 
 #[derive(Debug)]
 struct Asked {

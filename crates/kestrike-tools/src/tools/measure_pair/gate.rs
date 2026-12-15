@@ -150,7 +150,8 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
 /// # Errors
 ///
 /// The first point in which the file differs from the module's text, a line's point with the
-/// line's index, counted from 0 behind the header.
+/// line's index, counted from 0 behind the header; or a refused reservation of the rows, one
+/// for each line the header plans, which is made once behind the count of lines.
 pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
     let header = headed(lines.next().unwrap_or_default(), workload)?;
@@ -163,6 +164,10 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             "the file holds {found} samples where its header plans {planned}"
         ));
     }
+    let mut requests: Vec<Request> = Vec::new();
+    if requests.try_reserve_exact(found).is_err() {
+        return Err(format!("no memory holds the rows of {found} samples"));
+    }
 
     let what = Text::from("a sample");
     let mut run = Run {
@@ -173,7 +178,7 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
         zero_unix_us: header.started_unix_ms.saturating_mul(1000),
         members: Vec::new(),
         spans: Vec::new(),
-        requests: Vec::new(),
+        requests,
     };
     let mut first = None;
     for (i, line) in lines.enumerate() {
