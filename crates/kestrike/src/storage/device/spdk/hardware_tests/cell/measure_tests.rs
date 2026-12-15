@@ -2023,7 +2023,7 @@ fn whole_inputs(scratch: &Scratch) -> (HashMap<String, String>, PathBuf) {
 }
 
 /// The filter that `unread_affinity` installs stays in force on the calling thread for the rest of the thread's life, so each later `sched_getaffinity` call of that thread fails with `EINVAL`.
-fn unread_affinity() -> Option<i32> {
+pub(crate) fn unread_affinity() -> Option<i32> {
     let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).expect("an errno");
     super::tools_tests::filter_calls(&[libc::SYS_sched_getaffinity], invalid);
     CpuSet::current()

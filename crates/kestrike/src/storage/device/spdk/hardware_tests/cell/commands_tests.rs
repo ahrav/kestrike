@@ -2868,9 +2868,10 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     let set = [
         "let pair = cpus()?;",
         "startable(&pair)?;",
-        "shape.cpus = Some(pair);",
+        "let (word, _, shape) = exercise.kinded(&workload, Some(pair))?;",
     ];
     assert_eq!((&held[..], body.matches("cpus()").count()), (&set[..], 1));
+    assert_eq!(body.matches("shape.cpus").count(), 0);
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -2921,6 +2922,58 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
         "the served pair's owner is a CPU of the serving thread's mask and its recovery the mask's other CPUs: {pair:?}"
     );
     assert!(!pair.recovery().is_empty(), "{pair:?}");
+}
+
+/// When `sched_getaffinity` returns `EINVAL` on the owner thread, `owner::cpus()` reports `recovery-cpus: the read of the thread's permitted CPUs: InvalidInput`. The owner serves zero requests, preserves the state directory, and exits with status 2. With readable affinity on the same two low CPUs, the owner serves one request and exits with status 0.
+#[test]
+fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2() {
+    let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("state");
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let base = super::inputs::Reader(&var).base().unwrap();
+    let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let owner = || {
+        let mut served = 0;
+        let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
+            served += 1;
+            0
+        });
+        (exit, served)
+    };
+    let stood = tree(&state);
+    let unread = || {
+        let answer = super::measure_tests::unread_affinity();
+        (answer, super::owner::cpus(), owner())
+    };
+    let (answer, read, refused) = match on_two_low_cpus(unread) {
+        Ok(ran) => ran,
+        Err(premise) => {
+            eprintln!("skipped: {premise}");
+            return;
+        }
+    };
+    assert_eq!(answer, Some(libc::EINVAL), "premise: the filter's answer");
+    let named = "recovery-cpus: the read of the thread's permitted CPUs: InvalidInput";
+    assert_eq!(read, Err(named.to_owned()));
+    assert_eq!(refused, (2, 0), "the refused owner serves nothing");
+    assert_eq!(tree(&state), stood, "the refused owner leaves its state");
+    let served = on_two_low_cpus(owner).unwrap();
+    assert_eq!(served, (0, 1), "the same inputs on the low CPUs");
 }
 
 /// `chosen` admits the digest `start` passed where it equals the digest of the bytes the owner admitted. An unset
@@ -2993,7 +3046,7 @@ fn the_owner_refuses_another_workload_than_start_chose_it_by_ahead_of_its_entry_
         "letworkload=admitted_workload(&exercise)?;",
         "letloaded=sha256_of(&workload);",
         "chosen(var,ordinal,&loaded)?;",
-        "let(word,_,mutshape)=exercise.kinded(&workload)?;",
+        "let(word,_,shape)=exercise.kinded(&workload,Some(pair))?;",
         "letbinder=kind(binder(&exercise.base),Some(&word))?;",
     ];
     let places: Vec<usize> = (order.iter())
@@ -3026,7 +3079,7 @@ fn the_owner_s_digest_check_on_low_cpus() {
     let exercise = Exercise::read(&var).unwrap();
     let (first, second) = of_one_kind_and_capacity();
     let kinded = |text: &str| {
-        let (word, _, shape) = exercise.kinded(text.as_bytes()).unwrap();
+        let (word, _, shape) = exercise.kinded(text.as_bytes(), None).unwrap();
         (word, shape)
     };
     // The medium is a simulated disk of 64 MiB, so each open takes the admitted workload's keys and classes at
@@ -11132,7 +11185,7 @@ fn the_pid_namespace_skip_stands_ahead_of_the_private_scratch_selection_at_every
             sites.push(name);
         }
     }
-    assert_eq!(sites.len(), 20, "{sites:?}");
+    assert_eq!(sites.len(), 21, "{sites:?}");
     for name in rows_ahead {
         assert!(sites.contains(&name), "{name}");
     }
@@ -11585,7 +11638,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     let once = concat!(
         "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letworkload=admitted_workload(exercise)?;",
-        "let(word,_,_)=exercise.kinded(&workload)?;",
+        "let(word,_,_)=exercise.kinded(&workload,None)?;",
         "Ok((word,sha256_of(&workload)))",
     );
     assert_eq!(

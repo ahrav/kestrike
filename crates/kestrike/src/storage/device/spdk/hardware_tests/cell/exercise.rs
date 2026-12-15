@@ -8,7 +8,7 @@ use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
-    CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
+    CellRig, Cpus, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{
@@ -383,11 +383,15 @@ impl Exercise {
     }
 
     pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
-        (self.kinded(bytes)).map(|(_, pattern, shape)| (pattern, shape))
+        (self.kinded(bytes, None)).map(|(_, pattern, shape)| (pattern, shape))
     }
 
     /// `kinded` returns the workload's kind word with the pattern and shape, all from one parse of `bytes`.
-    pub(crate) fn kinded(&self, bytes: &[u8]) -> Result<(String, Pattern, Shape), String> {
+    pub(crate) fn kinded(
+        &self,
+        bytes: &[u8],
+        cpus: Option<Cpus>,
+    ) -> Result<(String, Pattern, Shape), String> {
         let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes();
@@ -399,7 +403,7 @@ impl Exercise {
             classes,
             concurrency: 1,
             record: None,
-            cpus: None,
+            cpus,
         };
         if self.base.bytes != workload.volume_bytes() {
             return Err(Reader::name("BYTES"));
