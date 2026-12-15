@@ -47,24 +47,35 @@ panic's message.
 send), `sent 124`, `sent 130`, `sent 143` or `unstarted`. The program gets
 `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
 `SPDK_PKG_CONFIG_PATH` from the judge and the phase's own variables; every
-other variable is cleared. Its child has a parent-death SIGKILL. A phase's
-name is one path component and its program the first word of a nonempty
-`argv`.
+other variable is cleared. The program itself has a parent-death SIGKILL;
+the other members of its group have none, and a grader stops them by the
+group id in `<name>.pgid`. The program starts
+with descriptors 0, 1 and 2 alone: every other descriptor is marked
+close-on-exec ahead of `execve`. The runner finds the program as `execvp`
+does (a name with a slash as given, another name in each directory of the
+phase's `PATH`) and starts it by `execve` alone, so a file the kernel cannot
+run (`ENOEXEC`) is `unstarted`, with no shell. A phase's name is one path
+component and its program the first word of a nonempty `argv`.
 
 A phase's deadline is a count of whole seconds on `CLOCK_MONOTONIC`, the
 clock of Rust's `Instant` on Linux, which stops while the host is suspended.
 It runs from the spawn, after the phase's files are created, to the
 program's exit and the end of both its output streams. A deadline and two
 graces that `Instant` cannot hold are refused before any file is created; a
-grace of zero sends SIGKILL with SIGTERM. A stop flag that holds SIGINT or
+grace of zero sends SIGKILL with SIGTERM. Before any file, the runner also
+refuses a `<name>.status` that exists, a kernel that refuses
+`PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor of the judge itself, and a soft
+file-size limit (`RLIMIT_FSIZE`) under which a stream file of 64 MiB and one
+byte would raise SIGXFSZ. A stop flag that holds SIGINT or
 SIGTERM before the spawn, read before the phase's files are created and
 again after, records `sent 130` or `sent 143` and starts nothing.
 
 The phase sends SIGTERM to the group at the deadline, once the judge's stop
 flag holds SIGINT or SIGTERM, or once a stream copy, a stream's sync or the
-group id's record fails; it sends SIGKILL to the group a grace of whole
-seconds after that send, or at once when the program and both streams have
-ended. It records 124, 130 or 143; an end it first observes at or after the
+group id's record fails; it sends SIGKILL to the program itself and then to
+the group a grace of whole seconds after that send, or at once when the
+program and both streams have ended. A group signal that the kernel refuses
+with another error than an empty group (`ESRCH`) refuses the phase. It records 124, 130 or 143; an end it first observes at or after the
 deadline, or with the stop flag set, is recorded as that stop, and so is a
 program that outlives its SIGKILL by a grace, which a thread of the judge
 reaps once it ends. A stop flag of another signal, a failed stream copy,
@@ -72,8 +83,14 @@ sync or record, and an unsynced spawn diagnostic are refused. Each stream
 file keeps at most 64 MiB and one byte more; a stream over the limit is a
 failed copy, and its reader drains the rest. A phase that ended by itself
 writes its status once both stream files and the group id have synced,
-within a grace of its end and at least one second; a phase with a failed
-copy or sync writes no status, and a status whose own sync fails is removed.
+within a grace of its end and at least one second; a stopped phase waits as
+long for the group id and for each stream whose copy has ended. A phase with
+a failed copy or sync writes no status. Each record is written into
+`<file>.partial`, synced, and renamed to its name with `RENAME_NOREPLACE`, so
+the name appears once the record is synced and never replaces an entry; a
+record whose write or sync fails is removed. The runner's own threads block
+every signal but the ones a fault raises, so a handler installed without
+`SA_RESTART` interrupts none of their copies, records and waits.
 
 The phase signals its group and waits for its program through a process
 descriptor (`pidfd_open`, and `pidfd_send_signal` with
@@ -109,9 +126,14 @@ file, each item `- <name> <version>` at the first item's indentation, and
 refuses a top-level line that is no `<key>:` entry with a plain key of ASCII
 letters, digits, `_`, `-` and `.`, an indentation of another character than
 a space, a `tools` key with a value, a second `tools:` list, a repeated
-tool, another item form and a wanted tool with no pin. A `#` opens a comment
-at a line's start or after a space or a tab. A read refuses what is no
-regular file, a FIFO included, and a file of more than 64 MiB.
+tool, another item form, a tools item with a space character other than a
+space or a tab, a line break other than a line feed (a carriage return, a
+vertical tab, a form feed, U+0085, U+2028 and U+2029) and a wanted tool with
+no pin. A `#` opens a comment at a line's start or after a space or a tab,
+and a line's end loses its spaces and tabs alone. A read refuses what is no
+regular file, a FIFO included, and a file of more than 64 MiB; `ledger::row`,
+`ledger::pins` and `ledger::json` refuse a document of more than 16 MiB
+before they decode it, which bounds the tree a JSON decode builds.
 
 `receipt::target` takes a receipt path `FILE` whose last component names a
 file, at which no entry stands, and whose directory resolves outside the
