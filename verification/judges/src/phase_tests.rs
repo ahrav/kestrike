@@ -449,14 +449,19 @@ fn helper() {
             "for i in 1 2 3 4 5 6 7 8; do echo x; sleep 0.3; done",
         ],
         "xfsz" => &["sh", "-c", "grep SigIgn /proc/$$/status"],
+        "relative" => &["tool"],
         _ => &["sleep", "30"],
     };
     let argv: Vec<String> = words.iter().map(|word| word.to_string()).collect();
-    let env = [("KESTRIKE_REQUIRE_BODY".to_owned(), "1".to_owned())];
+    let (key, value, cwd) = match case.as_str() {
+        "relative" => ("PATH", "bin", Path::new("work")),
+        _ => ("KESTRIKE_REQUIRE_BODY", "1", dir.as_path()),
+    };
+    let env = [(key.to_owned(), value.to_owned())];
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
-        cwd: &dir,
+        cwd,
         env: &env,
         seconds: 60,
     };
@@ -1806,19 +1811,15 @@ fn a_program_is_looked_up_in_each_directory_of_path_as_execvp_does() {
 fn a_relative_path_entry_under_a_relative_phase_directory_is_found_once() {
     let scratch = fresh();
     program(
-        &scratch.path().join("bin"),
+        &scratch.path().join("work/bin"),
         "tool",
         "#!/bin/sh\necho found\n",
     );
-    let here = std::env::current_dir().expect("the case's directory");
-    let up = "../".repeat(here.components().count() - 1);
-    let below = scratch
-        .path()
-        .strip_prefix("/")
-        .expect("an absolute scratch path");
-    let cwd = PathBuf::from(up).join(below);
-    assert!(cwd.is_relative());
-    let status = named_run(&scratch, &cwd, "tool", "bin");
-    assert_eq!(status, Status::Exited(0));
+    let output = helper_process("relative", scratch.path())
+        .current_dir(scratch.path())
+        .output()
+        .expect("the helper");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("helper: ran: Exited(0)"), "{printed}");
     assert_eq!(recorded(&scratch, "out"), "found\n");
 }
