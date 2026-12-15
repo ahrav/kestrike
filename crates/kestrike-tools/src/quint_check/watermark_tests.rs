@@ -1,6 +1,4 @@
 //! The tests compare watermark cases with the rows of `watermark_recorded.json`.
-//! The document holds the blob of `quint/watermark_check.py`,
-//! `fd0a2dccd819a873031649655fdb0cd70d915ec1`.
 
 use super::super::recorded_tests::control;
 use super::*;

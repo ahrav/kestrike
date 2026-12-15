@@ -93,12 +93,12 @@ const RUNS: [(&str, &[&str], &str); 21] = [
         concat!(r#"ev.res == "Unknown" and hist.length() == 2 and held.ver == 1 and late == 0 and "#,
                 "not(witnessUnknownCommitted)")),
     ("watermark-run-drop-admitted-after-restart",
-        &["otherPublishes", "readPass", "bumpPass", "dropPass", "restart", "readPass"],
-        concat!(r#"ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} and cks[3].n == 0 and "#,
-                "hist[3] == 1 and seen.ck.n == 0")),
+        &["other", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", "readPass"],
+        concat!(r#"ev.res == "Ok" and floor == {at: 1, n: 1} and mark == {ver: 5, e: 2} and cks[4].n == 0 and "#,
+                "hist[4] == 2 and seen.ck.n == 0")),
     ("watermark-run-drop-unknown-then-read",
-        &["otherPublishes", "readPass", "bumpPass", "dropTimeoutCommit", "restart", "readPass"],
-        r#"ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} and cks[3].n == 0"#),
+        &["other", "otherPublishes", "readPass", "bumpPass", "dropTimeoutCommit", "restart", "readPass"],
+        r#"ev.res == "Ok" and floor == {at: 1, n: 1} and mark == {ver: 5, e: 2} and cks[4].n == 0"#),
     ("watermark-run-early-clear-refused", EARLY_CLEAR,
         concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == UNNAMED and pres == {at: 0, n: 1} and "#,
                 "mark == {ver: 2, e: 0}")),
@@ -137,7 +137,9 @@ const RUNS: [(&str, &[&str], &str); 21] = [
         BENEATH_FLOOR_OUTCOME),
 ];
 
-const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 4] = [
+const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 6] = [
+    ("watermark-run-drop-admitted-after-restart", &[SIX_VERSIONS]),
+    ("watermark-run-drop-unknown-then-read", &[SIX_VERSIONS]),
     ("watermark-run-older-behind-the-clear", &[SIX_VERSIONS]),
     ("watermark-run-dropped-named-again", &[SIX_VERSIONS]),
     (

@@ -5802,10 +5802,11 @@ checked with `BOUND` set to the recipe's length, each with its reachability
 case; `watermark-run-timeout-after-other`, a bump whose reply is lost behind
 another writer's commit, appends nothing and does not meet that witness.
 Fourteen runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
-in which the client adopts a checkpoint by its bump and drops it, and the
-next process admits the cleared record from the log and keeps the dropped
+in which the client adopts a capture of value 1 by its bump and drops it, and
+the next process admits the cleared record from the log and keeps the dropped
 checkpoint as its floor; `watermark-run-drop-unknown-then-read`, the same
-behind a drop whose reply is lost after its commit;
+behind a drop whose reply is lost after its commit; both run on the
+six-version copy of the model, since the drop's record is the fifth version;
 `watermark-run-early-clear-refused` and
 `watermark-run-restarted-reader-holds-no-presence`, a reading process and
 its successor; `watermark-run-one-version-clear-refused`, in which a process

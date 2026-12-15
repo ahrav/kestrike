@@ -17,6 +17,17 @@ const DOCUMENT: &str = include_str!("sweep_recorded.json");
 const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
 const OVER_COMMIT: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
+/// `OVER_COMMIT` holds these blob IDs for the watermark model and check program.
+const OVER_WATERMARK: [(&str, &str); 2] = [
+    (
+        "quint/watermark.qnt",
+        "b8e4bff16e6953810bff6cfff55adac33cfc88aa",
+    ),
+    (
+        "quint/watermark_check.py",
+        "fd0a2dccd819a873031649655fdb0cd70d915ec1",
+    ),
+];
 static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     recorded_tests::blobs(DOCUMENT)
         .unwrap()
@@ -37,8 +48,9 @@ static OVER: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     blobs
 });
 
-/// The sweep recording names blob IDs of `OVER_COMMIT` for the paths of `recorded.over.paths` and
-/// blob IDs of `FROZEN_COMMIT` for every other path.
+/// For a path in `recorded.over.changed`, the sweep recording holds the blob ID of that path's changed text.
+/// For the other paths in `recorded.over.paths` it holds the blob ID from `OVER_COMMIT`, and for every other
+/// path the blob ID from `FROZEN_COMMIT`.
 pub(super) fn frozen_blob(path: &str) -> &'static str {
     OVER.get(path).unwrap_or_else(|| &BLOBS[path])
 }
@@ -63,6 +75,16 @@ fn the_recording_binds_every_frozen_script() {
     assert_eq!(text(get(head, "python")), "3.9.25");
     assert_eq!(frozen_blob("quint/check.py"), RUNNER_BLOB);
     assert_eq!(OVER.len(), 8);
+    let over = get(head, "over");
+    let changed: Vec<_> = array(get(over, "changed")).iter().map(text).collect();
+    assert!(changed.iter().all(|path| OVER.contains_key(*path)));
+    for (path, second) in OVER_WATERMARK {
+        assert_eq!(
+            frozen_blob(path) != second,
+            changed.contains(&path),
+            "{path}"
+        );
+    }
     let native = RUN_TABLE
         .iter()
         .copied()

@@ -479,8 +479,13 @@ checks the frozen writer blob ID and the row counts.
 
 A recording whose header holds `over` was taken from the tree of the header's `commit` with the paths
 `over.paths` lists taken from the commit `over.commit`: the check programs and models of the suffix,
-preserve, watermark and join families as the cold fallback's cases state them. `frozen_blob` of
-`crates/kestrike-tools/src/quint_check/sweep_tests.rs` gives the second commit's blob for those
+preserve, watermark and join families as the cold fallback's cases state them. A header's
+`over.changed` lists each of those paths whose text the recording took changed from the second
+commit's: the watermark check program, whose two drop runs clear a capture of value 1. No commit
+holds that text, since the tree holds no Python file, and `watermark_recorded.json` names its blob
+in `blobs`.
+`frozen_blob` of `crates/kestrike-tools/src/quint_check/sweep_tests.rs` gives the changed text's blob
+for a path `over.changed` of the sweep recording lists and the second commit's blob for the other
 paths. A header's `over.rows` or `over.properties` names the rows taken again where the other rows
 keep their first recording.
 
