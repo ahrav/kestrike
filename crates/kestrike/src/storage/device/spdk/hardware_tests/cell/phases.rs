@@ -2,6 +2,7 @@
 
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -225,7 +226,7 @@ impl Peer for Pipes {
 impl Step {
     /// `new` enables `O_NONBLOCK` on both pipes and preserves their other status flags; the command's input check, [`stepping`](super::measure::stepping), holds `go` and `ready` to ends of two pipes ahead of it. Each [`PHASES`] line fits within `PIPE_BUF`, so a single write to `ready` sends the whole line or fails.
     pub(crate) fn new(go: PipeReader, ready: PipeWriter) -> io::Result<Self> {
-        Self::read_through(go, ready, Box::new(readable))
+        Self::with_readable(go, ready, Box::new(readable))
     }
 
     #[cfg(test)]
@@ -234,11 +235,11 @@ impl Step {
         ready: PipeWriter,
         readable: Readable,
     ) -> io::Result<Self> {
-        Self::read_through(go, ready, readable)
+        Self::with_readable(go, ready, readable)
     }
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
-    fn read_through(go: PipeReader, ready: PipeWriter, readable: Readable) -> io::Result<Self> {
+    fn with_readable(go: PipeReader, ready: PipeWriter, readable: Readable) -> io::Result<Self> {
         let packet = packet_bytes(LinuxPlatform.page_size())?;
         for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
@@ -344,22 +345,24 @@ pub(crate) fn released(
     step.ask(Ask::Say(line))?;
     let (mut heard, mut most) = (0, WATCH);
     loop {
-        let ended = match step.looked(heard, most.min(until(Some(at), limit_us).max(FLOOR))) {
+        let left = until(Some(at), limit_us);
+        let next = match step.looked(heard, most.min(left.max(FLOOR))) {
+            Ok(Some(got)) if heard + got == whole => ControlFlow::Break(Ok(())),
             Ok(Some(got)) => {
                 (heard, most) = (heard + got, WATCH);
-                (heard == whole).then_some(Ok(()))
+                ControlFlow::Continue(())
             }
             Ok(None) => {
                 most = POLL;
-                None
+                ControlFlow::Continue(())
             }
-            Err(cut) => Some(Err(cut)),
+            Err(cut) => ControlFlow::Break(Err(cut)),
         };
-        if ended.is_none() {
+        if next.is_continue() {
             turn();
         }
         at = reading(clock, limit_us)?;
-        if let Some(ended) = ended {
+        if let ControlFlow::Break(ended) = next {
             return ended;
         }
     }

@@ -2622,7 +2622,7 @@ fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives_whole_or_in_two_parts() 
 fn within<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(run()));
-    ended.recv_timeout(Duration::from_secs(20)).ok()
+    ended.recv_timeout(HELD).ok()
 }
 
 #[test]
@@ -3002,7 +3002,8 @@ pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
             .unwrap()
     });
     let listed: Vec<i32> = open.collect();
-    (listed.into_iter())
+    listed
+        .into_iter()
         .filter(|&fd| placed(fd) == Some(pipe))
         .collect()
 }
@@ -3460,11 +3461,12 @@ const ONE_DRAINED_HIT: [(&str, u64, u64); 5] = [
     ("refill", 0, 0),
 ];
 
+const DRAINED_CUT: &str = "saturation: 1 of its hits reported from the draining state";
+
 /// Gated and ungated runs share the same cut contract: when the draining state reports the first saturation `get` as a hit, sampling ends with saturation closed.
 fn cut_at_its_drained_hit(ran: &Ran) -> Vec<Phase> {
     assert_eq!(counts(ran), ONE_DRAINED_HIT);
-    let cut = "saturation: 1 of its hits reported from the draining state";
-    assert_eq!(cut_of(ran), Some(cut));
+    assert_eq!(cut_of(ran), Some(DRAINED_CUT));
     let (_, _, phases) = form(ran.samples.text());
     assert_eq!(names(&phases), ["load", "steady", "saturation"]);
     assert!(ran.samples.whole(), "the saturation is closed");
@@ -3556,8 +3558,6 @@ fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_
     );
     assert!(span.compared_bytes > Some(span.hit_bytes));
 
-    let cut = "saturation: 1 of its hits reported from the draining state";
-    let read = ONE_DRAINED_HIT;
     let state = Scratch::new();
     let inputs = super::measure_tests::inputs(state.path());
     let unstarted =
@@ -3570,11 +3570,11 @@ fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_
         super::measure_tests::provenance(),
     );
     let counted = &end.record["gets_reported_from_draining"];
-    for (phase, hit, other) in read {
+    for (phase, hit, other) in ONE_DRAINED_HIT {
         let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
         assert_eq!(pair, (&hit.into(), &other.into()), "{phase}");
     }
-    assert_eq!((end.exit, &end.record["cut"]), (1, &cut.into()));
+    assert_eq!((end.exit, &end.record["cut"]), (1, &DRAINED_CUT.into()));
 
     assert_eq!(written, "load\nsteady\nsaturation\n");
     assert_eq!(ran.opens.len(), 1);
