@@ -19,16 +19,17 @@ frozen path:
   the result of each rule for overlong `PATH` entries, `Overlong::Refused` and
   `Overlong::Skipped`.
 - `crates/kestrike-tools/src/fixtures/quint.rs`, in the doc comment of `run` alone. It
-  states that the start `run` takes skips each overlong `PATH` entry, and it names the
-  sealed start of the pool, through `exec_last`, as the start that refuses an overlong
-  entry ahead of the last with `InvalidInput`.
+  states that the start `run` takes skips each overlong `PATH` entry. It states that
+  `run_with_limit`, whose sealed start registers `exec_last`, refuses a bare name with
+  `InvalidInput` where an overlong entry stands ahead of the last, and that the pool
+  hands that start a path its lookup resolved with each overlong entry skipped.
 - `crates/kestrike-tools/src/fixtures/write.rs`, in code. The writer's read of the model
-  and of each trace opens the file with `O_NONBLOCK` and `O_NOFOLLOW`, refuses an entry
-  that is no regular file before it reads, and reads at most the file's size at the open,
-  under a bound of 64 MiB that the module states: a FIFO at a trace path is refused with
-  no block, a symbolic link fails the open, and a file past the bound, or one that grows
-  or shrinks while it is read, is refused. `drained` keeps its contract for its other
-  callers.
+  and of each trace opens the file with `O_NONBLOCK`, `O_NOFOLLOW` and `O_NOCTTY`,
+  refuses an entry that is no regular file before it reads, and accepts exactly the
+  file's size at the open, under a bound of 64 MiB that the module states: a FIFO at a
+  trace path is refused with no block, a symbolic link fails the open, and a file past
+  the bound, or one that grows or shrinks while it is read, is refused. `drained` keeps
+  its contract for its other callers.
 
 Outside the frozen paths, the cases of the writer's reads
 (`crates/kestrike-tools/src/fixtures_tests.rs`) and the doc comment of one case of the
