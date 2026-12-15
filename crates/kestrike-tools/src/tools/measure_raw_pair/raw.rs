@@ -4,7 +4,9 @@
 //! Line 1 is `{"raw":WHICH,"kind":K,"seed":S,"workload_sha256":H,"built_from":C,"facts":{...}}`. Five parts follow
 //! in the order of [`Which::parts`], each opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by
 //! `{"part":NAME,"end_us":N}` around its rows `[intended_us,start_us,end_us,op,class,outcome]`. Every line holds
-//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows.
+//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows. A line
+//! is one JSON value with no white space around it, and an object's members stand in the order above, as the
+//! raw cases write them.
 //!
 //! What an accepted file holds:
 //!
@@ -12,9 +14,14 @@
 //!   digits, and its `facts` follow the ceiling run's derivation: the volume's block is a power of two from 512
 //!   to 4,096 bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the
 //!   commands of the longest object at that block and transfer; the wire's `data_datagrams` are each class's
-//!   `ceil((body + metadata) / 8192)`.
+//!   `ceil((body + metadata) / 8192)`. No volume's file is one of a workload whose `raw_flush` is true: the raw
+//!   volume case refuses its plan. The last member of the `facts` is `"plan_sha256"`, 64 lowercase hexadecimal
+//!   digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by, and the reader holds
+//!   it to the SHA-256 of the plan `plan::text` prints for the workload, so a file that was run by another plan
+//!   is refused.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
-//!   part's begin plus the tape's offset, and carries the tape row's operation and class.
+//!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
+//!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it.
 //! - The rate parts have the depths 1 and `concurrency`, run for `saturation_s` or longer, and hold their one
 //!   operation over the classes of their tape section in order, from its first row again behind its last; each
 //!   row is intended at its start, and at most the part's depth of rows are in flight at a row's start, a row
@@ -33,15 +40,18 @@ use std::collections::BinaryHeap;
 use std::fmt;
 use std::io::{BufRead, Read};
 
+use super::plan;
 use super::schedule::Schedule;
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{self, Value};
+use crate::measure::sha256;
 use crate::measure::workload::Workload;
 
 pub const LINE_MAX_BYTES: usize = 4096;
 
-/// The payload of a DATA datagram and the unit a command starts at, in bytes.
+/// The longest payload of a DATA datagram, in bytes.
 const DATA_BYTES: u64 = 8192;
+/// The unit a command of the volume starts at, in bytes.
 const UNIT_BYTES: u64 = 4096;
 /// The driver's largest command, in bytes.
 const COMMAND_MAX_BYTES: u64 = 256 << 10;
@@ -230,15 +240,15 @@ impl<R: BufRead> Lines<R> {
         }
     }
 
-    /// The next line without its line feed, or `None` at the file's end.
-    fn next(&mut self) -> Result<Option<&str>, Refused> {
+    /// Reads the next line into `line`, without its line feed, and returns whether the file held one.
+    fn advance(&mut self) -> Result<bool, Refused> {
         self.line.clear();
         let mut bounded = Read::take(&mut self.source, LINE_MAX_BYTES as u64 + 1);
         let read = bounded.read_until(b'\n', &mut self.line);
         self.at += 1;
         match read {
             Err(error) => return Err(self.refused(format!("is not read: {error}"))),
-            Ok(0) => return Ok(None),
+            Ok(0) => return Ok(false),
             Ok(_) => {}
         }
         if self.line.pop() != Some(b'\n') {
@@ -248,42 +258,33 @@ impl<R: BufRead> Lines<R> {
             };
             return Err(self.refused(reason));
         }
-        match std::str::from_utf8(&self.line) {
-            Ok(line) => Ok(Some(line)),
-            Err(_) => Err(Refused {
-                line: self.at,
-                reason: "is not UTF-8".to_owned(),
-            }),
+        match self.line.trim_ascii() == self.line {
+            true => Ok(true),
+            false => Err(self.refused("holds white space around its value")),
         }
     }
 
-    /// The next line as one JSON value, or `None` at the file's end.
+    /// The next line as one JSON value, or `None` at the file's end. The value is read from the line's bytes,
+    /// so a line that is no UTF-8 is no JSON value.
     fn value(&mut self) -> Result<Option<Value>, Refused> {
-        let Some(line) = self.next()? else {
+        if !self.advance()? {
             return Ok(None);
-        };
-        let parsed = reader::parse(line.as_bytes());
-        parsed.map(Some).map_err(|fault| Refused {
-            line: self.at,
-            reason: format!("is no JSON value: {fault}"),
-        })
+        }
+        let parsed = reader::parse(&self.line);
+        let parsed = parsed.map_err(|fault| self.refused(format!("is no JSON value: {fault}")));
+        parsed.map(Some)
     }
 }
 
-/// The members of `value` under `keys`, where `value` is an object of exactly those members.
+/// The members of `value` in the order of `keys`, where `value` is an object of exactly those members in that
+/// order.
 fn members<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v Value; N]> {
     let Value::Object(held) = value else {
         return None;
     };
-    let found = |key: &str| {
-        held.iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    };
-    let values: Vec<&Value> = keys.iter().filter_map(|key| found(key)).collect();
-    (held.len() == N)
-        .then_some(values)
-        .and_then(|values| values.try_into().ok())
+    let held: &[(String, Value); N] = held.as_slice().try_into().ok()?;
+    let named = held.iter().zip(keys).all(|((name, _), key)| name == key);
+    named.then(|| held.each_ref().map(|(_, value)| value))
 }
 
 fn integer(value: &Value) -> Option<u64> {
@@ -311,16 +312,29 @@ fn totals(workload: &Workload) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// Checks a header's `facts` against the ceiling run's derivation for `workload`.
+/// Checks a header's `facts` against the ceiling run's derivation for `workload`, and their last member, the
+/// digest of the plan the case ran by, against the plan the tool prints for `workload`.
 fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
-    match which {
+    let planned = match which {
         Which::Volume => {
-            let keys = ["sector_bytes", "transfer_bytes", "large_commands"];
-            let held = members(facts, keys).map(|values| values.map(integer));
-            let Some([Some(sector), Some(transfer), Some(commands)]) = held else {
-                return Err("holds other facts than the volume's three".to_owned());
+            if workload.raw_flush() {
+                let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
+                return Err(flushed.to_owned());
+            }
+            let other = "holds other facts than the volume's three and its plan's digest";
+            let keys = [
+                "sector_bytes",
+                "transfer_bytes",
+                "large_commands",
+                "plan_sha256",
+            ];
+            let [sector, transfer, commands, planned] = members(facts, keys).ok_or(other)?;
+            let [Some(sector), Some(transfer), Some(commands)] =
+                [sector, transfer, commands].map(integer)
+            else {
+                return Err(other.to_owned());
             };
             if !sector.is_power_of_two() || !(512..=UNIT_BYTES).contains(&sector) {
                 return Err(format!("states a block of {sector} bytes"));
@@ -329,37 +343,44 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             if !whole || !(UNIT_BYTES..=COMMAND_MAX_BYTES).contains(&transfer) {
                 return Err(format!("states a largest transfer of {transfer} bytes"));
             }
-            let rounded = totals
-                .iter()
-                .map(|total| total.checked_next_multiple_of(sector));
-            let rounded = rounded.collect::<Option<Vec<u64>>>().ok_or(unrounded)?;
-            let derived = rounded.into_iter().max().unwrap_or(0).div_ceil(transfer);
-            match commands == derived {
-                true => Ok(()),
-                false => Err(format!(
+            let longest = totals.iter().copied().max().unwrap_or(0);
+            let rounded = longest.checked_next_multiple_of(sector).ok_or(unrounded)?;
+            let derived = rounded.div_ceil(transfer);
+            if commands != derived {
+                return Err(format!(
                     "states {commands} commands for the longest object, and the derivation gives {derived}"
-                )),
+                ));
             }
+            planned
         }
         Which::Wire => {
-            let stated = match members(facts, ["data_datagrams"]) {
-                Some([Value::Array(counts)]) => counts.iter().map(integer).collect(),
+            let other = "holds other facts than the wire's datagram counts and its plan's digest";
+            let [counts, planned] =
+                members(facts, ["data_datagrams", "plan_sha256"]).ok_or(other)?;
+            let stated = match counts {
+                Value::Array(counts) => counts.iter().map(integer).collect(),
                 _ => None,
             };
-            let Some(stated): Option<Vec<u64>> = stated else {
-                return Err("holds other facts than the wire's datagram counts".to_owned());
-            };
+            let stated: Vec<u64> = stated.ok_or(other)?;
             let derived: Vec<u64> = totals
                 .iter()
                 .map(|total| total.div_ceil(DATA_BYTES))
                 .collect();
-            match stated == derived {
-                true => Ok(()),
-                false => Err(format!(
+            if stated != derived {
+                return Err(format!(
                     "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
-                )),
+                ));
             }
+            planned
         }
+    };
+    let printed = sha256::hex(plan::text(workload).as_bytes());
+    match word(planned) {
+        Some(stated) if stated == printed => Ok(()),
+        Some(stated) if sha256::is_hex(stated) => {
+            Err("was run by another plan than the workload's".to_owned())
+        }
+        _ => Err("names no plan digest of 64 lowercase hexadecimal digits".to_owned()),
     }
 }
 
@@ -417,14 +438,13 @@ impl<R: BufRead> Opened<R> {
             at: 0,
             line: Vec::new(),
         };
-        let header = match lines.next()? {
-            Some(line) => line.to_owned(),
-            None => return Err(lines.refused("the file is empty")),
+        let Some(value) = lines.value()? else {
+            return Err(lines.refused("the file is empty"));
         };
-        let parsed = reader::parse(header.as_bytes());
-        let value = parsed.map_err(|fault| lines.refused(format!("is no JSON value: {fault}")))?;
         let (seed, commit) =
             head(which, &value, workload).map_err(|reason| lines.refused(reason))?;
+        // The value was read from the line's bytes as UTF-8, so the text is the line as the file holds it.
+        let header = String::from_utf8_lossy(&lines.line).into_owned();
         Ok(Self {
             which,
             lines,
@@ -479,9 +499,9 @@ impl<R: BufRead> Opened<R> {
             part(single_above, Follows::Load, 1)?,
             part(above, Follows::Load, depth)?,
         ];
-        match self.lines.next()? {
-            Some(_) => Err(self.lines.refused("stands behind the last part")),
-            None => Ok(Raw {
+        match self.lines.advance()? {
+            true => Err(self.lines.refused("stands behind the last part")),
+            false => Ok(Raw {
                 which: self.which,
                 header: self.header,
                 parts,
@@ -543,17 +563,9 @@ impl<R: BufRead> Opened<R> {
             let value = value
                 .ok_or_else(|| self.lines.refused(format!("the part {name} is not closed")))?;
             let Value::Array(row) = &value else {
-                let closed = members(&value, ["part", "end_us"]);
-                let fault = match closed.map(|[part, end]| (word(part), integer(end))) {
-                    Some((Some(part), Some(end_us))) if part == name && end_us >= last_us => {
-                        return Ok((samples, end_us));
-                    }
-                    Some((Some(part), Some(_))) if part == name => {
-                        format!("the part {name} closes ahead of a row's end")
-                    }
-                    _ => format!("is no row and no closing line of the part {name}"),
-                };
-                return Err(self.lines.refused(fault));
+                let closed = closing(&value, name, (begin_us, last_us));
+                let closed = closed.map_err(|reason| self.lines.refused(reason))?;
+                return Ok((samples, closed));
             };
             let expected = expected(schedule, follows, samples.len());
             let read = sample(self.which, row, begin_us, expected);
@@ -586,21 +598,35 @@ impl<R: BufRead> Opened<R> {
         let opened = members(&value, ["part", "depth", "begin_us"]);
         let opened =
             opened.map(|[part, depth, begin]| (word(part), integer(depth), integer(begin)));
-        let fault = match opened {
-            Some((Some(part), Some(found), Some(begin_us))) if part == name => {
-                if found != depth {
-                    format!(
-                        "gives the part {name} the depth {found}, and the workload gives {depth}"
-                    )
-                } else if begin_us < after_us {
-                    format!("begins the part {name} ahead of the end of the part before it")
-                } else {
-                    return Ok(begin_us);
-                }
+        let begun = match opened {
+            Some((Some(part), Some(found), Some(_))) if part == name && found != depth => Err(
+                format!("gives the part {name} the depth {found}, and the workload gives {depth}"),
+            ),
+            Some((Some(part), Some(_), Some(begin_us))) if part == name && begin_us < after_us => {
+                Err(format!(
+                    "begins the part {name} ahead of the end of the part before it"
+                ))
             }
-            _ => format!("does not open the part {name}"),
+            Some((Some(part), Some(_), Some(begin_us))) if part == name => Ok(begin_us),
+            _ => Err(format!("does not open the part {name}")),
         };
-        Err(self.lines.refused(fault))
+        begun.map_err(|reason| self.lines.refused(reason))
+    }
+}
+
+/// Reads `value` as the closing line of the part `name`, which began at `begin_us` and whose last row ended at
+/// `last_us`, or at `begin_us` where it holds no row, and returns the part's end.
+fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result<u64, String> {
+    let closed = members(value, ["part", "end_us"]);
+    match closed.map(|[part, end]| (word(part), integer(end))) {
+        Some((Some(part), Some(end_us))) if part == name && end_us < begin_us => {
+            Err(format!("the part {name} closes ahead of its begin"))
+        }
+        Some((Some(part), Some(end_us))) if part == name && end_us < last_us => {
+            Err(format!("the part {name} closes ahead of a row's end"))
+        }
+        Some((Some(part), Some(end_us))) if part == name => Ok(end_us),
+        _ => Err(format!("is no row and no closing line of the part {name}")),
     }
 }
 
@@ -693,7 +719,12 @@ fn sample(
         return Err("holds stamps out of their order".to_owned());
     }
     let (due, source) = match expected.offset_us {
-        Some(offset) => (begin_us.saturating_add(offset), "the tape"),
+        Some(offset) => {
+            let due = begin_us.checked_add(offset);
+            let due =
+                due.ok_or("is intended by the tape behind the last microsecond a stamp holds")?;
+            (due, "the tape")
+        }
         None => (start, "its start"),
     };
     if intended != due {

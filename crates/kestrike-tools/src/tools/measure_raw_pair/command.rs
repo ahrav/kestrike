@@ -4,8 +4,10 @@
 //! value.
 //!
 //! `run` returns the exit status: 0 once the plan or the lines are written whole, 1 for an input refused or
-//! unread and for a record that is not created, 2 for a usage fault, 3 where the plan, the lines or the
-//! record are not written whole. A run that exits 1 or 2 leaves standard output empty and creates no record.
+//! unread and for a record that is not created, 2 for a usage fault or a target other than 64-bit Linux on
+//! x86-64 or aarch64, 3 where the plan, the lines or the record are not written whole: standard output is not
+//! duplicated, or a write to it or to the record, or the record's sync, returns an error. A run that exits 1
+//! or 2 leaves standard output empty and creates no record.
 //! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
 //! every word: no raw case's file of it would be read.
 
@@ -68,9 +70,10 @@ A workload file is read up to 1 MiB, and one whose open part, requests_per_secon
 than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written
 whole. Exit 1 for an input refused or unread and for a record that is not created, a path that holds an
 entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
-target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where a write of the
-plan, of the lines or of the record, or the record's sync, returns an error: the record is written ahead of
-the lines, so FILE can then stand, whole or in part, and a second run takes another path.";
+target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where the duplication of
+standard output, a write of the plan, of the lines or of the record, or the record's sync returns an error:
+the record is written ahead of the lines, so FILE can then stand, whole or in part, and a second run takes
+another path.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {

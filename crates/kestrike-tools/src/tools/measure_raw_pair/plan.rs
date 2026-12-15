@@ -17,8 +17,10 @@ pub const NAMES: [&str; 8] = [
     "raw_flush",
 ];
 
-/// The plan of `workload`: each class's object bytes and metadata bytes, the population, the span in GiB, the
-/// depth of the rate parts, the seconds of the open part and of each rate part, and whether a write is flushed.
+/// The plan of `workload`, the workload's own figures: each class's object bytes and metadata bytes, the
+/// population, the span in GiB, the depth of the rate parts, the seconds of the tape's open section the open
+/// part holds, the seconds a rate part holds its depth, and whether the workload asks for a flush behind a
+/// write, which the raw volume case refuses.
 pub fn text(workload: &Workload) -> String {
     let joined = |values: &[u64]| {
         let words: Vec<String> = values.iter().map(u64::to_string).collect();
@@ -43,4 +45,4 @@ pub fn text(workload: &Workload) -> String {
 
 #[cfg(test)]
 #[path = "plan_tests.rs"]
-mod tests;
+pub(crate) mod tests;
