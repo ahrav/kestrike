@@ -1897,8 +1897,9 @@ impl Report {
     }
 
     /// A host scenario's credit: the first failed verdict ([`Report::failures`]), then the scenario's first broken
-    /// outcome or missing witness, then the first other verdict the scenario judges that did not pass, and for a
-    /// hostile profile `Unrun(HOSTILE)`.
+    /// outcome or missing witness, then any verdict for a mismatch between a shard's record history and its store
+    /// versions ([`hosts::unpaired`]), then the first other verdict the scenario judges that did not pass, and
+    /// for a hostile profile `Unrun(HOSTILE)`.
     fn hosted_credit(&self) -> Verdict {
         let scenario = self.config.scenario;
         let verdicts = self.verdicts.named();
@@ -1908,6 +1909,9 @@ impl Report {
         let expected = hosts::expected(self);
         if !expected.passed() {
             return expected;
+        }
+        if let Some(unpaired) = hosts::unpaired(self) {
+            return unpaired;
         }
         let open = (verdicts.iter()).find(|(name, v)| !v.passed() && scenario.judges(name));
         match (open, self.config.profile) {

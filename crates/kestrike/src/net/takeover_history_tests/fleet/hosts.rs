@@ -1943,6 +1943,20 @@ fn paired(report: &super::Report, shard: u32) -> Option<(&[ShardRecord], &[u64])
     Some((&versions[..], stored))
 }
 
+pub(crate) const HISTORY_ROWS: &str =
+    "a shard's record history is not one filed row that its store versions number";
+
+pub(crate) fn unpaired(report: &super::Report) -> Option<super::Verdict> {
+    let ids = report.shards.iter().map(|row| row.placement.shard.get());
+    let refused = ids
+        .into_iter()
+        .find(|&shard| paired(report, shard).is_none())?;
+    Some(super::Verdict::Fail(
+        HISTORY_ROWS,
+        format!("shard {refused}"),
+    ))
+}
+
 /// The returning tenures the fence-before-admission check judged: those with a logged first admission.
 fn fence_checked(report: &super::Report) -> usize {
     let admitted = |shard: u32, tenure: Tenure| {

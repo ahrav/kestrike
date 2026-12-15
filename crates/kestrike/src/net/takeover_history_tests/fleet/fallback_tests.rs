@@ -1586,6 +1586,43 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
         None,
         "the next shard's history row filed twice with equal records and no recorded drop"
     );
+    let unpaired = Verdict::Fail(hosts::HISTORY_ROWS, format!("shard {}", next.get()));
+    let mut foreign = legal.clone();
+    for record in &mut foreign.evidence.histories[beside].1 {
+        record.shard = faulted;
+    }
+    let mut unversioned = legal.clone();
+    unversioned.evidence.shard_versions.remove(beside);
+    let mut misnumbered = legal.clone();
+    for version in &mut misnumbered.evidence.shard_versions[beside].1 {
+        *version += 1;
+    }
+    let refused = [
+        (
+            "every record of the next shard's row under the faulted shard's id",
+            &foreign,
+        ),
+        ("no row of store versions of the next shard", &unversioned),
+        (
+            "the next shard's store versions each one above the store's",
+            &misnumbered,
+        ),
+        (
+            "the next shard's history row filed twice with equal records",
+            &twin,
+        ),
+    ];
+    let mut credited = Vec::new();
+    for (name, report) in refused {
+        let judged = (
+            hosts::checkpoint_outcome(report),
+            hosts::expected(report),
+            report.credit(),
+        );
+        let required = (None, Verdict::Pass, unpaired.clone());
+        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
+    }
+    assert!(credited.is_empty(), "{credited:#?}");
 }
 
 /// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.
