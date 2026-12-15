@@ -2239,6 +2239,7 @@
     "chain-at-cap",
     "first-hit-slow",
     "load-refused",
+    "load-refused-clock",
     "owner-attach-ended",
     "publication-stuck",
     "replacement-exhausted",

@@ -1657,6 +1657,10 @@ fn each_store_error_maps_to_its_verdict() {
             Verdict::Wait(Reason::Store),
         ),
         (
+            ReconcileError::Store(StoreError::Refused(Refusal::Unsent)),
+            Verdict::Wait(Reason::Store),
+        ),
+        (
             ReconcileError::Store(StoreError::Withdrawn),
             Verdict::Alarm(Reason::Withdrawn),
         ),

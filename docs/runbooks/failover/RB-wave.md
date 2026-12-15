@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -26,10 +26,62 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   the directory lists, no admission puts a shard's owner and its standby in flight together. The pair check reads
   the records of those shards. For a shard the directory omits, the gate refuses `inventory` a restart or a
   handoff whose host, or whose handoff's target, reports a volume of that shard whose last read record reads
-  neither retired nor deleted, or that the host has not read (`Gate::check`). A named standby of such a shard
-  whose fresh report lists no volume of it shows the gate no counted volume of it, so the gate admits its restart,
-  and a handoff onto it, beside the shard's owner in flight. A missing entry does not show that the host holds
-  no live attach of the shard: where it still holds one, the owner can lose a ready standby by that restart.
+  neither retired nor deleted, or that the host has not read (`Gate::check`). A host whose own fresh report lists
+  no such volume is judged on a second source, the zone's volume listing as the tick's survey read it. For each
+  volume that the report the loop holds of any zone host, fresh or stale, lists under a shard the directory omits
+  in such a state, a host the directory retired included whatever the loop's evidence shows of that host, the
+  gate refuses `inventory` where the listing shows the host's instance attached to that
+  volume, in any attachment state, and where the listing cannot show that volume's attachments: it holds no row
+  of the volume, a row of it names an attachment that is no instance ID, or a row of it reads the volume in use
+  with no attachment record. An attachment that neither source
+  can read counts as attached. A listing that failed, or whose rows of one volume differ, holds the gate
+  `control-plane` ahead of this check. A host whose own fresh report lists the volume with every entry retired
+  or deleted is judged by that report, and the listing is not read for it. The gate makes no listing call and
+  no store read for this check: the survey reads the listing once a tick and the gate reads that copy. The
+  gate keeps each volume so named, with its shard, across its ticks (NAMED in `failover/rollout/gate.rs`): a
+  volume once named under a shard the directory omits stays named until the directory lists the shard again or
+  a fresh report reads that shard's volume retired or deleted. An entry that leaves the reports ends no naming,
+  so once the owner's next accepted report lacks the entry, as the report of a restarted owner process can, the
+  gate still reads the listing for the volume and still refuses the standby the listing shows attached. The
+  gate keeps at most 4,096 such names (`MAX_HOSTS`) and drops none to make room: from the tick that reads a
+  name beyond them it refuses `inventory` every restart and handoff of the zone for its life, and a new gate,
+  of a reopened phase or of a successor, is the way on once every named volume is read retired or deleted, or
+  its shard is listed again. Fewer names in the reports are no such condition: a report can drop the entry of
+  a volume that still stands, and a new gate keeps no name of it. The proof of that condition is the readback
+  of the names the gate keeps, which is `TBD - BLOCKS EXECUTION`: the reports show the entries they hold now, so
+  the reports alone reopen no phase. A new gate keeps no reading of a volume retired or deleted either: where a
+  stale or a retired host's report still lists a volume that only the earlier gate read so, the new gate names
+  that volume on the first tick that holds the report and keeps the name, and where the listing holds no row of
+  the volume it refuses `inventory` every restart and handoff of the zone until the directory lists the shard
+  again or a fresh report reads the volume retired or deleted. The reopen therefore also waits until the loop
+  holds none of those reports. The names live in the gate's memory: a new
+  gate holds none, and `Gate::rebuild` restores none. A gate knows one omitted shard
+  without a report, the shard of an unreleased action, whose row names the shard and the volume its record
+  named active at the admission (BOUND in `failover/rollout/gate.rs`). While such an action stands and no held
+  report names that volume under the shard, the gate refuses `inventory` every restart and handoff of the
+  zone, until a held report names that volume, the directory lists the shard again or the action ends; a name
+  of another volume of the shard, a spare's included, ends nothing. That refusal is bounded: the action reads
+  no evidence while the directory omits its shard, so the gate
+  halts `progress-unverified` once the action stands unverified past `{wave_progress_us}` (step 5), unless a
+  tick read the action resumed in place. The residual: the reports and the
+  gate's own unreleased actions alone tell the gate of a shard the directory omits, so a volume of such a shard
+  that no report a tick of this gate read lists, under no unreleased action of the gate, is outside both
+  sources, and the gate admits the restart of a host attached to it, and a handoff onto that host, beside the
+  shard's owner in flight. A new gate stands so toward each volume whose entry left the reports before its
+  first tick. The listing is read as the control plane returned it on that tick: an attachment it
+  does not yet show, on a host whose report lists no entry of the volume, reads as detached. A stale entry,
+  and a retired host's, stops naming a volume once a fresh report reads the same shard's volume retired or
+  deleted. The gate keeps that reading of the volume (SUPERSEDED in `failover/rollout/gate.rs`) until the
+  directory lists the shard again, so the old entry names the volume no more once the fresh entry leaves. A tick
+  that holds no stale or retired report of the volume ends nothing, so a report that left the loop's view and
+  returned names the volume no more, and the reading also ends the name the gate kept of the volume. A fresh
+  entry that may hold a role names the volume while that entry stands and ends no reading. The gate keeps at
+  most 4,096 such readings (`MAX_HOSTS`) and drops none to make room: a reading past them is not kept, and the
+  old entry names that volume again once the fresh entry leaves, which refuses and admits nothing.
+  The gate also holds no evidence of a device's reach for such a
+  shard: the zone listing never holds an instance-store device, so while a device of an omitted
+  shard of `Instance` reach is named, the gate refuses `inventory` every restart and handoff of the zone,
+  until the directory lists the shard again or a fresh report reads the device retired or deleted.
 - BASELINE: each tick the gate records the owner that each listed shard's record names (`Gate::remember`), and
   a tick whose record names another owner, with no transfer of the gate behind the change, halts `takeover`
   while the gate holds an unfinished wave or an unreleased action (`Gate::halt_input`, `Gate::latch`). For a
@@ -86,8 +138,16 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   matches a held restart only while the owner reads live (`observe::held_restart`). Under `OwnerNotReady` the
   owner reads other than live, and under those two labels of a `Protected` shard it reads lost, so the hold the
   view names there is a recorded-holder hold or a device-failure hold, read from the last report the loop holds
-  for that host. Basic evidence frees the restart's slot; the halt rule, the canary and the color still wait for
-  its full evidence.
+  for that host. The view names `RestartHeld` as well for an owner whose restart holds on a bump that was not sent
+  (`entries.recovery.store` `refused`, check `bump`, next `hold`; `observe::ShardRecords::unsent`), from the
+  entry of that host's last report for the active volume at the record's tenure or one attempt below it,
+  whatever the host reads. The record stands one attempt above the entry where an earlier restart's bump of
+  unknown outcome commits behind the hold. The view names the hold while that report holds the entry, and no
+  elapsed time ends it: the first report sealed after the agent takes a later incarnation's status holds the
+  entry no longer. The shard's row prints no blocker for that hold
+  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)), so the gate halts `restart-refused` on it
+  while no row reads `RestartHeld`. Basic evidence frees the restart's slot; the halt rule, the canary and the
+  color still wait for its full evidence.
 - Basic evidence counts while the shard's record reads the restart's generation; full evidence counts at every
   generation (`Gate::verified`). When a shard with no full evidence flips to a new generation on the same host,
   the wave proposes it again at its new tenure (`Gate::candidates`): its basic evidence does not count there. A
@@ -660,12 +720,51 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   candidate's partner host is in flight), and a candidate's refusal (`no-standby`, `stale`, `headroom`,
   `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. A `no-standby` for a
   host that owns a shard of `Instance` or `Attached` reach has no input that clears: step 1's Deviation names
-  the act. `inventory` on a restart or a retry: a fresh report of the candidate's host, or of a handoff's target,
-  lists a volume of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor
-  `deleted`, an unread state included, so the gate cannot read whether that shard's owner or standby is in flight
-  (`Gate::check`). Read every fresh report of the zone's hosts for an entry whose `entries.shard` the directory's
-  shard list lacks and whose `entries.volume_state` reads neither `retired` nor `deleted`; the readback of the
-  refused candidate is `TBD - BLOCKS EXECUTION` (`gate` holds `state` and `reason` alone). This step only reads
+  the act. `inventory` on a restart or a retry has four causes (`Gate::check`). One: a fresh report of the
+  candidate's host, or of a handoff's target, lists a volume of a shard the directory omits whose
+  `entries.volume_state` reads neither `retired` nor `deleted`, an unread state included, so the gate cannot read
+  whether that shard's owner or standby is in flight. Two: such a volume is named, and the zone's volume listing
+  shows the instance of the candidate's host, or of a
+  handoff's target, attached to that volume, or cannot show that volume's attachments (it holds no row of the
+  volume, a row of it names an attachment that is no instance ID, or a row of it reads the volume in use with
+  no attachment record), which counts as an attachment of every
+  host. The report the loop holds of any zone host, fresh or stale, a retired host's included whatever the
+  loop's evidence shows of that host, names each such volume it lists, and the gate keeps the name once no
+  report lists the volume, until the directory lists the shard again or a fresh report reads that shard's
+  volume `retired` or `deleted`. A host whose own fresh report lists that volume with every entry `retired` or
+  `deleted` is outside the second cause. Three: the gate holds an unreleased action on a shard the directory
+  omits and no held report names, under that shard, the volume the action was admitted on, which refuses every
+  host until a held report names that volume, the directory lists the shard again or the action ends, a name
+  of another volume of the shard ending nothing; the gate halts `progress-unverified` once
+  that action stands unverified past `{wave_progress_us}` (step 5), unless a tick read it resumed in place.
+  Four: a tick read a name while the gate already kept 4,096 of them
+  (`MAX_HOSTS`), which refuses every host for the gate's life; a new gate, of a reopened phase or of a
+  successor, is the way on once every named volume is read retired or deleted, or its shard is listed again,
+  and that reopen is the controller's owner's. Fewer names in the reports are no such condition: a report can
+  drop the entry of a volume that still stands, and a new gate keeps no name of it. The proof of that condition
+  is the readback of the names the gate keeps, which is `TBD - BLOCKS EXECUTION`: the reports show the entries
+  they hold now, so the reports alone reopen no phase. A new gate keeps no reading of a volume retired or
+  deleted either: where a stale or a retired host's report still lists a volume that only the earlier gate read
+  so, the new gate names that volume on the first tick that holds the report and keeps the name, and where the
+  listing holds no row of the volume it refuses every host until the directory lists the shard again or a fresh
+  report reads the volume retired or deleted. The reopen therefore also waits until the loop holds none of those
+  reports. Read the report the loop
+  holds of each of the zone's hosts, fresh or stale, a host the directory
+  retired included, for an entry whose
+  `entries.shard` the directory's shard list lacks and whose `entries.volume_state` reads neither `retired` nor
+  `deleted`, and read the attachments of each volume such an entry names
+  (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`): each
+  instance that an `Attachments` record names, in any `State`, is a host the gate refuses, and where the read
+  returns no such volume, or returns the volume `in-use` with an empty `Attachments` list, the gate refuses
+  every host, as it does for the instance-store device of an omitted
+  shard of `Instance` reach, which no listing holds: such a hold ends only when the directory lists the shard
+  again or a fresh report reads the volume retired or deleted. A later accepted report of the naming host
+  without the entry ends no naming, and a volume that only a report which no longer advances names stays named
+  as well, so name that host in the escalation. This read shows the entries the reports hold now: the readback
+  of the names the gate keeps from earlier ticks, and of its unreleased actions, is `TBD - BLOCKS EXECUTION`,
+  so a read that finds no such entry rules out none of the second, third and fourth causes, and the escalation
+  then records `inventory` with no entry found. The readback of the refused candidate is
+  `TBD - BLOCKS EXECUTION` (`gate` holds `state` and `reason` alone). This step only reads
   and escalates, at once for `inventory`, whose input clears by no act of the gate: the way on is
   `{escalation_owner}`'s, by a procedure of its own, either a directory change that
   lists the shard again, under the README's rules for editing the directory file and, where a wave is installed,
@@ -681,13 +780,48 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the gate admits the retry by itself on the first tick past the change whose checks pass (`Gate::retry`), and
   RB-handoff step 3 waits for that admission and watches the retry under its own id, with no new `Handoff`. Or the
   end of
-  that volume's attachment to the host, for a volume that holds no serving owner role, whose procedure is
-  `TBD - BLOCKS EXECUTION`. The hold also clears by itself once that volume's record reads retired or deleted;
-  once no such entry stands, the installed wave goes on. An entry that leaves a report while its volume's record
-  reads neither retired nor deleted and the shard stays omitted closes no escalation: the escalation stands until
+  that volume's attachment to the host, for a volume that holds no serving owner role. The detach is
+  `{escalation_owner}`'s act, by a procedure of its own, and this step shows its end by two reads, each kept as
+  evidence, beside the gate's own confirmation, which it records as unread. Read 1, the role: read the report
+  the loop holds of each zone host, fresh or stale, a host the directory retired included. Read 1 closes only
+  where one of those reports lists the volume and none lists it with
+  `entries.role` `owner` and `entries.serving` `serving`; where one does, the volume holds a serving owner
+  role, the end of its attachment is outside this step, and the escalation names that entry. Read 1 does not
+  close while the gate holds the volume's name and no held report lists the volume: the gate keeps a name past
+  the entry that gave it, a report can drop the entry of a volume its host still serves, as the report of a
+  restarted owner process can, and reports with no entry of the volume show nothing of its role, so the owner
+  may be in flight. The escalation then records read 1 as open, and the detach route stays closed for that
+  volume. Read 2, the control
+  plane: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`
+  returns the volume with a readable `Attachments` list, in which every record carries an
+  `InstanceId` that reads as an instance ID and none is the instance the directory names for the host, in any
+  `State`; an empty `Attachments` list counts only beside a `State` of the volume other than `in-use`, since the
+  gate reads a volume in use with no attachment record as an attachment of every host
+  (`ListedVolume::attachments_of`); a record that reads `detaching` is an
+  attachment still, since the gate counts every attachment record
+  the listing holds, a record with a missing or unreadable `InstanceId` leaves the read inconclusive, since the
+  gate reads such a row as an attachment of every host, and a read that fails or returns no such volume shows
+  nothing. The gate's confirmation: the gate's own answer for this host is the readback of the refused
+  candidate, which is `TBD - BLOCKS EXECUTION`. Until that readback exists no tick confirms the end for this
+  host: a later tick that reads a zone hold, a halt, `authorization`, `stale`, an earlier refusal of the same
+  candidate, another candidate's admission or `Idle` with `no-wave` shows nothing of it, and neither does
+  `inventory` again, which another host or another volume can cause. Record with reads 1 and 2 that the gate's
+  confirmation is unread; the escalation stays open until `{escalation_owner}` closes it on those two reads.
+  The bound is `{detach_wait}` from the time `{escalation_owner}` records for the
+  detach request: past it without both reads showing the end, whether read 2 still shows a record of the host's
+  instance, a read keeps failing or the request's time was never recorded, the end is not shown, and the
+  escalation stands with the last result of each read added. The end shown for one host clears that host alone: while the
+  volume stays named, each other host the listing shows attached to it stays refused. The hold also clears
+  by itself once a fresh report reads that shard's volume retired or deleted and no fresh report lists it in a
+  state that counts;
+  once no such name stands, the installed wave goes on. An entry that leaves a report while its volume's record
+  reads neither retired nor deleted and the shard stays omitted ends no naming and closes no escalation: the gate
+  goes on reading the listing for the volume, and the escalation stands until
   the shard is listed again, the volume's record reads retired or deleted, or the end of its attachment is shown. The same check withholds the first copy, a resend or a rebuilt
-  row's send of an admitted action not yet delivered whose host or target comes to list such a volume
-  (`Gate::deliverable`): the gate reads no `inventory` for it, and past `{wave_progress_us}` the action can halt
+  row's send of an admitted action not yet delivered whose host or target comes to list such a volume, or comes
+  to stand attached to one by the listing, and of every such action while the third or the fourth cause stands
+  (`Gate::deliverable`): the gate reads no `inventory` for it, and past
+  `{wave_progress_us}` the action can halt
   `progress-unverified` (step 5). On the tick that lists an omitted shard again, the gate compares the shard's
   owner of record with the owner it recorded at the shard's last listing (BASELINE, What the code does): where
   the record names another owner and no transfer of the gate explains the change, the gate halts `takeover` on
@@ -781,11 +915,17 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   in its owner's report. Where the other action has not resumed in place, its step 3 timeout can run past this
   step's: the escalation then says when that timeout ends, which the same readback gives. For `inventory`, name
   the host, the shard, `entries.volume`, `entries.volume_state`, `entries.role` and `entries.serving` of each
-  entry the read found.
+  entry the read found, and for each volume such an entry names, each instance its attachment listing shows, with
+  the attachment's `State`, or that the read returned no such volume; where the read found no entry, say so,
+  since a name the gate keeps, an unreleased action on an omitted shard and the bound on the gate's names each
+  refuse with no entry in the reports.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reason over time; for `inventory`, each entry the read found, with its host and the report's
-  `writer.boot` and sequence. For a shard the directory lists again, the `gate` field of the first tick that
+  `writer.boot` and sequence, and the attachment listing of each volume such an entry names, with the time of the
+  read; for an end of attachment shown, its two reads, the host's instance, the recorded time of the detach
+  request and that the gate's confirmation is unread.
+  For a shard the directory lists again, the `gate` field of the first tick that
   lists it and each `Start` or `Rollback` sent while the directory omitted it.
 
 ### Step 5: A halted wave
@@ -800,7 +940,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the plan prints first while the owner's report holds the hold: read the owner's host report entry of each
   watched action's shard to find it. Where that other blocker is `OwnerNotReady`, or is `SelfSuspect` or
   `QuorumUnreachable` in state `Protected`, the owner no longer reads live, and the hold is a recorded-holder
-  hold or a device-failure hold of the last report the loop holds for that host),
+  hold or a device-failure hold of the last report the loop holds for that host. Where that entry reads
+  `entries.phase` held with `entries.recovery.store` `refused`, check `bump` and next `hold`, the restart holds
+  on a bump that was not sent: the shard's row prints no `RestartHeld` for it, and its procedure is
+  [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) in the place of RB-unknown-write),
   `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it,
   also on the tick that lists again a shard the directory had omitted, read against the owner of the shard's
   last listing (step 4), a
@@ -818,8 +961,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `store-regression` (the store guide `RB-route-store`), `digest`, `incompatible`, `progress-unverified` (the
   gate can also withhold the delivery of an action not yet delivered for a volume of a shard the directory omits,
   and its readback of that verdict is `TBD - BLOCKS EXECUTION`: for every `progress-unverified`, read the reports
-  as step 4 reads them for `inventory` and escalate each entry found at once as step 4 escalates it; the read
-  neither shows nor rules out a withheld delivery, and a found entry releases no action of the halted gate),
+  and the attachment listings as step 4 reads them for `inventory` and escalate each entry found at once as step 4
+  escalates it; the read neither shows nor rules out a withheld delivery, and a found entry releases no action of
+  the halted gate; an unreleased action on a shard the directory omits reads no evidence, so it halts the gate
+  so once it stands unverified past `{wave_progress_us}`, behind the `inventory` of step 4's third cause),
   `resumed-twice`.
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or
   an `Abandon`.
