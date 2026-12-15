@@ -47,7 +47,8 @@
 //!   steps `release_hold` and `flip_for`. Their constructors
 //!   `StandbyGate::qualified` and `OperatorRelease::diagnosed` compile only
 //!   in this crate's test builds, and a `compile_fail` doctest on each type
-//!   shows that another crate cannot construct either. `StandbyGate::lab`
+//!   shows that another crate cannot construct either in a default build.
+//!   `StandbyGate::lab`
 //!   compiles under the lab cfg alone, which no manifest, Cargo
 //!   configuration, workflow, unit file or build script sets; the
 //!   closed-gates rule (`gates_closed_tests`) holds both, and the service's

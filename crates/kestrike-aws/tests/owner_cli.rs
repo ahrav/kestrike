@@ -3,20 +3,20 @@
 //! The case starts the built binary through `CARGO_BIN_EXE_kestrike-owner`.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "../../kestrike/src/scratch.rs"]
+mod scratch;
 
 /// The refusing build's whole standard error.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\n";
 
-/// An empty directory of this process's own under the system temporary directory, mode 0700.
+/// An empty directory of this call's own under the system temporary directory, mode 0700. The call creates it
+/// under a name no other entry holds and removes nothing.
 fn state_directory() -> PathBuf {
-    let path = std::env::temp_dir().join(format!("owner-cli-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&path);
-    DirBuilder::new().mode(0o700).create(&path).unwrap();
-    path
+    scratch::own_dir(&std::env::temp_dir(), "owner-cli", 0o700)
 }
 
 fn entries(directory: &Path) -> Vec<PathBuf> {
@@ -61,4 +61,20 @@ fn a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_s
         assert_eq!(entries(&state), Vec::<PathBuf>::new(), "{arguments:?}");
     }
     fs::remove_dir(&state).unwrap();
+}
+
+/// Two state directories of one process are two directories, and making the second leaves the first and the
+/// entry it holds in place: a state directory is the directory of one call, never one that a path formed from
+/// the process's number names.
+#[test]
+fn a_second_state_directory_leaves_the_first_and_its_entry_in_place() {
+    let first = state_directory();
+    let kept = first.join("kept");
+    fs::write(&kept, b"").unwrap();
+    let second = state_directory();
+    assert_ne!(first, second);
+    assert_eq!(entries(&first), std::slice::from_ref(&kept));
+    fs::remove_file(&kept).unwrap();
+    fs::remove_dir(&first).unwrap();
+    fs::remove_dir(&second).unwrap();
 }

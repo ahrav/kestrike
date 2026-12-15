@@ -20,6 +20,14 @@
 //! ```compile_fail,E0599
 //! let _ = kestrike::failover::reconcile::StandbyGate::lab;
 //! ```
+//!
+//! Both gate types resolve by those paths in a default build, so each block
+//! above fails on the constructor it names and on no unresolved path:
+//!
+//! ```
+//! let _ = core::mem::size_of::<kestrike::host::HostGate>();
+//! let _ = core::mem::size_of::<kestrike::failover::reconcile::StandbyGate>();
+//! ```
 
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
