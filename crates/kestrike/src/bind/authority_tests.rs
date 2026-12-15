@@ -5603,12 +5603,7 @@ fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
             "{}",
             signed.attachment
         );
-        assert_eq!(
-            ASSIGNMENT_READS.get() - before,
-            1,
-            "{}",
-            signed.attachment
-        );
+        assert_eq!(ASSIGNMENT_READS.get() - before, 1, "{}", signed.attachment);
     }
 }
 
