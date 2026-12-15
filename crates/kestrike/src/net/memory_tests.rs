@@ -1436,13 +1436,14 @@ fn a_count_one_past_the_slot_index_width_is_refused_on_a_pool_that_holds_it() {
     assert_eq!(free_buffers(&shared), 1, "the refused count took no buffer");
 }
 
-/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer; an injected refusal of the first acquire refuses 8 with nothing allocated; and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
+/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer; an injected refusal of the first acquire refuses 8 with nothing allocated, and both leave a budget that earlier bytes have partly spent as it was; three slots, fewer than the pool holds and than a vector's smallest amortized capacity, are built in exactly their charged bytes; and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
 #[test]
 fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     const POOL: u32 = 8;
     let shared = arena_sized(POOL, 8192);
     assert_eq!(shared.config().pool(PoolKind::ReadResponse).count, POOL);
     let mut budget = EngineBudget::new(1 << 30);
+    budget.charge(1000).unwrap();
     let before = budget;
     assert_eq!(
         sources(&shared, POOL + 1, &mut budget).err(),
@@ -1459,6 +1460,12 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     assert_eq!(crate::instrument::allocations(), quiet, "a refused acquire");
     claimed.end_served();
     assert_eq!((refused, budget), (Some(SourcesError::Exhausted), before));
+    let mut few = EngineBudget::new(1 << 30);
+    let unbuilt = crate::instrument::allocated_bytes();
+    let three = std::hint::black_box(sources(&shared, 3, &mut few).unwrap());
+    let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
+    assert_eq!((built, few.used()), (sources_charge(3), sources_charge(3)));
+    drop(three);
     let unbuilt = crate::instrument::allocated_bytes();
     let slots = sources(&shared, POOL, &mut budget).unwrap();
     let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
@@ -1474,4 +1481,18 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
         "the admitted slots are charged once"
     );
     assert_eq!(free_buffers(&shared), 0, "the refused count took no buffer");
+}
+
+/// A count of zero takes nothing: on an arena with no `ReadResponse` buffer and under a budget with no byte left, the call returns no slot, allocates nothing and leaves the budget as it was.
+#[test]
+fn a_count_of_zero_returns_no_slot_charges_nothing_and_allocates_nothing() {
+    let arena = packet_arena(&packet_config(6, 16384));
+    assert_eq!(arena.config().pool(PoolKind::ReadResponse).count, 0);
+    let mut budget = EngineBudget::new(1000);
+    budget.charge(1000).unwrap();
+    let before = budget;
+    let quiet = crate::instrument::allocations();
+    let slots = sources(&arena, 0, &mut budget).map(|slots| slots.len());
+    assert_eq!(crate::instrument::allocations(), quiet);
+    assert_eq!((slots, budget), (Ok(0), before));
 }
