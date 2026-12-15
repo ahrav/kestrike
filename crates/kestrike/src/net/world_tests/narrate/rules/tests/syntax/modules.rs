@@ -26,18 +26,11 @@ pub(super) struct Declaration {
     pub(super) external: Part,
     pub(super) is_inline: bool,
     pub(super) active: bool,
+    /// The segments this declaration adds to its file's module label: the
+    /// identity of each enclosing inline module, then the declared name, or
+    /// the module's identity for an inline declaration.
+    pub(super) label: String,
     pub(super) place: Place,
-}
-
-impl Declaration {
-    pub(super) fn name(&self) -> String {
-        let mut name = String::new();
-        for part in self.inline.iter().chain([&self.external]) {
-            name.push_str(&part.name);
-            name.push('/');
-        }
-        name
-    }
 }
 
 #[derive(Copy, Clone, Default, PartialEq, Eq)]
@@ -181,7 +174,7 @@ pub(super) fn map<'a>(
         for (&source, declarations) in &files {
             for declaration in declarations.iter().filter(|declaration| declaration.active) {
                 let site = declaration.place;
-                let name = declaration.name();
+                let name = declaration.label.clone();
                 if declaration.is_inline {
                     record_body(&mut bodies, source, name, site, None, &mut errors);
                     continue;

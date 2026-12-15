@@ -13,7 +13,8 @@ use syn::{
 };
 
 use super::{
-    Bound, Call, Event, File, Function, Owner, Site, Value, config, config::Attributes, modules,
+    Bound, Call, Event, File, Function, Hiding, Owner, Site, Value, config, config::Attributes,
+    modules,
 };
 
 mod bindings;
@@ -113,10 +114,9 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
-    /// A block import of a name that a binding in scope also holds. The
-    /// import's namespace decides which of the two a use names, so a use
-    /// of the name fails the scan.
-    Masked,
+    /// The name may refer to an unresolved binding or to the callable it
+    /// shadows. If the callable is local, the index identifies it.
+    Undetermined(Option<usize>, Hiding),
 }
 
 impl Binding {
@@ -143,11 +143,19 @@ impl Binding {
 struct Scope {
     locals: BTreeMap<String, Binding>,
     items: BTreeMap<String, Binding>,
+    /// The identity of each inline module the block declares, by name.
+    modules: BTreeMap<String, String>,
 }
 
 enum OpaqueSource {
+    /// Unparsed syntax, whose declarations stay in its block.
     Syntax,
-    Macro { item: bool },
+    /// An attribute's tokens, whose declarations the scan reads across the
+    /// attribute's module.
+    Attribute,
+    Macro {
+        item: bool,
+    },
 }
 
 struct Slots<T> {
@@ -175,7 +183,10 @@ struct Index {
     scopes: Vec<Scope>,
     block_functions: BTreeMap<usize, usize>,
     attribute_owners: BTreeMap<usize, usize>,
-    inline: Vec<modules::Part>,
+    /// The inline modules that enclose the visited node, outermost first.
+    /// Each entry pairs the module's declaration part with the identity
+    /// that `inline_name` joins.
+    inline: Vec<(modules::Part, String)>,
     history_ending: bool,
     is_failure_impl: bool,
     /// Whether the nearest impl, trait or inline module that encloses the
@@ -449,10 +460,43 @@ fn literal(expr: &Expr) -> Option<String> {
 }
 
 impl Index {
+    /// A module that a block declares is private to that block. The
+    /// identifier's starting byte offset distinguishes the same-named
+    /// modules of a file's blocks.
+    fn module_identity(&self, ident: &Ident) -> String {
+        if self.scopes.is_empty() {
+            name(ident)
+        } else {
+            format!("{}@{}", name(ident), ident.span().byte_range().start)
+        }
+    }
+
+    /// An inline declaration's label ends in the module's identity; an
+    /// external declaration's label ends in its name, the file's module.
+    fn declaration(
+        &self,
+        ident: &Ident,
+        external: modules::Part,
+        identity: &str,
+        is_inline: bool,
+        active: bool,
+    ) -> modules::Declaration {
+        let last = if is_inline { identity } else { &external.name };
+        let label = format!("{}{last}/", self.inline_name());
+        modules::Declaration {
+            inline: self.inline.iter().map(|(part, _)| part.clone()).collect(),
+            place: ident.span().into(),
+            external,
+            label,
+            is_inline,
+            active,
+        }
+    }
+
     fn inline_name(&self) -> String {
         self.inline
             .iter()
-            .map(|part| format!("{}/", part.name))
+            .map(|(_, identity)| format!("{identity}/"))
             .collect()
     }
 
@@ -485,6 +529,29 @@ impl Index {
 
     fn active(&mut self, attrs: &[Attribute]) -> bool {
         self.checked_attrs(attrs).is_some()
+    }
+
+    /// A path whose first segment names an inline module of an enclosing
+    /// block names that module's identity. An expression's single segment
+    /// is a value; an import's single segment can name the module.
+    fn block_path(&self, mut parts: Vec<String>) -> Vec<String> {
+        if parts.len() > 1 {
+            parts = self.module_path(parts);
+        }
+        parts
+    }
+
+    fn module_path(&self, mut parts: Vec<String>) -> Vec<String> {
+        if let Some(first) = parts.first()
+            && let Some(identity) = self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.modules.get(first))
+        {
+            parts[0] = identity.clone();
+        }
+        parts
     }
 
     fn lookup(&self, name: &str) -> Option<&Binding> {
@@ -668,16 +735,14 @@ impl Index {
             name: name(&item.ident),
             path,
         };
+        let identity = self.module_identity(&item.ident);
         match &item.content {
-            None => self.file.modules.push(modules::Declaration {
-                inline: self.inline.clone(),
-                external: part,
-                is_inline: false,
-                active: false,
-                place: item.ident.span().into(),
-            }),
+            None => {
+                let declaration = self.declaration(&item.ident, part, &identity, false, false);
+                self.file.modules.push(declaration);
+            }
             Some((_, items)) => {
-                self.inline.push(part);
+                self.inline.push((part, identity));
                 for item in items {
                     self.inactive_item(item);
                 }
@@ -722,10 +787,12 @@ impl Index {
             }
             Item::Mod(item) => {
                 if let Some((_, items)) = &item.content {
-                    self.inline.push(modules::Part {
+                    let identity = self.module_identity(&item.ident);
+                    let part = modules::Part {
                         name: name(&item.ident),
                         path: None,
-                    });
+                    };
+                    self.inline.push((part, identity));
                     for item in items {
                         self.quoted_declarations(item);
                     }
@@ -834,25 +901,23 @@ impl<'ast> Visit<'ast> for Index {
                 return;
             }
         }
-        // A module that a block declares is private to that block, so its
-        // identity carries the block's place beside its name, and no path
-        // from outside the block names it.
-        let module = match self.block {
-            Some((open, _)) if !self.scopes.is_empty() => format!("{}@{open}", name(&item.ident)),
-            _ => name(&item.ident),
+        let part = modules::Part {
+            name: name(&item.ident),
+            path,
         };
-        let part = modules::Part { name: module, path };
+        let identity = self.module_identity(&item.ident);
         if self.macro_names.is_empty() {
-            self.file.modules.push(modules::Declaration {
-                inline: self.inline.clone(),
-                external: part.clone(),
-                is_inline: item.content.is_some(),
-                active: true,
-                place: item.ident.span().into(),
-            });
+            let declaration = self.declaration(
+                &item.ident,
+                part.clone(),
+                &identity,
+                item.content.is_some(),
+                true,
+            );
+            self.file.modules.push(declaration);
         }
         if let Some((_, items)) = &item.content {
-            self.inline.push(part);
+            self.inline.push((part, identity));
             let enclosing_block = self.block.take();
             let enclosing_impl = self.impl_owner.take();
             let scopes = std::mem::take(&mut self.scopes);
@@ -996,7 +1061,7 @@ impl<'ast> Visit<'ast> for Index {
             self.path_import(
                 item.ident.span(),
                 name(&item.ident),
-                fact_path(&ty.path),
+                self.block_path(fact_path(&ty.path)),
                 true,
             );
         }
@@ -1055,7 +1120,7 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
-        let parts = fact_path(&expr.path);
+        let parts = self.block_path(fact_path(&expr.path));
         if self.failure_path(&expr.path, expr.qself.as_ref()) {
             self.error(expr.span(), "Failure::Violation not called");
         }
@@ -1064,10 +1129,18 @@ impl<'ast> Visit<'ast> for Index {
         {
             self.push(expr.span(), Event::HistoryName(word.clone()));
         }
-        if parts.len() != 1 || self.lookup(&parts[0]).is_none() {
-            self.push(expr.span(), Event::Reference(parts, None));
-        } else if let Some(Binding::Callable(id, _)) = self.lookup(&parts[0]) {
-            self.push(expr.span(), Event::Reference(parts, Some(*id)));
+        let local = match parts.as_slice() {
+            [single] => match self.lookup(single) {
+                None | Some(Binding::Undetermined(None, _)) => Some(None),
+                Some(Binding::Callable(id, _) | Binding::Undetermined(Some(id), _)) => {
+                    Some(Some(*id))
+                }
+                Some(Binding::Rule(..)) => None,
+            },
+            _ => Some(None),
+        };
+        if let Some(local) = local {
+            self.push(expr.span(), Event::Reference(parts, local));
         }
         visit::visit_expr_path(self, expr);
     }
@@ -1091,16 +1164,16 @@ impl<'ast> Visit<'ast> for Index {
             } else if ends(&callee.path, "Expect", "Violation") {
                 self.history_ending = true;
             } else {
-                let path = fact_path(&callee.path);
+                let path = self.block_path(fact_path(&callee.path));
                 let binding = if path.len() == 1 {
                     self.lookup(&path[0])
                 } else {
                     None
                 };
-                let local = if let Some(Binding::Callable(id, _)) = binding {
-                    Some(*id)
-                } else {
-                    None
+                let (local, undetermined) = match binding {
+                    Some(Binding::Callable(id, _)) => (Some(*id), None),
+                    Some(Binding::Undetermined(id, hiding)) => (*id, Some(*hiding)),
+                    _ => (None, None),
                 };
                 let generic = callee.qself.is_some()
                     || callee
@@ -1108,13 +1181,7 @@ impl<'ast> Visit<'ast> for Index {
                         .segments
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
-                let shadowed = binding.is_some() && local.is_none();
-                if matches!(binding, Some(Binding::Masked)) {
-                    self.error(
-                        callee.span(),
-                        format!("a block import can rebind {}", path[0]),
-                    );
-                }
+                let shadowed = matches!(binding, Some(Binding::Rule(..)));
                 let min_arity = args.min_arity;
                 let args = self.call_values(&args);
                 self.push(
@@ -1127,6 +1194,7 @@ impl<'ast> Visit<'ast> for Index {
                         method: false,
                         local,
                         shadowed,
+                        undetermined,
                     }),
                 );
             }
@@ -1155,6 +1223,7 @@ impl<'ast> Visit<'ast> for Index {
                 method: true,
                 local: None,
                 shadowed: false,
+                undetermined: None,
             }),
         );
         visit::visit_expr_method_call(self, call);
@@ -1454,15 +1523,17 @@ impl Index {
             return;
         }
         match meta {
-            Meta::List(list) => self.opaque(
+            Meta::List(list) => self.opaque_at(
                 span,
                 &format!("attribute {}", path_names(&list.path).join("::")),
                 &list.tokens,
+                OpaqueSource::Attribute,
             ),
-            Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque(
+            Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque_at(
                 expr.span(),
                 &path_names(&expr.mac.path).join("::"),
                 &expr.mac.tokens,
+                OpaqueSource::Attribute,
             ),
             _ => {}
         }
@@ -1494,7 +1565,14 @@ impl Index {
         }))
     }
 
+    /// An unparsed member's leading `cfg` decides whether its tokens are
+    /// evidence. Inside a macro's parsed input the tokens stay evidence,
+    /// since the macro decides what the attribute means and can emit the
+    /// member without it.
     fn verbatim_active(&mut self, tokens: &TokenStream) -> bool {
+        if !self.macro_names.is_empty() {
+            return true;
+        }
         let attrs = (|input: syn::parse::ParseStream<'_>| {
             let attrs = input.call(Attribute::parse_outer)?;
             input.parse::<TokenStream>()?;
@@ -1608,16 +1686,28 @@ impl Index {
         }
     }
 
+    /// A block function or a value item of the import's own block keeps its
+    /// name beside an import of that name, since a value import there fails
+    /// to compile (E0255). Over a binding of an enclosing scope the import's
+    /// namespace decides which of the two a use names, so the name becomes
+    /// undetermined and keeps the outer callable's index where one is bound.
     fn mask_import(&mut self, ident: &Ident, renamed: bool, block_values: &BTreeSet<String>) {
         let bound = name(ident);
         if block_values.contains(&bound) {
             return;
         }
-        if self.lookup(&bound).is_some() {
-            self.bind(ident, Binding::Masked);
-        } else if renamed {
-            self.unavailable(ident);
-        }
+        let outer = match self.lookup(&bound) {
+            Some(Binding::Callable(id, _)) => Some(*id),
+            Some(Binding::Undetermined(id, _)) => *id,
+            Some(Binding::Rule(..)) => None,
+            None => {
+                if renamed {
+                    self.unavailable(ident);
+                }
+                return;
+            }
+        };
+        self.bind(ident, Binding::Undetermined(outer, Hiding::Import));
     }
 
     fn path_import(&mut self, span: Span, name: String, source: Vec<String>, type_only: bool) {
@@ -1626,6 +1716,7 @@ impl Index {
         if !self.macro_names.is_empty() {
             return;
         }
+        let source = self.module_path(source);
         self.push(
             span,
             Event::PathImport {
@@ -1652,15 +1743,6 @@ impl Index {
                 }
                 return;
             }
-            // An alias of a name's own spelling binds what the name alone
-            // binds, so the scan reads the alias as the unrenamed import.
-            UseTree::Rename(alias) if name(&alias.ident) == name(&alias.rename) => {
-                let name = name(&alias.rename);
-                let mut source = prefix.clone();
-                source.push(name.clone());
-                self.path_import(alias.rename.span(), name, source, false);
-                false
-            }
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
                 let local = match self.lookup(&original) {
@@ -1671,6 +1753,17 @@ impl Index {
                 if original != "self" {
                     path.push(original.clone());
                 }
+                // An alias of its own spelling in a block records its uses
+                // where no binding holds the name, and names the block's
+                // own callable itself where that block declares one.
+                let same = original == name(&alias.rename);
+                let own = local.is_some()
+                    && matches!(
+                        self.scopes.last().and_then(|scope| scope.items.get(&original)),
+                        Some(Binding::Callable(id, true)) if Some(*id) == local
+                    );
+                let uses_recorded =
+                    same && !self.scopes.is_empty() && (own || self.lookup(&original).is_none());
                 if !path.is_empty() {
                     self.path_import(
                         alias.rename.span(),
@@ -1678,6 +1771,8 @@ impl Index {
                         path.clone(),
                         module_keyword(&alias.ident),
                     );
+                }
+                if !path.is_empty() && !uses_recorded {
                     self.push(alias.span(), Event::Reference(path, local));
                 }
                 let rename = matches!(original.as_str(), "Failure" | "Violation");
@@ -1734,6 +1829,17 @@ impl Index {
         self.scopes.push(Scope::default());
         let block_values = self.block_values(block);
         for stmt in &block.stmts {
+            if let Stmt::Item(Item::Mod(item)) = stmt
+                && item.content.is_some()
+                && !disabled(&item.attrs)
+            {
+                let identity = self.module_identity(&item.ident);
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.modules.insert(name(&item.ident), identity);
+                }
+            }
+        }
+        for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) => {
                     if let Some(attrs) = self.checked_attrs(&item.attrs) {
@@ -1763,9 +1869,7 @@ impl Index {
                 }
                 Stmt::Item(Item::Verbatim(tokens)) if self.verbatim_active(tokens) => {
                     for (imported, span, _) in verbatim_use(tokens).unwrap_or_default() {
-                        if !block_values.contains(&imported) && self.lookup(&imported).is_some() {
-                            self.bind(&Ident::new(&imported, span), Binding::Masked);
-                        }
+                        self.mask_import(&Ident::new(&imported, span), false, &block_values);
                     }
                 }
                 Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
@@ -1957,7 +2061,7 @@ impl Index {
                     let id = *id;
                     self.file.functions[id].changed = true;
                 }
-                Some(Binding::Callable(_, true) | Binding::Masked) | None => {}
+                Some(Binding::Callable(_, true) | Binding::Undetermined(..)) | None => {}
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {
@@ -2132,7 +2236,11 @@ impl Index {
                 sink,
                 module,
                 item: matches!(source, OpaqueSource::Macro { item: true }),
-                block: if history { self.block } else { None },
+                block: if matches!(source, OpaqueSource::Attribute) {
+                    None
+                } else {
+                    self.block
+                },
             },
         );
     }

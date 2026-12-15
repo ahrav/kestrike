@@ -71,7 +71,7 @@ impl Corpus {
                 file.modules
                     .iter()
                     .filter(|decl| decl.active)
-                    .map(move |decl| format!("{group}{}", decl.name()))
+                    .map(move |decl| format!("{group}{}", decl.label))
             }))
             .collect();
         let mut corpus = Self {
@@ -766,6 +766,10 @@ impl<'a> Solver<'a> {
             match call {
                 Some(call) => {
                     let name = &function.name;
+                    if let Some(hiding) = call.undetermined {
+                        self.error(file, site, &format!("{name} may name {hiding}"));
+                        continue;
+                    }
                     if function.method != call.method {
                         if function.method && call.path.len() > 1 {
                             self.error(
