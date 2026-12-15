@@ -64,6 +64,8 @@ pub type DirectorySync = fn(&Path) -> io::Result<()>;
 pub type Unlink = fn(&Path) -> io::Result<()>;
 /// `StagedSync` makes the staged receipt's bytes durable ahead of the link.
 pub type StagedSync = fn(&File) -> io::Result<()>;
+/// `OutputSync` makes the output's bytes durable ahead of their read.
+pub type OutputSync = fn(&File) -> io::Result<()>;
 
 /// `Publication` supplies the file system calls that [`published`] and `withdrawn` use to publish
 /// and withdraw receipts.
@@ -1013,7 +1015,8 @@ fn measured(run: &FioRun, fitted: &Fitted<'_>, claim: Claim) -> Result<RunReceip
             run.device
         ));
     }
-    let bytes = settled(&run.output, reserved).map_err(|reason| at_path(&run.output, reason))?;
+    let bytes = settled(&run.output, reserved, File::sync_all)
+        .map_err(|reason| at_path(&run.output, reason))?;
     Ok(RunReceipt {
         workload: fitted.workload.sha256().to_owned(),
         job: sha256::hex(fitted.text.as_bytes()),
@@ -1570,7 +1573,7 @@ pub fn walked(
 
 /// `settled` reads from `made`, the descriptor returned by the exclusive creation of `path`, after
 /// checking that `path` still names that file.
-fn settled(path: &Path, made: File) -> Result<Vec<u8>, String> {
+pub fn settled(path: &Path, made: File, output_sync: OutputSync) -> Result<Vec<u8>, String> {
     let meta = made.metadata().map_err(|error| error.to_string())?;
     let at = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if (at.dev(), at.ino()) != (meta.dev(), meta.ino()) {
@@ -1583,7 +1586,7 @@ fn settled(path: &Path, made: File) -> Result<Vec<u8>, String> {
     if length == 0 {
         return Err("the output is empty".to_owned());
     }
-    made.sync_all().map_err(|error| error.to_string())?;
+    output_sync(&made).map_err(|error| error.to_string())?;
     synced(directory(path)).map_err(|error| format!("its directory is not synced: {error}"))?;
     let bytes = input::reserved(usize::try_from(length).unwrap_or(usize::MAX))
         .map_err(|error| error.to_string())?;

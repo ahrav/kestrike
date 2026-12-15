@@ -2997,6 +2997,88 @@ fn an_output_directory_that_takes_no_sync_behind_fio_s_exit_refuses_the_receipt(
     }
 }
 
+thread_local! {
+    static OUTPUT_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn counted_output_sync(made: &fs::File) -> std::io::Result<()> {
+    OUTPUT_SYNCS.with(|calls| calls.set(calls.get() + 1));
+    made.sync_all()
+}
+
+fn growing_output_sync(made: &fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let length = made.metadata()?.len();
+    made.write_all_at(b"x", length)
+}
+
+fn refused_output_sync(made: &fs::File) -> std::io::Result<()> {
+    assert_eq!(
+        made.metadata()?.len(),
+        WROTE.len() as u64,
+        "the output holds its bytes at its sync"
+    );
+    Err(std::io::Error::other("a refused output sync"))
+}
+
+fn output_synced_ahead(_: &fs::File) -> std::io::Result<()> {
+    panic!("an output refused ahead of its sync takes no sync")
+}
+
+#[test]
+fn the_settle_syncs_the_output_and_refuses_a_byte_past_the_length_it_read() {
+    use kestrike_tools::tools::measure_judge::{fresh, settled};
+    let scratch = Scratch::new();
+    let made = |name: &str, bytes: &[u8]| {
+        let path = scratch.0.join(name);
+        let held = fresh(&path, true).expect("the output is made");
+        fs::write(&path, bytes).expect("the output takes its bytes by name");
+        (path, held)
+    };
+    let (path, held) = made("whole.json", WROTE);
+    OUTPUT_SYNCS.with(|calls| calls.set(0));
+    assert_eq!(
+        settled(&path, held, counted_output_sync),
+        Ok(WROTE.to_vec()),
+        "an output of the length it reported reads whole"
+    );
+    assert_eq!(
+        OUTPUT_SYNCS.with(|calls| calls.get()),
+        1,
+        "the settle syncs the output once"
+    );
+    let (path, held) = made("grown.json", WROTE);
+    assert_eq!(
+        settled(&path, held, growing_output_sync),
+        Err("the file yields more bytes than the length it reported".to_owned()),
+        "an output that grows by one byte behind the read of its length is refused"
+    );
+    assert_eq!(
+        read(&path).len(),
+        WROTE.len() + 1,
+        "the output holds the byte written at its sync"
+    );
+    let (path, held) = made("unsynced.json", WROTE);
+    assert_eq!(
+        settled(&path, held, refused_output_sync),
+        Err("a refused output sync".to_owned()),
+        "an output that takes no sync is refused with the sync's error"
+    );
+    let (path, held) = made("empty.json", b"");
+    assert_eq!(
+        settled(&path, held, output_synced_ahead),
+        Err("the output is empty".to_owned())
+    );
+    let (path, held) = made("replaced.json", WROTE);
+    fs::remove_file(&path).expect("the output's name is removed");
+    scratch.file("replaced.json", WROTE);
+    assert_eq!(
+        settled(&path, held, output_synced_ahead),
+        Err("the path names another file than the one fio-run made".to_owned()),
+        "a file of the output's bytes under another inode is another file"
+    );
+}
+
 #[test]
 fn an_exclusive_create_refuses_a_name_taken_behind_both_absence_checks() {
     use kestrike_tools::tools::measure_judge::fresh;
