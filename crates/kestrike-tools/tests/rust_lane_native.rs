@@ -810,7 +810,6 @@ fn measure_refuses_archive_names_and_digests_it_reads_short() {
             }
         }
     }
-    made(&krate.join("relative-tmp"));
     let install = lane.path("install");
     let mut command = Command::new("bash");
     command
@@ -820,7 +819,7 @@ fn measure_refuses_archive_names_and_digests_it_reads_short() {
         .arg(install.join("include"))
         .arg(lane.dir())
         .env_remove("BASH_ENV")
-        .env("TMPDIR", "relative-tmp");
+        .env("TMPDIR", "../../tmp");
     let output = bounded(command, LIMIT);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "a relative TMPDIR: {stderr}");
