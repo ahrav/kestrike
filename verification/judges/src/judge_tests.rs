@@ -1086,35 +1086,46 @@ fn a_global_git_configuration_leaves_the_copys_listing_unchanged() {
 }
 
 #[test]
-fn a_cargo_configuration_above_the_scratch_base_is_refused() {
+fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let scratch = fresh();
-    let root = scratch.path().join("root");
-    let base = scratch.path().join("base");
-    fs::create_dir_all(&root).expect("a root");
-    fs::create_dir_all(&base).expect("a base");
+    let (root, base) = (scratch.path().join("root"), scratch.path().join("base"));
+    for dir in [&root, &base] {
+        fs::create_dir_all(dir).expect("a directory");
+    }
+    // SAFETY: `geteuid` takes no operands and cannot fail.
+    let own = unsafe { libc::geteuid() };
+    let shared = scratch.path().ancestors().any(|dir| {
+        let meta = fs::metadata(dir).expect("an ancestor");
+        (meta.uid() != 0 && meta.uid() != own) || meta.mode() & 0o022 != 0
+    });
+    let refused = |base: &Path| {
+        let detail = scratch::scratch_in(&root, base)
+            .err()
+            .expect("a refused base")
+            .detail;
+        assert!(detail.contains("is writable by another user"), "{detail}");
+    };
+    if shared {
+        refused(&base);
+        return;
+    }
     let made = scratch::scratch_in(&root, &base).expect("a scratch directory");
     assert!(
         made.path()
             .starts_with(base.canonicalize().expect("the base"))
     );
     drop(made);
-    for name in ["config", "config.toml"] {
-        let cargo = scratch.path().join(".cargo");
-        fs::create_dir_all(&cargo).expect("a Cargo directory");
-        fs::write(
-            cargo.join(name),
-            "[build]\nrustflags = [\"--cfg\", \"x\"]\n",
-        )
-        .expect("a file");
-        let detail = scratch::scratch_in(&root, &base)
-            .err()
-            .expect("a refused base")
-            .detail;
-        assert!(detail.contains("would reach the copy's builds"), "{detail}");
-        fs::remove_dir_all(&cargo).expect("the Cargo directory");
+    for mode in [0o1777, 0o770, 0o702] {
+        let open = base.join(format!("open-{mode:o}"));
+        fs::create_dir(&open).expect("a directory");
+        fs::set_permissions(&open, fs::Permissions::from_mode(mode)).expect("its mode");
+        fs::create_dir(open.join("below")).expect("a directory below");
+        refused(&open.join("below"));
     }
-    let nested = base.join(".cargo");
-    fs::create_dir_all(&nested).expect("a Cargo directory");
-    fs::write(nested.join("config.toml"), "").expect("a file");
-    assert!(scratch::scratch_in(&root, &base).is_err());
+    let detail = scratch::scratch_in(&root, &root.join("inner"))
+        .err()
+        .expect("a base that does not exist")
+        .detail;
+    assert!(detail.contains("the scratch base"), "{detail}");
 }

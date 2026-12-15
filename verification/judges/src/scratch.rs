@@ -1,5 +1,5 @@
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,17 +26,10 @@ pub fn scratch(root: &Path) -> Judged<Scratch> {
     scratch_in(root, &base)
 }
 
-/// The Cargo home a phase's cargo reads: `CARGO_HOME`, else `$HOME/.cargo`.
-fn cargo_home() -> Option<PathBuf> {
-    let home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))?;
-    Some(home.canonicalize().unwrap_or(home))
-}
-
-/// Makes the scratch directory under `base`, refusing a base in the root and a Cargo
-/// configuration file (`.cargo/config` or `.cargo/config.toml`) in the base or any ancestor of
-/// it other than the Cargo home, since Cargo reads each such file for a build in the copy.
+/// Makes the scratch directory under `base`. It refuses a base in the root, and a base with an
+/// ancestor that another user than root owns or that a group or other users may write, since
+/// another user could then add a Cargo configuration above the copy after the judge's check of
+/// it.
 pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
     let base = base
         .canonicalize()
@@ -47,24 +40,20 @@ pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
             base.display()
         )));
     }
-    let home = cargo_home();
+    // SAFETY: `geteuid` takes no operands and cannot fail.
+    let own = unsafe { libc::geteuid() };
     for dir in base.ancestors() {
-        let cargo = dir.join(".cargo");
-        if home.as_deref() == Some(cargo.as_path()) {
-            continue;
-        }
-        for name in ["config", "config.toml"] {
-            let file = cargo.join(name);
-            match fs::symlink_metadata(&file) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Ok(_) => {
-                    return Err(refuse(format!(
-                        "the Cargo configuration {} would reach the copy's builds",
-                        file.display()
-                    )));
-                }
-                Err(error) => return Err(refuse(format!("{}: {error}", file.display()))),
-            }
+        let meta = fs::metadata(dir).map_err(|error| {
+            refuse(format!(
+                "the scratch base's ancestor {}: {error}",
+                dir.display()
+            ))
+        })?;
+        if (meta.uid() != 0 && meta.uid() != own) || meta.mode() & 0o022 != 0 {
+            return Err(refuse(format!(
+                "the scratch base's ancestor {} is writable by another user",
+                dir.display()
+            )));
         }
     }
     let nanos = SystemTime::now()

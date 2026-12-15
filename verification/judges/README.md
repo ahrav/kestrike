@@ -276,10 +276,11 @@ Under rustup that file is rustup's proxy, so the digest names the proxy,
 and the toolchain stands named by the version pins and the `+1.99.0` word.
 The judge's stated limit here: a program that replaces that file on the
 grader's own `PATH` between the digest and a phase's spawn runs undigested.
-The Cargo home's own `config.toml` (`CARGO_HOME`, else `~/.cargo`) reaches
-every build as cargo reads it, and stands with the toolchain as the grader's
-setup; a Cargo configuration in the scratch base or any ancestor of it other
-than the Cargo home is refused before the copy (exit 2).
+The scratch base (`TMPDIR`, else `/tmp`) and each directory above it must
+be owned by root or by the judge's user and be writable by neither a group
+nor other users, so no other user can add a Cargo configuration above the
+copy after the judge has checked for one; another base exits 2, and `/tmp`
+itself is such a base.
 
 ## Deadlines and bounds
 
