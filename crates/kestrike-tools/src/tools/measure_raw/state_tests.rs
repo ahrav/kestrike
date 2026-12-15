@@ -353,6 +353,57 @@ fn replaced(record: &Path) -> (u64, i64, i64) {
 }
 
 #[test]
+fn a_rename_that_reports_an_error_behind_installing_the_record_is_withdrawn_again() {
+    let scratch = Scratch::new("measure-raw-state-renamed");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let (staging, record) = (path.join("cell-record.tmp"), path.join(RECORD));
+    let calls = std::cell::Cell::new(0_u32);
+    let installed = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            4 => fs::rename(&staging, &record),
+            _ => Ok(()),
+        }
+    };
+    let reason = state
+        .publish(RECORD, b"own\n", &installed)
+        .expect_err("the command's rename finds no staged entry");
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        reason,
+        format!("cell-record: {absent}; the installed entry is removed again")
+    );
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+
+    calls.set(0);
+    let closed = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            4 => fs::rename(&staging, &record)
+                .and_then(|()| fs::set_permissions(&path, Permissions::from_mode(0o600))),
+            _ => Ok(()),
+        }
+    };
+    let published = state.publish(RECORD, b"own\n", &closed);
+    fs::set_permissions(&path, Permissions::from_mode(0o700)).expect("the mode is set back");
+    let reason = published.expect_err("the directory takes no lookup");
+    let denied = io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        reason,
+        format!(
+            "cell-record: {denied}; cell-record.tmp is not removed: {denied}; the entry at \
+             cell-record is not read: {denied}, so cell-record may stand"
+        )
+    );
+    assert_eq!(
+        names(&path),
+        [RECORD],
+        "the entry the diagnostic names stands"
+    );
+}
+
+#[test]
 fn another_writer_s_entry_at_the_record_s_name_is_left_untouched_by_a_withdrawal() {
     let scratch = Scratch::new("measure-raw-state-foreign");
     let path = directory(&scratch, "state", 0o700);

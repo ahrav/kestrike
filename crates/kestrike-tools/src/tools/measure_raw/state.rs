@@ -346,18 +346,27 @@ impl State {
             }
             Err(error) => return Err(unstaged(error)),
         }
-        go().and_then(|()| renamed(held, &staging, name))
-            .map_err(unstaged)?;
+        go().map_err(unstaged)?;
         let foreign = || {
             format!("{name} holds another file than the one written, and that entry stays as it is")
         };
-        let confirmed = match own(held, name, &file) {
-            Ok(true) => go()
+        let confirmed = match (renamed(held, &staging, name), own(held, name, &file)) {
+            (Ok(()), Ok(true)) => go()
                 .and_then(|()| synced(held))
                 .and_then(|()| self.stands().map_err(io::Error::other))
                 .and_then(|()| own(held, name, &file)),
-            Ok(false) => return Err(foreign()),
-            Err(error) => Err(error),
+            (Ok(()), Ok(false)) => return Err(foreign()),
+            (Ok(()), Err(error)) | (Err(error), Ok(true)) => Err(error),
+            (Err(error), Ok(false)) => return Err(unstaged(error)),
+            (Err(error), Err(absent)) if absent.kind() == io::ErrorKind::NotFound => {
+                return Err(unstaged(error));
+            }
+            (Err(error), Err(unread)) => {
+                return Err(format!(
+                    "{}; the entry at {name} is not read: {unread}, so {name} may stand",
+                    unstaged(error)
+                ));
+            }
         };
         let error = match confirmed {
             Ok(true) => return Ok(()),

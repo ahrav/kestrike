@@ -203,6 +203,9 @@ reads neither file and states
 each of those members as null: such a process can still write them. Where those
 members put the record above 65,536 bytes, fio_version is null, and then the five receipt
 members as well.
+Where the rename reports an error, the command reads the entry at cell-record: its own file
+there is withdrawn as the next sentences state, and an entry that does not read is reported as
+one that may stand.
 Where the directory sync or the check behind the rename fails, the command requires cell-record
 to hold the file it wrote, moves it to cell-record.withdrawn, removes it there where it is
 still that file, says so, and exits 1. Where that removal or its sync fails in turn, it says
