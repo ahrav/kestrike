@@ -114,10 +114,9 @@ pub fn write(path: &Path, text: &str) -> Judged<()> {
     written(path, text, File::sync_all)
 }
 
-/// Writes `text` into a new file `<path>.partial`, syncs it, and renames it to `path` with
-/// `RENAME_NOREPLACE`, so `path` appears once its text is written and synced. On an error
-/// before the rename, `written` attempts to remove the file it created and names a removal
-/// that failed.
+/// `written` writes `text` into a new file `<path>.partial`, syncs it, and renames it to `path`
+/// with `RENAME_NOREPLACE`, so `path` appears once its text is written and synced. On an error
+/// before the rename, `written` attempts to remove the file it created and reports any cleanup failure.
 fn written(path: &Path, text: &str, sync: Flush) -> Judged<()> {
     let mut staged = path.as_os_str().to_owned();
     staged.push(".partial");
@@ -178,9 +177,6 @@ fn waitable() -> Judged<()> {
     Ok(())
 }
 
-/// Refuses a kernel that cannot signal a process group through a process descriptor (Linux 6.9
-/// added `PIDFD_SIGNAL_PROCESS_GROUP`), by signal 0 through a descriptor of the judge itself.
-/// `ESRCH` says that the judge leads no group, and the kernel took the flag.
 fn grouped(send: Signaller) -> Judged<()> {
     let pin = pidfd(std::process::id() as libc::pid_t).map_err(|error| {
         refuse(format!(
@@ -360,12 +356,14 @@ impl Owned {
         }
     }
 
-    /// Sends `signal` to the group the child leads; an empty group (`ESRCH`) is no error.
+    /// `signal` targets the child's process group and returns `Ok(())` when the group is empty
+    /// (`ESRCH`).
     fn signal(&self, signal: libc::c_int) -> Judged<()> {
         self.sent(signal, libc::PIDFD_SIGNAL_PROCESS_GROUP)
     }
 
-    /// Sends SIGKILL to the child itself and then to the group it leads.
+    /// `killed` sends SIGKILL to the child and to its process group, while the unreaped child's PID
+    /// still names both.
     fn killed(&self) -> Judged<()> {
         self.sent(libc::SIGKILL, 0)?;
         self.sent(libc::SIGKILL, libc::PIDFD_SIGNAL_PROCESS_GROUP)
@@ -497,13 +495,10 @@ const SEAMS: Seams = Seams {
     signal: signalled,
 };
 
-/// Blocks every signal but the ones a fault raises in the calling thread, so that a handler
-/// installed without `SA_RESTART` runs on another thread of the judge and interrupts none of
-/// the runner's copies, records and waits.
 fn masked() {
     // SAFETY: an all-zero `sigset_t` is a valid value for `sigfillset` to fill.
     let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-    // SAFETY: `set` is a live `sigset_t`, and each call changes only it and this thread's mask.
+    // SAFETY: `set` remains live and writable throughout the unsafe block.
     unsafe {
         libc::sigfillset(&mut set);
         for kept in [
@@ -586,9 +581,6 @@ fn environment(phase: &Phase) -> Vec<(OsString, OsString)> {
     env
 }
 
-/// Lists the paths `execvp` would try for `program`: a name with a slash as given, and another
-/// name in each directory of the phase's `PATH` (`/bin:/usr/bin` when it has none), each made
-/// absolute from the judge's directory and the phase's directory.
 fn candidates(program: &str, env: &[(OsString, OsString)], cwd: &Path) -> Vec<CString> {
     if program.is_empty() {
         return Vec::new();
@@ -649,12 +641,7 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
     pointers.push(0);
     let parent = std::process::id() as libc::pid_t;
     let (killed, zero) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
-    // SAFETY: the hook runs in the forked child after `std` has set the streams, the directory
-    // and the group. It allocates nothing and makes only the system calls `prctl`, `getppid`,
-    // `close_range`, `rt_sigaction` and `execve`, each operand at the width its call takes. The parent check
-    // after `prctl` finds a judge that died before the parent-death signal was armed.
-    // `pointers` holds the addresses of `argv`'s and `envp`'s strings, each list ended by zero;
-    // the closure owns both lists, so each address stays valid through `execve`.
+    // SAFETY: `pre_exec` runs the hook in the forked child.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, killed, zero, zero, zero) != 0 {
