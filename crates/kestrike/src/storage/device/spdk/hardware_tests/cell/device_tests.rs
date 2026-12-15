@@ -4492,8 +4492,8 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
 }
 
 /// A rig attaches under the pair its sessions were drawn under: `Bound::over` and `tenure` take the fixture pair that
-/// `device::authorities` draws under, and `Spdk::start` passes the rig's `pair` field to `binding::attach`. Each of
-/// those three bodies names `pair` once, so a further spelling there fails the case.
+/// `device::authorities` draws under, and `Spdk::start` forwards `pair` through `start_by` to `binding::attach`. Each
+/// of those three bodies names `pair` once, so a further spelling there fails the case.
 #[test]
 fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     fn body<'s>(source: &'s str, from: &str, end: &str) -> Vec<&'s str> {

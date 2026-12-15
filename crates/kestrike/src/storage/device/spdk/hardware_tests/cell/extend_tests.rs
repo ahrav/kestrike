@@ -207,7 +207,7 @@ impl Manager {
         words: &[String],
         root: &Path,
         read: Reader<'_>,
-    ) -> Result<Self, (u32, String)> {
+    ) -> Result<Self, (Child, String)> {
         let timeout = property(words, "TimeoutStopSec").unwrap();
         let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
         let notified = property(words, "NotifyAccess") == Some("main");
@@ -225,15 +225,20 @@ impl Manager {
         let spawned = owner.stdout(Stdio::piped()).spawn();
         drop(quiet);
         let mut main = spawned.unwrap();
-        let owner = main.id();
         let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Child| {
             read(pipe).map_err(|error| {
                 let refused = format!("the owner's reader: {:?}", error.kind());
-                (owner, super::tools::stopped(refused, main))
+                super::tools::stopped(refused, main)
             })
         };
-        let said = over(Box::new(main.stdout.take().unwrap()), &mut main)?;
-        let erred = over(Box::new(main.stderr.take().unwrap()), &mut main)?;
+        let said = match over(Box::new(main.stdout.take().unwrap()), &mut main) {
+            Ok(said) => said,
+            Err(refused) => return Err((main, refused)),
+        };
+        let erred = match over(Box::new(main.stderr.take().unwrap()), &mut main) {
+            Ok(erred) => erred,
+            Err(refused) => return Err((main, refused)),
+        };
         Ok(Self {
             unit,
             main,
@@ -406,17 +411,23 @@ enum By {
     Stop,
 }
 
-fn held_through_a_stop_of_its_unit(by: By) {
-    assert_eq!(super::tools::children_awaited(), Ok(()));
+fn started_on_record() -> (Bound, super::inputs::Base) {
     let bound = Bound::on("nvme");
-    let (state, pair) = (bound.state.as_path(), bound.mappings.pair());
-    let boot = pair.1;
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
     let mut base = base(state);
     base.limit_s = LIMIT_S;
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");
     state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let start = start_record(&base, 1, boot, (1, None, None), true);
     state::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    (bound, base)
+}
+
+fn held_through_a_stop_of_its_unit(by: By) {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let (state, pair) = (bound.state.as_path(), bound.mappings.pair());
+    let boot = pair.1;
     let admitted = admitted_volume(&locked(state), pair, SERIAL, None).unwrap();
     let (binder, record) = (bound.binder(), bound.record());
     assert!(record.is_some(), "premise: the device is bound on record");
@@ -548,9 +559,12 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
 
 #[test]
 fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
+    use std::os::unix::process::ExitStatusExt;
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let scratch = Scratch::new();
-    let words = cased_words("unit", LIMIT_S, (&[], &[]), "/opt/kestrike-test", CASE);
+    let (bound, base) = started_on_record();
+    let unit = unit_name(&base, 1);
+    let words = cased_words(&unit, base.limit_s, (&[], &[]), "/opt/kestrike-test", CASE);
+    let root = bound.state.parent().unwrap();
     let mut readers = 0;
     let mut refusing = |pipe: Box<dyn std::io::Read + Send>| {
         readers += 1;
@@ -559,8 +573,8 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
             _ => Err(std::io::ErrorKind::OutOfMemory.into()),
         }
     };
-    let launched = Manager::launched("unit".to_owned(), &words, scratch.path(), &mut refusing);
-    let Err((owner, refused)) = launched else {
+    let launched = Manager::launched(unit, &words, root, &mut refusing);
+    let Err((mut owner, refused)) = launched else {
         panic!("a manager stands behind its second reader's refusal");
     };
     assert_eq!(readers, 2, "the second reader is refused");
@@ -568,11 +582,17 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
     let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
-    let waited = unsafe { libc::waitid(libc::P_PID, owner, info.as_mut_ptr(), options) };
+    let waited = unsafe { libc::waitid(libc::P_PID, owner.id(), info.as_mut_ptr(), options) };
     let error = std::io::Error::last_os_error().raw_os_error();
     assert_eq!(
         (waited, error),
         (-1, Some(libc::ECHILD)),
         "the owner is reaped"
+    );
+    let ended = owner.try_wait().unwrap().and_then(|status| status.signal());
+    assert_eq!(
+        ended,
+        Some(libc::SIGKILL),
+        "the owner holds while its input stays open, so the manager's kill ends it"
     );
 }
