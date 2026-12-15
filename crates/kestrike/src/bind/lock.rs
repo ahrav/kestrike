@@ -367,8 +367,20 @@ impl DeviceLock {
 }
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
-fn overflow_uid() -> io::Result<u32> {
+pub(super) fn overflow_uid() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
+        return overflow_uid_at(&path);
+    }
     overflow_uid_at(Path::new(OVERFLOW_UID))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// When set, [`overflow_uid`] on the calling test thread reads this file in place of
+    /// `/proc/sys/kernel/overflowuid`.
+    pub(super) static STAND_IN_OVERFLOW: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Reads the user ID in `path` as decimal digits and one line feed. A failed read keeps its kind, and every
