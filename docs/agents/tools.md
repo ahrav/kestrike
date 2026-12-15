@@ -69,11 +69,16 @@ is refused. Where the build's shell cannot be started or cannot prove its start,
 126 and one line of [Failures](#failures), and starts no rustc, no Cargo and no binary, the one an earlier
 call built included. A caller's startup file, function, alias, trap, disabled builtin or variable attribute
 runs in the caller's shell alone; where it stops that shell's start of the build's shell, as a readonly
-`POSIXLY_CORRECT`, `entry` or `fields` does, the call ends with status 126 as well. Code of the caller's
+`POSIXLY_CORRECT`, `entry` or `fields` does, or a name reference named `POSIXLY_CORRECT`, which keeps
+posix mode off under bash 5.2, the call ends with status 126 as well: each start runs once `SHELLOPTS`
+names `posix`. Code of the caller's
 that rewrites the launcher's own commands in the caller's shell, a `DEBUG` trap that changes the start's
 words or a function `exec` beside a disabled `exec` builtin, does the launcher's work in a shell the caller
-controls. The binary's start stays in the caller's shell, so a function or an alias named `exec` stands in
-for it there, as for any command the caller runs. The launcher's cases in
+controls. The caller's shell starts the binary in the same form, `\exec` under posix mode, so no function,
+alias or exported function of the caller's named `exec` stands in for that start either. Ahead of it the
+shell gives `POSIXLY_CORRECT` back the caller's exported value, or takes off the export attribute where the
+caller exported none, so the binary sees the caller's environment; where the caller exports `SHELLOPTS`,
+which bash keeps readonly and current, the binary sees `posix` among its options. The launcher's cases in
 `crates/kestrike-tools/tests/launcher.rs` start the first `bash` on `PATH` as the caller's shell, and no
 lane runs them under bash 4.4: a change to the launcher runs
 `cargo test -p kestrike-tools --test tools launcher::` with the directory of a bash 4.4 build first on
@@ -130,7 +135,8 @@ the releases it ran. On every call the launcher:
    `kestrike-tools <top> <tool> <arguments>` in the caller's
    directory, with `<top>` the top level's canonical path. The binary gets the caller's environment as
    bash passes it on: bash, which runs the launcher, may set `PWD`, `OLDPWD`, `SHLVL` and `_`, and leaves
-   every other variable as the caller set it, a relative `RUSTUP_HOME` and `CARGO_HOME` included.
+   every other variable as the caller set it, a relative `RUSTUP_HOME` and `CARGO_HOME` included, an
+   exported `SHELLOPTS` aside, which names `posix` among its options.
 
 The build prints nothing unless it fails. Cargo's fingerprint decides whether it compiles anything, and
 Cargo's lock on `target/tools` makes a second caller wait for the first; that wait has no limit of its
@@ -195,7 +201,7 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | Exit | Cause | Output |
 | --- | --- | --- |
 | 126 | The caller's bash is older than release 4.4, `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the five ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: bash is older than bash 4.4`, `... /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the five that fails |
-| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields` or a disabled `exec` builtin of the caller's. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
+| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields`, a name reference named `POSIXLY_CORRECT` under bash 5.2 or a disabled `exec` builtin of the caller's. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
 | 126 | The build's shell cannot prove its start: a record cannot be read there, or a record differs from the launcher's start in a field or in the count of fields, as where the caller starts the launcher's file with `--build` or a start holds another option or name. The shell starts no rustup, no rustc and no Cargo, and the call starts no binary | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`; a start with `--build` also prints `no-clean-shell` on standard output |
 | 127 | The first word is `--build`, the word that starts the build's shell, and more than one word follows it | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |

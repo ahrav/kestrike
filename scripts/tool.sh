@@ -35,10 +35,17 @@ launch() {
   [[ $1 != no-clean-shell ]] || exit 126
   [[ $1 != failed ]] || exit 127
   [[ $1 == /*/target/tools/*/debug/kestrike-tools ]] || refuse "the build's shell gave no proof of its start"
-  if [[ ${2-} == --fresh-build ]]; then
-    exec "$3/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
+  POSIXLY_CORRECT=y
+  [[ :$SHELLOPTS: == *:posix:* ]] || refuse "the build's shell gave no proof of its start"
+  if [[ $2 == x*x* ]]; then
+    POSIXLY_CORRECT=$3
+  else
+    \export -n POSIXLY_CORRECT
   fi
-  exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:2}"
+  if [[ ${4-} == --fresh-build ]]; then
+    \exec "$5/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:6}"
+  fi
+  \exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
 }
 
 # The assignment to `POSIXLY_CORRECT` turns on posix mode, where the special builtins `exec` and `unset` run
@@ -49,20 +56,23 @@ launch() {
 if [[ ${1-} != --build ]]; then
   \launch "$(
     { POSIXLY_CORRECT=y; } 2>/dev/null
-    if [[ -e /proc/self/fd/2 ]]; then
-      \exec 9>&2 2>/dev/null
-    else
-      \exec 9>&- 2>/dev/null
-    fi
-    \unset -n entry fields
-    \unset -v entry fields
-    \allowed
-    if [[ ${1-} == --fresh-build ]]; then
+    if [[ :$SHELLOPTS: == *:posix:* ]]; then
+      if [[ -e /proc/self/fd/2 ]]; then
+        \exec 9>&2 2>/dev/null
+      else
+        \exec 9>&- 2>/dev/null
+      fi
+      \unset -n entry fields
+      \unset -v entry fields
+      \allowed
+      if [[ ${1-} == --fresh-build ]]; then
+        \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
+          "${2-}" </dev/null
+      fi
       \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
-        "${2-}" </dev/null
+        </dev/null
     fi
-    \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build </dev/null
-  )" "$@"
+  )" "${POSIXLY_CORRECT+x${POSIXLY_CORRECT@a}}" "${POSIXLY_CORRECT-}" "$@"
 fi
 
 fail() {

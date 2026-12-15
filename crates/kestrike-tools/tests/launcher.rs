@@ -142,6 +142,7 @@ cat > "$binary.new" <<EOF
 echo "binary $build" >> '$root/log'
 pwd -P > '$root/binary.dir'
 env > '$root/binary.env'
+cat /proc/\$\$/environ > '$root/binary.start'
 cat > '$root/binary.stdin'
 echo "marker $build"
 printf '%s\n' "\$@"
@@ -545,18 +546,20 @@ fn built_with(tree: &Tree, caller: &[(&str, &str)], rustc: &str, wrapper: &str) 
     assert_eq!(tree.environment("rustc.env"), expected);
 }
 
+fn records(tree: &Tree, row: &str, name: &str) -> Vec<String> {
+    let bytes = fs::read(tree.at(name)).expect("the start's record reads");
+    bytes
+        .split_inclusive(|&byte| byte == 0)
+        .map(|field| {
+            let (end, field) = field.split_last().expect("a field holds its end");
+            assert_eq!(*end, 0, "{row}: {name} ends each field in a NUL byte");
+            String::from_utf8(field.to_vec()).expect("the field reads as UTF-8")
+        })
+        .collect()
+}
+
 fn started_clean(tree: &Tree, row: &str, path: &str, caller: &[(&str, &str)]) {
-    let fields = |name: &str| -> Vec<String> {
-        let bytes = fs::read(tree.at(name)).expect("the start's record reads");
-        bytes
-            .split_inclusive(|&byte| byte == 0)
-            .map(|field| {
-                let (end, field) = field.split_last().expect("a field holds its end");
-                assert_eq!(*end, 0, "{row}: {name} ends each field in a NUL byte");
-                String::from_utf8(field.to_vec()).expect("the field reads as UTF-8")
-            })
-            .collect()
-    };
+    let fields = |name: &str| records(tree, row, name);
     let launcher = tree.launcher().display().to_string();
     let words = [
         "/bin/bash",
@@ -2436,25 +2439,82 @@ fn a_caller_s_function_or_alias_of_a_start_word_changes_no_start() {
     }
     fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
     let file = tree.at("startup.sh").display().to_string();
-    let caller = [("BASH_ENV", file.as_str())];
-    let output = tree.start(
-        &tree.launcher(),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &caller,
-        &["x"],
-    );
-    ran("the planted words", &output, 2);
-    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 2));
-    started_clean(&tree, "the planted words", &tree.default_path(), &[]);
-    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
-    built_with(&tree, &caller, &rustc, WRAPPER);
-    let marked = fs::read_to_string(tree.at("marks")).expect("the marks read");
-    assert_eq!(
-        marked,
-        format!("alias exec\nfunction exec {}\n", tree.binary().display()),
-        "the binary's start alone runs a planted word"
-    );
+    let exported: Vec<(String, String)> = ["builtin", "exec", "unset", "set"]
+        .iter()
+        .map(|word| {
+            (
+                format!("BASH_FUNC_{word}%%"),
+                format!(
+                    "() {{ printf 'exported {word} %s\\n' \"$1\" >> \"{marks}\"; command {word} \"$@\"; }}"
+                ),
+            )
+        })
+        .collect();
+    let exported: Vec<(&str, &str)> = exported
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let rows: [(&str, Vec<(&str, &str)>); 3] = [
+        (
+            "a startup file's functions and aliases",
+            vec![("BASH_ENV", file.as_str())],
+        ),
+        ("exported functions", exported),
+        (
+            "an exported POSIXLY_CORRECT",
+            vec![
+                ("BASH_ENV", file.as_str()),
+                ("POSIXLY_CORRECT", "caller's value"),
+            ],
+        ),
+    ];
+    for (build, (row, caller)) in (2..).zip(rows) {
+        let mut probe = Command::new("/bin/sh");
+        probe.args(["-c", ":"]).env_clear().envs(
+            caller
+                .iter()
+                .filter(|(name, _)| name.starts_with("BASH_FUNC_"))
+                .copied(),
+        );
+        let imported = finish(probe, b"");
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &caller,
+            &["x"],
+        );
+        assert_eq!(output.status.code(), Some(7), "{row}: {output:?}");
+        let stderr = format!("{}the binary on standard error\n", text(&imported.stderr));
+        assert_eq!(text(&output.stderr), stderr, "{row}");
+        assert!(
+            text(&output.stdout).starts_with(&format!("marker {build}\n")),
+            "{row}: {output:?}"
+        );
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, ("unset", "unset"), build),
+            "{row}"
+        );
+        started_clean(&tree, row, &tree.default_path(), &[]);
+        let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+        built_with(&tree, &caller, &rustc, WRAPPER);
+        assert!(!tree.at("marks").exists(), "{row}: a planted word ran");
+        let given = |name: &str| !name.starts_with("BASH_FUNC_") && !SHELL_SET.contains(&name);
+        let mut binary: BTreeMap<String, String> = caller
+            .iter()
+            .filter(|(name, _)| given(name))
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        binary.insert("PATH".to_owned(), tree.default_path());
+        let started: BTreeMap<String, String> = records(&tree, row, "binary.start")
+            .iter()
+            .filter_map(|entry| entry.split_once('='))
+            .filter(|(name, _)| given(name))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        assert_eq!(started, binary, "{row}: the binary's start");
+    }
 }
 
 #[test]
