@@ -24,6 +24,10 @@ pub const PASSED: [&str; 6] = [
 
 const POLL: Duration = Duration::from_millis(20);
 
+/// `REAPED` sets the polling deadline after SIGKILL. `Drop` reaps the child when it observes
+/// exit.
+const REAPED: Duration = Duration::from_secs(10);
+
 const STREAMS: [&str; 2] = ["out", "err"];
 
 /// The working bounds of a lane in whole seconds: each version probe and Git step, the tree
@@ -226,9 +230,14 @@ impl Owned {
         let pid = child.id() as libc::pid_t;
         let pin = match pidfd(pid) {
             Ok(pin) => pin,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+                return Err(refuse(format!(
+                    "opening a process descriptor of process {pid}: another waiter reaped it"
+                )));
+            }
             Err(error) => {
-                // SAFETY: Before the first wait, the unreaped child reserves its PID as the
-                // process group ID targeted by `kill(-pid, ...)`.
+                // SAFETY: `kill(-pid, ...)` requires the child to remain unreaped through the
+                // call so its PID still identifies its process group.
                 unsafe { libc::kill(-pid, libc::SIGKILL) };
                 let mut child = child;
                 let _ = thread::Builder::new().spawn(move || child.wait());
@@ -237,7 +246,7 @@ impl Owned {
                 )));
             }
         };
-        let owned = Owned {
+        let mut owned = Owned {
             pid,
             pin: Some(pin),
         };
@@ -245,6 +254,7 @@ impl Owned {
             return Err(refuse(format!("process {pid} has no descriptor")));
         };
         if let Err(error) = waited(pin, UNREAPED) {
+            owned.pin = None;
             return Err(refuse(format!("waiting for process {pid}: {error}")));
         }
         match signalled(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
@@ -288,15 +298,23 @@ impl Owned {
         }
     }
 
-    fn reap(&mut self) {
-        if let Some(pin) = self.pin.take() {
-            let _ = waited(&pin, libc::WEXITED);
+    fn reap(&mut self) -> Judged<()> {
+        let pid = self.pid;
+        let Some(pin) = self.pin.take() else {
+            return Ok(());
+        };
+        match waited(&pin, libc::WEXITED) {
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => Err(refuse(format!(
+                "reaping process {pid}: another waiter reaped it"
+            ))),
+            _ => Ok(()),
         }
     }
 
     fn hand_off(&mut self) {
         if let Some(pin) = self.pin.take() {
-            let _ = thread::Builder::new().spawn(move || waited(&pin, libc::WEXITED));
+            let _ = thread::Builder::new()
+                .spawn(move || while let Ok(None) = waited(&pin, libc::WEXITED) {});
         }
     }
 }
@@ -307,10 +325,18 @@ impl Drop for Owned {
             return;
         }
         self.kill();
-        match self.observe() {
-            Ok(Some(_)) => self.reap(),
-            _ => self.hand_off(),
+        let until = Instant::now() + REAPED;
+        loop {
+            match self.observe() {
+                Ok(Some(_)) => {
+                    let _ = self.reap();
+                    return;
+                }
+                Ok(None) if Instant::now() < until => thread::sleep(POLL),
+                _ => break,
+            }
         }
+        self.hand_off();
     }
 }
 
@@ -445,24 +471,32 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
     let span = Duration::from_secs(grace)
         .checked_mul(2)
         .and_then(|graces| graces.checked_add(Duration::from_secs(seconds)));
-    if grace == 0
-        || span
-            .and_then(|span| Instant::now().checked_add(span))
-            .is_none()
+    if span
+        .and_then(|span| Instant::now().checked_add(span))
+        .is_none()
     {
         return Err(range());
     }
     waitable()?;
     let status = file(dir, name, "status");
-    if let Some(stop) = stopped(context.stop) {
+    let stop = |status: &Path| -> Judged<Option<Status>> {
+        let Some(stop) = stopped(context.stop) else {
+            return Ok(None);
+        };
         let sent = Status::Sent(stop.map_err(refuse)?);
-        written(&status, &sent.line(), seams.record)?;
+        written(status, &sent.line(), seams.record)?;
+        Ok(Some(sent))
+    };
+    if let Some(sent) = stop(&status)? {
         return Ok(sent);
     }
     let out = create(&file(dir, name, "out"))?;
     let mut err = create(&file(dir, name, "err"))?;
     let pgid = create(&file(dir, name, "pgid"))?;
     (seams.opened)();
+    if let Some(sent) = stop(&status)? {
+        return Ok(sent);
+    }
     let spawned = Instant::now();
     let deadline = spawned
         .checked_add(Duration::from_secs(seconds))
@@ -476,6 +510,9 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
             clock.last = Some(Instant::now());
             let shown = file(dir, name, "err");
             noted.map_err(|error| refuse(format!("{}: {error}", shown.display())))?;
+            if let Some(sent) = stop(&status)? {
+                return Ok(sent);
+            }
             written(&status, &Status::Unstarted.line(), seams.record)?;
             return Ok(Status::Unstarted);
         }
@@ -657,7 +694,7 @@ fn watch(
     }
     streams.check(events, readers, name);
     match observed {
-        Some(_) => owned.reap(),
+        Some(_) => owned.reap()?,
         None => owned.hand_off(),
     }
     let sent = sent.map(|(reason, _)| reason);
@@ -695,7 +732,7 @@ fn settled(
     grace: u64,
     name: &str,
 ) -> Judged<()> {
-    let (bound, began) = (Duration::from_secs(grace), Instant::now());
+    let (bound, began) = (Duration::from_secs(grace.max(1)), Instant::now());
     let pending = |streams: &Streams| {
         streams.noted.is_none() || (waits && streams.synced.iter().any(Option::is_none))
     };
@@ -703,6 +740,10 @@ fn settled(
         match events.recv_timeout(bound.saturating_sub(began.elapsed())) {
             Ok(Event::Synced(index, result)) => streams.synced[index] = Some(result),
             Ok(Event::Noted(result)) => streams.noted = Some(result),
+            Ok(Event::Ended(index, Err(error))) => {
+                let stream = STREAMS[index];
+                return Err(refuse(format!("the stream {name}.{stream}: {error}")));
+            }
             Ok(Event::Ended(..)) => {}
             Err(_) => {
                 return Err(refuse(format!(

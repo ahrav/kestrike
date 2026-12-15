@@ -344,12 +344,7 @@ fn a_phase_with_no_program_or_a_name_that_leaves_its_directory_is_refused_unrun(
 #[test]
 fn a_deadline_or_a_grace_out_of_range_is_refused_before_the_spawn() {
     let touch = ["sh", "-c", "touch ran"];
-    for (seconds, grace) in [
-        (u64::MAX, 10),
-        (60, u64::MAX),
-        (u64::MAX / 2, u64::MAX / 4),
-        (60, 0),
-    ] {
+    for (seconds, grace) in [(u64::MAX, 10), (60, u64::MAX), (u64::MAX / 2, u64::MAX / 4)] {
         let (detail, scratch) = refused_with("stand-in", &touch, seconds, grace, 0);
         assert!(
             detail.contains("out of range"),
@@ -357,6 +352,18 @@ fn a_deadline_or_a_grace_out_of_range_is_refused_before_the_spawn() {
         );
         assert_eq!(entries(&scratch), 0, "{seconds} {grace}");
     }
+}
+
+#[test]
+fn a_grace_of_zero_sends_sigkill_with_sigterm_and_lets_an_ended_phase_settle() {
+    let (status, _, scratch) = stand_in("echo out; exit 0", 60, 0, &AtomicI32::new(0));
+    assert_eq!(status, Status::Exited(0));
+    assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+    let script = "trap '' TERM; sleep 30 & wait; sleep 30";
+    let (status, took, scratch) = stand_in(script, 1, 0, &AtomicI32::new(0));
+    assert_eq!(status, Status::Sent(124));
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert!(group_gone(&scratch));
 }
 
 #[test]
@@ -412,6 +419,9 @@ fn a_stream_over_the_limit_stops_the_group_and_leaves_no_status() {
             .expect("the stream file")
             .len();
         assert_eq!(kept, crate::ledger::READ_LIMIT + 1, "{stream}");
+        let path = scratch.path().join(format!("stand-in.{stream}"));
+        let refused = crate::ledger::read(&path).expect_err("a stream file over the limit");
+        assert!(refused.detail.contains("holds more than"), "{stream}");
         assert!(!scratch.path().join("stand-in.status").exists(), "{stream}");
         assert!(group_gone(&scratch), "{stream}");
     }
@@ -1243,4 +1253,96 @@ fn a_stop_pending_before_the_spawn_records_the_stop_and_starts_nothing() {
         assert_eq!(recorded(&scratch, "status"), format!("sent {code}\n"));
         assert_eq!(entries(&scratch), 1, "{code}");
     }
+}
+
+static RAISED: AtomicI32 = AtomicI32::new(0);
+
+#[test]
+fn a_stop_raised_while_the_files_are_created_starts_nothing() {
+    fn raise() {
+        RAISED.store(libc::SIGINT, Ordering::SeqCst);
+    }
+    let scratch = fresh();
+    let argv: Vec<String> = ["sh", "-c", "touch ran"]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &[],
+        seconds: 60,
+    };
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &RAISED,
+    };
+    let seams = Seams {
+        opened: raise,
+        ..SEAMS
+    };
+    let status = run_with(&phase, &context, &mut Clock::default(), seams);
+    assert_eq!(status.expect("the phase is recorded"), Status::Sent(130));
+    assert_eq!(recorded(&scratch, "status"), "sent 130\n");
+    assert_eq!(recorded(&scratch, "pgid"), "", "no program started");
+}
+
+#[test]
+fn a_copy_error_that_reaches_the_settling_phase_is_refused() {
+    let (done, events) = mpsc::channel();
+    done.send(Event::Ended(0, Err(io::Error::other("a cut copy"))))
+        .expect("an event");
+    done.send(Event::Noted(Ok(()))).expect("an event");
+    let detail = settled(&events, Streams::default(), false, 1, "stand-in")
+        .expect_err("a refused phase")
+        .detail;
+    assert!(
+        detail.contains("the stream stand-in.out: a cut copy"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_leader_another_waiter_reaps_after_its_exit_was_seen_is_refused() {
+    let scratch = fresh();
+    let argv: Vec<String> = ["sh", "-c", "sleep 30 & exit 0"]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+    let stop = AtomicI32::new(0);
+    thread::scope(|scope| {
+        let phase = Phase {
+            name: "stand-in",
+            argv: &argv,
+            cwd: scratch.path(),
+            env: &[],
+            seconds: 2,
+        };
+        let context = Context {
+            dir: scratch.path(),
+            grace: 1,
+            stop: &stop,
+        };
+        let began = Instant::now();
+        let ran = scope.spawn(move || run(&phase, &context, &mut Clock::default()));
+        let leader = wait_for_group(&scratch, began);
+        while !zombie(leader) {
+            assert!(began.elapsed() < Duration::from_secs(2), "the leader exits");
+            thread::sleep(POLL);
+        }
+        thread::sleep(Duration::from_millis(300));
+        let mut status = 0;
+        // SAFETY: `status` remains live and writable throughout `waitpid`.
+        let reaped = unsafe { libc::waitpid(leader, &mut status, 0) };
+        assert_eq!(reaped, leader);
+        let detail = ran
+            .join()
+            .expect("the phase")
+            .expect_err("a phase whose leader another waiter reaped")
+            .detail;
+        assert!(detail.contains("another waiter reaped it"), "{detail}");
+        assert!(gone(leader));
+    });
 }

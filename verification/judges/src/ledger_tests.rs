@@ -120,11 +120,11 @@ fn the_tools_list_pins_each_wanted_tool_once() {
         ),
         (
             "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\ntools:\n  - loom 0.7.2\n",
-            ":4: a second tools list",
+            ":4: a second tools list, so the file holds 2 tools lists",
         ),
         (
             "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\ntools:\n    - loom 0.7.2\n",
-            ":4: a second tools list",
+            ":4: a second tools list, so the file holds 2 tools lists",
         ),
         ("system: kestrike\n", "holds no tools list"),
     ];
