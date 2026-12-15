@@ -7317,7 +7317,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let (code, output) = ran(&held, &lock, &[]);
     assert_eq!(code, Some(1), "{output}");
     assert!(!held.join("kind/elsewhere").exists());
-    std::fs::remove_dir_all(held.join("kind")).unwrap();
+    renew(&scratch, &held.join("kind"), false);
     std::fs::create_dir(held.join("real")).unwrap();
     symlink("real", held.join("kind")).unwrap();
     let (code, output) = ran(&held, &lock, &[]);

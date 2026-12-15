@@ -120,7 +120,11 @@ impl BuildScratch {
     }
 
     fn renewed_under(&self, path: &Path, made: bool, mounted: Mounted<'_>) -> Vec<String> {
-        let (held, at) = (self.held_at(path), path);
+        let (parent, rest) = match self.descended(path, mounted) {
+            Ok(reached) => reached,
+            Err(why) => return vec![why],
+        };
+        let (held, at) = (within(&parent).join(rest), path);
         let mut walk = Walk::new(self.device, mounted);
         let removed = match std::fs::symlink_metadata(&held) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -139,7 +143,39 @@ impl BuildScratch {
         walk.left
     }
 
-    pub(crate) fn held_at(&self, path: &Path) -> PathBuf {
+    /// `descended` resolves each parent component relative to an open directory handle. It returns the deepest existing parent and the remaining suffix, starting at the first missing parent or at the final name if all parents exist. A request for the fixture root or a failed boundary check produces a path-qualified error.
+    fn descended(
+        &self,
+        path: &Path,
+        mounted: Mounted<'_>,
+    ) -> Result<(std::fs::File, PathBuf), String> {
+        let below = self.below(path);
+        let names: Vec<&std::ffi::OsStr> = below.iter().collect();
+        let Some(parents) = names.len().checked_sub(1) else {
+            let root = path.display();
+            return Err(format!(
+                "{root}: a reset takes a path below the fixture's root"
+            ));
+        };
+        let mut dir = self.root.try_clone().map_err(|error| error.to_string())?;
+        let mut at = self.path.clone();
+        for (index, name) in names[..parents].iter().enumerate() {
+            at.push(name);
+            let next = match Self::directory(&within(&dir).join(name)) {
+                Ok(next) => next,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok((dir, names[index..].iter().collect()));
+                }
+                Err(error) => return Err(format!("{}: {error}", at.display())),
+            };
+            let inside = Self::boundary(&next, self.device, mounted);
+            inside.map_err(|why| format!("{}: {why}", at.display()))?;
+            dir = next;
+        }
+        Ok((dir, PathBuf::from(names[parents])))
+    }
+
+    fn below(&self, path: &Path) -> PathBuf {
         let below = (path.strip_prefix(&self.path).map(Path::to_owned).ok()).or_else(|| {
             let canonical = std::fs::canonicalize(&self.path).ok()?;
             path.strip_prefix(canonical).map(Path::to_owned).ok()
@@ -153,6 +189,11 @@ impl BuildScratch {
                 self.path.display()
             );
         };
+        below
+    }
+
+    pub(crate) fn held_at(&self, path: &Path) -> PathBuf {
+        let below = self.below(path);
         if below.as_os_str().is_empty() {
             return self.anchored();
         }
@@ -5455,4 +5496,39 @@ fn a_held_path_names_an_entry_below_its_fixture_and_refuses_a_path_outside_it_or
         );
         assert_eq!(told, Err(Some(stands)), "{}", path.display());
     }
+}
+
+#[test]
+fn a_reset_refuses_a_mount_or_a_link_between_its_root_and_its_directory_and_leaves_each_tree() {
+    use std::os::unix::fs::MetadataExt;
+    let (scratch, outside) = (BuildScratch::new(), BuildScratch::new());
+    let into = scratch.path().join("into");
+    let deeper = into.join("deeper");
+    std::fs::create_dir_all(&deeper).unwrap();
+    put(&deeper.join("made"), b"made").unwrap();
+    let mounted_at = std::fs::metadata(&into).unwrap().ino();
+    let mounted = |dir: &std::fs::File| dir.metadata().map(|meta| meta.ino() == mounted_at);
+    let left = scratch.renewed_under(&deeper, true, &mounted);
+    let boundary = "a file system boundary, a mount point";
+    assert_eq!(left, [format!("{}: {boundary}", into.display())]);
+    assert!(deeper.join("made").is_file(), "the tree below the mount");
+
+    std::fs::create_dir(outside.path().join("deeper")).unwrap();
+    put(&outside.path().join("deeper/kept"), b"kept").unwrap();
+    let linked = scratch.path().join("linked");
+    std::os::unix::fs::symlink(outside.path(), &linked).unwrap();
+    let left = scratch.renewed(&linked.join("deeper"), true);
+    let named = format!("{}: ", linked.display());
+    assert!(left.len() == 1 && left[0].starts_with(&named), "{left:?}");
+    let kept = outside.path().join("deeper/kept");
+    assert!(kept.is_file(), "the tree behind the link");
+
+    let root = format!(
+        "{}: a reset takes a path below the fixture's root",
+        scratch.path().display()
+    );
+    assert_eq!(scratch.renewed(scratch.path(), true), [root]);
+    let fresh = scratch.path().join("absent/below");
+    assert_eq!(scratch.renewed(&fresh, true), Vec::<String>::new());
+    assert!(fresh.is_dir(), "a directory made with its absent parent");
 }
