@@ -115,6 +115,50 @@ impl BuildScratch {
         within(&self.root)
     }
 
+    pub(crate) fn renewed(&self, name: &Path, made: bool) -> Vec<String> {
+        self.renewed_under(name, made, &super::owner::mount_root)
+    }
+
+    fn renewed_under(&self, name: &Path, made: bool, mounted: Mounted<'_>) -> Vec<String> {
+        let (held, at) = (self.held_at(&self.path.join(name)), self.path.join(name));
+        let mut walk = Walk::new(self.device, mounted);
+        let removed = match std::fs::symlink_metadata(&held) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+            Ok(meta) if meta.is_dir() => walk.removed(&held, &at, Walk::LEVELS),
+            Ok(_) => std::fs::remove_file(&held).map_err(|error| error.to_string()),
+        };
+        let at_name = at.display();
+        walk.left
+            .extend(removed.err().map(|why| format!("{at_name}: {why}")));
+        if made && walk.left.is_empty() {
+            let created = std::fs::create_dir_all(&held).map_err(|error| error.to_string());
+            walk.left
+                .extend(created.err().map(|why| format!("{at_name}: {why}")));
+        }
+        walk.left
+    }
+
+    pub(crate) fn held_at(&self, path: &Path) -> PathBuf {
+        let canonical = std::fs::canonicalize(&self.path).ok();
+        let below = (path.strip_prefix(&self.path).ok()).or_else(|| {
+            canonical
+                .as_ref()
+                .and_then(|root| path.strip_prefix(root).ok())
+        });
+        let Some(below) = below else {
+            panic!(
+                "{} stands outside the fixture {}",
+                path.display(),
+                self.path.display()
+            );
+        };
+        match below.as_os_str().is_empty() {
+            true => self.anchored(),
+            false => self.anchored().join(below),
+        }
+    }
+
     /// During `write`, the supplied path resolves to the held `state` directory on threads that share the caller's descriptor table, even if another directory replaces the root path.
     /// `with_state` compares the device and inode of the opened `state`'s parent with the root's, so a calling thread whose table holds another directory at the root's number gets an error and `write` does not run.
     pub(crate) fn with_state<T>(&self, write: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
@@ -363,6 +407,26 @@ impl Drop for Substituted<'_> {
     fn drop(&mut self) {
         let _ = self.restored();
     }
+}
+
+pub(crate) fn beside_a_substitute(
+    root: &Path,
+    below: &Path,
+    write: impl FnOnce(),
+) -> [Vec<std::ffi::OsString>; 2] {
+    let substitute = BuildScratch::made(root.parent().unwrap(), "cell-substitute");
+    let inside = substitute.path().join(below);
+    std::fs::create_dir_all(&inside).unwrap();
+    put(&inside.join("sentinel"), b"kept").unwrap();
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let aside = root.with_file_name(format!("{name}.aside"));
+    let mut substituted = Substituted::new(root, &aside, substitute.path());
+    write();
+    let found = [listed(&root.join(below)), listed(&aside.join(below))];
+    substituted.restored().unwrap();
+    state::installed(substitute.path(), &substitute.root)
+        .expect("the substitute, back at its own name");
+    found
 }
 
 #[test]
@@ -4591,4 +4655,43 @@ fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
     for (source, item) in opened {
         assert_eq!(source.matches(item).count(), 1, "{item}");
     }
+}
+
+#[test]
+fn a_reset_through_the_held_root_leaves_a_substitute_s_tree_and_makes_the_directory_anew() {
+    let scratch = BuildScratch::new();
+    let into = scratch.path().join("into");
+    std::fs::create_dir_all(into.join("deeper")).unwrap();
+    put(&into.join("deeper/made"), b"made").unwrap();
+    let below = Path::new("into");
+    let [substitute, held] = beside_a_substitute(scratch.path(), below, || {
+        assert_eq!(scratch.renewed(below, true), Vec::<String>::new());
+    });
+    let sentinel = [std::ffi::OsString::from("sentinel")];
+    assert_eq!(
+        substitute, sentinel,
+        "the substitute's directory of that name"
+    );
+    assert_eq!(
+        held,
+        Vec::<std::ffi::OsString>::new(),
+        "the held directory's, made anew"
+    );
+    assert_eq!(scratch.renewed(below, false), Vec::<String>::new());
+    assert!(absent(&into), "the removal");
+}
+
+#[test]
+fn a_reset_refuses_and_reports_a_mount_below_its_directory_and_leaves_that_tree() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = BuildScratch::new();
+    let deeper = scratch.path().join("into/deeper");
+    std::fs::create_dir_all(&deeper).unwrap();
+    put(&deeper.join("made"), b"made").unwrap();
+    let mounted_at = std::fs::metadata(&deeper).unwrap().ino();
+    let mounted = |dir: &std::fs::File| dir.metadata().map(|meta| meta.ino() == mounted_at);
+    let left = scratch.renewed_under(Path::new("into"), true, &mounted);
+    let boundary = "a file system boundary, a mount point";
+    assert_eq!(left, [format!("{}: {boundary}", deeper.display())]);
+    assert!(deeper.join("made").is_file(), "the tree below the boundary");
 }

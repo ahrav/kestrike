@@ -1301,7 +1301,12 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH);
     let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let tenured = refused_with_no_driver(&setup, Run::of(2), "store");
     assert_eq!(tenured.reason.as_deref(), Some(MARKED), "{tenured:?}");
 
@@ -1327,7 +1332,12 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH);
     let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
     assert_eq!(tenured.reason.as_deref(), Some(MARKED), "{tenured:?}");
     assert!(
@@ -1346,7 +1356,12 @@ fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_re
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let marker = "7 11\n";
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let repeating = Repeating::of(marker);
     let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
     let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
@@ -1357,7 +1372,12 @@ fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_re
     );
     assert!(absent(&setup.state.join("soak-store.retiring")));
 
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let named = refused_with_no_driver(&setup, Run::of(3), "store");
     assert_eq!(
         named.reason.as_deref(),
@@ -1381,7 +1401,12 @@ fn a_tenure_removes_a_marker_that_names_no_directory_ahead_of_the_store_or_ends_
     let retiring = setup.state.join("soak-store.retiring");
     let live = setup.state.join(crate::soak::STORE_DIR);
     let marker = "7 11\n";
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     assert!(no_store(&setup), "premise: the marker names no directory");
 
     let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EIO));

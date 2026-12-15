@@ -45,6 +45,14 @@ impl Scratch {
         self.0.anchored()
     }
 
+    pub(crate) fn held_at(&self, path: &std::path::Path) -> std::path::PathBuf {
+        self.0.held_at(path)
+    }
+
+    pub(crate) fn renewed(&self, name: &std::path::Path, made: bool) -> Vec<String> {
+        self.0.renewed(name, made)
+    }
+
     pub(crate) fn with_state<T>(
         &self,
         write: impl FnOnce(&std::path::Path) -> T,
@@ -551,7 +559,7 @@ fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     zero(&mut rig, scratch.path(), &shape()).unwrap();
-    Record::sample().write(scratch.path());
+    Record::sample().write(&scratch.anchored());
     let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
     let drawn = super::device::taken_authorities(&mut lock, 3);
     let shards: Vec<_> = (drawn.iter())
@@ -1482,7 +1490,7 @@ fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leave
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let dir = scratch.path();
-    state::publish(dir, "record", b"one\n").unwrap();
+    state::publish(&scratch.held_at(dir), "record", b"one\n").unwrap();
     let staging = dir.join("record.tmp");
     let (planted, at) = (
         std::rc::Rc::new(std::cell::Cell::new(None)),
@@ -1495,8 +1503,9 @@ fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leave
             seen.set(Some(std::fs::metadata(&at).unwrap().ino()));
         }
     });
-    let (published, reached) =
-        scripted(vec![], observe, || state::publish(dir, "record", b"two\n"));
+    let (published, reached) = scripted(vec![], observe, || {
+        state::publish(&scratch.held_at(dir), "record", b"two\n")
+    });
     let error = published.unwrap_err();
     assert_eq!(
         (error.kind(), state::foreign_staging(&error)),
@@ -1535,7 +1544,7 @@ fn a_publish_whose_file_sync_fails_behind_a_replaced_staging_entry_leaves_that_e
     ] {
         let scratch = Scratch::new();
         let dir = scratch.path();
-        state::publish(dir, "record", b"one\n").unwrap();
+        state::publish(&scratch.held_at(dir), "record", b"one\n").unwrap();
         let staging = dir.join("record.tmp");
         let (planted, name) = (
             std::rc::Rc::new(std::cell::Cell::new(None)),
@@ -1551,7 +1560,7 @@ fn a_publish_whose_file_sync_fails_behind_a_replaced_staging_entry_leaves_that_e
         });
         let failed = (at, Scripted::Errno(libc::EIO));
         let (published, reached) = scripted(vec![failed], observe, || {
-            state::publish(dir, "record", b"two\n")
+            state::publish(&scratch.held_at(dir), "record", b"two\n")
         });
         let refused = published.expect_err("the scripted step fails");
         let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
@@ -1587,7 +1596,7 @@ fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publi
     let dir = scratch.path();
     let device = dir.join("device");
     private(&device);
-    state::publish(dir, state::OWNER, b"an owner\n").unwrap();
+    state::publish(&scratch.held_at(dir), state::OWNER, b"an owner\n").unwrap();
     let staging = dir.join(format!("{}.tmp", state::OWNER));
     std::fs::create_dir(&staging).unwrap();
     let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
@@ -1656,10 +1665,11 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     };
     let scratch = Scratch::new();
     let dir = scratch.path();
-    state::publish(dir, "record", b"one\n").unwrap();
+    state::publish(&scratch.held_at(dir), "record", b"one\n").unwrap();
     let (planted, observe) = plant(dir.join("record.tmp"));
-    let (published, reached) =
-        scripted(vec![], observe, || state::publish(dir, "record", b"two\n"));
+    let (published, reached) = scripted(vec![], observe, || {
+        state::publish(&scratch.held_at(dir), "record", b"two\n")
+    });
     let error = published.unwrap_err();
     assert_eq!(
         (
@@ -1686,7 +1696,7 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
 
     let scratch = Scratch::new();
     let dir = scratch.path();
-    state::publish(dir, "record", b"one\n").unwrap();
+    state::publish(&scratch.held_at(dir), "record", b"one\n").unwrap();
     let (planted, observe) = plant(dir.join("record.tmp"));
     let mut notes = Vec::new();
     let (published, _) = scripted(vec![], observe, || {
@@ -6192,7 +6202,7 @@ fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_
         let scratch = Scratch::new();
         let dir = scratch.path();
         let (side, live) = (dir.join(name), dir.join(crate::soak::STORE_DIR));
-        state::publish(dir, RETIRING, b"7 11\n").unwrap();
+        state::publish(&scratch.held_at(dir), RETIRING, b"7 11\n").unwrap();
         let marker = || state::read(dir, RETIRING).unwrap();
         let orphan = Some("7 11\n".to_owned());
 
@@ -6231,7 +6241,7 @@ fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
     private(&live);
     let (mounted, unmounted) = (mount_at(&live, true), mount_at(&live, false));
     for (marker, named) in [("7 11\n".to_owned(), false), (identity_of(&live), true)] {
-        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        state::publish(&scratch.held_at(dir), RETIRING, marker.as_bytes()).unwrap();
         let cut = owner::condemned_at_draw_with(dir, &mounted).unwrap_err();
         assert_eq!(cut.what, "soak-store is a mount point", "{named}");
         let cut = owner::condemned_at_draw_with(dir, &unknown).unwrap_err();
@@ -6252,7 +6262,7 @@ fn a_removal_cut_at_any_sync_keeps_the_marker_that_names_the_live_store_while_it
         let dir = scratch.path();
         let store = dir.join(crate::soak::STORE_DIR);
         store_at(&store, b"the condemned store");
-        retiring(dir, &store);
+        retiring(&scratch.held_at(dir), &store);
         assert_eq!(owner::condemned(dir), Ok(true));
         let mut script = vec![(sync, Scripted::Pass); passed];
         script.push((sync, Scripted::Errno(libc::EIO)));
@@ -6288,8 +6298,13 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_that_names_the_liv
     let dir = scratch.path();
     let store = dir.join(crate::soak::STORE_DIR);
     store_at(&store, b"the condemned store");
-    state::publish(dir, owner::KEEPING, identity_of(&store).as_bytes()).unwrap();
-    retiring(dir, &store);
+    state::publish(
+        &scratch.held_at(dir),
+        owner::KEEPING,
+        identity_of(&store).as_bytes(),
+    )
+    .unwrap();
+    retiring(&scratch.held_at(dir), &store);
     assert_eq!(owner::recover_store(dir), Ok(()));
     assert_eq!(keep_marker(dir), None);
     assert_eq!(owner::condemned(dir), Ok(true));
@@ -6338,7 +6353,7 @@ fn a_retirement_marker_that_is_not_one_identity_line_is_a_cut_for_each_of_its_re
     ];
     let bare = Scratch::new();
     for (row, marker) in &markers {
-        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        state::publish(&scratch.held_at(dir), RETIRING, marker.as_bytes()).unwrap();
         for (reader, read) in reads {
             assert_eq!(read(dir), Err(refused.clone()), "{row}: {reader}");
         }
@@ -6347,7 +6362,7 @@ fn a_retirement_marker_that_is_not_one_identity_line_is_a_cut_for_each_of_its_re
         assert_eq!(stands.as_deref(), Some(marker.as_str()), "{row}");
         assert_eq!(identity_of(&store), line, "{row}: the store stands");
 
-        state::publish(bare.path(), RETIRING, marker.as_bytes()).unwrap();
+        state::publish(&bare.anchored(), RETIRING, marker.as_bytes()).unwrap();
         let read = owner::condemned_at_draw(bare.path());
         assert_eq!(
             read,
@@ -6362,7 +6377,7 @@ fn a_retirement_marker_that_is_not_one_identity_line_is_a_cut_for_each_of_its_re
         );
     }
 
-    state::publish(dir, RETIRING, line.as_bytes()).unwrap();
+    state::publish(&scratch.held_at(dir), RETIRING, line.as_bytes()).unwrap();
     assert_eq!(owner::condemned_at_draw(dir), Ok(true), "the whole line");
     assert_eq!(owner::remove_store(dir), Ok(()));
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
@@ -6382,7 +6397,7 @@ fn a_kept_store_is_not_retired_and_no_store_is_kept_while_the_marker_names_the_l
         let store = dir.join(crate::soak::STORE_DIR);
         kept_at(dir, b"the kept store");
         store_at(&store, b"the condemned store");
-        retiring(dir, &store);
+        retiring(&scratch.held_at(dir), &store);
         let before = standing(dir);
         let cut = take(dir).unwrap_err();
         let named = "the retirement marker names the soak-store";
@@ -6464,8 +6479,8 @@ fn a_recovery_beside_a_condemned_live_store_leaves_a_superseded_kept_store_to_th
     kept_at(dir, b"the earlier kept store");
     store_at(&store, b"the condemned store");
     let keeping = format!("{}{}", identity_of(&store), identity_of(&kept));
-    state::publish(dir, owner::KEEPING, keeping.as_bytes()).unwrap();
-    retiring(dir, &store);
+    state::publish(&scratch.held_at(dir), owner::KEEPING, keeping.as_bytes()).unwrap();
+    retiring(&scratch.held_at(dir), &store);
     let before = standing(dir);
     assert_eq!(owner::recover_store(dir), Ok(()));
     assert_eq!(standing(dir), before, "every entry stands");
@@ -8331,8 +8346,8 @@ fn an_owner_file_restored_alone_behind_a_later_tenure_reads_cold_and_misses_the_
     let invalidated = [request(Op::Invalidate, 3)];
     let file = superseded(&mut rig, (a.path(), b.path()), &invalidated);
     let scope = state::read(a.path(), state::SCOPE).unwrap().unwrap();
-    state::publish(b.path(), state::SCOPE, scope.as_bytes()).unwrap();
-    state::publish(b.path(), state::OWNER, file.line().as_bytes()).unwrap();
+    state::publish(&b.anchored(), state::SCOPE, scope.as_bytes()).unwrap();
+    state::publish(&b.anchored(), state::OWNER, file.line().as_bytes()).unwrap();
 
     let stops = rig.stops;
     let storages = Storages::default();
@@ -9145,7 +9160,7 @@ fn a_cold_open_behind_a_refused_warm_load_revokes_the_authorization_ahead_of_its
     let mut rig = Sim::new(&arena, shape().bytes);
     let mut more = stopped_clean_in(&mut rig, dir);
     more.captured.entries += 1;
-    authorized_owned(&rig, dir, more.line(), shape().bytes);
+    authorized_owned(&rig, &scratch.held_at(dir), more.line(), shape().bytes);
     let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
     let standing = owner::Authorization {
         serial: super::sim::SERIAL.to_owned(),
@@ -9174,7 +9189,7 @@ fn a_cold_open_behind_a_refused_warm_load_revokes_the_authorization_ahead_of_its
 
     let mut more = stopped_clean_in(&mut rig, dir);
     more.captured.entries += 1;
-    authorized_owned(&rig, dir, more.line(), shape().bytes);
+    authorized_owned(&rig, &scratch.held_at(dir), more.line(), shape().bytes);
     let storages = Storages::default();
     let refused = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
     let ((record, tenure), marks) = marked(&mut rig, dir, refused, |rig| {
