@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/storage/volume/attach.rs b/crates/kestrike/src/storage/volume/attach.rs
-index 8cccfd76f..1878639a4 100644
+index 55f08d2b4..54bf8c610 100644
 --- a/crates/kestrike/src/storage/volume/attach.rs
 +++ b/crates/kestrike/src/storage/volume/attach.rs
-@@ -1593,7 +1593,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+@@ -1614,7 +1614,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
      ///
      /// As for [`release`](Self::release).
      pub fn release_driver(mut self) -> Result<(Quiesced, D), Box<(Self, QuiesceProgress)>> {
