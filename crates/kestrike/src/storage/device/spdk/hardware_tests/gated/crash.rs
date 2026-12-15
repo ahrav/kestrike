@@ -11,14 +11,15 @@
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: `check` prints `RESULT` only for a cycle whose interrupted start reached its instant and whose
-//!   reuse covered the recorded ranges; it then leaves the standing verdict as it reads unless a rule of its own
-//!   fails.
+//!   reuse covered the recorded ranges or ended at a hit with other bytes; it then leaves the standing verdict as
+//!   it reads unless a rule of its own fails. A cycle that was given an instant and has no interrupted start is
+//!   no result.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,7 @@ use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units};
+use super::commands::usage;
 use super::instants::{self, Armed, Given, Instant, Record, recorded};
 
 /// The period at which a command reads the state directory for the owner's record.
@@ -51,11 +53,6 @@ const WATCH: Duration = Duration::from_millis(10);
 const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
 const REUSE_RESERVE: usize = 8;
-
-fn usage(why: &str) -> i32 {
-    told(format_args!("{why}\n{USAGE}"));
-    2
-}
 
 fn failed(why: &str) -> i32 {
     told(format_args!("{why}"));
@@ -84,25 +81,41 @@ fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
 
 /// The keys whose last ledger row is a fill, each with that row's version, in the order of those rows.
 pub(crate) fn filled(ledger: &Ledger) -> Vec<(u64, u64)> {
-    let last = |line: &&Line| line.op == Op::Fill && ledger.last(line.key) == Some(*line);
-    let rows = ledger.lines.iter().filter(last);
-    rows.map(|line| (line.key, line.version)).collect()
+    let rows = || (0..).zip(&ledger.lines);
+    let last: BTreeMap<u64, usize> = rows().map(|(at, line)| (line.key, at)).collect();
+    let fills = rows().filter(|(at, line)| line.op == Op::Fill && last.get(&line.key) == Some(at));
+    fills.map(|(_, line)| (line.key, line.version)).collect()
+}
+
+/// `sessioned` requires the owner's reply to stand under `session`, the session of the open record.
+fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
+    match reply.session == session {
+        true => Ok(()),
+        false => Err(format!(
+            "the owner answers under session {}, and the open record names session {session}",
+            reply.session
+        )),
+    }
 }
 
 /// The state directory, the cycle's base and the ordinal of the start a command serves.
 type At<'a> = (&'a Path, &'a Base, u64);
 
-/// `stated` waits for the owner's record of the start `at` names that states ask `number`.
+/// A command's clock and the pause between two refills of its stream.
+pub(crate) type Timing<'t> = (
+    &'t mut dyn FnMut() -> Option<u64>,
+    &'t mut dyn FnMut(Duration),
+);
+
+/// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it.
 ///
 /// # Errors
 ///
-/// `stated` returns an error where the owner's record is refused and where no record states the ask ahead of
-/// `limit_us`.
-fn stated(
-    (dir, base, ordinal): At<'_>,
-    number: u64,
-    (clock, limit_us): Clock<'_>,
-) -> Result<Record, String> {
+/// `answer` returns [`instants::ask`]'s error, the refusal of the owner's record, and an error where no record
+/// states the ask ahead of `limit_us`.
+fn answer(at: At<'_>, (clock, limit_us): Clock<'_>) -> Result<Record, String> {
+    let (dir, base, ordinal) = at;
+    let number = instants::ask(dir, base, ordinal)?;
     loop {
         match Record::read(dir, base, ordinal)? {
             Some(record) if record.ask == Some(number) => return Ok(record),
@@ -116,33 +129,21 @@ fn stated(
     }
 }
 
-/// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it.
-///
-/// # Errors
-///
-/// `answer` returns [`instants::ask`]'s error and [`stated`]'s.
-fn answer(at: At<'_>, clock: Clock<'_>) -> Result<Record, String> {
-    let (dir, base, ordinal) = at;
-    let number = instants::ask(dir, base, ordinal)?;
-    stated(at, number, clock)
-}
-
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
-/// whether the last call ended with no reply; and the refusal of an ask that could not be published.
+/// and whether the last call ended with no reply.
 struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
     cut: Cell<bool>,
-    unasked: RefCell<Option<String>>,
 }
 
 /// `Relay` is the `Call` the standing fill sends through. Beside `streaming` it publishes the fill's one ask
-/// behind the acknowledgment that `ask` numbers.
+/// behind the acknowledgment that `ask` counts, and stores the ask's number where the watcher reads it.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
-    ask: Option<(At<'n>, u64)>,
+    ask: Option<(At<'n>, u64, &'n AtomicU64)>,
 }
 
 impl<C: Call> Call for Relay<'_, C> {
@@ -154,11 +155,13 @@ impl<C: Call> Call for Relay<'_, C> {
         match &reply {
             Ok(reply) if reply.replied == Replied::Acked => {
                 noted.acked.set(noted.acked.get() + 1);
-                if let Some(((dir, base, ordinal), at)) = self.ask
-                    && noted.acked.get() == at
-                    && let Err(why) = instants::ask(dir, base, ordinal)
+                if let Some(((dir, base, ordinal), after, asked)) = self.ask
+                    && noted.acked.get() == after
                 {
-                    *noted.unasked.borrow_mut() = Some(why);
+                    match instants::ask(dir, base, ordinal) {
+                        Ok(number) => asked.store(number, Ordering::Release),
+                        Err(why) => told(format_args!("{why}")),
+                    }
                 }
             }
             Ok(_) => {}
@@ -168,33 +171,42 @@ impl<C: Call> Call for Relay<'_, C> {
     }
 }
 
+/// `Ended` raises its flag at its drop, so the watcher of a fill ends also where the fill's scope unwinds.
+struct Ended<'f>(&'f AtomicBool);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// `watched` reads for the owner's record of `instant` until it stands or `done` is raised, and relays it: `HELD`
 /// with the record, then `INSTANT` with the word on a line of its own. A held instant's record names the word;
-/// the record beside `streaming` answers the fill's one ask.
+/// the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
+///
+/// # Errors
+///
+/// `watched` returns the refusal of the owner's record and the failure of a line's write.
 fn watched(
     (dir, base, ordinal): At<'_>,
     instant: Instant,
-    done: &AtomicBool,
+    (asked, done): (&AtomicU64, &AtomicBool),
     out: &mut impl Write,
-) -> bool {
+) -> Result<bool, String> {
     loop {
         let last = done.load(Ordering::Acquire);
         let fits = |record: &Record| match instant.held() {
             true => record.instant == instant.word(),
-            false => record.ask == Some(1),
+            false => record.ask == Some(asked.load(Ordering::Acquire)),
         };
-        if let Ok(Some(record)) = Record::read(dir, base, ordinal)
-            && fits(&record)
-        {
+        if let Some(record) = Record::read(dir, base, ordinal)?.filter(fits) {
             let relayed = tagged(out, "HELD", instants::line(&record).trim_end())
                 .and_then(|()| tagged(out, "INSTANT", instant.word()));
-            if let Err(error) = &relayed {
-                told(format_args!("standard output: {:?}", error.kind()));
-            }
-            return relayed.is_ok();
+            return (relayed.map(|()| true))
+                .map_err(|error| format!("standard output: {:?}", error.kind()));
         }
         if last {
-            return false;
+            return Ok(false);
         }
         std::thread::sleep(WATCH);
     }
@@ -221,18 +233,19 @@ fn refill(
             reply.replied
         ));
     }
-    if reply.session != session {
-        return Err(format!(
-            "the owner answers under session {}, and the open record names session {session}",
-            reply.session
-        ));
-    }
+    sessioned(&reply, session)?;
     book.append(Op::Fill, key, version, session).map(drop)
 }
 
 /// `streamed` refills, behind the pattern's last act, each key that [`filled`] reads from the ledger, at its row's
-/// version: `given.rounds` rounds with `given.pace_ms` behind each refill, until a call ends with no reply.
-fn streamed<C: Call>(exercise: &Exercise, given: &Given, noted: &Noted<C>) -> Result<(), String> {
+/// version: `given.rounds` rounds with one `pause` of `given.pace_ms` behind each refill, until a call ends with
+/// no reply.
+fn streamed<C: Call>(
+    exercise: &Exercise,
+    given: &Given,
+    noted: &Noted<C>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<(), String> {
     let under = noted.under.borrow();
     let (pattern, session) = under.as_ref().ok_or("the fill connected to no owner")?;
     let session = session.ok_or("the open record names no session")?;
@@ -241,9 +254,9 @@ fn streamed<C: Call>(exercise: &Exercise, given: &Given, noted: &Noted<C>) -> Re
         Book::open(dir, &exercise.header())?.ok_or("the ledger left its name behind the fill")?;
     let (keys, mut call) = (filled(&ledger), Relay { noted, ask: None });
     for _ in 0..given.rounds {
-        for at in &keys {
-            refill(&mut call, &mut book, pattern, *at, session)?;
-            std::thread::sleep(Duration::from_millis(given.pace_ms));
+        for row in &keys {
+            refill(&mut call, &mut book, pattern, *row, session)?;
+            pause(Duration::from_millis(given.pace_ms));
         }
     }
     Ok(())
@@ -251,7 +264,11 @@ fn streamed<C: Call>(exercise: &Exercise, given: &Given, noted: &Noted<C>) -> Re
 
 /// `settled` asks for the owner's record, at most once in `ASK_AGAIN`, until it counts each of the `acked` acts
 /// as owed.
-fn settled(at: At<'_>, acked: u64, clock: &mut dyn FnMut() -> Option<u64>) -> Result<(), String> {
+pub(super) fn settled(
+    at: At<'_>,
+    acked: u64,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> Result<(), String> {
     let limit_us = window(clock, at.1.limit_s)?;
     loop {
         let record = answer(at, (&mut *clock, limit_us))?;
@@ -270,19 +287,12 @@ fn settled(at: At<'_>, acked: u64, clock: &mut dyn FnMut() -> Option<u64>) -> Re
 
 pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    fill_as(var, caller, commands::remote, &mut clock_us, &mut Printed)
-}
-
-pub(crate) fn fill_as<C: Call>(
-    var: Var<'_>,
-    caller: (u32, (u32, &Host)),
-    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    clock: &mut dyn FnMut() -> Option<u64>,
-    out: &mut (impl Write + Send),
-) -> i32 {
     let read = stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?)));
     match read {
-        Ok((exercise, given)) => filling(&exercise, &given, connect, clock, out),
+        Ok((exercise, given)) => {
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            filling(&exercise, &given, commands::remote, timing, &mut Printed)
+        }
         Err(why) => usage(&why),
     }
 }
@@ -293,16 +303,16 @@ pub(crate) fn fill_as<C: Call>(
 /// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
 /// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
-/// owed.
+/// owed. Behind a pattern or a stream that it sent whole, a fill with an instant waits for the relay to its limit.
 ///
 /// It exits 2 where the standing fill does and where `given` is not what the last start was armed with. With an
-/// instant it exits 0 where the instant was relayed and the fill then sent every round or ended on a call with no
-/// reply, and 1 otherwise; with none it exits as the standing fill, and 1 where the acts are not owed at the limit.
+/// instant it exits 0 where the instant was relayed and the fill sent every act or ended on a call with no reply,
+/// and 1 otherwise; with none it exits as the standing fill, and 1 where the acts are not owed at the limit.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
     given: &Given,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    clock: &mut dyn FnMut() -> Option<u64>,
+    (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
 ) -> i32 {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -328,47 +338,54 @@ pub(crate) fn filling<C: Call>(
         under: RefCell::new(None),
         acked: Cell::new(0),
         cut: Cell::new(false),
-        unasked: RefCell::new(None),
     };
     let at: At<'_> = (dir, base, last);
+    let (asked, finished) = (AtomicU64::new(0), AtomicBool::new(false));
+    let (asking, done) = (&asked, &finished);
     let half = (exercise.keys / 2).max(1);
-    let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half));
+    let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         *noted.call.borrow_mut() = Some(connect(exercise, pattern, opening)?);
         *noted.under.borrow_mut() = Some((pattern.clone(), opening.session));
         Ok(Relay { noted: &noted, ask })
     };
-    let finished = AtomicBool::new(false);
-    let done = &finished;
     let (standing, behind, relayed) = std::thread::scope(|threads| {
-        let watcher =
-            (given.instant).map(|instant| threads.spawn(move || watched(at, instant, done, out)));
+        let ended = Ended(done);
+        let watcher = (given.instant)
+            .map(|instant| threads.spawn(move || watched(at, instant, (asking, done), out)));
         let standing = commands::filled(exercise, noting);
         let behind = match (standing, given.instant) {
-            (0, None) => Some(settled(at, noted.acked.get(), clock)),
-            (0, Some(Instant::Streaming)) => {
-                Some(streamed(exercise, given, &noted).and_then(|()| {
-                    // Behind a whole stream the record of the fill's ask stands before the watcher's last read.
-                    let unasked = noted.unasked.borrow().clone();
-                    unasked.map_or(Ok(()), Err)?;
-                    let limit_us = window(clock, base.limit_s)?;
-                    stated(at, 1, (&mut *clock, limit_us)).map(drop)
-                }))
-            }
-            _ => None,
+            (0, None) => settled(at, noted.acked.get(), clock),
+            (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
+            _ => Ok(()),
         };
-        done.store(true, Ordering::Release);
-        let relayed = watcher.is_some_and(|watcher| watcher.join().unwrap_or(false));
+        if let (0, Ok(()), Some(watcher)) = (standing, &behind, &watcher) {
+            let limit_us = window(clock, base.limit_s).unwrap_or(0);
+            while !watcher.is_finished() && inside(clock, limit_us) {
+                std::thread::sleep(WATCH);
+            }
+        }
+        drop(ended);
+        let relayed = watcher.map_or(Ok(false), |watcher| {
+            let joined = watcher.join();
+            joined.unwrap_or_else(|_| Err("the fill's watcher ended in a panic".to_owned()))
+        });
         (standing, behind, relayed)
     });
-    let cut = relayed && noted.cut.get();
-    match (standing, behind) {
-        (0, Some(Ok(()))) if relayed || given.instant.is_none() => 0,
-        (0, Some(Ok(()))) => failed("the fill relayed no instant"),
-        (0, Some(Err(_))) | (1, None) if cut => 0,
-        (0, Some(Err(why))) => failed(&why),
-        (0, None) => failed("the pattern ended and the owner held at no instant"),
-        (exit, _) => exit,
+    let relayed = match relayed {
+        Ok(relayed) => relayed,
+        Err(why) => return failed(&why),
+    };
+    match (given.instant, standing, behind) {
+        (None, 0, Err(why)) => failed(&why),
+        (None, exit, _) => exit,
+        (Some(_), 0, Ok(())) if relayed => 0,
+        (Some(_), 0 | 1, _) if relayed && noted.cut.get() => 0,
+        (Some(_), 0, Err(why)) => failed(&why),
+        (Some(_), 0, Ok(())) => {
+            failed("the fill sent every act and the owner stated no record of the instant")
+        }
+        (Some(_), exit, _) => exit,
     }
 }
 
@@ -425,22 +442,18 @@ pub(crate) struct Reused {
 
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds
 /// the pattern's bytes at its row's version. It ends at the first hit with other bytes. With `covering` it asks
-/// the owner behind each refill and ends once the owner states every range covered.
+/// the owner behind each refill, each ask with a limit of its own, and ends once the owner states every range
+/// covered.
 fn tried(
     (call, book): (&mut dyn Call, &mut Book),
     (pattern, keys, session): (&Pattern, &[(u64, u64)], u64),
     tally: &mut Reused,
-    mut covering: Option<(At<'_>, Clock<'_>)>,
+    mut covering: Option<(At<'_>, &mut dyn FnMut() -> Option<u64>)>,
 ) -> Result<(), String> {
     for &(key, version) in keys {
         tally.read += 1;
         let reply = call.call(asked(pattern, Op::Get, key, 0))?;
-        if reply.session != session {
-            return Err(format!(
-                "the owner answers under session {}, and the open record names session {session}",
-                reply.session
-            ));
-        }
+        sessioned(&reply, session)?;
         match reply.replied {
             Replied::Miss => {
                 tally.missed.push(key);
@@ -462,8 +475,9 @@ fn tried(
             }
         }
         refill(call, book, pattern, (key, version), session)?;
-        if let Some((at, (clock, limit_us))) = covering.as_mut() {
-            let record = answer(*at, (&mut **clock, *limit_us))?;
+        if let Some((at, clock)) = covering.as_mut() {
+            let limit_us = window(&mut **clock, at.1.limit_s)?;
+            let record = answer(*at, (&mut **clock, limit_us))?;
             tally.covered = record.reuse.map_or(0, |reuse| reuse.covered);
             if tally.covered >= tally.ranges {
                 return Ok(());
@@ -540,13 +554,8 @@ pub(crate) fn reusing<C: Call>(
     let held = (interrupted.as_ref())
         .is_some_and(|interrupted| interrupted.instant().is_some_and(Instant::held));
     let passed = connect(exercise, &pattern, &opening).and_then(|mut call| {
-        let covering = match held && tally.ranges > 0 {
-            true => {
-                let limit_us = window(clock, base.limit_s)?;
-                Some(((dir, base, last), (&mut *clock, limit_us)))
-            }
-            false => None,
-        };
+        let at: At<'_> = (dir, base, last);
+        let covering = (held && tally.ranges > 0).then_some((at, &mut *clock));
         let keys = filled(&ledger);
         let over = (&pattern, keys.as_slice(), session);
         tried((&mut call, &mut book), over, &mut tally, covering)
@@ -596,9 +605,10 @@ impl<C: Call> Call for Tap<'_, C> {
 
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
-/// device operations of the instant's kind; the reuse record covers fewer ranges than the record names; or the
-/// instant is `streaming` and the interrupted session's rows behind the pattern's `acts` number the stream's
-/// rounds times the `refilled` keys, so the kill interrupted no refill.
+/// device operations of the instant's kind; the reuse record covers fewer ranges than the record names and names
+/// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
+/// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
+/// no refill.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -626,7 +636,8 @@ pub(super) fn unreached(
     let ranges = interrupted.ranges();
     let covered = reused.filter(|reused| reused.ranges == ranges);
     let covered = covered.map_or(0, |reused| reused.covered);
-    if instant.held() && covered < ranges {
+    let other = reused.is_some_and(|reused| !reused.other.is_empty());
+    if instant.held() && covered < ranges && !other {
         return Some(format!(
             "the reuse covers {covered} of the {ranges} ranges that start {start} recorded"
         ));
@@ -675,15 +686,16 @@ pub(super) fn misses(
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
 /// it, with `missed`, the keys whose first read by that check missed.
 ///
-/// It returns `None` where the cycle's last start stands behind no interrupted start: no earlier accepted open,
-/// or one whose tenure ended in a clean stop. Else it reads the interrupted start's records, the reuse record,
-/// the ledger and the standing check's report, rewrites the report `cell-check.<ordinal>` as [`ruled`] returns
-/// it, and returns the `RESULT` object and the `CLOCK` text to print.
+/// It returns `None` where the cycle's last start stands behind no interrupted start (no earlier accepted open,
+/// or one whose tenure ended in a clean stop) and was given no instant. Else it reads the interrupted start's
+/// records, the reuse record, the ledger and the standing check's report, rewrites the report
+/// `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text to print.
 ///
 /// # Errors
 ///
-/// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report, or the
-/// refusal of a record, the ledger or the report's publication.
+/// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report; that the
+/// last start was given an instant and stands behind no interrupted start; or the refusal of a record, the
+/// ledger or the report's publication.
 fn judged(
     exercise: &Exercise,
     missed: &BTreeSet<u64>,
@@ -695,7 +707,15 @@ fn judged(
     let (last, opening) = last_open(exercise, &workload)?;
     let interrupted = match Interrupted::read(dir, base, last)? {
         Some(interrupted) if !clean(dir, last, &opening, base)? => interrupted,
-        _ => return Ok(None),
+        _ => {
+            return match Armed::read(dir, base, last)? {
+                None => Ok(None),
+                Some(armed) => Err(format!(
+                    "start {last} was given {} and stands behind no interrupted start",
+                    armed.instant.word()
+                )),
+            };
+        }
     };
     let line_of = |tag: &str| {
         let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
@@ -775,8 +795,9 @@ pub(super) fn ruled(
     (report, cut.map_or(Ok(result), Err))
 }
 
-/// `void` rewrites the standing check's report of a cycle that is no result: its `result` reads null and its
-/// `no_result` names `why`. A report it cannot rewrite is told and stays.
+/// `void` rewrites the standing check's report of a cycle that [`judged`] refused ahead of [`ruled`]: its `result`
+/// reads null and its `no_result` names `why`. Behind `ruled` the report holds both already, and `void` writes
+/// them again. A report it cannot rewrite is told and stays.
 fn void(dir: &Path, why: &str) {
     let unread = |error: std::io::Error| format!("{:?}", error.kind());
     let voided = last_start(dir).map_err(unread).and_then(|last| {
@@ -794,28 +815,15 @@ fn void(dir: &Path, why: &str) {
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
-    let seams = (commands::answering, commands::remote);
-    check_as(var, caller, seams, &mut clock_us, &mut Printed)
-}
-
-pub(crate) fn check_as<C: Call>(
-    var: Var<'_>,
-    (owner, caller): (u32, (u32, &Host)),
-    seams: (
-        impl FnOnce(&Path) -> Result<bool, String>,
-        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    ),
-    clock: &mut dyn FnMut() -> Option<u64>,
-    out: &mut impl Write,
-) -> i32 {
-    match stated_as(var, (owner, caller)) {
+    let host = Host::system();
+    match stated_as(var, (0, (own_euid(), &host))) {
         Ok(exercise) => {
             let seen = Seen {
-                boot: caller.1.instance_and_boot().map(|(_, boot)| boot),
+                boot: host.instance_and_boot().map(|(_, boot)| boot),
                 host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
             };
-            checking(exercise, owner, &seen, seams, clock, out)
+            let seams = (commands::answering, commands::remote);
+            checking(exercise, 0, &seen, seams, &mut clock_us, &mut Printed)
         }
         Err(why) => usage(&why),
     }
@@ -873,13 +881,17 @@ pub(crate) trait Signals: Units {
     fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String>;
 }
 
+/// The words of `systemctl` that send SIGKILL to every process of `unit`.
+pub(super) fn kill_words(unit: &str) -> Vec<String> {
+    let words = ["kill", "--signal=SIGKILL", "--"].map(str::to_owned);
+    (words.into_iter())
+        .chain([format!("{unit}.service")])
+        .collect()
+}
+
 impl Signals for Systemd {
     fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
-        let words = ["kill", "--signal=SIGKILL", "--"].map(str::to_owned);
-        let words: Vec<String> = (words.into_iter())
-            .chain([format!("{unit}.service")])
-            .collect();
-        let ran = self.ran("systemctl", &words, (false, limit_us));
+        let ran = self.ran("systemctl", &kill_words(unit), (false, limit_us));
         match ran.map_err(|error| format!("systemctl kill {unit}: {error}"))? {
             (status, _) if status.success() => Ok(()),
             (status, _) => Err(format!("systemctl kill {unit}: {status}")),
@@ -921,50 +933,27 @@ impl<S: Signals> Units for Killing<'_, '_, S> {
     }
 }
 
+/// `kill_command` runs `kill` as the standing stop runs: behind the cell's guard of the caller and the state path,
+/// over the binder of a stop, with the standing release of the device.
 pub(crate) fn kill_command(var: Var<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
-    let kind = |binder, _: Option<&str>| commands::ebs_stop(var, binder);
-    let units = |base: &Base| Systemd::new(base.limit_s);
+    let host = Host::system();
+    let caller = (own_euid(), &host);
     let placed = &super::super::cell::inputs::placed;
-    kill_as(
-        var,
-        placed,
-        caller,
-        &kind,
-        units,
-        &mut clock_us,
-        &mut Printed,
-    )
-}
-
-/// `kill_as` runs `kill` as the standing stop runs: behind the cell's guard of the caller and the state path, over
-/// the binder `kind` makes, with the standing release of the device.
-pub(crate) fn kill_as<S: Signals>(
-    var: Var<'_>,
-    placed: Placed<'_>,
-    (owner, caller): (u32, (u32, &Host)),
-    kind: Kind<'_>,
-    units: impl FnOnce(&Base) -> S,
-    clock: &mut dyn FnMut() -> Option<u64>,
-    out: &mut dyn Write,
-) -> i32 {
     let read = Reader(var).stop_base_by(placed).and_then(|base| {
-        commands::ruled(&base, owner, caller)?;
-        let binder = kind(Binder::new(Host::system(), base.state.clone()), None)?;
+        commands::ruled(&base, 0, caller)?;
+        let binder = commands::ebs_stop(var, Binder::new(Host::system(), base.state.clone()))?;
         Ok((base, binder))
     });
     let (base, binder) = match read {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
-    let boot = caller.1.instance_and_boot().map(|(_, boot)| boot);
+    let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let custody = (boot.as_deref(), no_iommu_allowed());
-    let clock = RefCell::new(clock);
-    let mut read = || (*clock.borrow_mut())();
-    let mut waited = || (*clock.borrow_mut())();
     let release =
-        |serial: &str, limit| commands::released(&*binder, serial, None, (&mut read, limit));
-    kill_run(&base, units(&base), &mut waited, release, custody, out)
+        |serial: &str, limit| commands::released(&*binder, serial, None, (&mut clock_us, limit));
+    let units = Systemd::new(base.limit_s);
+    kill_run(&base, units, &mut clock_us, release, custody, &mut Printed)
 }
 
 /// `kill_run` is the standing stop's run over units that kill, so the stop's lifecycle lock, its wait for each

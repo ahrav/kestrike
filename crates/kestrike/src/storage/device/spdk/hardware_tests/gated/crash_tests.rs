@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
@@ -25,8 +25,8 @@ use super::super::cell::units::{Live, Units};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Interrupted, Reused, Signals, checking, filled, filling, kill_run, misses, reusing, ruled,
-    unreached,
+    Interrupted, Reused, Signals, Timing, checking, filled, filling, kill_run, kill_words, misses,
+    reusing, ruled, settled, unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -193,7 +193,8 @@ fn tenure<T: Send>(
 
 fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
-    let exit = filling(exercise, given, commands::remote, &mut clock_us, &mut out);
+    let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+    let exit = filling(exercise, given, commands::remote, timing, &mut out);
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -337,19 +338,27 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
     }
 }
 
-/// A connection that passes each call through and raises `kill` behind its `left`th acknowledgment.
+/// A connection that passes each call through, counts the acknowledgments into `acked` and raises `kill` behind
+/// its `left`th one, once `answered` reads the owner's answer to the fill's ask.
 struct Cutting<'k, C> {
     call: C,
     left: u64,
     kill: &'k AtomicBool,
+    acked: &'k AtomicU64,
+    answered: &'k dyn Fn() -> bool,
 }
 
 impl<C: Call> Call for Cutting<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         let reply = self.call.call(request)?;
         if reply.replied == Replied::Acked {
+            self.acked.fetch_add(1, Ordering::AcqRel);
             self.left = self.left.saturating_sub(1);
             if self.left == 0 {
+                let begun = Reading::now();
+                while !(self.answered)() && begun.elapsed() < SPAN {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 self.kill.store(true, Ordering::Release);
             }
         }
@@ -380,24 +389,43 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+        let (dir, base) = (cycle.dir(), cycle.base());
         let (sent, stream) = (acts.steps().count() as u64, 2 * refilled(acts));
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (first, (exit, out, margin), parks) =
+        let acked = AtomicU64::new(0);
+        let (first, (exit, out, margin, pauses, unkilled), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
                 let left = if whole { u64::MAX } else { sent + 3 };
+                let answered = || {
+                    let record = Record::read(dir, base, 1).unwrap();
+                    record.is_some_and(|record| record.ask.is_some())
+                };
                 let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                     let call = commands::remote(exercise, acts, opening)?;
-                    Ok(Cutting { call, left, kill })
+                    Ok(Cutting {
+                        call,
+                        left,
+                        kill,
+                        acked: &acked,
+                        answered: &answered,
+                    })
                 };
-                let mut out = Vec::new();
-                let exit = filling(exercise, &given, connect, &mut clock_us, &mut out);
+                let (mut out, mut pauses) = (Vec::new(), Vec::new());
+                let mut pause = |pace: Duration| {
+                    pauses.push(pace);
+                    std::thread::sleep(pace);
+                };
+                let timing: Timing<'_> = (&mut clock_us, &mut pause);
+                let exit = filling(exercise, &given, connect, timing, &mut out);
                 let ledger = Book::open(&exercise.base.state, &exercise.header());
                 let first = filled(&ledger.unwrap().unwrap().0)[0];
+                let unkilled = whole.then(|| check(exercise));
                 let margin = whole.then(|| past(exercise, acts, first));
                 kill.store(true, Ordering::Release);
-                (exit, String::from_utf8(out).unwrap(), margin)
+                let out = String::from_utf8(out).unwrap();
+                (exit, out, margin, pauses, unkilled)
             });
         assert_eq!(first.open, Opened::Cold, "{first:?}");
         assert_eq!((exit, parks), (0, 0), "whole {whole}: {out}");
@@ -410,9 +438,31 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
         assert_eq!(tagged(&out, "HELD"), serde_json::to_value(&record).ok());
         assert!(out.ends_with("\nINSTANT streaming\n"), "{out}");
         let rows = cycle.ledger().lines.len() as u64;
+        assert_eq!(
+            rows,
+            acked.load(Ordering::Acquire),
+            "a row behind each acknowledgment and behind no other call"
+        );
+        assert_eq!(
+            (pauses.len() as u64, pauses.iter().max()),
+            (rows - sent, Some(&Duration::from_millis(1))),
+            "one pause of the stated pace behind each acknowledged refill"
+        );
         match whole {
             true => assert_eq!(rows, sent + stream, "every round is sent"),
             false => assert!(rows >= sent + 3 && rows < sent + stream, "{rows} rows"),
+        }
+        if let Some((checked, out)) = unkilled {
+            assert_eq!(
+                (checked, out.as_str()),
+                (1, ""),
+                "a start that was given an instant and stands behind no interrupted start"
+            );
+            let why = cycle.report(1)["no_result"].clone();
+            assert!(
+                why.as_str().unwrap().contains("no interrupted start"),
+                "{why}"
+            );
         }
         if let Some(margin) = margin {
             assert_eq!(
@@ -442,6 +492,11 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             "{tally:?}"
         );
         assert_eq!(tally.exact + tally.missed.len() as u64, tally.read);
+        assert_eq!(
+            tally.read,
+            filled(&cycle.ledger()).len() as u64,
+            "behind streaming each filled key is tried once"
+        );
         let report = cycle.report(2);
         assert_eq!(report["instant"], json!("streaming"));
         match whole {
@@ -565,25 +620,49 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let name = record_name("instant", 1);
         state::publish(dir, &name, line(&unowed).as_bytes()).unwrap();
         let passing = check_with(exercise, Some(key));
-        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-            let call = commands::remote(exercise, acts, opening)?;
-            Ok(Changing {
-                call,
-                miss: None,
-                other: Some(key),
-            })
+        let another = Given {
+            instant: Some(Instant::PayloadWrite),
+            ..given
         };
-        let reused = reusing(exercise, connect, &mut clock_us);
+        let refused = fill(exercise, &another).0;
+        let changing = |miss: Option<u64>, other: Option<u64>| {
+            move |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Changing { call, miss, other })
+            }
+        };
+        let rows = || {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            held.expect("the cycle's ledger").0.lines.len() as u64
+        };
+        let before = rows();
+        let skipped = reusing(exercise, changing(Some(key), None), &mut clock_us);
+        let skipping: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+        let grown = rows() - before;
+        let reused = reusing(exercise, changing(None, Some(key)), &mut clock_us);
         let other = check_with(exercise, None);
         let standing = (plain, String::from_utf8(standing).unwrap());
-        (standing, tapped, whole, failing, passing, reused, other)
+        let missing = (refused, skipped, skipping, grown);
+        (
+            standing, tapped, whole, failing, passing, reused, other, missing,
+        )
     });
     assert_eq!(
         (second.open, &second.stopped),
         (Opened::Warm, &Stopped::Clean),
         "{second:?}"
     );
-    let (standing, tapped, whole, failing, passing, reused, other) = judged;
+    let (standing, tapped, whole, failing, passing, reused, other, missing) = judged;
+    let (refused, skipped, skipping, grown) = missing;
+    assert_eq!(
+        refused, 2,
+        "a fill given another instant than its start was armed with"
+    );
+    assert_eq!(
+        (skipped, &skipping.missed, skipping.exact, grown),
+        (0, &vec![key], skipping.read - 1, skipping.read - 1),
+        "a key that misses stays as it is, and each other key gets a row behind its refill"
+    );
     assert_eq!(standing.0, 0, "{}", standing.1);
     assert_eq!(
         standing, tapped,
@@ -709,6 +788,16 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
         (1, 0),
         "a later session's row binds nothing and unbinds none"
     );
+    let recovered = [
+        (fill, 0, 1, SESSION),
+        (gone, 0, 1, later),
+        (fill, 0, 2, later),
+    ];
+    assert_eq!(
+        judge(&recovered, 1),
+        (1, 0),
+        "an invalidation of a later session binds nothing of the interrupted one"
+    );
     assert_eq!(
         judge(&[(fill, 3, 1, SESSION)], 1),
         (0, 0),
@@ -788,8 +877,28 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         "another start's ranges: {other}"
     );
     assert_eq!(cut(payload, ranged(), Some(reuse_record(2, 2)), 0), "");
+    let mut changed = reuse_record(2, 0);
+    changed.other = vec![3];
+    assert_eq!(
+        cut(payload, ranged(), Some(changed), 0),
+        "",
+        "a reuse that ended at a hit with other bytes is judged, not cut"
+    );
     assert!(cut("streaming", None, None, 12).contains("left no record"));
     assert_eq!(cut("streaming", Some(asked.clone()), None, 15), "");
+    let streamed = Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed("streaming", Some(2))),
+        record: Some(asked.clone()),
+    };
+    let mut mixed = stream[..15].to_vec();
+    mixed.push((Op::Fill, 0, 1, SESSION + 1));
+    assert_eq!(
+        unreached(&streamed, None, (10, 3), &rows_of(&mixed)),
+        None,
+        "a later session's row is no act of the stream"
+    );
     let sent = cut("streaming", Some(asked), None, 16);
     assert!(sent.contains("the stream's last act"), "{sent}");
 }
@@ -838,10 +947,48 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     other.other = vec![3];
     let (reason, _) = rule("check:3", 1, Some(&other));
     assert_eq!(reason, Ok((json!(false), json!("check:1"))));
+    let (payload, range) = ("payload-write-outstanding", [[4096, 8192]]);
+    let held = Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed(payload, None)),
+        record: Some(held_record(payload, (1, 0), &range)),
+    };
+    let mut ended = reuse_record(1, 0);
+    ended.other = vec![3];
+    let result = json!({"ok": true, "reason_code": "opened warm"});
+    let report = json!({"missed_fills": 1, "result": result});
+    let read = (&ledger, (1, 1));
+    let (report, verdict) = ruled(&held, Some(&ended), read, &missed, (result, report));
+    assert_eq!(
+        verdict.map(|result| result["reason_code"].clone()),
+        Ok(json!("check:1")),
+        "other bytes behind a held instant fail the cycle though its range stays uncovered"
+    );
+    assert_eq!(
+        (&report["no_result"], &report["covered"]),
+        (&Value::Null, &json!(0))
+    );
 }
 
-/// The cycle's units as a `kill` meets them: `live` units, each of which ends once it takes the signal.
-struct Signalled(Vec<String>);
+#[test]
+fn a_fill_with_no_instant_fails_at_its_limit_behind_a_record_that_counts_an_act_as_not_owed() {
+    let cycle = Cycle::new();
+    let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
+    (record.ask, record.owed) = (Some(1), 3);
+    let name = record_name("instant", 1);
+    state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
+    let mut now = 0;
+    let mut clock = || {
+        now += 200_000_000;
+        Some(now)
+    };
+    let unowed = settled((cycle.dir(), cycle.base(), 1), 4, &mut clock).unwrap_err();
+    assert!(unowed.contains("counts 3 of 4"), "{unowed}");
+}
+
+/// The cycle's units as a `kill` meets them: the live units, and whether each ends once it takes the signal.
+struct Signalled(Vec<String>, bool);
 
 impl Units for Signalled {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
@@ -860,7 +1007,9 @@ impl Units for Signalled {
 
 impl Signals for Signalled {
     fn kill(&mut self, unit: &str, _: u64) -> Result<(), String> {
-        self.0.retain(|live| live != unit);
+        if self.1 {
+            self.0.retain(|live| live != unit);
+        }
         Ok(())
     }
 }
@@ -872,19 +1021,19 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
     state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
     let unit = super::super::cell::units::unit_name(base, 1);
-    let kill = |live: bool, released: bool| {
-        let units = Signalled(live.then(|| unit.clone()).into_iter().collect());
+    assert_eq!(
+        kill_words("cell-1"),
+        ["kill", "--signal=SIGKILL", "--", "cell-1.service"]
+    );
+    let run = |units: Signalled, released: bool, clock: &mut dyn FnMut() -> Option<u64>| {
         let mut out = Vec::new();
         let custody = (Some(FIRST_BOOT), false);
-        let exit = kill_run(
-            base,
-            units,
-            &mut clock_us,
-            |_, _| released,
-            custody,
-            &mut out,
-        );
+        let exit = kill_run(base, units, clock, |_, _| released, custody, &mut out);
         (exit, String::from_utf8(out).unwrap())
+    };
+    let kill = |live: bool, released: bool| {
+        let units = Signalled(live.then(|| unit.clone()).into_iter().collect(), true);
+        run(units, released, &mut clock_us)
     };
     let (exit, out) = kill(true, true);
     assert_eq!(
@@ -900,6 +1049,17 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         kill(false, true),
         (1, String::new()),
         "no unit took the signal"
+    );
+    let mut now = 0;
+    let mut stepped = || {
+        now += 20_000_000;
+        Some(now)
+    };
+    let lingering = Signalled(vec![unit.clone()], false);
+    assert_eq!(
+        run(lingering, true, &mut stepped).0,
+        1,
+        "a unit that stays listed behind the signal, with the device released"
     );
     taken(dir, 1, FIRST_BOOT, true).unwrap();
     assert_eq!(kill(true, true).0, 1, "a custody mark of this boot stands");
