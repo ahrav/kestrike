@@ -6,7 +6,7 @@ use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
@@ -95,16 +95,15 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     let asked = flags as libc::c_long;
     let address = (&raw const program) as usize as libc::c_long;
     let zero: libc::c_long = 0;
-    let [first, second] = match [status(), status()] {
-        [Ok(first), Ok(second)] if first.as_raw_fd() == second.as_raw_fd() => {
-            let number = first.released();
-            second.released();
-            panic!(
-                "premise: this thread reads its filter count ahead of the install: both status opens returned {number}"
-            );
-        }
-        opened => opened,
-    };
+    let [first, second] = [opened(), opened()];
+    if let (Ok(first), Ok(second)) = (&first, &second) {
+        assert!(
+            first.number != second.number,
+            "premise: this thread reads its filter count ahead of the install: both status opens returned {}",
+            first.number
+        );
+    }
+    let [first, second] = [first, second].map(|opened| opened.and_then(Opened::adopted));
     let before = first.and_then(|first| counted(&first));
     let (before, second) = match (before, second) {
         (Ok(before), Ok(second)) => (before, second),
@@ -169,11 +168,20 @@ pub(crate) fn added(before: u64, after: &io::Result<u64>) -> bool {
     matches!(after, Ok(after) if before.checked_add(1) == Some(*after))
 }
 
-/// Opens the calling thread's status and owns the number the open returns
-/// once `fstatfs` reports the process file system for it and `fstat` a
-/// regular file. If either check fails, `status` returns an error and
-/// leaves the number unclosed.
-fn status() -> io::Result<Status> {
+/// The number that an open of the calling thread's status returned, and
+/// whether `fstatfs` reports the process file system for it and `fstat` a
+/// regular file. `Opened` records the raw number; `adopted` creates the
+/// owning `File`.
+struct Opened {
+    number: RawFd,
+    regular_procfs: bool,
+}
+
+/// Opens the calling thread's status and records the number the open
+/// returns and whether `fstatfs` and `fstat` both succeed on it and
+/// identify a regular procfs file. `opened` leaves any descriptor named by
+/// that number open.
+fn opened() -> io::Result<Opened> {
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: `open` reads the NUL-terminated `STATUS`, which is static.
     let number = unsafe { libc::open(STATUS.as_ptr(), flags) };
@@ -195,26 +203,33 @@ fn status() -> io::Result<Status> {
     let (system, kind) = unsafe { (system.assume_init(), kind.assume_init()) };
     let regular = kind.st_mode & libc::S_IFMT == libc::S_IFREG;
     let procfs = i128::from(system.f_type) == i128::from(libc::PROC_SUPER_MAGIC);
-    if checked != (0, 0) || !procfs || !regular {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("the status open returned {number}, which names no regular file of procfs"),
-        ));
+    Ok(Opened {
+        number,
+        regular_procfs: checked == (0, 0) && procfs && regular,
+    })
+}
+
+impl Opened {
+    /// Wraps the number in the `File` that owns it where both checks
+    /// passed. On `InvalidData`, `adopted` leaves any descriptor named by
+    /// `number` open.
+    fn adopted(self) -> io::Result<Status> {
+        let number = self.number;
+        if !self.regular_procfs {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the status open returned {number}, which names no regular file of procfs"),
+            ));
+        }
+        // SAFETY: an `open` that the kernel runs returns a new descriptor that
+        // its caller alone owns. A filter that answers `open` in the kernel's
+        // place can return an existing regular procfs descriptor that passes
+        // both checks.
+        Ok(Status(Some(unsafe { File::from_raw_fd(number) })))
     }
-    // SAFETY: an `open` that the kernel runs returns a new descriptor that
-    // its caller alone owns. A filter that answers `open` in the kernel's
-    // place can return an existing regular procfs descriptor that passes
-    // both checks.
-    Ok(Status(Some(unsafe { File::from_raw_fd(number) })))
 }
 
 struct Status(Option<File>);
-
-impl Status {
-    fn released(mut self) -> RawFd {
-        self.0.take().map_or(-1, IntoRawFd::into_raw_fd)
-    }
-}
 
 impl std::ops::Deref for Status {
     type Target = File;
