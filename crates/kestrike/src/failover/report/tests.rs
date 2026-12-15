@@ -253,6 +253,18 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
     (host, vec![entry])
 }
 
+/// The fixture models the owner's reservation state during a record-basis tenure.
+fn record_basis(entry: VolumeEntry) -> VolumeEntry {
+    VolumeEntry {
+        report_age_us: None,
+        own_records: None,
+        registrants: None,
+        hold: Some(Hold::Clear),
+        refusal: Some(Refusal::Admission),
+        ..entry
+    }
+}
+
 fn standby_unavailable() -> (HostState, Vec<VolumeEntry>) {
     let build = BuildIdentity {
         era: records::ERA,
@@ -814,6 +826,24 @@ fn assert_labels_match(contract: &Value) {
                 bytes[label_offset("serving")] = (withdrawn + first) as u8;
                 bytes[label_offset("serving") + 1] &= !4;
             }
+            if field == "withdrawal"
+                && usize::from(code)
+                    .checked_sub(first)
+                    .and_then(|at| labels.get(at))
+                    .is_some_and(|label| *label == "holder-volume")
+            {
+                // The fixture models the owner's reservation state during a record-basis tenure.
+                let code_of = |table: &str, label: &str| {
+                    let listed = contract["labels"][table].as_array().unwrap();
+                    let at = listed.iter().position(|named| named == label).unwrap();
+                    let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
+                    (at + first) as u8
+                };
+                bytes[ENTRY + 42..ENTRY + 56].fill(0);
+                bytes[label_offset("registrants")] = 0;
+                bytes[label_offset("hold")] = code_of("hold", "clear");
+                bytes[label_offset("refusal")] = code_of("refusal", "admission");
+            }
             if field == "retention.first_damage" && [0, 5].contains(&code) {
                 // No damage reads no failed or unread unit, and an unread first damage reads unread units alone.
                 bytes[ENTRY + 287..ENTRY + 295].fill(0);
@@ -829,7 +859,11 @@ fn assert_labels_match(contract: &Value) {
                         label_of(&report, field).as_deref(),
                         Some(label),
                         "{field} {code}"
-                    )
+                    );
+                    let entry = report.entries[0];
+                    if label == "holder-volume" {
+                        assert_eq!(entry, record_basis(entry), "{field} {code}");
+                    }
                 }
                 (Ok(report), None) if code == 0 => assert_eq!(label_of(&report, field), None),
                 (Err(ReportError::Flag), None) if code != 0 => {}
@@ -1402,11 +1436,17 @@ fn fields_and_fixtures() {
         }))
         .chain(WITHDRAWALS.iter().map(|&v| match v {
             // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified | Withdrawal::HolderVolume => VolumeEntry {
+            Withdrawal::Unverified => VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
                 flip: false,
                 ..base
+            },
+            Withdrawal::HolderVolume => VolumeEntry {
+                withdrawal: Some(v),
+                serving: Some(serving::State::Withdrawn),
+                flip: false,
+                ..record_basis(base)
             },
             v => VolumeEntry {
                 withdrawal: Some(v),
@@ -3183,7 +3223,7 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
-        withdrawal: WITHDRAWALS.iter().rev().nth(2).copied(),
+        withdrawal: Some(Withdrawal::Regression),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -3312,6 +3352,25 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         recovery_io: top,
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
+    let flipped = largest(0);
+    let admitted = WITHDRAWALS.iter().rposition(|&label| {
+        VolumeEntry {
+            withdrawal: Some(label),
+            ..flipped
+        }
+        .encode()
+        .is_ok()
+    });
+    assert_eq!(
+        admitted.map(|at| WITHDRAWALS[at]),
+        flipped.withdrawal,
+        "the largest entry carries the last withdrawal label the codec encodes beside the set flip bit"
+    );
+    assert_eq!(
+        admitted.map(|at| &WITHDRAWALS[at + 1..]),
+        Some(&[Withdrawal::Unverified, Withdrawal::HolderVolume][..]),
+        "the labels after it take no flip request"
+    );
     let bytes = writer(u64::MAX - 1)
         .seal(&host, &entries, u64::MAX, 0)
         .unwrap();
@@ -3335,9 +3394,13 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
 fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     let (state, entries) = owner_serving();
     for label in [Withdrawal::Unverified, Withdrawal::HolderVolume] {
+        let base = match label {
+            Withdrawal::HolderVolume => record_basis(entries[0]),
+            _ => entries[0],
+        };
         let unverified = VolumeEntry {
             withdrawal: Some(label),
-            ..entries[0]
+            ..base
         };
         for serving in [serving::State::Withdrawn, serving::State::Closed] {
             let entry = VolumeEntry {
