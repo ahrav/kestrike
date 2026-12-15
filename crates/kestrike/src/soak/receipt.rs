@@ -270,13 +270,17 @@ fn placed(
 }
 
 /// `resolved` applies [`placed`] to the canonical path's final entry after matching its device and inode to `own`,
-/// so a receipt that is a symbolic link to a record meets that record's parent-and-name rule.
+/// so [`placed`] judges a receipt that is a symbolic link by its target's directory and name. A file with zero
+/// links has no directory entry, so `resolved` returns `None`.
 fn resolved(
     path: &Path,
     own: &Metadata,
     state: &OwnerLock,
     scanned: Option<&HeldDirectory>,
 ) -> Result<Option<String>, String> {
+    if own.nlink() == 0 {
+        return Ok(None);
+    }
     let failed = |error: io::Error| format!("receipt: {error}");
     let target = std::fs::canonicalize(path).map_err(failed)?;
     let (directory, name) = HeldDirectory::containing(&target).map_err(failed)?;

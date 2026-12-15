@@ -1996,6 +1996,47 @@ fn an_existing_regular_receipt_opens_with_blocking_writes_and_is_truncated() {
     }
 }
 
+/// While a descriptor holds an unlinked regular file, `canonicalize` returns `NotFound` for its `/proc/self/fd`
+/// path. `open` reopens and truncates the same file through that path and through a symbolic link to it.
+#[test]
+fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_is_truncated() {
+    let state = state("receipt-unlinked");
+    let named = state.join("sink");
+    fs::write(&named, b"").unwrap();
+    let held = fs::File::open(&named).unwrap();
+    fs::remove_file(&named).unwrap();
+    let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let link = state.join("link");
+    std::os::unix::fs::symlink(&through, &link).unwrap();
+    let own = held.metadata().unwrap();
+    let unresolved = fs::canonicalize(&through).err().map(|error| error.kind());
+    let seen = [&through, &link].map(|receipt| {
+        fs::write(&through, b"the previous run's receipt lines").unwrap();
+        let opened = open(receipt, &state).map(|mut file| {
+            let opened = file.metadata().ok();
+            let opened = opened.map(|opened| (opened.dev(), opened.ino(), opened.len()));
+            (opened, file.write_all(b"a line\n").is_ok())
+        });
+        (opened, fs::read(&through).ok())
+    });
+    drop(held);
+    remove(&state);
+    assert_eq!(own.nlink(), 0, "premise: the file's link count is zero");
+    assert_eq!(
+        unresolved,
+        Some(std::io::ErrorKind::NotFound),
+        "premise: `canonicalize` fails at the descriptor path"
+    );
+    for (opened, kept) in seen {
+        assert_eq!(
+            opened,
+            Ok((Some((own.dev(), own.ino(), 0)), true)),
+            "the open returns the held file, truncated, and the line is written"
+        );
+        assert_eq!(kept, Some(b"a line\n".to_vec()));
+    }
+}
+
 /// When a write-only FIFO open fails with `EACCES`, `open` returns `<path> cannot be created`.
 #[test]
 fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
