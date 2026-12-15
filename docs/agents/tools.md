@@ -2050,6 +2050,13 @@ controls from `verification/obligations.json`.
   where no `--output` is given), `harness --module LANE` and `judged` (the options of `run`) print what
   the selector's loaders read, one JSON object and a line feed, and exit 0. A refusal of a loader is exit
   2 with one line `select-tests: <words>`; `judged` exits 0 for every report it prints.
+- Each command that declares the inventory holds each record of the catalog to the shape rule that
+  `bash scripts/tool.sh verify-receipts admit` holds it to, `check_shape` of
+  `crates/kestrike-tools/src/verify_receipts/shapes.rs`, before it takes a required target's tests from
+  the catalog's records. It refuses the catalog at the first record the rule fails, as a tool failure
+  with the reason `malformed catalog record <index>`, ` with id <id>` for a map that holds one, `: ` and
+  the rule's sentence; `<index>` counts the records from 0. The receipt verifier declares the inventory
+  from the records the rule admits, so `verify-receipts admit` reports each record the rule fails.
 
 Every command exits 120 where a write to a standard stream fails or ends short.
 

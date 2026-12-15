@@ -32,7 +32,7 @@ use crate::classes::{SPACE, compiled};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::load_inventory;
+use crate::selector::{declare, read_committed};
 use crate::text::{newlines, text};
 
 pub(super) const CATALOG: &str = "verification/obligations.json";
@@ -87,8 +87,23 @@ fn read_catalog(top: &Path) -> Result<Value, Fault> {
     strict_json(&text).map_err(unreadable)
 }
 
+/// `admitted` is `catalog` with the items of its `records` list that [`check_shape`] admits under
+/// the lanes of `fuzz`, in their order. A catalog of another form is returned as it is.
+fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
+    let mut admitted = catalog.clone();
+    if let Value::Object(top) = &mut admitted
+        && let Some(Value::Array(records)) = top.get_mut("records")
+    {
+        records.retain(|record| check_shape(record, fuzz).is_none());
+    }
+    admitted
+}
+
 impl<'a> Checkout<'a> {
-    /// `read` reads the committed inventory's lanes, the catalog and the declared inventory.
+    /// `read` reads the committed inventory's lanes, the catalog and the declared inventory. The
+    /// inventory is declared from the catalog's records that [`check_shape`] admits, so a record
+    /// the rule fails stays in `catalog` for the admission to refuse and gives the declaration no
+    /// test.
     ///
     /// # Errors
     ///
@@ -104,15 +119,19 @@ impl<'a> Checkout<'a> {
             }
         }
         let catalog = read_catalog(top)?;
-        let inventory = load_inventory(
+        let selector = |error| match error {
+            crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
+            crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
+        };
+        let committed = read_committed(
             &path(top, INVENTORY),
             &path(top, REGISTRY),
             &path(top, CATALOG),
         )
-        .map_err(|error| match error {
-            crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
-            crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
-        })?;
+        .map_err(selector)?;
+        let records = admitted(&committed.catalog, &fuzz);
+        let inventory =
+            declare(&committed.inventory, &committed.registry, &records).map_err(selector)?;
         Ok(Self {
             top,
             quint: Runner::new(Starts::own(top)),
@@ -331,7 +350,7 @@ fn judged(
         &mut sources,
     )?;
     let (ratchet, listed) = ratchet_judgment(catalog, &path(top, CONTROL_LESS), &checkout.fuzz)?;
-    let compared = contract_command(top, catalog, base, environ)?;
+    let compared = contract_command(top, catalog, base, environ, &checkout.fuzz)?;
     if let Some(notice) = compared.notice {
         notices.push_str(notice);
         notices.push('\n');
@@ -375,3 +394,7 @@ pub(super) fn admit(top: &Path, base: Option<&OsStr>, environ: &Environ) -> Outp
     judged(top, base, environ, &mut notices)
         .unwrap_or_else(|fault| crashed("admit", &fault, notices))
 }
+
+#[cfg(test)]
+#[path = "admit_tests.rs"]
+mod tests;

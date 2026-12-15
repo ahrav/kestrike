@@ -357,6 +357,9 @@
    "records": [
     {
      "id": "first",
+     "property": "property",
+     "transition": "transition",
+     "invariant": "invariant",
      "job": "workspace",
      "tests": [
       "k::cited",
@@ -365,46 +368,41 @@
      ],
      "controls": [
       {
-       "test": "k::held"
+       "test": "k::held",
+       "violation": "violation"
       }
-     ]
+     ],
+     "reference": "reference"
     },
     {
      "id": "second",
+     "property": "property",
+     "transition": "transition",
+     "invariant": "invariant",
      "job": "workspace",
      "tests": [
       "k::cited",
-      7,
       "k::more"
      ],
      "controls": [
       {
-       "test": "k::held"
-      },
-      "no control",
-      {
-       "test": 7
-      },
-      {
-       "kind": "x"
+       "test": "k::held",
+       "violation": "violation"
       }
-     ]
+     ],
+     "reference": "reference"
     },
     {
      "id": "another-job",
+     "property": "property",
+     "transition": "transition",
+     "invariant": "invariant",
      "job": "loom",
      "tests": [
       "m::x"
-     ]
-    },
-    "no record",
-    {
-     "id": 3,
-     "job": "workspace",
-     "tests": "no list",
-     "controls": {
-      "test": "k::never"
-     }
+     ],
+     "controls": [],
+     "reference": "reference"
     }
    ]
   },

@@ -1209,7 +1209,7 @@ fn a_torn_row_record_whose_tests_hold_more_than_the_case_is_a_problem() {
             .find(|record| field(record, "id") == "warm-cycles-expose-no-entry-of-a-torn-row-unit")
             .expect("the record");
         match at_mut(record, &["tests"]) {
-            Value::Array(tests) => tests.push(Value::Null),
+            Value::Array(tests) => tests.push(Value::String("cycles::another_case".into())),
             other => panic!("{other:?} is no list"),
         }
     });
