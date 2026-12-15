@@ -69,6 +69,9 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
 - Every hit a run counts is a hit the measure compared byte for byte with its key's
   pattern. No code under `crates/` changes outside the surface, and the oracle mutants
   stand in the campaign's session copies alone.
+- The read path verifies the checksum of each chunk before it hands the chunk to its
+  caller; a change that serves unverified bytes is a wrong result even where the bytes
+  match on a healthy device.
 - The ceiling bound the campaign ruled for ebs: hit latency at most 1.10 times the raw
   device's latency at the same depth and load. No `METRIC` line carries it; the ebs
   seal's append seals it, and no sealed target holds it at the start commit.
