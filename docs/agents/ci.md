@@ -2811,8 +2811,13 @@ from `exact_child` by its path, rename that module (`exact_child as ec`,
 `exact_child::self::*`); a parsed `use` item reads a brace group after
 `exact_child` or `exact_child::self` as its members. Where the tail of a block
 (its last expression, or a macro, with no semicolon, or such a statement that
-statements under a `cfg` or `cfg_attr` attribute alone follow, since a false
-`cfg` removes them) names one of the block's
+only statements of three forms follow, which the scan passes by their syntax:
+a statement under an attribute named `cfg` or `cfg_attr`, whatever that
+attribute holds, since a false `cfg` removes a statement; a macro with no
+semicolon, in braces or as the block's last statement in parentheses or
+brackets, since a macro may expand to no statement; and an item with an
+attribute, since an attribute macro may expand an item to no item) names one
+of the block's
 own guards while that guard is held, an escape in that tail included, the scan
 reads the innermost function, closure or async block around the block as held
 to its end, and a later drop of the binding that takes the block's value
@@ -2825,7 +2830,7 @@ A drop call with an outer attribute on the call or on its argument, as
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
 guard's name hides the guard from that block's tail, apart from a move into a
 binding of the same name (`let g = g;`), which keeps the guard's record and
-its hold; one under a `cfg` or
+its hold with or without an attribute on that `let`; any other such `let` under a `cfg` or
 `cfg_attr` attribute, one that binds the name in a field under such an
 attribute, or one with a macro pattern that holds the name, keeps the guard
 held to the block's end, and so does a statement macro of the block whose
