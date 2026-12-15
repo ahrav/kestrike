@@ -76,6 +76,27 @@ fn both_gates_require_the_go_byte_before_exec() {
     }
 }
 
+#[test]
+fn a_released_gate_whose_parent_death_signal_is_unset_exits_125_ahead_of_its_program() {
+    let _case = Case::new("unarmed-gate");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_campaign"))
+        .args(["gate", "--", "/bin/sh", "-c", "printf launched"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"G").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let line = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(125), "{line}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        line.starts_with("campaign gate: ") && line.contains("parent-death signal reads 0"),
+        "{line}"
+    );
+}
+
 fn recorded(dir: &Path) -> Vec<std::ffi::OsString> {
     use std::os::unix::ffi::OsStrExt;
     let bytes = fs::read(dir.join("argv")).unwrap();
