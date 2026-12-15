@@ -15,7 +15,7 @@
 
 use super::driven::{Closing, Driven, Entry, Span};
 use super::run::in_flight;
-use super::tape::Tape;
+use super::tape::{NO_SEED, Tape};
 use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
 
@@ -26,10 +26,19 @@ const OFF_TIME: &str = "is intended off its tape row's offset";
 /// that ended by the fill's first attempt.
 const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
 
+/// The refusal of a steady phase with fewer GET rows than the tape gives it.
+const SHORT: &str = "the steady phase ends ahead of the open rows the tape gives it";
+
+/// The header's kind, digest and seed are held first. The count of the load rows and a steady
+/// phase short of its GET rows follow, ahead of the tape's build: the workload file alone fixes
+/// both counts, so a file that differs in one is refused with no tape row made.
+///
 /// # Errors
 ///
-/// The first point in which `driven` differs from the schedule, in the order of the module's
-/// text, a row's point with the row's line number.
+/// The first point in which `driven` differs from the schedule, in this order: the header; the
+/// two counts; each phase's rows in the file's order, a row's place on the tape ahead of its
+/// sizes; the requests in flight; the saturation phase's span; the closing line's counts. A
+/// row's point holds the row's line number.
 pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     if driven.kind != workload.kind() {
         return Err("the header names another kind than the workload file".to_owned());
@@ -37,10 +46,24 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     if driven.workload_sha256 != workload.sha256() {
         return Err("the header names another workload file's digest".to_owned());
     }
-    let tape = Tape::of(workload, driven.seed)?;
+    if !workload.seeds().contains(&driven.seed) {
+        return Err(NO_SEED.to_owned());
+    }
     let [load, steady, saturation] = &driven.spans[..] else {
         unreachable!("the reader takes a closing line behind three closed phases alone");
     };
+    let (found, population) = (load.entries.len(), workload.population_objects());
+    if found as u64 != population {
+        return Err(format!(
+            "the load phase holds {found} rows, the tape's load section {population}"
+        ));
+    }
+    let planned = workload.requests_per_second() * workload.steady_s();
+    let gets = steady.entries.iter().filter(|row| !row.fill).count();
+    if (gets as u64) < planned {
+        return Err(SHORT.to_owned());
+    }
+    let tape = Tape::of(workload, driven.seed)?;
     let refuse =
         |span: &Span, at: usize, what: &str| format!("line {}: {what}", span.line + 1 + at);
     let sized = |row: &Entry, class: usize| {
@@ -57,12 +80,6 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         Ok(())
     };
 
-    if load.entries.len() != tape.load.len() {
-        let (found, planned) = (load.entries.len(), tape.load.len());
-        return Err(format!(
-            "the load phase holds {found} rows, the tape's load section {planned}"
-        ));
-    }
     for (at, (row, step)) in load.entries.iter().zip(&tape.load).enumerate() {
         if row.key != step.key {
             return Err(refuse(load, at, "is not the tape's load row"));
@@ -70,7 +87,6 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         sized(row, step.class).map_err(|what| refuse(load, at, what))?;
     }
 
-    let planned = workload.requests_per_second() * workload.steady_s();
     let planned = usize::try_from(planned).ok();
     let planned = planned.and_then(|planned| tape.open.get(..planned));
     let mut steps = planned
@@ -99,9 +115,6 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             step.class
         };
         sized(row, class).map_err(|what| refuse(steady, at, what))?;
-    }
-    if steps.next().is_some() {
-        return Err("the steady phase ends ahead of the open rows the tape gives it".to_owned());
     }
 
     let cycled = tape.saturation.iter().cycle();

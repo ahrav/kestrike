@@ -3,9 +3,10 @@
 //! property's control.
 
 use super::super::driven;
-use super::super::fixtures::{Desk, counted, driver, member, rows, text, with, workload};
+use super::super::fixtures::{Desk, WORKLOAD, counted, driver, member, rows, text, with, workload};
 use super::super::rows::lines;
-use super::{OFF_TIME, UNANSWERED, held};
+use super::{OFF_TIME, SHORT, UNANSWERED, held};
+use crate::heap;
 use crate::measure::workload::Workload;
 
 /// The place of the first steady hit of `lines` that was first tried behind its intended send,
@@ -103,10 +104,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             row(hit, "is not the tape's open row"),
         ),
         (raised(&base, hit, 0, 1), row(hit, OFF_TIME)),
-        (
-            edited(&base, |lines| drop(lines.drain(last))),
-            whole("the steady phase ends ahead of the open rows the tape gives it"),
-        ),
+        (edited(&base, |lines| drop(lines.drain(last))), whole(SHORT)),
         (
             edited(&base, |lines| lines.insert(steady.end, base[hit].clone())),
             row(
@@ -170,6 +168,43 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(&reason), "{reason}: {:?}", ended.err);
+    }
+}
+
+/// A count that the workload file alone fixes is refused ahead of the tape's build. Against a
+/// workload of 1,048,576 keys, and against one of 800,000 steady GETs, the tape holds more than
+/// 800,000 rows and its text more than 16 MiB. A file with no load row, and one with its load
+/// rows and no steady row, is refused by its count while the judgment asks the allocator for
+/// less than 4 KiB.
+#[test]
+fn a_count_the_workload_file_fixes_is_refused_ahead_of_the_tape() {
+    let base = driver();
+    let [load, steady] = ["load", "steady"].map(|name| rows(&base, name));
+    let keys = (
+        "\"population_objects\": 64",
+        "\"population_objects\": 1048576",
+    );
+    let rate = (
+        "\"requests_per_second\": 400",
+        "\"requests_per_second\": 100000",
+    );
+    for ((from, to), emptied, refusal) in [
+        (
+            keys,
+            load,
+            "the load phase holds 0 rows, the tape's load section 1048576",
+        ),
+        (rate, steady, SHORT),
+    ] {
+        assert!(WORKLOAD.contains(from), "the workload holds {from}");
+        let wide = Workload::read(WORKLOAD.replace(from, to).as_bytes()).expect("a workload");
+        let mut lines = base.clone();
+        lines[0] = lines[0].replace(workload().sha256(), wide.sha256());
+        lines.drain(emptied);
+        let driven = driven::read(text(&lines).as_bytes()).expect("the file is in form 2");
+        let (refused, bytes) = heap::asked(|| held(&wide, &driven));
+        assert_eq!(refused, Err(refusal.to_owned()));
+        assert!(bytes < 4096, "{refusal}: {bytes} bytes asked");
     }
 }
 
