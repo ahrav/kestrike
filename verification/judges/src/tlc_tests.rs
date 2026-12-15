@@ -574,7 +574,7 @@ fn a_linked_models_directory_or_configuration_is_refused() {
     let refused = crate::tree::mutate(&linked, &mutant).expect_err("a linked parent");
     assert_eq!(
         refused,
-        refuse("the mutant's path tla/Device.cfg passes through a link or no directory")
+        refuse("the mutant's path tla/Device.cfg passes through a symbolic link")
     );
     assert_eq!(
         fs::read_to_string(sibling.join("Device.cfg")).expect("the sibling"),

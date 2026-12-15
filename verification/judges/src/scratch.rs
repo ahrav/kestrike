@@ -1,5 +1,5 @@
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,12 +15,53 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("the scratch directory {} stands: {error}", self.0.display());
+        }
     }
 }
 
 pub fn scratch(root: &Path) -> Judged<Scratch> {
     let base = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    scratch_in(root, &base)
+}
+
+pub(crate) fn private(dir: &Path) -> Judged<()> {
+    // SAFETY: `geteuid` takes no operands and cannot fail.
+    let own = unsafe { libc::geteuid() };
+    let meta = fs::metadata(dir).map_err(|error| refuse(format!("{}: {error}", dir.display())))?;
+    if (meta.uid() != 0 && meta.uid() != own) || meta.mode() & 0o022 != 0 {
+        return Err(refuse(format!(
+            "{} is writable by another user",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn owned(path: &Path) -> Judged<()> {
+    let mut nearest = path;
+    let resolved = loop {
+        match nearest.canonicalize() {
+            Ok(resolved) => break resolved,
+            Err(error) if fs::symlink_metadata(nearest).is_ok() => {
+                return Err(refuse(format!(
+                    "{} is a link that does not resolve: {error}",
+                    nearest.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                nearest = nearest.parent().ok_or_else(|| {
+                    refuse(format!("{} has no existing ancestor", path.display()))
+                })?;
+            }
+            Err(error) => return Err(refuse(format!("{}: {error}", nearest.display()))),
+        }
+    };
+    resolved.ancestors().try_for_each(private)
+}
+
+pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
     let base = base
         .canonicalize()
         .map_err(|error| refuse(format!("the scratch base {}: {error}", base.display())))?;
@@ -29,6 +70,19 @@ pub fn scratch(root: &Path) -> Judged<Scratch> {
             "the scratch base {} lies in the root",
             base.display()
         )));
+    }
+    let cure = |verdict: crate::Verdict| {
+        refuse(format!(
+            "{}; set TMPDIR to a directory of the grader's own",
+            verdict.detail
+        ))
+    };
+    for dir in base.ancestors() {
+        private(dir).map_err(cure)?;
+        let cargo = dir.join(".cargo");
+        if fs::symlink_metadata(&cargo).is_ok() {
+            owned(&cargo).map_err(cure)?;
+        }
     }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

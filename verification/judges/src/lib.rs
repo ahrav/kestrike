@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 
 mod judge;
-mod lanes;
+pub mod lanes;
 pub mod ledger;
 pub mod phase;
 pub mod quint;
@@ -12,7 +12,7 @@ pub mod scratch;
 pub mod tlc;
 mod tree;
 pub mod verdict;
-mod words;
+pub mod words;
 
 pub use judge::judge;
 pub use lanes::{LOOM, Lane, WORKSPACE};
@@ -72,19 +72,42 @@ extern "C" fn stopped(signal: libc::c_int) {
     STOP.store(signal, Ordering::SeqCst);
 }
 
-fn install() {
+fn install() -> std::io::Result<()> {
     let handler = stopped as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: `stopped` makes one atomic store, which is async-signal-safe. SIGCHLD at its
-    // default keeps each exited child a zombie until the judge reaps it.
-    unsafe {
-        libc::signal(libc::SIGINT, handler);
-        libc::signal(libc::SIGTERM, handler);
-        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+    for (signal, action) in [
+        (libc::SIGINT, handler),
+        (libc::SIGTERM, handler),
+        (libc::SIGCHLD, libc::SIG_DFL),
+        (libc::SIGXFSZ, libc::SIG_IGN),
+    ] {
+        // SAFETY: `stopped` makes one atomic store, which is async-signal-safe. SIGCHLD at its
+        // default keeps each exited child a zombie until the judge reaps it.
+        if unsafe { libc::signal(signal, action) } == libc::SIG_ERR {
+            return Err(std::io::Error::last_os_error());
+        }
     }
+    // SAFETY: `sigset_t` admits an all-zero bit pattern.
+    let mut stops: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `stops` is a live, writable `sigset_t` for each call; a null old set asks for none.
+    let unblocked = unsafe {
+        libc::sigemptyset(&mut stops) == 0
+            && libc::sigaddset(&mut stops, libc::SIGINT) == 0
+            && libc::sigaddset(&mut stops, libc::SIGTERM) == 0
+            && libc::pthread_sigmask(libc::SIG_UNBLOCK, &stops, std::ptr::null_mut()) == 0
+    };
+    if !unblocked {
+        return Err(std::io::Error::other(
+            "SIGINT and SIGTERM could not be unblocked",
+        ));
+    }
+    Ok(())
 }
 
 pub fn main(lane: &Lane) -> i32 {
-    install();
+    if let Err(error) = install() {
+        eprintln!("{}: installing the stop handler: {error}", lane.name);
+        return Outcome::ToolFailure.code();
+    }
     let code = std::panic::catch_unwind(|| match std::env::current_dir() {
         Ok(root) => judge(lane, &root, std::env::args_os(), &STOP),
         Err(error) => {
@@ -100,4 +123,4 @@ pub fn main(lane: &Lane) -> i32 {
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]
-mod tests;
+pub(crate) mod tests;
