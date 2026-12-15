@@ -1714,12 +1714,10 @@ fn a_witnessed_name_s_later_invocation_fails_with_its_own_panic() {
     );
 }
 
-/// The cases' base is `/dev/shm` only where it is a tmpfs directory this process may write to and search: an absent
-/// path, a directory on another filesystem, a file on the tmpfs and, for a real user other than root, a directory
-/// on the tmpfs without its owner's write bit or search bit are refused, so a machine without that mount runs the
-/// cases under [`temp_base`]. On the tmpfs, [`tmpfs_or`] takes a directory owned by the effective user at mode
-/// `0o700`, and selects the fallback when another account can write to the user-owned directory, even with the
-/// sticky bit set.
+/// The cases use `/dev/shm` when it resolves to a writable, searchable tmpfs directory and passes
+/// [`crate::scratch::checked`]. [`tmpfs_or`] takes a private tmpfs directory at mode `0o700` and the target of a
+/// link to one; it takes the fallback at mode `0o777`, at mode `0o1777` unless root owns the directory, and for a
+/// checked base on another filesystem.
 #[test]
 fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
     use std::os::unix::fs::PermissionsExt;
@@ -1727,32 +1725,50 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
         "/dev/shm/bind-faults-absent/none"
     )));
     assert!(!on_writable_tmpfs(Path::new("/proc")));
-    let shm = Path::new("/dev/shm");
-    if on_writable_tmpfs(shm) && crate::scratch::checked(shm, euid()).is_ok() {
+    let fallback = || PathBuf::from("/the-fallback");
+    assert!(
+        crate::scratch::checked(Path::new("/proc"), euid()).is_ok(),
+        "premise: /proc passes the base rule"
+    );
+    assert_eq!(
+        tmpfs_or(Path::new("/proc"), fallback),
+        fallback(),
+        "a checked base on no tmpfs gives the fallback"
+    );
+    let shm = crate::scratch::checked(Path::new("/dev/shm"), euid())
+        .ok()
+        .filter(|shm| on_writable_tmpfs(shm));
+    if let Some(shm) = shm {
+        let shm = shm.as_path();
         assert_eq!(tmpfs_or_temp_dir(), shm);
-        let fallback = || PathBuf::from("/the-fallback");
-        let dir = crate::scratch::own_dir(shm, "bind-faults-open", 0o700);
+        let wrapper = crate::scratch::own_dir(shm, "bind-faults-open", 0o700);
+        let dir = wrapper.join("candidate");
+        fs::create_dir(&dir).unwrap();
         let taken = [0o700, 0o777, 0o1777].map(|mode| {
             fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
             tmpfs_or(&dir, fallback)
         });
-        fs::remove_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let target = wrapper.join("target");
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, wrapper.join("link")).unwrap();
+        let linked = tmpfs_or(&wrapper.join("link"), fallback);
+        fs::remove_dir_all(&wrapper).unwrap();
         let sticky = if euid() == 0 { dir.clone() } else { fallback() };
         assert_eq!(
             taken,
             [dir, fallback(), sticky],
             "a tmpfs directory another account can write gives the fallback"
         );
+        assert_eq!(linked, target, "a link gives its canonical target");
         let dir = crate::scratch::own_dir(shm, "bind-faults-file", 0o700);
         let file = dir.join("file");
         fs::write(&file, b"").unwrap();
         let taken = on_writable_tmpfs(&file);
         fs::remove_dir_all(&dir).unwrap();
         assert!(!taken, "a file on the tmpfs is no base");
-        // The mode cases run for a real user other than root: `access` judges by the real user ID, and root's
-        // capabilities can grant both bits whatever the mode.
-        // SAFETY: reads the real user ID.
-        if unsafe { libc::getuid() } != 0 {
+        // Root's capabilities can permit directory writes and searches regardless of the permission bits.
+        if euid() != 0 {
             let dir = crate::scratch::own_dir(shm, "bind-faults-mode", 0o700);
             let taken = [0o700, 0o500, 0o600].map(|mode| {
                 fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();

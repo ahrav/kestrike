@@ -28,6 +28,32 @@ const OWN_DIR_DRAWS: u32 = 16;
 /// The fallback base of [`temp_base`], relative to the home directory.
 pub(crate) const HOME_BASE: &str = ".tmp/kestrike-scratch";
 
+/// This file holds the UID the kernel reports for file owners unmapped in the
+/// caller's user namespace.
+pub(crate) const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
+
+/// Accepts `owner` where `overflow`, the text of [`OVERFLOW_UID`], holds one
+/// user ID followed by a newline and that ID differs from `owner` and from
+/// root. If the overflow UID equals `owner` or `0`, that reported UID can
+/// represent either the matching owner or an unmapped owner.
+///
+/// # Errors
+///
+/// The error names `owner` and shows `overflow` when parsing fails or the
+/// parsed UID equals `owner` or `0`.
+pub(crate) fn distinct_owner(owner: u32, overflow: Option<&str>) -> Result<(), String> {
+    let parsed = overflow
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match parsed {
+        Some(id) if id != owner && id != 0 => Ok(()),
+        _ => Err(format!(
+            "scratch owner {owner} is refused: {OVERFLOW_UID} reads {overflow:?}"
+        )),
+    }
+}
+
 /// `prepare_state_dir`: creates a directory where it is missing and checks
 /// that only root or the given owner can reach or write it.
 pub(crate) type Prepare = fn(&Path, u32) -> io::Result<()>;
@@ -68,21 +94,26 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
     );
 }
 
-/// Returns the canonical form of `base` where each entry from that form up
-/// to `/` is a directory that root or `owner` owns with its group and other
-/// write bits clear, or a sticky directory that root owns.
+/// Returns the canonical form of `base` where each entry from `/` down to
+/// that form is a directory that root or `owner` owns with its group and
+/// other write bits clear, or a sticky directory that root owns.
 ///
 /// Canonicalization resolves each link, so the check reads the directories
-/// that a path under the returned form walks. The check reads metadata alone.
+/// that a path under the returned form walks. `checked` reads each entry only
+/// after its ancestors pass.
 ///
 /// # Errors
 ///
-/// `base` when its canonical form cannot be resolved; otherwise the first
-/// entry from the canonical form up to `/` whose `lstat` fails, shows another
-/// file type than a directory, or meets neither arm of the rule.
+/// [`OVERFLOW_UID`] where [`distinct_owner`] refuses `owner`; `base` when
+/// canonicalization fails; otherwise the first entry from `/` down to the
+/// canonical form whose `lstat` fails, reports a non-directory, or meets
+/// neither arm of the rule.
 pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
+    let overflow = fs::read_to_string(OVERFLOW_UID).ok();
+    distinct_owner(owner, overflow.as_deref()).map_err(|_| PathBuf::from(OVERFLOW_UID))?;
     let canonical = fs::canonicalize(base).map_err(|_| base.to_owned())?;
-    for entry in canonical.ancestors() {
+    let chain: Vec<&Path> = canonical.ancestors().collect();
+    for entry in chain.into_iter().rev() {
         let meta = fs::symlink_metadata(entry).map_err(|_| entry.to_owned())?;
         let private = (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0;
         let sticky_root = meta.uid() == 0 && meta.mode() & 0o1000 != 0;
@@ -122,6 +153,8 @@ pub(crate) fn select(
     owner: u32,
     prepare: Prepare,
 ) -> Result<PathBuf, String> {
+    let overflow = fs::read_to_string(OVERFLOW_UID).ok();
+    distinct_owner(owner, overflow.as_deref())?;
     let refused = match checked(temp, owner) {
         Ok(base) => return Ok(base),
         Err(entry) => entry,

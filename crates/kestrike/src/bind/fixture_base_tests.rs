@@ -5,8 +5,9 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use super::euid;
 use crate::bind::prepare_state_dir;
-use crate::scratch::{HOME_BASE, checked, own_dir, select};
+use crate::scratch::{HOME_BASE, OVERFLOW_UID, checked, distinct_owner, own_dir, select};
 
 /// `Own` attempts recursive cleanup on drop and ignores cleanup errors.
 struct Own(PathBuf);
@@ -15,10 +16,6 @@ impl Drop for Own {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn euid() -> u32 {
-    super::euid()
 }
 
 fn dir_at(parent: &Path, name: &str, mode: u32) -> PathBuf {
@@ -98,6 +95,13 @@ fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_i
         "a private base under an open one is refused at the open one"
     );
     fs::remove_dir(&inner).unwrap();
+    let deeper = dir_at(&open, "deeper", 0o777);
+    assert_eq!(
+        checked(&deeper, euid()),
+        Err(open.clone()),
+        "of two open entries the topmost is refused first"
+    );
+    fs::remove_dir(&deeper).unwrap();
     assert_eq!(
         select(&open, Some(&fallback), euid(), prepare_state_dir),
         Ok(made.clone()),
@@ -138,4 +142,56 @@ fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_i
         listed(&open_home).is_empty() && listed(&open).is_empty(),
         "a refusal makes nothing in either base"
     );
+}
+
+#[test]
+fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_read() {
+    for (owner, overflow, accepted) in [
+        (1001, Some("65534\n"), true),
+        (65534, Some("65534\n"), false),
+        (1001, Some("0\n"), false),
+        (0, Some("0\n"), false),
+        (1001, None, false),
+        (1001, Some("65534"), false),
+        (1001, Some(" 65534\n"), false),
+        (1001, Some("\n"), false),
+        (1001, Some("65534\n\n"), false),
+        (1001, Some("4294967296\n"), false),
+    ] {
+        assert_eq!(
+            distinct_owner(owner, overflow).is_ok(),
+            accepted,
+            "owner {owner}, overflow {overflow:?}"
+        );
+    }
+    let overflow: u32 = fs::read_to_string(OVERFLOW_UID)
+        .expect("premise: the kernel's overflow user ID reads")
+        .trim_end()
+        .parse()
+        .expect("premise: the overflow user ID is a number");
+    assert_eq!(
+        checked(Path::new("/"), euid()),
+        Ok(PathBuf::from("/")),
+        "premise: / passes for the effective user"
+    );
+    assert_eq!(
+        checked(Path::new("/"), overflow),
+        Err(PathBuf::from(OVERFLOW_UID)),
+        "an owner that the overflow ID aliases is refused"
+    );
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .expect("premise: HOME is set");
+    let private = home.join(HOME_BASE);
+    prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
+    let own = Own(own_dir(
+        &checked(&private, euid()).unwrap(),
+        "scratch-overflow",
+        0o700,
+    ));
+    let stand_in = dir_at(&own.0, "home", 0o700);
+    let refusal = select(&own.0, Some(&stand_in), overflow, prepare_state_dir)
+        .expect_err("an owner that the overflow ID aliases is refused");
+    assert!(refusal.contains(OVERFLOW_UID), "{refusal}");
+    assert!(listed(&stand_in).is_empty(), "the refusal prepared nothing");
 }

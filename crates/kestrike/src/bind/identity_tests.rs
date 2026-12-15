@@ -6574,9 +6574,31 @@ fn a_new_entry_takes_the_front_slot(directory: &Path) -> bool {
     took
 }
 
+fn listing_probe(base: &Path) -> PathBuf {
+    crate::scratch::own_dir(base, "listing-order", 0o700)
+}
+
+#[test]
+fn the_listing_order_probe_is_private_under_an_open_umask() {
+    exact_child::run(
+        "bind::identity_tests::the_listing_order_probe_is_private_under_an_open_umask",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+            // SAFETY: `umask` accepts any `mode_t` value. The dedicated child confines the process-wide mask
+            // change to this case.
+            unsafe { libc::umask(0) };
+            let probe = listing_probe(&temp_base());
+            let mode = fs::symlink_metadata(&probe).unwrap().permissions().mode() & 0o7777;
+            fs::remove_dir(&probe).unwrap();
+            assert_eq!(mode, 0o700, "the probe admits its owner alone");
+        },
+    );
+}
+
 /// Reads the order a directory under `base` lists in, from directories it makes there and removes again. `None` where the fixture cannot be built on the order, which is a fixed property of the file system in both cases. In one the names alone decide the order and the namespace's name lists after each of its sixteen partitions', one seed in seventeen on ext4: a fixture there cannot list a partition's export after the namespace's. In the other a new entry lists behind every older one, as on a tmpfs that lists the oldest entry first: a fixture there cannot make the namespace's export ahead of a reading's position.
 fn listing_order(base: &Path) -> Option<ListingOrder> {
-    let probe = crate::scratch::own_dir(base, "listing-order", 0o777);
+    let probe = listing_probe(base);
     let probed = |made: &[String]| -> Vec<String> {
         let directory = probe.join("made");
         for name in made {

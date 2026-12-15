@@ -411,9 +411,17 @@ pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
     if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    // For a directory, `X_OK` tests search permission.
+    // For a directory, `X_OK` tests search permission. `AT_EACCESS` judges by the effective user and group IDs,
+    // which `mkdir` uses.
     // SAFETY: `path` is NUL-terminated.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        ) == 0
+    }
 }
 
 impl Fixture {
