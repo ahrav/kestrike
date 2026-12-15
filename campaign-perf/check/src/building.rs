@@ -1,24 +1,34 @@
-//! `check build <recipe>` publishes `measure`, `kestrike-tools`, and `driver` under [`OUT`].
-
 use std::fs;
-use std::io::{self, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::io::{self, BufRead as _, Read as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::recipe::{self, Assignment};
 
-/// The checkout-relative directory where `build` publishes the executables.
 pub(crate) const OUT: &str = "target/campaign-perf";
 
-/// The checkout-relative path of the driver's manifest.
 pub(crate) const DRIVER: &str = "campaign-perf/bench/Cargo.toml";
+
+pub(crate) const NAMES: [&str; 3] = ["measure", "kestrike-tools", "driver"];
+
+pub(crate) const LINK: &str = "CAMPAIGN_PERF_BUILD_LINK";
 
 const PROBE: &str =
     "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
 
-const PROBE_LIMIT: Duration = Duration::from_secs(300);
+const MEASURE_CASE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
+
+const ARMED: [&str; 2] = [
+    "an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it",
+    "a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum",
+];
+
+const RUN_LIMIT: Duration = Duration::from_secs(300);
+const OUTPUT_LIMIT: u64 = 65536;
+
+const LOCK_LIMIT: Duration = Duration::from_secs(1800);
 
 pub(crate) fn build(top: &Path, recipe: &Path) -> ExitCode {
     match built(top, recipe) {
@@ -47,14 +57,13 @@ fn built(top: &Path, recipe: &Path) -> Result<(), String> {
             recipe.display()
         ));
     }
-    let held = Link::point(top)?;
-    let root = format!("{}/Cargo.toml", held.path);
+    let path = std::env::var(LINK).map_err(|_| format!("{LINK} is unset or not UTF-8"))?;
+    let held = Link::point(&path, top, LOCK_LIMIT)?;
     let target = directory(&top.join("target"))?;
     let out = directory(&top.join(OUT))?;
-    let measure = measure(top, &target, &root, &assignments)?;
-    probe(&measure)?;
-    publish(&measure, &out.join("measure"))?;
-    let tools = [
+    unpublish(&out)?;
+    let root = format!("{}/Cargo.toml", held.path);
+    let tools_arguments = [
         "build",
         "--locked",
         "--release",
@@ -65,14 +74,8 @@ fn built(top: &Path, recipe: &Path) -> Result<(), String> {
         "--bin",
         "kestrike-tools",
     ];
-    cargo(top, &target, &tools, &[])?;
-    publish(
-        &target.join("release/kestrike-tools"),
-        &out.join("kestrike-tools"),
-    )?;
-    let driven = directory(&target.join("campaign-perf-bench"))?;
     let manifest = format!("{}/{DRIVER}", held.path);
-    let driver = [
+    let driver_arguments = [
         "build",
         "--locked",
         "--release",
@@ -81,8 +84,19 @@ fn built(top: &Path, recipe: &Path) -> Result<(), String> {
         "--bin",
         "driver",
     ];
-    cargo(top, &driven, &driver, &[])?;
-    publish(&driven.join("release/driver"), &out.join("driver"))?;
+    let driver_target = directory(&target.join("campaign-perf-bench"))?;
+    let built = measure(top, &target, &root, &assignments, &held)?;
+    let measure = Staged::copy(&built, &out, NAMES[0])?;
+    probe(&measure.path)?;
+    unarmed(&measure.path)?;
+    cargo(top, &target, &tools_arguments, &[], &held)?;
+    let tools = Staged::copy(&target.join("release/kestrike-tools"), &out, NAMES[1])?;
+    cargo(top, &driver_target, &driver_arguments, &[], &held)?;
+    let driver = Staged::copy(&driver_target.join("release/driver"), &out, NAMES[2])?;
+    for staged in [measure, tools, driver] {
+        staged.publish()?;
+    }
+    sync_directory(&out)?;
     drop(held);
     Ok(())
 }
@@ -118,6 +132,7 @@ fn measure(
     target: &Path,
     root: &str,
     assignments: &[Assignment],
+    held: &Link,
 ) -> Result<PathBuf, String> {
     let arguments = [
         "test",
@@ -127,9 +142,14 @@ fn measure(
         "-p",
         "kestrike",
         "--lib",
+        "--release",
+        "--no-run",
     ];
-    let arguments = [&arguments[..], &["--release", "--no-run"]].concat();
-    let said = cargo(top, target, &arguments, assignments)?;
+    let said = cargo(top, target, &arguments, assignments, held)?;
+    executable(&said).map(|path| top.join(path))
+}
+
+pub(crate) fn executable(said: &str) -> Result<&str, String> {
     let found: Vec<&str> = said
         .lines()
         .filter_map(|line| {
@@ -139,7 +159,7 @@ fn measure(
         .filter_map(|rest| rest.strip_suffix(')'))
         .collect();
     match found.as_slice() {
-        [path] => Ok(top.join(path)),
+        [path] => Ok(path),
         _ => Err(format!(
             "the measure build names {} library test executables, not one",
             found.len()
@@ -152,7 +172,13 @@ fn cargo(
     target: &Path,
     arguments: &[&str],
     assignments: &[Assignment],
+    held: &Link,
 ) -> Result<String, String> {
+    let shown = format!("cargo {}", arguments.join(" "));
+    let held_input = held
+        .lock
+        .try_clone()
+        .map_err(|error| format!("{shown}: {error}"))?;
     let mut command = Command::new("cargo");
     command
         .args(arguments)
@@ -160,34 +186,97 @@ fn cargo(
         .env("CARGO_TARGET_DIR", target)
         .env("CARGO_BUILD_BUILD_DIR", target)
         .env("CARGO_TERM_COLOR", "never")
-        .stdin(Stdio::null())
+        .env("CARGO_TERM_QUIET", "false")
+        .env("CARGO_TERM_VERBOSE", "false")
+        .stdin(Stdio::from(held_input))
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped());
     for taken in assignments {
         command.env(&taken.name, &taken.value);
     }
-    let shown = format!("cargo {}", arguments.join(" "));
-    let output = command
-        .output()
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("{shown}: cannot start: {error}"))?;
-    let said = String::from_utf8_lossy(&output.stderr).into_owned();
-    let _ = io::stderr().write_all(said.as_bytes());
-    if output.status.success() {
+    let mut said = String::new();
+    if let Some(stderr) = child.stderr.take() {
+        for line in io::BufReader::new(stderr).lines() {
+            let line =
+                line.map_err(|error| format!("{shown}: its output cannot be read: {error}"))?;
+            eprintln!("{line}");
+            if line.trim_start().starts_with("Executable ") {
+                said.push_str(&line);
+                said.push('\n');
+            }
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("{shown}: cannot be waited on: {error}"))?;
+    if status.success() {
         Ok(said)
     } else {
-        Err(format!("{shown} exited {}", output.status))
+        Err(format!("{shown} exited {status}"))
     }
 }
 
 fn probe(measure: &Path) -> Result<(), String> {
-    let mut child = Command::new(measure)
-        .args(["--ignored", "--exact", PROBE])
+    let (status, said) = bounded(measure, &["--ignored", "--exact", PROBE])?;
+    if probed(status.success(), &said) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{PROBE} exited {status}, and the measure executable is refused:\n{said}"
+        ))
+    }
+}
+
+pub(crate) fn probed(success: bool, said: &str) -> bool {
+    let results: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("test result: "))
+        .collect();
+    success
+        && matches!(results.as_slice(), [only] if only.starts_with("test result: ok. 1 passed; 0 failed;"))
+}
+
+fn unarmed(measure: &Path) -> Result<(), String> {
+    let (status, said) = bounded(measure, &["--list"])?;
+    if !status.success() {
+        return Err(format!("{} --list exited {status}", measure.display()));
+    }
+    listed(&said)
+}
+
+pub(crate) fn listed(said: &str) -> Result<(), String> {
+    if !said.lines().any(|line| line == MEASURE_CASE) {
+        return Err(format!(
+            "the measure executable lists no case {MEASURE_CASE:?}"
+        ));
+    }
+    match ARMED.iter().find(|armed| said.contains(*armed)) {
+        Some(armed) => Err(format!(
+            "the measure executable lists the armed case {armed}"
+        )),
+        None => Ok(()),
+    }
+}
+
+fn bounded(program: &Path, arguments: &[&str]) -> Result<(ExitStatus, String), String> {
+    let shown = format!("{} {}", program.display(), arguments.join(" "));
+    let mut child = Command::new(program)
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|error| format!("{}: cannot start: {error}", measure.display()))?;
-    let deadline = Instant::now() + PROBE_LIMIT;
+        .map_err(|error| format!("{shown}: cannot start: {error}"))?;
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let read = stdout.map(|stdout| stdout.take(OUTPUT_LIMIT).read_to_end(&mut said));
+        (read.transpose(), said)
+    });
+    let deadline = Instant::now() + RUN_LIMIT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -195,36 +284,17 @@ fn probe(measure: &Path) -> Result<(), String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "{PROBE} ran past {} seconds",
-                    PROBE_LIMIT.as_secs()
-                ));
+                return Err(format!("{shown} ran past {} seconds", RUN_LIMIT.as_secs()));
             }
-            Err(error) => return Err(format!("{PROBE}: cannot be waited on: {error}")),
+            Err(error) => return Err(format!("{shown}: cannot be waited on: {error}")),
         }
     };
-    let mut said = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        io::Read::read_to_string(&mut stdout, &mut said)
-            .map_err(|error| format!("{PROBE}: its output cannot be read: {error}"))?;
-    }
-    let passed = said
-        .lines()
-        .filter(|line| line.starts_with("test result: "))
-        .eq(said
-            .lines()
-            .filter(|line| line.starts_with("test result: ok. 1 passed; 0 failed;")));
-    let results = said
-        .lines()
-        .filter(|line| line.starts_with("test result: "))
-        .count();
-    if status.success() && passed && results == 1 {
-        Ok(())
-    } else {
-        Err(format!(
-            "{PROBE} exited {status}, and the measure executable is refused:\n{said}"
-        ))
-    }
+    let (read, said) = reader
+        .join()
+        .map_err(|_| format!("{shown}: the reader of its output panicked"))?;
+    read.map_err(|error| format!("{shown}: its output cannot be read: {error}"))?;
+    let said = String::from_utf8(said).map_err(|_| format!("{shown}: its output is not UTF-8"))?;
+    Ok((status, said))
 }
 
 fn directory(path: &Path) -> Result<PathBuf, String> {
@@ -239,47 +309,95 @@ fn directory(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn publish(built: &Path, published: &Path) -> Result<(), String> {
-    let failed = |error: io::Error| format!("{} cannot be published: {error}", published.display());
-    let source = fs::File::open(built).map_err(|error| format!("{}: {error}", built.display()))?;
-    let found = source.metadata().map_err(failed)?;
-    if !found.is_file() {
-        return Err(format!("{} is no regular file", built.display()));
-    }
-    let parent = published
-        .parent()
-        .ok_or_else(|| failed(io::ErrorKind::InvalidInput.into()))?;
-    let name = published.file_name().unwrap_or_default().to_string_lossy();
-    let staged = parent.join(format!(".{name}.{}.staged", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(&staged)
-        .map_err(failed)?;
-    let copied = io::copy(&mut io::BufReader::new(source), &mut file)
-        .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o755)))
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&staged, published));
-    if let Err(error) = copied {
-        let _ = fs::remove_file(&staged);
-        return Err(failed(error));
-    }
-    Ok(())
+fn sync_directory(path: &Path) -> Result<(), String> {
+    fs::File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("{} cannot be synced: {error}", path.display()))
 }
 
-const LINK: &str = "CAMPAIGN_PERF_BUILD_LINK";
+pub(crate) fn unpublish(out: &Path) -> Result<(), String> {
+    for name in NAMES {
+        let path = out.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_dir() => {
+                return Err(format!("{} is a directory", path.display()));
+            }
+            Ok(_) => fs::remove_file(&path)
+                .map_err(|error| format!("{} cannot be removed: {error}", path.display()))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{} cannot be read: {error}", path.display())),
+        }
+    }
+    sync_directory(out)
+}
 
-/// `CAMPAIGN_PERF_BUILD_LINK` names a symlink to one checkout. `Link` holds the exclusive lock of
-/// `<link>.lock` until it drops, so one build at a time reads through the link.
-struct Link {
-    path: String,
-    _lock: fs::File,
+pub(crate) struct Staged {
+    pub(crate) path: PathBuf,
+    published: PathBuf,
+    kept: bool,
+}
+
+impl Staged {
+    pub(crate) fn copy(built: &Path, out: &Path, name: &str) -> Result<Self, String> {
+        let published = out.join(name);
+        let path = out.join(format!(".{name}.staged"));
+        let shown = published.display().to_string();
+        let failed = |error: io::Error| format!("{shown} cannot be staged: {error}");
+        let source =
+            fs::File::open(built).map_err(|error| format!("{}: {error}", built.display()))?;
+        if !source.metadata().map_err(failed)?.is_file() {
+            return Err(format!("{} is no regular file", built.display()));
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_dir() => {
+                return Err(format!("{} is a directory", path.display()));
+            }
+            Ok(_) => fs::remove_file(&path).map_err(failed)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(error)),
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&path)
+            .map_err(failed)?;
+        let staged = Self {
+            path,
+            published,
+            kept: false,
+        };
+        io::copy(&mut io::BufReader::new(source), &mut file)
+            .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o755)))
+            .and_then(|()| file.sync_all())
+            .map_err(failed)?;
+        Ok(staged)
+    }
+
+    pub(crate) fn publish(mut self) -> Result<(), String> {
+        fs::rename(&self.path, &self.published).map_err(|error| {
+            format!("{} cannot be published: {error}", self.published.display())
+        })?;
+        self.kept = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub(crate) struct Link {
+    pub(crate) path: String,
+    lock: fs::File,
 }
 
 impl Link {
-    fn point(top: &Path) -> Result<Self, String> {
-        let path = std::env::var(LINK).map_err(|_| format!("{LINK} is unset or not UTF-8"))?;
+    pub(crate) fn point(path: &str, top: &Path, limit: Duration) -> Result<Self, String> {
         let plain = path.starts_with('/')
             && !path.ends_with('/')
             && path
@@ -292,16 +410,50 @@ impl Link {
             ));
         }
         let failed = |what: &str, error: io::Error| format!("{LINK} {path}: {what}: {error}");
+        let lock_path = format!("{path}.lock");
+        let before = match fs::symlink_metadata(&lock_path) {
+            Ok(found) if found.is_file() => Some((found.dev(), found.ino())),
+            Ok(_) => return Err(format!("{LINK} {path}: {lock_path} is no regular file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(failed("its lock file cannot be read", error)),
+        };
         let lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(format!("{path}.lock"))
+            .open(&lock_path)
             .map_err(|error| failed("its lock file cannot be opened", error))?;
-        lock.lock()
-            .map_err(|error| failed("its lock cannot be taken", error))?;
-        match fs::symlink_metadata(&path) {
+        let opened = lock
+            .metadata()
+            .map_err(|error| failed("its lock file cannot be read", error))?;
+        let now = fs::symlink_metadata(&lock_path)
+            .map_err(|error| failed("its lock file cannot be read", error))?;
+        let same = now.is_file() && (opened.dev(), opened.ino()) == (now.dev(), now.ino());
+        if !same || before.is_some_and(|before| before != (opened.dev(), opened.ino())) {
+            return Err(format!(
+                "{LINK} {path}: {lock_path} changed while it was opened"
+            ));
+        }
+        let deadline = Instant::now() + limit;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "{LINK} {path}: another build held {lock_path} for {} seconds",
+                        limit.as_secs()
+                    ));
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(failed("its lock cannot be taken", error));
+                }
+            }
+        }
+        match fs::symlink_metadata(path) {
             Ok(found) if found.file_type().is_symlink() => {}
             Ok(_) => {
                 return Err(format!(
@@ -311,15 +463,27 @@ impl Link {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(failed("cannot be read", error)),
         }
-        let staged = format!("{path}.{}.staged", std::process::id());
+        let staged = format!("{path}.staged");
         let top = fs::canonicalize(top)
             .map_err(|error| failed("the checkout cannot be resolved", error))?;
+        match fs::symlink_metadata(&staged) {
+            Ok(found) if found.is_dir() => {
+                return Err(format!("{LINK} {path}: {staged} is a directory"));
+            }
+            Ok(_) => fs::remove_file(&staged)
+                .map_err(|error| failed("its staged name cannot be removed", error))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed("its staged name cannot be read", error)),
+        }
         std::os::unix::fs::symlink(&top, &staged)
-            .and_then(|()| fs::rename(&staged, &path))
+            .and_then(|()| fs::rename(&staged, path))
             .map_err(|error| {
                 let _ = fs::remove_file(&staged);
                 failed("cannot be pointed at the checkout", error)
             })?;
-        Ok(Self { path, _lock: lock })
+        Ok(Self {
+            path: path.to_owned(),
+            lock,
+        })
     }
 }

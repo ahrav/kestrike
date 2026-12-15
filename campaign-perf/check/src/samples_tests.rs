@@ -128,3 +128,60 @@ fn a_header_of_another_form_and_a_line_above_the_limit_are_refused() {
         Err(Fault::Line(line, "a line above the limit"))
     );
 }
+
+#[test]
+fn the_writer_s_recorded_file_reads_with_its_saturation_counts() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures/merged.jsonl"
+    );
+    let file = std::fs::File::open(path).expect("the recorded samples file opens");
+    let counted = Saturation {
+        gets: 20,
+        hits: 18,
+        errors: 0,
+        first_error: None,
+    };
+    assert_eq!(saturation(std::io::BufReader::new(file)), Ok(counted));
+}
+
+#[test]
+fn a_phase_open_at_the_end_or_closed_under_another_name_is_refused_at_its_line() {
+    let mut open = LOAD.to_vec();
+    open.push("{\"phase\":\"saturation\",\"begin_us\":40}");
+    let what = "a phase still open at the end of the file";
+    assert_eq!(read(&file(&open)), Err(Fault::Line(5, what)));
+    let other = file(&[LOAD[0], LOAD[1], "{\"phase\":\"steady\",\"end_us\":30}"]);
+    let what = "a closing line of a phase that is not open";
+    assert_eq!(read(&other), Err(Fault::Line(4, what)));
+}
+
+#[test]
+fn a_row_the_writer_never_writes_is_refused_at_its_line() {
+    for row in [
+        "[41,41,45,\"get\",1,8192,\"acked\"]",
+        "[41,41,45,\"fill\",1,8192,\"hit\"]",
+        "[41,41,45,\"invalidate\",1,8192,\"acked\"]",
+        "{\"phase\":\"warmup\",\"begin_us\":41}",
+    ] {
+        let text = saturated(&[row]);
+        let line = text.lines().position(|line| line == row).unwrap() as u64 + 1;
+        assert_eq!(
+            read(&text),
+            Err(Fault::Line(line, "a line of no known form")),
+            "{row}"
+        );
+    }
+    let get = "[11,11,12,\"get\",1,8192,\"hit\"]";
+    let load = file(&[LOAD[0], get, LOAD[2]]);
+    let what = "a get row in a phase that holds fills alone";
+    assert_eq!(read(&load), Err(Fault::Line(3, what)));
+}
+
+#[test]
+fn bytes_that_are_not_utf8_are_refused_at_their_line() {
+    let mut bytes = file(&LOAD).into_bytes();
+    bytes.extend_from_slice(b"[\xff]\n");
+    let what = "bytes that are not UTF-8";
+    assert_eq!(saturation(bytes.as_slice()), Err(Fault::Line(5, what)));
+}

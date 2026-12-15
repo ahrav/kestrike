@@ -2,7 +2,10 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::building::{assignments, refused};
+use std::os::unix::fs::PermissionsExt as _;
+use std::time::Duration;
+
+use crate::building::{Link, Staged, assignments, executable, listed, probed, refused, unpublish};
 
 /// Each case gets a fresh directory by exclusive create under the system's temporary directory.
 /// `Scratch` attempts to remove the directory and its contents on drop.
@@ -38,7 +41,7 @@ fn recipe_in(scratch: &Scratch, block: &str) -> &'static Path {
 
 #[test]
 fn a_recipe_with_no_measure_line_or_two_is_refused_by_its_name() {
-    let line = "TICK=shipped cargo test -p kestrike --lib --release --no-run";
+    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
     for (block, count) in [("cargo build", 0), (&*format!("{line}\n{line}"), 2)] {
         let scratch = Scratch::new("lines");
         let recipe = recipe_in(&scratch, block);
@@ -87,4 +90,178 @@ fn the_block_s_refused_names_are_refused_and_the_dev_profile_values_pass() {
     ] {
         assert!(!refused(name), "{name}");
     }
+}
+
+#[test]
+fn the_recipe_block_s_refused_names_are_refused_here() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md"
+    );
+    let text = fs::read_to_string(path).expect("the recipe reads");
+    let section = text
+        .split_once(crate::recipe::SECTION)
+        .and_then(|(_, rest)| rest.split("\n## ").next())
+        .expect("the recipe holds its section");
+    let listed = section
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("for name in RUSTFLAGS"))
+        .and_then(|rest| rest.split_once("; do"))
+        .map(|(rest, _)| format!("RUSTFLAGS{rest}"))
+        .expect("the section lists the refused flag variables");
+    let patterns = section
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("CARGO_PROFILE_* |") && line.ends_with(')'))
+        .expect("the section holds the refused patterns");
+    let mut names: Vec<String> = listed.split_whitespace().map(str::to_owned).collect();
+    for pattern in patterns.trim_end_matches(')').split('|').map(str::trim) {
+        names.push(pattern.replace('*', "AARCH64_UNKNOWN_LINUX_GNU"));
+        names.push(pattern.replace('*', "X"));
+    }
+    assert!(names.len() >= 3 + 2 * 6, "{names:?}");
+    for name in names {
+        assert!(refused(&name), "{name}");
+    }
+}
+
+#[test]
+fn the_one_executable_line_names_the_measure_executable() {
+    let said = "   Compiling kestrike v0.1.0\n  Executable unittests src/lib.rs (target/release/deps/kestrike-0a1b)\n";
+    assert_eq!(executable(said), Ok("target/release/deps/kestrike-0a1b"));
+    let two = format!("{said}{said}");
+    assert!(executable(&two).is_err());
+    assert!(executable("  Executable `target/release/deps/kestrike-0a1b`\n").is_err());
+}
+
+#[test]
+fn the_probe_passes_on_one_passing_result_line_alone() {
+    let ok = "running 1 test\ntest x ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured\n";
+    assert!(probed(true, ok));
+    assert!(!probed(false, ok));
+    assert!(!probed(
+        true,
+        "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+    ));
+    assert!(!probed(
+        true,
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored\n"
+    ));
+    assert!(!probed(true, &format!("{ok}{ok}")));
+}
+
+#[test]
+fn the_listing_holds_the_measure_case_and_no_armed_case() {
+    let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
+    assert_eq!(listed(&format!("a: test\n{measure}\n")), Ok(()));
+    assert!(listed("a: test\n").is_err());
+    let armed = "storage::x::an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it: test";
+    assert!(listed(&format!("{measure}\n{armed}\n")).is_err());
+}
+
+fn link_in(scratch: &Scratch) -> String {
+    scratch.0.join("link").to_str().expect("UTF-8").to_owned()
+}
+
+#[test]
+fn the_link_points_at_the_resolved_checkout_and_holds_its_lock() {
+    let scratch = Scratch::new("link");
+    let top = scratch.0.join("top");
+    fs::create_dir(&top).expect("the checkout is made");
+    let path = link_in(&scratch);
+    let held = Link::point(&path, &top, Duration::from_secs(1)).expect("the link is pointed");
+    let resolved = fs::canonicalize(&top).expect("the checkout resolves");
+    assert_eq!(fs::read_link(&path).expect("the link reads"), resolved);
+    let second = fs::File::options()
+        .write(true)
+        .open(format!("{path}.lock"))
+        .expect("opens");
+    assert!(matches!(
+        second.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    let waited = Link::point(&path, &top, Duration::from_millis(300));
+    assert!(waited.is_err_and(|refusal| refusal.contains("another build held")));
+    drop(held);
+    let again =
+        Link::point(&path, &top, Duration::from_secs(1)).expect("the link is pointed again");
+    assert_eq!(
+        fs::read_link(&again.path).expect("the link reads"),
+        resolved
+    );
+    assert!(!scratch.0.join("link.staged").exists());
+}
+
+#[test]
+fn a_link_path_of_another_form_or_kind_is_refused_and_left_as_it_stands() {
+    let scratch = Scratch::new("refused");
+    let top = scratch.0.clone();
+    for path in ["relative/link", "/a//b", "/a/./b", "/a/../b", "/a/b/"] {
+        let refusal = Link::point(path, &top, Duration::from_secs(1))
+            .err()
+            .expect("refused");
+        assert!(
+            refusal.contains("no absolute path in normal form"),
+            "{path}: {refusal}"
+        );
+    }
+    let path = link_in(&scratch);
+    fs::write(&path, b"kept").expect("a file stands at the link");
+    let refusal = Link::point(&path, &top, Duration::from_secs(1))
+        .err()
+        .expect("refused");
+    assert!(refusal.contains("an entry other than a link"), "{refusal}");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"kept");
+    let other = scratch.0.join("other");
+    fs::write(&other, b"").expect("another file stands");
+    let linked = scratch.0.join("linked");
+    std::os::unix::fs::symlink(&other, format!("{}.lock", linked.display()))
+        .expect("a linked lock");
+    let linked = linked.to_str().expect("UTF-8");
+    let refusal = Link::point(linked, &top, Duration::from_secs(1))
+        .err()
+        .expect("refused");
+    assert!(refusal.contains("is no regular file"), "{refusal}");
+}
+
+#[test]
+fn a_staged_executable_publishes_its_bytes_at_mode_0755_and_leaves_no_staged_name() {
+    let scratch = Scratch::new("publish");
+    let built = scratch.0.join("built");
+    fs::write(&built, b"new bytes").expect("the build is written");
+    fs::set_permissions(&built, fs::Permissions::from_mode(0o600)).expect("its mode is set");
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).expect("the out directory is made");
+    fs::write(out.join("measure"), b"old bytes").expect("an earlier executable stands");
+    Staged::copy(&built, &out, "measure")
+        .expect("staged")
+        .publish()
+        .expect("published");
+    let published = out.join("measure");
+    assert_eq!(fs::read(&published).expect("reads"), b"new bytes");
+    let mode = fs::metadata(&published)
+        .expect("reads")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o755);
+    assert!(!out.join(".measure.staged").exists());
+    drop(Staged::copy(&built, &out, "driver").expect("staged"));
+    assert!(!out.join(".driver.staged").exists() && !out.join("driver").exists());
+    let refusal = Staged::copy(&out, &out, "tools")
+        .err()
+        .expect("a directory is refused");
+    assert!(refusal.contains("is no regular file"), "{refusal}");
+}
+
+#[test]
+fn unpublishing_removes_the_three_names_and_refuses_a_directory() {
+    let scratch = Scratch::new("unpublish");
+    for name in ["measure", "kestrike-tools"] {
+        fs::write(scratch.0.join(name), b"x").expect("written");
+    }
+    unpublish(&scratch.0).expect("unpublished");
+    assert!(!scratch.0.join("measure").exists() && !scratch.0.join("kestrike-tools").exists());
+    fs::create_dir(scratch.0.join("driver")).expect("a directory stands");
+    assert!(unpublish(&scratch.0).is_err_and(|refusal| refusal.contains("is a directory")));
 }

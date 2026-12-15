@@ -43,9 +43,11 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   5 percent worse than its baseline (**working**).
 - Correctness command: `check verify`, one measure run that fails by an assertion where
   the measure exits non-zero, where a get row of the saturation phase reads `error`,
-  or where that phase holds no hit. The measure compares each hit chunk with its key's
-  pattern and writes a mismatch as `error`; a device error writes `error` too, so a
-  candidate can be refused for a device fault and is never kept on a wrong byte.
+  or where that phase holds no hit; it exits 2, an unknown outcome, where the run's
+  samples file cannot be read whole. The measure compares each hit chunk with its
+  key's pattern and writes a mismatch as `error`; a device error writes `error` too, so
+  a candidate can be refused for a device fault and is never kept on a wrong byte of a
+  saturation get.
 - Oracle mutants, two, on two lines of the surface: one flips a byte of what
   `ValidatedChunk::bytes` (`crates/kestrike/src/storage/volume/read.rs`) hands its
   caller, and one flips a byte of the buffer the checksum loop of

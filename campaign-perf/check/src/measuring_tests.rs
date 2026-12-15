@@ -1,4 +1,7 @@
-use crate::measuring::{Options, hold};
+use std::ffi::OsString;
+use std::path::Path;
+
+use crate::measuring::{Options, hold, measure_command};
 use crate::samples::Saturation;
 
 fn words(text: &str) -> Vec<String> {
@@ -64,4 +67,36 @@ fn a_saturation_with_no_hit_fails_the_assertion() {
         first_error: None,
     };
     hold("run", &counted);
+}
+
+#[test]
+fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
+    let cell = vec![
+        ("KESTRIKE_CELL_RUN".to_owned(), "run".to_owned()),
+        (
+            "KESTRIKE_CELL_CLASS".to_owned(),
+            "characterization".to_owned(),
+        ),
+    ];
+    let inherited = ["KESTRIKE_CELL_TARGETS", "KESTRIKE_CELL_RUN", "PATH"].map(OsString::from);
+    let command = measure_command(Path::new("/measure"), &cell, inherited.into_iter());
+    let envs: Vec<(String, Option<String>)> = command
+        .get_envs()
+        .map(|(name, value)| {
+            let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+            (text(name), value.map(text))
+        })
+        .collect();
+    let wanted = [
+        (
+            "KESTRIKE_CELL_CLASS".to_owned(),
+            Some("characterization".to_owned()),
+        ),
+        ("KESTRIKE_CELL_RUN".to_owned(), Some("run".to_owned())),
+        ("KESTRIKE_CELL_TARGETS".to_owned(), None),
+    ];
+    assert_eq!(envs, wanted);
+    let arguments: Vec<_> = command.get_args().collect();
+    let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
+    assert_eq!(arguments, ["--ignored", "--exact", case, "--nocapture"]);
 }

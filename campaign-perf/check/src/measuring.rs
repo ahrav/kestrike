@@ -2,11 +2,11 @@
 
 use std::fs;
 use std::io::BufReader;
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use crate::building::OUT;
+use crate::building::{NAMES, OUT};
 use crate::samples::{self, Saturation};
 
 const MEASURE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
@@ -80,7 +80,17 @@ pub(crate) fn verify(top: &Path, options: &Options) -> ExitCode {
     let counted = fs::File::open(&samples)
         .map_err(|error| samples::Fault::Read(error.to_string()))
         .and_then(|file| samples::saturation(BufReader::new(file)));
-    let counted = counted.unwrap_or_else(|fault| panic!("{}: {fault}", samples.display()));
+    let counted = match counted {
+        Ok(counted) => counted,
+        Err(fault) => {
+            eprintln!(
+                "check verify: the measure run {} exited 0 and its outcome is unknown: {}: {fault}",
+                run.name,
+                samples.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
     hold(&run.name, &counted);
     println!(
         "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
@@ -121,22 +131,13 @@ impl Run {
             Ok(_) => Err(format!("{} is no regular file", path.display())),
             Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
         };
-        let measure = regular(top.join(OUT).join("measure"))?;
-        let tools = regular(top.join(OUT).join("kestrike-tools"))?;
+        let measure = regular(top.join(OUT).join(NAMES[0]))?;
+        let tools = regular(top.join(OUT).join(NAMES[1]))?;
         let workload = regular(top.join("campaign-perf/workload.json"))?;
         let shape = regular(top.join("campaign-perf/shape.json"))?;
         let commit = commit(top)?;
         let name = name()?;
         let state = PathBuf::from(&root).join(&name);
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&state)
-            .map_err(|error| {
-                format!(
-                    "the state directory {} cannot be made: {error}",
-                    state.display()
-                )
-            })?;
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -162,6 +163,20 @@ impl Run {
             .into_iter()
             .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value))
             .collect();
+        let made = |error: std::io::Error| {
+            format!(
+                "the state directory {} cannot be made: {error}",
+                state.display()
+            )
+        };
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&state)
+            .map_err(made)?;
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).map_err(made)?;
+        fs::File::open(&root)
+            .and_then(|root| root.sync_all())
+            .map_err(made)?;
         Ok(Self {
             name,
             measure,
@@ -171,21 +186,33 @@ impl Run {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.measure);
-        command
-            .args(["--ignored", "--exact", MEASURE, "--nocapture"])
-            .stdin(Stdio::null());
-        for (name, _) in std::env::vars_os() {
-            if name
-                .to_str()
-                .is_none_or(|name| name.starts_with("KESTRIKE_CELL_"))
-            {
-                command.env_remove(name);
-            }
-        }
-        command.envs(self.cell.iter().map(|(name, value)| (name, value)));
-        command
+        measure_command(
+            &self.measure,
+            &self.cell,
+            std::env::vars_os().map(|(name, _)| name),
+        )
     }
+}
+
+pub(crate) fn measure_command(
+    measure: &Path,
+    cell: &[(String, String)],
+    inherited: impl Iterator<Item = std::ffi::OsString>,
+) -> Command {
+    let mut command = Command::new(measure);
+    command
+        .args(["--ignored", "--exact", MEASURE, "--nocapture"])
+        .stdin(Stdio::null());
+    for name in inherited {
+        if name
+            .to_str()
+            .is_none_or(|name| name.starts_with("KESTRIKE_CELL_"))
+        {
+            command.env_remove(name);
+        }
+    }
+    command.envs(cell.iter().map(|(name, value)| (name, value)));
+    command
 }
 
 fn passed(name: &str) -> Result<String, String> {

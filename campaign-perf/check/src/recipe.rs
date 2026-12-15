@@ -14,9 +14,12 @@ pub(crate) enum Refusal {
     Section(usize),
     /// The count of measure build lines where the section holds none or several.
     Lines(usize),
-    /// If an assignment value contains a character outside `[A-Za-z0-9.,:/+_-]`, `Value` carries the
-    /// 1-based recipe line number where the measure build line begins.
+    /// If an assignment value is empty or contains a character outside `[A-Za-z0-9.,:/+_-]`,
+    /// `Value` carries the 1-based recipe line number where the measure build line begins.
     Value(usize),
+    /// The 1-based recipe line where the measure build line begins, when its Cargo arguments differ
+    /// from [`ARGUMENTS`].
+    Arguments(usize),
 }
 
 impl std::fmt::Display for Refusal {
@@ -31,7 +34,12 @@ impl std::fmt::Display for Refusal {
             ),
             Self::Value(line) => write!(
                 f,
-                "line {line}: the measure build line assigns a value with a character outside A-Z a-z 0-9 . , : / + _ -"
+                "line {line}: the measure build line assigns an empty value or one with a character outside A-Z a-z 0-9 . , : / + _ -"
+            ),
+            Self::Arguments(line) => write!(
+                f,
+                "line {line}: the measure build line runs other arguments than `cargo test [-v] {}`",
+                ARGUMENTS.join(" ")
             ),
         }
     }
@@ -62,20 +70,21 @@ pub(crate) fn measure_assignments(text: &str) -> Result<Vec<Assignment>, Refusal
         let mut logical = String::new();
         while let Some(body) = lines[at]
             .strip_suffix('\\')
-            .filter(|_| fenced && at + 1 < end)
+            .filter(|_| fenced && at + 1 < end && !lines[at + 1].trim_start().starts_with("```"))
         {
             logical.push_str(body);
             at += 1;
         }
         logical.push_str(lines[at]);
         at += 1;
-        if fenced && let Some(assignments) = measure_line(&logical) {
+        if fenced && let Some((assignments, exact)) = measure_line(&logical) {
             let owned: Vec<String> = assignments.into_iter().map(str::to_owned).collect();
-            found.push((opening + 1, owned));
+            found.push((opening + 1, owned, exact));
         }
     }
     match found.as_slice() {
-        [(line, assignments)] => assignments
+        [(line, _, false)] => Err(Refusal::Arguments(*line)),
+        [(line, assignments, true)] => assignments
             .iter()
             .map(|token| assignment(token).ok_or(Refusal::Value(*line)))
             .collect(),
@@ -83,8 +92,20 @@ pub(crate) fn measure_assignments(text: &str) -> Result<Vec<Assignment>, Refusal
     }
 }
 
-/// Returns the assignment tokens of `logical` where it is a measure build line.
-fn measure_line(logical: &str) -> Option<Vec<&str>> {
+/// The Cargo arguments of the measure build line behind `cargo test` and an optional `-v`, up to the
+/// first token starting with `2>` or `|` or containing `)`.
+const ARGUMENTS: [&str; 6] = [
+    "--locked",
+    "-p",
+    "kestrike",
+    "--lib",
+    "--release",
+    "--no-run",
+];
+
+/// Returns the assignment tokens of `logical` where it is a measure build line, and whether its Cargo
+/// arguments are [`ARGUMENTS`] exactly.
+fn measure_line(logical: &str) -> Option<(Vec<&str>, bool)> {
     let command = logical.trim_start();
     let command = capture(command).unwrap_or(command);
     let tokens: Vec<&str> = command.split_ascii_whitespace().collect();
@@ -96,7 +117,17 @@ fn measure_line(logical: &str) -> Option<Vec<&str>> {
         && ["--lib", "--release", "--no-run"]
             .iter()
             .all(|argument| rest.contains(argument));
-    measured.then(|| assignments.to_vec())
+    let arguments: Vec<&str> = rest
+        .get(2..)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .take_while(|token| {
+            !token.starts_with("2>") && !token.starts_with('|') && !token.contains(')')
+        })
+        .collect();
+    let arguments = arguments.strip_prefix(&["-v"]).unwrap_or(&arguments);
+    measured.then(|| (assignments.to_vec(), arguments == ARGUMENTS))
 }
 
 /// Strips a leading capture `name="$(`, the form the recipe gives a command whose output it keeps.

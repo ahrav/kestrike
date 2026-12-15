@@ -13,8 +13,8 @@ use std::io::{BufRead, Read};
 pub(crate) const LINE_LIMIT: usize = 4096;
 
 const SATURATION: &str = "saturation";
-const OPS: [&str; 3] = ["get", "fill", "invalidate"];
-const OUTCOMES: [&str; 5] = ["hit", "miss", "acked", "refused", "error"];
+const GETS: [&str; 4] = ["hit", "miss", "refused", "error"];
+const FILLS: [&str; 3] = ["acked", "refused", "error"];
 
 /// The get rows of the saturation phase, counted by outcome.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -45,20 +45,24 @@ impl std::fmt::Display for Fault {
     }
 }
 
-enum Item<'l> {
-    Open(&'l str),
-    Close(&'l str),
-    Row { op: &'l str, outcome: &'l str },
+enum Item {
+    Open(&'static str),
+    Close(&'static str),
+    Row {
+        op: &'static str,
+        outcome: &'static str,
+    },
 }
 
 pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> {
     let mut counted = Saturation::default();
-    let (mut open, mut seen, mut closed) = (None::<String>, Vec::<String>::new(), false);
+    let (mut open, mut seen, mut closed) =
+        (None::<&'static str>, Vec::<&'static str>::new(), false);
     let mut bytes = Vec::with_capacity(LINE_LIMIT + 1);
     let mut number = 0u64;
+    let limit = u64::try_from(LINE_LIMIT + 1).unwrap_or(u64::MAX);
     loop {
         bytes.clear();
-        let limit = u64::try_from(LINE_LIMIT + 1).unwrap_or(u64::MAX);
         let read = (&mut reader).take(limit).read_until(b'\n', &mut bytes);
         let read = read.map_err(|error| Fault::Read(error.to_string()))?;
         if read == 0 {
@@ -83,20 +87,23 @@ pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> 
         }
         let fault = |what| Fault::Line(number, what);
         match item(line).ok_or(fault("a line of no known form"))? {
-            Item::Open(name) if open.is_none() && !seen.iter().any(|phase| phase == name) => {
-                seen.push(name.to_owned());
-                open = Some(name.to_owned());
+            Item::Open(name) if open.is_none() && !seen.contains(&name) => {
+                seen.push(name);
+                open = Some(name);
             }
             Item::Open(_) => {
                 return Err(fault("a phase that opens inside a phase or a second time"));
             }
-            Item::Close(name) if open.as_deref() == Some(name) => {
+            Item::Close(name) if open == Some(name) => {
                 closed |= name == SATURATION;
                 open = None;
             }
             Item::Close(_) => return Err(fault("a closing line of a phase that is not open")),
-            Item::Row { op, outcome } => match open.as_deref() {
+            Item::Row { op, outcome } => match open {
                 None => return Err(fault("a row outside a phase")),
+                Some("load" | "refill") if op == "get" => {
+                    return Err(fault("a get row in a phase that holds fills alone"));
+                }
                 Some(SATURATION) if op == "get" => counted.count(outcome, number),
                 Some(_) => {}
             },
@@ -128,7 +135,7 @@ impl Saturation {
 
 const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
-fn item(line: &str) -> Option<Item<'_>> {
+fn item(line: &str) -> Option<Item> {
     if let Some(rest) = line.strip_prefix("{\"phase\":\"") {
         let (name, rest) = rest.split_once('"')?;
         let name = PHASES.into_iter().find(|phase| *phase == name)?;
@@ -154,9 +161,14 @@ fn item(line: &str) -> Option<Item<'_>> {
     for field in [intended, start, end, key, bytes] {
         number(field)?;
     }
-    let op = OPS.into_iter().find(|word| quoted(op) == Some(word))?;
-    let outcome = OUTCOMES
-        .into_iter()
+    let (op, outcomes) = match quoted(op)? {
+        "get" => ("get", &GETS[..]),
+        "fill" => ("fill", &FILLS[..]),
+        _ => return None,
+    };
+    let outcome = outcomes
+        .iter()
+        .copied()
         .find(|word| quoted(outcome) == Some(word))?;
     Some(Item::Row { op, outcome })
 }
