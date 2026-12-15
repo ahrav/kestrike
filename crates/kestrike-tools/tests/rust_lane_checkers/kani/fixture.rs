@@ -13,10 +13,10 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::kani::judge::judge_sources;
 
 use super::super::{
-    SCRIPT, borrowed, checkout, cleared, items, made, member, object, parsed, record_cargo,
+    borrowed, checkout, cleared, items, made, member, object, parsed, record_cargo,
     record_launcher, string, text, written,
 };
-use super::{KANI, kani_toolchain};
+use super::{KANI, kani_command, kani_toolchain};
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
@@ -213,18 +213,17 @@ impl BatchLane {
     }
 
     pub(super) fn command(&self, profile: &str, overrides: &[(&str, &str)]) -> Command {
-        self.command_from(profile, overrides, &[])
+        self.command_from(&[], profile, overrides, &[])
     }
 
     pub(super) fn command_from(
         &self,
+        options: &[&str],
         profile: &str,
         overrides: &[(&str, &str)],
         ignored: &[libc::c_int],
     ) -> Command {
-        let mut command =
-            self.lane
-                .lane(&self.top, std::path::Path::new(SCRIPT), &["kani", profile]);
+        let mut command = kani_command(&self.lane, &self.top, options, &["kani", profile], &[]);
         git_env(&mut command);
         for &signal in ignored {
             ignoring(&mut command, signal);
@@ -234,11 +233,7 @@ impl BatchLane {
         defaulted(&mut command, &[libc::SIGHUP]);
         command
             .envs(borrowed(&self.env))
-            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
             .env("RUNNER_TEMP", self.lane.dir())
-            .env_remove("CARGO_BUILD_JOBS")
-            .env_remove("KANI_JOBS")
-            .env_remove("KANI_TOTAL")
             .env("STUB_KANI_LOG", self.lane.path("kani-runs.txt"))
             .env("STUB_LISTING", self.lane.path("listing.json"))
             .env("STUB_HARNESSES", self.lane.path("harnesses"))
@@ -247,18 +242,19 @@ impl BatchLane {
     }
 
     pub(super) fn run(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
-        self.run_from(profile, overrides, &[])
+        self.run_from(&[], profile, overrides, &[])
     }
 
     pub(super) fn run_from(
         &self,
+        options: &[&str],
         profile: &str,
         overrides: &[(&str, &str)],
         ignored: &[libc::c_int],
     ) -> Run {
         cleared(&self.lane.path("kani-runs.txt"));
         self.lane.run_within(
-            self.command_from(profile, overrides, ignored),
+            self.command_from(options, profile, overrides, ignored),
             Duration::from_secs(300),
         )
     }

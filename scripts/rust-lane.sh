@@ -8,6 +8,9 @@ fi
 # With job control on, Bash's `wait` for a child returns when the child stops. The lane turns job
 # control off, so each `wait` for the tool returns at the tool's exit.
 set +m
+# The lanes name evidence files by brace expansion and by pathname expansion. `+B` leaves a brace list literal, and
+# `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
+set -B +f
 set -Eeuo pipefail
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -93,12 +96,13 @@ case ${1:-} in
     fi
     ;;
 esac
+# The `kani` and `kani-compare` lanes enable `noclobber` before the script installs the stop handler's trap.
+# With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+case ${1:-} in kani | kani-compare) set -o noclobber ;; esac
 # The `kani-compare` lane owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
 # explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
 OWN_SUMMARY=
 if [ "${1:-}" = kani-compare ]; then
-  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-  set -o noclobber
   if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
     OWN_SUMMARY=$EVIDENCE/summary.md
     export GITHUB_STEP_SUMMARY=/dev/null
@@ -1668,8 +1672,6 @@ kani() {
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
     "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
-  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-  set -o noclobber
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.

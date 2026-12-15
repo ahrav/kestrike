@@ -999,8 +999,9 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
 #[test]
 fn a_tlc_startup_failure_clears_the_previous_run() {
     for fail_lock in [false, true] {
-        tlc_startup_failure(fail_lock);
+        tlc_startup_failure(fail_lock, &[]);
     }
+    tlc_startup_failure(true, &["+B"]);
 }
 
 #[cfg(target_os = "linux")]
@@ -1068,7 +1069,7 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
 }
 
 #[cfg(target_os = "linux")]
-fn tlc_startup_failure(fail_lock: bool) {
+fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
     use std::fs;
     use std::time::Duration;
 
@@ -1120,20 +1121,29 @@ fn tlc_startup_failure(fail_lock: bool) {
         );
         "identity reached"
     };
-    let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), &["tlc", "pr"]);
-    command.env("HOME", home);
+    let mut command = lane.command("bash");
+    command
+        .args(options)
+        .arg(top.join("scripts/rust-lane.sh"))
+        .args(["tlc", "pr"])
+        .current_dir(&top)
+        .env("HOME", home);
     let run = capture(command, Duration::from_secs(15));
-    assert_ne!(run.code, Some(0), "{run}");
-    assert!(run.out().contains(expected), "{run}");
+    assert_ne!(run.code, Some(0), "{options:?}: {run}");
+    assert!(run.out().contains(expected), "{options:?}: {run}");
     for name in old {
         let path = evidence.join(name);
         if name == "failure.txt" || (!fail_lock && matches!(name, "tlctools.txt" | "identity.txt"))
         {
             if path.exists() {
-                assert_ne!(fs::read(path).unwrap(), b"previous run\n", "{name}");
+                assert_ne!(
+                    fs::read(path).unwrap(),
+                    b"previous run\n",
+                    "{options:?}: {name}"
+                );
             }
         } else {
-            assert!(!path.exists(), "{name} from the previous run");
+            assert!(!path.exists(), "{options:?}: {name} from the previous run");
         }
     }
 }

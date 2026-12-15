@@ -3,24 +3,22 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use super::super::{
     BINARY, absent, borrowed, checkout, items, made, member, names, parsed, private_top, quoted,
     read_file, run_file, string, written,
 };
-use super::fixture::HANG;
+use super::left::{Left, assert_own_file, assert_stopped_in_the_lock_digest, fifo};
 use super::{KANI, LIMIT, kani_command, kani_toolchain, tools_in};
-use crate::chaos_receipt_replay::defaulted;
-use crate::pre_push_checks::push::{Run, signal};
+use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
 use crate::rust_lane::Lane;
 
-/// The names the lane's shell writes in its evidence directory.
+/// The names the lane's shell writes in its evidence directory, beside `summary.md` where the lane
+/// owns that file.
 const WRITTEN: [&str; 12] = [
     "compare-with.argv",
     "compare-with.exit",
@@ -156,58 +154,6 @@ impl Comparison {
             );
         }
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Left {
-    Symbolic,
-    Hard,
-    Dangling,
-    Fifo,
-}
-
-impl Left {
-    fn plant(self, kept: &Path, planted: &Path, text: &str) {
-        match self {
-            Left::Symbolic | Left::Hard => written(kept, text),
-            Left::Dangling | Left::Fifo => {}
-        }
-        match self {
-            Left::Hard => fs::hard_link(kept, planted),
-            Left::Symbolic | Left::Dangling => symlink(kept, planted),
-            Left::Fifo => {
-                fifo(planted);
-                Ok(())
-            }
-        }
-        .unwrap_or_else(|error| panic!("{}: {error}", planted.display()));
-    }
-
-    fn intact(self, kept: &Path, text: &str) -> bool {
-        match self {
-            Left::Symbolic | Left::Hard => read_file(kept) == text,
-            Left::Dangling | Left::Fifo => absent(kept),
-        }
-    }
-}
-
-fn fifo(path: &Path) {
-    let planted = Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("mkfifo starts");
-    assert!(planted.success(), "{}: {planted}", path.display());
-}
-
-#[track_caller]
-fn assert_own_file(path: &Path, row: &str) {
-    let entry = fs::symlink_metadata(path)
-        .unwrap_or_else(|error| panic!("{row}: {}: {error}", path.display()));
-    assert!(
-        entry.file_type().is_file() && entry.nlink() == 1,
-        "{row}: {} is no file of the lane's own",
-        path.display()
-    );
 }
 
 #[test]
@@ -612,72 +558,15 @@ fn a_provision_that_fails_writes_through_no_link_made_at_the_evidence_s_own_summ
     );
 }
 
-/// The stand-in holds the first lock digest until the test sends `SIGTERM`, or exits 96 if
-/// polling expires.
-const HELD_DIGEST: &str = r#"#!/usr/bin/env bash
-if [ ! -e "$STUB_REACHED" ]; then
-  : > "$STUB_REACHED"
-  for ((look = 0; look < 6000; look++)); do
-    [ ! -e "$STUB_SENT" ] || break
-    sleep 0.01
-  done
-  [ -e "$STUB_SENT" ] || exit 96
-fi
-PATH=${PATH#*:} exec sha256sum "$@"
-"#;
-
 #[test]
 fn a_stop_ahead_of_the_comparison_s_setup_writes_143_through_no_entry_left_at_exit_txt() {
-    for kind in [Left::Symbolic, Left::Hard, Left::Dangling, Left::Fifo] {
-        let row = format!("{kind:?}");
+    for kind in Left::ALL {
         let fixture = Comparison::new();
-        let (kept, exit) = (
-            fixture.lane.path("outside.txt"),
-            fixture.evidence.join("exit.txt"),
-        );
-        made(&fixture.evidence);
-        kind.plant(&kept, &exit, "0\n");
-        executable(&fixture.lane.bin().join("sha256sum"), HELD_DIGEST);
-        let (reached, sent) = (
-            fixture.lane.path("digest-reached"),
-            fixture.lane.path("stop-sent"),
-        );
-        let mut command = fixture.command(
-            &[],
-            &[fixture.harness.as_str()],
-            "compared\n",
-            &[
-                ("STUB_REACHED", reached.as_os_str()),
-                ("STUB_SENT", sent.as_os_str()),
-            ],
-        );
-        defaulted(&mut command, &[libc::SIGTERM]);
-        let child = fixture.lane.start(command);
-        let begun = Instant::now();
-        while absent(&reached) {
-            assert!(
-                !child.ended(),
-                "{row}: the lane ended ahead of its lock digest"
-            );
-            assert!(
-                begun.elapsed() < HANG,
-                "{row}: the lane never read its lock file"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        signal(child.pid(), libc::SIGTERM);
-        written(&sent, "");
-        let (status, stdout, stderr) = child.wait(HANG);
-        assert_eq!(status.code(), Some(143), "{row}: {stdout}{stderr}");
-        assert!(
-            kind.intact(&kept, "0\n"),
-            "{row}: the stop wrote through the entry left at exit.txt"
-        );
-        assert_own_file(&exit, &row);
-        assert_eq!(read_file(&exit), "143\n", "{row}");
+        let command = fixture.command(&[], &[fixture.harness.as_str()], "compared\n", &[]);
+        assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, kind);
         assert!(
             absent(&fixture.evidence.join("provision.txt")),
-            "{row}: the stop arrived behind the lane's setup"
+            "{kind:?}: the stop arrived behind the lane's setup"
         );
     }
 }
