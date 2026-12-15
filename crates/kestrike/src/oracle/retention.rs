@@ -61,6 +61,7 @@
 //! [`revived`] fails a live hit in a later activation's tenure with [`EXCLUSION_REVIVED`] when the cut that [`dropped_by`] counts as dropped captured the hit's acquired key and label before the drop, unless [`Member::held`] finds that the hit's tenure holds that key and label behind the drop before the hit.
 
 use super::action::ActionKind;
+use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::candidates::landings;
 use super::coverage::Cover;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
@@ -70,7 +71,7 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog, Place};
-use super::verdict::{Activations, Violation};
+use super::verdict::{Activations, Inconclusive, Violation};
 
 const fn fail(op: OpId, rule: &'static str) -> Violation {
     Violation {
@@ -596,6 +597,60 @@ fn behind_drop<'l>(
 thread_local! {
     pub(super) static CARRIED_EVALUATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static DROP_QUALIFICATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static ORDER_SEARCH_LIMIT: std::cell::Cell<u32> = const { std::cell::Cell::new(SEARCH_BOUND) };
+}
+
+/// `Residency` tracks the member's state as the search orders restores and
+/// removals within one tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Residency {
+    Unheld,
+    Start,
+    Held,
+    Removed,
+}
+
+impl Residency {
+    /// `after` returns the residency following `step`, or `None` if the
+    /// transition is illegal.
+    fn after(self, step: &Row) -> Option<Self> {
+        match (step.kind, self) {
+            (ActionKind::Restore, _) => Some(Self::Held),
+            (ActionKind::VisibilityEnded, Self::Unheld) => None,
+            (ActionKind::VisibilityEnded, _) | (_, Self::Held | Self::Start) => Some(Self::Removed),
+            _ => None,
+        }
+    }
+}
+
+fn fits(
+    rows: &[&Row],
+    before: &[u128],
+    (steps, goal): (u128, u128),
+    start: Residency,
+    budget: &mut SearchBudget,
+) -> Result<bool, Inconclusive> {
+    let mut seen = std::collections::HashSet::new();
+    let mut open = vec![(0_u128, start)];
+    while let Some((placed, residency)) = open.pop() {
+        if placed & goal == goal {
+            return Ok(true);
+        }
+        if !seen.insert((placed, residency)) {
+            continue;
+        }
+        budget.expand()?;
+        for (next, step) in rows.iter().enumerate() {
+            let bit = 1_u128 << next;
+            if steps & bit == 0 || placed & bit != 0 || before[next] & steps & !placed != 0 {
+                continue;
+            }
+            if let Some(residency) = residency.after(step) {
+                open.push((placed | bit, residency));
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// One labelled entry of a dropped cut, with the rows that decide which
@@ -612,6 +667,7 @@ struct Member<'r> {
     hit: &'r Row,
     serving: Tenure,
     carried: std::cell::RefCell<std::collections::BTreeMap<usize, bool>>,
+    bound: &'r std::cell::Cell<Option<Inconclusive>>,
 }
 
 impl Member<'_> {
@@ -946,51 +1002,116 @@ impl Member<'_> {
         let removals: Vec<&Row> = (self.live.iter().copied())
             .filter(|removal| self.removes(removal, tenure) && ordered(removal, capture))
             .collect();
-        let taken = |holder: &Row, removal: &Row| {
-            self.live.iter().any(|earlier| {
-                self.removes(earlier, tenure)
-                    && !std::ptr::eq(*earlier, removal)
-                    && ordered(holder, earlier)
-                    && ordered(earlier, removal)
+        let searched = |hold: &Row| {
+            (self.supplied_ahead(hold, capture, &removals)).unwrap_or_else(|reason| {
+                self.bound.set(Some(reason));
+                true
             })
         };
-        let holders = std::cell::OnceCell::new();
-        let supplied = |removal: &Row, hold: &Row| {
-            let holders: &Vec<&Row> = holders.get_or_init(|| {
-                (self.rows.iter().copied())
-                    .filter(|row| {
-                        self.names(row)
-                            && match row.kind {
-                                ActionKind::Restore => {
-                                    row.records_event() && self.log.tag(row) == tenure
-                                }
-                                ActionKind::Publish | ActionKind::Replace => {
-                                    !row.evidence.is_recovery()
-                                        && self.placed(row, tenure)
-                                        && self.agrees(row, tenure)
-                                }
-                                _ => false,
-                            }
-                    })
-                    .collect()
-            });
-            (holders.iter()).any(|&other| {
-                !std::ptr::eq(other, hold) && !ordered(removal, other) && !taken(other, removal)
-            })
-        };
-        let ends = |removal: &Row, hold: &Row| match hold.kind {
+        let kept = |hold: &Row| match hold.kind {
             ActionKind::Restore => {
-                ordered(hold, removal) || (!ordered(removal, hold) && !supplied(removal, hold))
+                !removals.iter().any(|removal| ordered(hold, removal))
+                    && (removals.iter().all(|removal| ordered(removal, hold)) || searched(hold))
             }
-            _ => !ordered(removal, hold),
+            _ => removals.iter().all(|removal| ordered(removal, hold)),
         };
-        let kept = |hold: &Row| !removals.iter().any(|removal| ends(removal, hold));
         self.log.activations().iter().any(|recorder| {
             recorder.tenure == tenure
                 && recorder.at > self.dropped
                 && recorder.at.0 < until
                 && self.held_while(recorder, capture, &kept)
         })
+    }
+
+    /// Whether some legal order of the member's restores and removals in
+    /// `capture`'s tenure places every removal of `removals` ahead of the
+    /// restore `hold`.
+    ///
+    /// # Errors
+    ///
+    /// `SearchBound` when the search's budget is spent.
+    fn supplied_ahead(
+        &self,
+        hold: &Row,
+        capture: &Row,
+        removals: &[&Row],
+    ) -> Result<bool, Inconclusive> {
+        let tenure = self.log.tag(capture);
+        let limit = ORDER_SEARCH_LIMIT.with(std::cell::Cell::get);
+        let restores = (self.rows.iter().copied()).filter(|row| {
+            row.kind == ActionKind::Restore
+                && row.records_event()
+                && self.names(row)
+                && self.log.tag(row) == tenure
+        });
+        let rows: Vec<&Row> = (restores.chain(removals.iter().copied()))
+            .chain([capture])
+            .collect();
+        let captured = rows.len() - 1;
+        let restored = captured - removals.len();
+        let Some(held) = (rows[..restored].iter()).position(|row| std::ptr::eq(*row, hold)) else {
+            return Ok(false);
+        };
+        if rows.len() > u128::BITS as usize {
+            return Err(Inconclusive::SearchBound { limit });
+        }
+        let mut before = vec![0_u128; rows.len()];
+        for (last, earlier) in before.iter_mut().enumerate() {
+            for first in (0..rows.len()).filter(|&first| first != last) {
+                if precedes(self.live, rows[first], rows[last], tenure, self.log) {
+                    *earlier |= 1 << first;
+                }
+            }
+        }
+        for through in 0..rows.len() {
+            for last in 0..rows.len() {
+                if before[last] >> through & 1 == 1 {
+                    before[last] |= before[through];
+                }
+            }
+        }
+        let follows = |first: usize, last: usize| before[last] >> first & 1 == 1;
+        let pick = |range: std::ops::Range<usize>, picked: &dyn Fn(usize) -> bool| {
+            (range.filter(|&at| picked(at))).fold(0_u128, |mask, at| mask | 1 << at)
+        };
+        let published = self.live.iter().any(|row| {
+            matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+                && self.names(row)
+                && self.placed(row, tenure)
+                && self.agrees(row, tenure)
+        });
+        let leads = |removal: usize| (0..restored).all(|restore| follows(removal, restore));
+        let removing = pick(restored..captured, &|removal| published || !leads(removal));
+        if pick(restored..captured, &|removal| follows(held, removal)) & removing != 0 {
+            return Ok(false);
+        }
+        let supplying = pick(0..restored, &|restore| !follows(captured, restore));
+        let behind = pick(0..restored, &|restore| {
+            restore == held || follows(held, restore)
+        });
+        let (absent, resident): (&[Residency], &[Residency]) = if published {
+            (
+                &[Residency::Held, Residency::Unheld],
+                &[Residency::Held, Residency::Start],
+            )
+        } else {
+            (&[Residency::Unheld], &[Residency::Start])
+        };
+        let mut budget = SearchBudget::new(limit);
+        let mut some = |steps: u128, starts: &[Residency]| -> Result<bool, Inconclusive> {
+            for &start in starts {
+                if fits(&rows, &before, (steps, removing), start, &mut budget)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let starts = if some(supplying | removing, absent)? {
+            absent
+        } else {
+            resident
+        };
+        some((supplying & !behind) | removing, starts)
     }
 }
 
@@ -1000,6 +1121,7 @@ fn revived(
     activation: &Activation,
     dropped: &Activation,
     at: Ordinal,
+    bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Option<Violation> {
     let cut = dropped.cut?;
     let captured: Vec<&Row> = rows
@@ -1033,6 +1155,7 @@ fn revived(
                     hit,
                     serving: tenure,
                     carried: Default::default(),
+                    bound,
                 };
                 member.names_hit(hit) && !member.held(activation, hit)
             })
@@ -1048,10 +1171,11 @@ fn judge_revived(
     log: &ActivationLog,
     activation: &Activation,
     drops: &[(&Activation, Ordinal)],
+    bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Result<(), Violation> {
     let served = (drops.iter())
         .filter(|(dropper, _)| dropper.at < activation.at)
-        .find_map(|&(dropper, at)| revived(rows, log, activation, dropper, at));
+        .find_map(|&(dropper, at)| revived(rows, log, activation, dropper, at, bound));
     served.map_or(Ok(()), Err)
 }
 
@@ -1129,16 +1253,17 @@ pub(crate) fn judge_retention(
     rows: &[&Row],
     log: &ActivationLog,
     activations: &mut Activations,
-) -> Result<(), Violation> {
+) -> Result<Option<Inconclusive>, Violation> {
     let drops: Vec<(&Activation, Ordinal)> = (log.activations().iter())
         .filter_map(|activation| Some((activation, dropped_by(rows, log, activation)?)))
         .collect();
+    let bound = std::cell::Cell::new(None);
     for activation in log.activations() {
         let Some(op) = activation.op else {
             continue;
         };
         let Some(cut) = activation.cut else {
-            judge_revived(rows, log, activation, &drops)?;
+            judge_revived(rows, log, activation, &drops, &bound)?;
             judge_cold_start(rows, log, activation, op, &drops)?;
             continue;
         };
@@ -1147,7 +1272,7 @@ pub(crate) fn judge_retention(
         if retired {
             return Err(fail(op, "host loss activated a cut no capture recorded"));
         }
-        judge_revived(rows, log, activation, &drops)?;
+        judge_revived(rows, log, activation, &drops, &bound)?;
         let captured = captured_in(rows, activation, cut);
         if captured.is_empty() && !recorded_before(rows, activation, cut) {
             judge_cold_start(rows, log, activation, op, &drops)?;
@@ -1167,7 +1292,7 @@ pub(crate) fn judge_retention(
             activations,
         )?;
     }
-    Ok(())
+    Ok(bound.get())
 }
 
 /// After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record. Whole-volume damage recorded at or below `activation`'s tenure, after the latest capture before `activation` and before the first lookup `activation`'s tenure answers, admits either case. For `activation.cut == None`, [`behind_drop`] can also admit the cold start.

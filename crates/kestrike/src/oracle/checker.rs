@@ -208,9 +208,9 @@ fn judge_in(
         .and_then(|()| judge_custody(&live, &mut activations, ends))
         .and_then(|()| judge_ledger(all, &mut activations))
         .and_then(|()| judge_retention(&retained, log, &mut activations));
-    match (judged, uncertain) {
-        (Err(failure), _) => Verdict::Violation(failure),
-        (Ok(()), Some(reason)) => Verdict::Inconclusive(reason),
-        (Ok(()), None) => Verdict::Pass(activations),
+    match judged.map(|bound| uncertain.or(bound)) {
+        Err(failure) => Verdict::Violation(failure),
+        Ok(Some(reason)) => Verdict::Inconclusive(reason),
+        Ok(None) => Verdict::Pass(activations),
     }
 }

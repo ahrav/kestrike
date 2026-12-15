@@ -3343,6 +3343,207 @@ fn a_restore_that_an_earlier_removal_took_out_supplies_no_later_removal() {
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    AcrossOneRestore,
+    AroundACompletedExpiry,
+    BehindACompletedExpiry,
+    BehindTwoSuppliers,
+    AcrossTheRetry,
+    AroundAVisibilityEnd,
+    EachBehindARestore,
+    AcrossARestoreEach,
+    AheadOfALaterRestore,
+    AtTheTenuresStart,
+}
+
+fn restored_beside_removals(beside: Beside) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let across = |s: &mut Script| {
+        let expiry = s.begin_expire(K, A, 1);
+        s.restore(K, A, OTHER_CUT);
+        s.close(expiry, None);
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    if matches!(
+        beside,
+        Beside::AcrossOneRestore
+            | Beside::AroundACompletedExpiry
+            | Beside::BehindTwoSuppliers
+            | Beside::AroundAVisibilityEnd
+            | Beside::AcrossARestoreEach
+    ) {
+        let retry = s.begin_publish(K, A, BODY, Some(1));
+        s.close_custody(retry, timed_out);
+    }
+    match beside {
+        Beside::AcrossOneRestore | Beside::BehindTwoSuppliers | Beside::AtTheTenuresStart => {
+            if beside == Beside::BehindTwoSuppliers {
+                s.restore(K, A, OTHER_CUT);
+            }
+            let one = s.begin_expire(K, A, 1);
+            let two = s.begin_expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+            s.close(one, None);
+            s.close(two, None);
+            if beside == Beside::AtTheTenuresStart {
+                s.restore(K, A, OTHER_CUT);
+                across(&mut s);
+            }
+        }
+        Beside::AroundACompletedExpiry | Beside::AroundAVisibilityEnd => {
+            let one = s.begin_expire(K, A, 1);
+            if beside == Beside::AroundACompletedExpiry {
+                s.expire(K, A, 1);
+            } else {
+                s.ended(K, A, VisibilityCause::Expiry);
+            }
+            s.restore(K, A, OTHER_CUT);
+            s.close(one, None);
+        }
+        Beside::BehindACompletedExpiry | Beside::EachBehindARestore => {
+            s.restore(K, A, OTHER_CUT);
+            s.expire(K, A, 1);
+            if beside == Beside::EachBehindARestore {
+                s.restore(K, A, OTHER_CUT);
+            }
+            across(&mut s);
+        }
+        Beside::AcrossARestoreEach => {
+            across(&mut s);
+            across(&mut s);
+        }
+        Beside::AcrossTheRetry => {
+            let retry = s.begin_publish(K, A, BODY, Some(1));
+            s.restore(K, A, OTHER_CUT);
+            s.expire(K, A, 1);
+            s.close_custody(retry, timed_out);
+            across(&mut s);
+        }
+        Beside::AheadOfALaterRestore => {
+            across(&mut s);
+            s.expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+        }
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn each_removal_ahead_of_a_restore_takes_a_supply_no_other_removal_took() {
+    let mut unexpected = Vec::new();
+    let shapes = [
+        (Beside::AcrossOneRestore, 2, 1, 1, true),
+        (Beside::AroundACompletedExpiry, 2, 1, 1, true),
+        (Beside::BehindACompletedExpiry, 2, 2, 0, true),
+        (Beside::BehindTwoSuppliers, 2, 2, 1, true),
+        (Beside::AcrossTheRetry, 2, 2, 1, true),
+        (Beside::AroundAVisibilityEnd, 1, 1, 1, false),
+        (Beside::EachBehindARestore, 2, 3, 0, false),
+        (Beside::AcrossARestoreEach, 2, 2, 1, false),
+        (Beside::AheadOfALaterRestore, 2, 2, 0, false),
+        (Beside::AtTheTenuresStart, 3, 3, 0, false),
+    ];
+    for (beside, expiries, restores, retries, revived) in shapes {
+        let (served, hit) = restored_beside_removals(beside);
+        let rows = served.rows();
+        let of = |kind: ActionKind| -> Vec<&_> {
+            (rows.iter())
+                .filter(|row| row.kind == kind && row.cut.is_none_or(|cut| cut == OTHER_CUT))
+                .collect()
+        };
+        let expired = of(ActionKind::Expire);
+        let restored = of(ActionKind::Restore);
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let last = restored.last().expect("a restore in the capturing tenure");
+        let open = expired.last().expect("an expiry in the capturing tenure");
+        assert_eq!(
+            (expired.len(), restored.len(), of(ActionKind::Publish).len()),
+            (expiries, restores, retries + 1),
+            "{beside:?}"
+        );
+        assert_eq!(
+            open.invoked < last.responded && last.responded < open.responded,
+            beside != Beside::AheadOfALaterRestore,
+            "{beside:?}"
+        );
+        assert!(expired.iter().all(|expiry| {
+            expiry.records_event()
+                && expiry.sample() == Some(1)
+                && expiry.responded < capture.responded
+        }));
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        let ended = of(ActionKind::VisibilityEnded);
+        assert_eq!(
+            ended.len(),
+            usize::from(beside == Beside::AroundAVisibilityEnd)
+        );
+        assert!(
+            (ended.iter())
+                .all(|end| open.invoked < end.responded && end.responded < last.responded)
+        );
+        if beside == Beside::AcrossTheRetry {
+            let retry = of(ActionKind::Publish)[1];
+            let (inside, removed) = (restored[0], expired[0]);
+            assert!(retry.invoked < inside.responded && inside.responded < removed.responded);
+            assert!(removed.responded < retry.custody_end && retry.custody_end < open.invoked);
+        }
+        if beside == Beside::AtTheTenuresStart {
+            let (one, two) = (expired[0], expired[1]);
+            assert!(one.invoked < two.invoked && two.invoked < restored[0].responded);
+            assert!(restored[0].responded < one.responded && one.responded < two.responded);
+            assert!(two.responded < restored[1].responded && restored[1].responded < open.invoked);
+        }
+        let verdict = check(&served);
+        if revived != revived_at(&served, hit) || !(revived || matches!(verdict, Verdict::Pass(_)))
+        {
+            unexpected.push(format!("{beside:?}: {verdict:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
+    let limit =
+        |spent: u32| super::retention::ORDER_SEARCH_LIMIT.with(|limit| limit.replace(spent));
+    let (served, hit) = restored_beside_removals(Beside::AcrossOneRestore);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let default = limit(1);
+    assert_eq!(default, super::bounds::SEARCH_BOUND);
+    let bounded = check(&served);
+    let supplied = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
+    let unsearched = check(&restored_beside_removals(Beside::AheadOfALaterRestore).0);
+    limit(default);
+    let spent = Inconclusive::SearchBound { limit: 1 };
+    for (name, verdict) in [
+        ("a hold the search would end", bounded),
+        ("a hold", supplied),
+    ] {
+        assert!(
+            matches!(verdict, Verdict::Inconclusive(reason) if reason == spent),
+            "{name}: {verdict:?}"
+        );
+    }
+    assert!(matches!(unsearched, Verdict::Pass(_)), "{unsearched:?}");
+    let again = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
+    assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
+}
+
 /// `T1` retains the entries from its activation of `CUT`.
 #[test]
 fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set() {
