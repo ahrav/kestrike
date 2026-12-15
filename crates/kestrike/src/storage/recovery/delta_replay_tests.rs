@@ -1976,8 +1976,8 @@ impl Arm {
     ///
     /// # Errors
     ///
-    /// The kept entries differ from the reference's untouched set: an untouched entry outside the possibly removed
-    /// set is not kept, or an insert the hole lost or that lies behind it is kept.
+    /// The kept entries differ from the reference's untouched set in members or order: an untouched entry, the
+    /// possibly removed one included, is not kept, or an insert the hole lost or that lies behind it is kept.
     fn kept(self) -> Result<[usize; 3], String> {
         let base: Vec<CaptureEntry> = (0..3).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
         let chain = self.chain(&base);
@@ -2017,6 +2017,7 @@ impl Arm {
             ));
         }
         assert_eq!(load.report.damage, [Hole { lsn: hole, cause }]);
+        assert!(!load.installable(), "a load under a damage hole");
         assert_eq!(load.report.unread, unread);
         assert_eq!(load.report.dropped, reference.dropped);
         assert_eq!(reference.possibly, [identity_of(&base[0])]);
