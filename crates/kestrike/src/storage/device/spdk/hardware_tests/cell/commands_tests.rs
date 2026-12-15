@@ -15208,6 +15208,64 @@ fn a_took_record_s_removal_leaves_another_file_that_took_its_name_behind_the_rea
     assert!(cleared && !custody_held(dir, BOOT), "the mark is cleared");
 }
 
+/// A took record's removal renames the record to `cell-took.<ordinal>.<pid>.aside` and unlinks it there. Where
+/// that unlink fails, the record stays at the removal name, `relinquished` returns `false` and the custody mark
+/// stands. `ordinals(dir, "took")` lists only canonical took-record names.
+#[test]
+fn a_took_record_whose_unlink_fails_stays_at_its_removal_name_and_the_scans_read_the_directory() {
+    use super::binding::{RecordStep, Scripted};
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    started(dir, 1);
+    tenured(dir, &base, 1);
+    let (took, line) = (
+        record_name("took", 1),
+        super::commands::took_record(1, BOOT),
+    );
+    let unsynced = vec![
+        (RecordStep::DirectorySync, Scripted::Pass),
+        (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+    ];
+    let take = || taken(dir, 1, BOOT, true);
+    let (refused, reached) = super::owner_tests::scripted(unsynced, Box::new(|_| {}), take);
+    let refused = refused.expect_err("the took record's directory sync fails");
+    assert!(
+        matches!(refused, Untaken::Took(_)),
+        "{refused:?}: {reached:?}"
+    );
+    let held = state::read(dir, &took).unwrap();
+    assert_eq!(held.as_deref(), Some(line.as_str()), "the record stands");
+    let open = open_record(&base, 1, &opened(Opened::Refused));
+    state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+
+    let kept = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
+    let part = || relinquished(dir, (1, BOOT, true), &refused, Ok(()));
+    let (cleared, reached) = super::owner_tests::scripted(kept, Box::new(|_| {}), part);
+    let unlinks = reached.iter().filter(|(at, _)| *at == RecordStep::Unlink);
+    let unlinks: Vec<_> = unlinks.map(|(_, outcome)| *outcome).collect();
+    assert_eq!(
+        unlinks,
+        [Some(Scripted::Errno(libc::EACCES))],
+        "{reached:?}"
+    );
+    assert!(!cleared && custody_held(dir, BOOT), "the mark stands");
+    let at_name = std::fs::symlink_metadata(dir.join(&took)).map_err(|error| error.kind());
+    assert_eq!(at_name.err(), Some(std::io::ErrorKind::NotFound));
+    let aside = format!("{took}.{}.aside", std::process::id());
+    let taken_aside = std::fs::read_to_string(dir.join(aside)).ok();
+    assert_eq!(taken_aside, Some(line), "the record at its removal name");
+
+    assert_eq!(super::units::none_above(dir, 1), Ok(()));
+    let listed = super::exercise::ordinals(dir, "took").map_err(|error| error.kind());
+    assert_eq!(listed, Ok(Vec::new()));
+    assert_eq!(super::units::stop_exit(dir, &base, false), Ok(1));
+    started(dir, 2);
+    let open = open_record(&base, 2, &opened(Opened::Cold));
+    state::publish(dir, &record_name("open", 2), open.as_bytes()).unwrap();
+    let (second, _) = super::exercise::opening(dir, 2, &base).unwrap().unwrap();
+    assert_eq!(super::exercise::clean(dir, 2, &second, &base), Ok(false));
+}
+
 /// The gated start's record states the seed and key count its owner sized and serves. `fill` and `check` under
 /// another seed, or another key count, exit 2 ahead of their connect: `fill` leaves no pattern record and no
 /// ledger, and `check` refuses though the cycle's pattern record names its own pair. The owner's pair passes.

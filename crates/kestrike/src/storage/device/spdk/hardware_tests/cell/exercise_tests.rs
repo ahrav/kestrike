@@ -1825,38 +1825,55 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         assert!(last_start(dir).is_err(), "{name}");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
-    let ready = || super::exercise::ordinals(dir, "ready").map_err(|error| error.kind());
-    let standing = ready();
-    assert!(standing.is_ok(), "{standing:?}");
-    let aside = dir.join("cell-ready.2.4242.aside");
-    std::fs::write(&aside, "").unwrap();
-    assert_eq!(
-        ready(),
-        standing,
-        "a regular file at a ready record's removal name"
-    );
-    std::fs::remove_file(&aside).unwrap();
-    std::fs::create_dir(&aside).unwrap();
-    assert_eq!(
-        ready(),
-        Err(std::io::ErrorKind::InvalidData),
-        "a directory at a ready record's removal name"
-    );
-    std::fs::remove_dir(&aside).unwrap();
-    for name in [
-        "cell-ready.2.4294967296.aside",
-        "cell-ready.2.aside",
-        "cell-ready.2.0.aside",
-        "cell-ready.2.042.aside",
-        "cell-ready.02.42.aside",
-        "cell-ready.2.42.aside.aside",
-        "cell-ready.2.42.tmp.aside",
-    ] {
-        std::fs::write(dir.join(name), "").unwrap();
-        assert_eq!(ready(), Err(std::io::ErrorKind::InvalidData), "{name}");
-        std::fs::remove_file(dir.join(name)).unwrap();
+    for kind in ["ready", "took"] {
+        let listed = || super::exercise::ordinals(dir, kind).map_err(|error| error.kind());
+        let standing = listed();
+        assert!(standing.is_ok(), "{kind}: {standing:?}");
+        let aside = dir.join(format!("cell-{kind}.2.4242.aside"));
+        std::fs::write(&aside, "").unwrap();
+        assert_eq!(
+            listed(),
+            standing,
+            "a regular file at a {kind} record's removal name"
+        );
+        std::fs::remove_file(&aside).unwrap();
+        std::fs::create_dir(&aside).unwrap();
+        assert_eq!(
+            listed(),
+            Err(std::io::ErrorKind::InvalidData),
+            "a directory at a {kind} record's removal name"
+        );
+        std::fs::remove_dir(&aside).unwrap();
+        for rest in [
+            "2.4294967296.aside",
+            "2.aside",
+            "2.0.aside",
+            "2.042.aside",
+            "02.42.aside",
+            "2.42.aside.aside",
+            "2.42.tmp.aside",
+        ] {
+            let name = format!("cell-{kind}.{rest}");
+            std::fs::write(dir.join(&name), "").unwrap();
+            assert_eq!(listed(), Err(std::io::ErrorKind::InvalidData), "{name}");
+            std::fs::remove_file(dir.join(&name)).unwrap();
+        }
+        assert_eq!(listed(), standing, "{kind}");
     }
-    assert_eq!(ready(), standing);
+    for kind in ["open", "end", "tenure"] {
+        let name = format!("cell-{kind}.2.4242.aside");
+        std::fs::write(dir.join(&name), "").unwrap();
+        let listed = super::exercise::ordinals(dir, kind).map_err(|error| error.kind());
+        assert_eq!(listed, Err(std::io::ErrorKind::InvalidData), "{name}");
+        std::fs::remove_file(dir.join(&name)).unwrap();
+    }
+    let mark = dir.join("cell-unstopped.4242.aside");
+    std::fs::write(&mark, "").unwrap();
+    for kind in ["start", "open", "end", "tenure", "took", "ready"] {
+        let listed = super::exercise::ordinals(dir, kind).map_err(|error| error.kind());
+        assert!(listed.is_ok(), "{kind} beside the mark's name: {listed:?}");
+    }
+    std::fs::remove_file(&mark).unwrap();
     std::fs::write(dir.join("cell-open.01"), "").unwrap();
     assert!(
         clean(dir, 3, &third, base).is_err(),
