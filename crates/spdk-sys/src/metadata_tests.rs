@@ -543,21 +543,45 @@ fn an_spdk_or_dpdk_archive_named_by_path_links_whole_or_is_refused() {
 #[test]
 fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
     let archive = Path::new("/opt/spdk/lib/libspdk_env_dpdk.a");
-    let patched = "libspdk_env_dpdk.a[init.o]:\nERR_print_errors_cb U         \n\
-                   openssl_error_logged t 1210 68\nspdk_env_init T 1278 540\n";
-    assert_eq!(check_env_init_log(archive, patched), Ok(()));
-    let unpatched = "libspdk_env_dpdk.a[init.o]:\nERR_print_errors_fp U         \n\
-                     spdk_env_init T 1210 540\n";
-    let named = "/opt/spdk/lib/libspdk_env_dpdk.a names ERR_print_errors_fp, so its init writes \
-                 OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh";
-    assert_eq!(
-        check_env_init_log(archive, unpatched),
-        Err(named.to_string())
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let env = member("env.o", "spdk_malloc T 0 4c\nrte_malloc U         \n");
+    let patched = member(
+        "init.o",
+        "ERR_print_errors_cb U         \nopenssl_error_logged t 1210 68\nspdk_env_init T 1278 540\n",
     );
-    let undefined = "libspdk_env_dpdk.a[init.o]:\nERR_print_errors_cb U         \n\
-                     spdk_env_init U         \n";
+    let unpatched = member(
+        "init.o",
+        "ERR_print_errors_fp U         \nspdk_env_init T 1210 540\n",
+    );
+    let other = member("other.o", "ERR_print_errors_fp U         \n");
+    for admitted in [
+        std::format!("{env}{patched}"),
+        std::format!("{patched}{env}"),
+        std::format!("{other}{patched}"),
+        std::format!("{patched}{other}"),
+    ] {
+        assert_eq!(check_env_init_log(archive, &admitted), Ok(()), "{admitted}");
+    }
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a's member init.o defines spdk_env_init and names \
+                 ERR_print_errors_fp, so the init writes OpenSSL's errors past SPDK's log; rebuild \
+                 with crates/spdk-sys/native/install.sh";
+    for refused in [
+        std::format!("{env}{unpatched}"),
+        std::format!("{unpatched}{env}"),
+    ] {
+        assert_eq!(
+            check_env_init_log(archive, &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let undefined = member(
+        "init.o",
+        "ERR_print_errors_cb U         \nspdk_env_init U         \n",
+    );
     assert_eq!(
-        check_env_init_log(archive, undefined),
+        check_env_init_log(archive, &std::format!("{env}{undefined}")),
         Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
     );
 }

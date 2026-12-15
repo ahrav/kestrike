@@ -230,7 +230,7 @@ fn stand_in_pkg_config(lane: &Lane) {
 
 fn scratch_crate(lane: &Lane) -> PathBuf {
     let krate = lane.path("crate");
-    made(&krate.join("native"));
+    made(&krate.join("native/patches"));
     copied(&top().join(INSTALL), &krate.join("native/install.sh"));
     let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
     executable(&krate.join("native/header-digest.sh"), &digest);
@@ -824,9 +824,9 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     );
 }
 
-/// For a readable patch set, `measure` prints `Patches: ` followed by the digest of the `sha256sum`
-/// listing. On a patch hash error, `measure` exits 1 with empty stdout, for a patch sorted ahead of
-/// or behind the readable patch.
+/// `measure` prints `Patches: ` followed by the digest of the `sha256sum` listing for a readable
+/// patch set. It exits with status 1 and empty stdout if a patch fails to hash, regardless of sort
+/// order, or if `native/patches` is missing or names a regular file.
 #[test]
 fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let lane = Lane::new();
@@ -853,5 +853,16 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
         let reason = "install.sh: hashing the patches under native/patches";
         assert!(step.stderr.contains(reason), "{name}: {}", step.stderr);
         fs::remove_dir(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+    }
+    removed(&patches);
+    for (name, layout) in [("absent", None), ("a file", Some(PATCH))] {
+        if let Some(contents) = layout {
+            written(&patches, contents);
+        }
+        let step = measured(&lane, &script, &[]);
+        assert_eq!(step.code, Some(1), "{name}: {}", step.stdout);
+        assert_eq!(step.stdout, "", "{name}");
+        let reason = "install.sh: native/patches is no directory this script can list";
+        assert!(step.stderr.contains(reason), "{name}: {}", step.stderr);
     }
 }

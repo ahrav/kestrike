@@ -221,35 +221,47 @@ pub fn check_spdk_version(header: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Checks `symbols`, the `nm --format=posix` listing of the install's
-/// `libspdk_env_dpdk.a` at `archive`: the check requires a `T` record for
-/// `spdk_env_init` and rejects `ERR_print_errors_fp` records with a type
-/// field. The symbol flags a possible write of OpenSSL's error queue to
-/// standard error, past SPDK's log.
+/// `libspdk_env_dpdk.a` at `archive`, member by member. The check requires
+/// at least one member with a `T` record for `spdk_env_init`, and it rejects
+/// the archive if any such member has an `ERR_print_errors_fp` record with a
+/// type field: in SPDK's environment init that call writes OpenSSL's error
+/// queue outside SPDK's log.
 ///
 /// # Errors
 ///
 /// Each error names `archive` and the rejected or missing symbol.
 pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
-    let mut init = false;
-    for record in symbols.lines() {
+    let mut init: Option<(&str, bool)> = None;
+    let (mut member, mut defines, mut names) = ("", false, false);
+    for record in symbols.lines().chain(core::iter::once("]:")) {
+        if let Some(header) = record.strip_suffix("]:") {
+            if defines {
+                init = match init {
+                    Some((_, true)) => init,
+                    _ => Some((member, names)),
+                };
+            }
+            let name = header.rsplit_once('[').map_or(header, |(_, name)| name);
+            (member, defines, names) = (name, false, false);
+            continue;
+        }
         let mut fields = record.split_whitespace();
         match (fields.next(), fields.next()) {
-            (Some("spdk_env_init"), Some("T")) => init = true,
-            (Some("ERR_print_errors_fp"), Some(_)) => {
-                return Err(std::format!(
-                    "{} names ERR_print_errors_fp, so its init writes OpenSSL's errors past SPDK's log; \
-                     rebuild with crates/spdk-sys/native/install.sh",
-                    archive.display()
-                ));
-            }
+            (Some("spdk_env_init"), Some("T")) => defines = true,
+            (Some("ERR_print_errors_fp"), Some(_)) => names = true,
             _ => {}
         }
     }
-    if !init {
-        return Err(std::format!(
+    match init {
+        None => Err(std::format!(
             "{} defines no spdk_env_init",
             archive.display()
-        ));
+        )),
+        Some((member, true)) => Err(std::format!(
+            "{}'s member {member} defines spdk_env_init and names ERR_print_errors_fp, so the init \
+             writes OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh",
+            archive.display()
+        )),
+        Some((_, false)) => Ok(()),
     }
-    Ok(())
 }

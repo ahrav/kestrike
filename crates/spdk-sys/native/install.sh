@@ -79,8 +79,14 @@ absolute() {
   done
 }
 
+listed_patches() {
+  [ -d native/patches ] && [ -r native/patches ] && [ -x native/patches ] \
+    || die "native/patches is no directory this script can list"
+}
+
 patches() {
   local listing
+  listed_patches
   listing=$(shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do
     sha256sum -- "$patch" || exit 1
   done) || die "hashing the patches under native/patches"
@@ -233,6 +239,7 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
+  listed_patches
   for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
     git -C "$tree/spdk" apply --index "$PWD/native/$patch"
   done
