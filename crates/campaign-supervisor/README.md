@@ -95,10 +95,12 @@ which is outside the scope.
 A sweep is the way to explore: it runs seeds for as long as you let it and
 writes nothing for a run that passes.
 
-`--locked` builds from the checkout's `Cargo.lock`, the committed one in a
-clean checkout, and fails where the manifests need more than it holds. The
-remedy is the commit's tracked lock (`git restore Cargo.lock`) or a change
-that updates it.
+Cargo reads the workspace root's `Cargo.lock`, the committed one in a clean
+checkout, and `--locked` fails where that file is missing or the manifests
+need a change to it. The remedy is the commit's tracked lock
+(`git restore --source=HEAD --staged --worktree Cargo.lock`, which discards
+an edit of the file in the index and in the working tree) or a change that
+updates it.
 
 ```sh
 cargo build --locked --release -p campaign-supervisor
@@ -1446,10 +1448,13 @@ it holds every finding and the missed control's `control/`.
 
 ## Run a supervised campaign
 
-Set up the paths once. As in the sweep's setup, `--locked` builds from the
-checkout's `Cargo.lock`, the committed one in a clean checkout, and fails
-where the manifests need more than it holds; the remedy is the commit's
-tracked lock (`git restore Cargo.lock`) or a change that updates it.
+Set up the paths once. As in the sweep's setup, Cargo reads the workspace
+root's `Cargo.lock`, the committed one in a clean checkout, and `--locked`
+fails where that file is missing or the manifests need a change to it; the
+remedy is the commit's tracked lock
+(`git restore --source=HEAD --staged --worktree Cargo.lock`, which discards
+an edit of the file in the index and in the working tree) or a change that
+updates it.
 
 ```sh
 cargo build --locked --release -p campaign-supervisor -p campaign-monitor
@@ -1463,7 +1468,8 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    the worker binary, toolchain, lockfile and revision. The build pins the
    `Cargo.lock` that stands at the workspace root and resolves none of its
    own: where that path holds no file, or a link whose target is absent, it
-   names the path and exits 3, and the remedy is to restore the tracked
+   names the path, cut to its first 256 characters and `...` where it is
+   longer, and exits 3, and the remedy is to restore the tracked
    `Cargo.lock` where the tree's commit tracks it, as commits from
    `c60699f84` on do, or otherwise to put in place the lockfile of the build
    this archive is compared with.

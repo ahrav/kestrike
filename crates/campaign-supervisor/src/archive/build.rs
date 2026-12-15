@@ -315,20 +315,25 @@ fn messages(stdout: &[u8]) -> Result<Vec<Message>, Error> {
 }
 
 fn lock(lockfile: &Path) -> Result<Vec<u8>, Error> {
-    let refused = match read_host(lockfile, LOCK_BOUND) {
-        Ok(Some(bytes)) => return Ok(bytes),
-        refused => refused,
-    };
-    let (path, mark) = shown(&lockfile.to_string_lossy());
-    Err(Error::Build(match refused {
-        Err(why) => format!("the lockfile {path}{mark} is unreadable: {why}"),
-        Ok(_) => format!(
-            "the workspace lockfile {path}{mark} is absent or a dangling link, and the archive \
-             build resolves none: where the tree's commit tracks `Cargo.lock`, as commits from \
-             c60699f84 on do, restore the tracked file; otherwise put in place the lockfile \
-             of the build this archive is compared with"
-        ),
-    }))
+    let shown_path = || shown(&lockfile.to_string_lossy());
+    match read_host(lockfile, LOCK_BOUND) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => {
+            let (path, mark) = shown_path();
+            Err(Error::Build(format!(
+                "the workspace lockfile {path}{mark} is absent or a dangling link, and the \
+                 archive build resolves none: where the tree's commit tracks `Cargo.lock`, as \
+                 commits from c60699f84 on do, restore the tracked file; otherwise put in \
+                 place the lockfile of the build this archive is compared with"
+            )))
+        }
+        Err(why) => {
+            let (path, mark) = shown_path();
+            Err(Error::Build(format!(
+                "the lockfile {path}{mark} is unreadable: {why}"
+            )))
+        }
+    }
 }
 
 fn shown(text: &str) -> (String, &'static str) {
