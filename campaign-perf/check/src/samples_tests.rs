@@ -1,3 +1,5 @@
+//! The samples reader tests use hand-built files in the writer's format and the writer's recorded file.
+
 use crate::samples::{Fault, LINE_LIMIT, Saturation, saturation};
 
 const HEADER: &str =
@@ -22,14 +24,31 @@ const LOAD: [&str; 3] = [
     "{\"phase\":\"load\",\"end_us\":30}",
 ];
 
+const STEADY: [&str; 3] = [
+    "{\"phase\":\"steady\",\"begin_us\":31}",
+    "[32,32,33,\"get\",1,8192,\"hit\"]",
+    "{\"phase\":\"steady\",\"end_us\":35}",
+];
+
+const SATURATION_END: &str = "{\"phase\":\"saturation\",\"end_us\":90}";
+
+const LATER: [&str; 6] = [
+    "{\"phase\":\"restart\",\"begin_us\":95,\"command_us\":96}",
+    "[96,96,97,\"get\",1,8192,\"error\"]",
+    "{\"phase\":\"restart\",\"end_us\":99}",
+    "{\"phase\":\"refill\",\"begin_us\":100,\"command_us\":101}",
+    "[101,101,102,\"fill\",1,8192,\"acked\"]",
+    "{\"phase\":\"refill\",\"end_us\":103}",
+];
+
+/// `saturated` builds a complete five-phase file in writer order with `rows` in the saturation phase.
 fn saturated(rows: &[&str]) -> String {
     let mut lines = LOAD.to_vec();
+    lines.extend_from_slice(&STEADY);
     lines.push("{\"phase\":\"saturation\",\"begin_us\":40}");
     lines.extend_from_slice(rows);
-    lines.push("{\"phase\":\"saturation\",\"end_us\":90}");
-    lines.push("{\"phase\":\"restart\",\"begin_us\":95,\"command_us\":96}");
-    lines.push("[96,96,97,\"get\",1,8192,\"error\"]");
-    lines.push("{\"phase\":\"restart\",\"end_us\":99}");
+    lines.push(SATURATION_END);
+    lines.extend_from_slice(&LATER);
     file(&lines)
 }
 
@@ -68,11 +87,27 @@ fn an_error_get_row_of_the_saturation_is_counted_at_its_line() {
 }
 
 #[test]
-fn a_file_with_no_closed_saturation_is_refused() {
-    assert_eq!(read(&file(&LOAD)), Err(Fault::NoSaturation));
-    let mut open = LOAD.to_vec();
-    open.push("{\"phase\":\"saturation\",\"begin_us\":40}");
-    assert!(matches!(read(&file(&open)), Err(Fault::Line(..))));
+fn a_file_that_ends_before_its_fifth_phase_closes_is_refused() {
+    assert_eq!(read(&file(&LOAD)), Err(Fault::Ends(1)));
+    let whole = saturated(&["[41,41,45,\"get\",1,8192,\"hit\"]"]);
+    let at = whole.find(SATURATION_END).expect("the saturation closes") + SATURATION_END.len() + 1;
+    assert_eq!(read(&whole[..at]), Err(Fault::Ends(3)));
+    let at = whole.find(LATER[2]).expect("the restart closes") + LATER[2].len() + 1;
+    assert_eq!(read(&whole[..at]), Err(Fault::Ends(4)));
+}
+
+#[test]
+fn a_phase_out_of_the_writer_s_order_is_refused_at_its_line() {
+    let skipped = file(&[
+        LOAD[0],
+        LOAD[1],
+        LOAD[2],
+        "{\"phase\":\"saturation\",\"begin_us\":40}",
+    ]);
+    let what = "a phase that opens out of the writer's order";
+    assert_eq!(read(&skipped), Err(Fault::Line(5, what)));
+    let first = file(&[STEADY[0]]);
+    assert_eq!(read(&first), Err(Fault::Line(2, what)));
 }
 
 #[test]
@@ -109,8 +144,11 @@ fn a_row_outside_a_phase_and_a_phase_opened_twice_are_refused() {
     assert_eq!(read(&outside), Err(Fault::Line(2, "a row outside a phase")));
     let twice = format!("{}{}\n", saturated(&[]), LOAD[0]);
     let line = twice.lines().count() as u64;
-    let what = "a phase that opens inside a phase or a second time";
+    let what = "a phase that opens out of the writer's order";
     assert_eq!(read(&twice), Err(Fault::Line(line, what)));
+    let inside = file(&[LOAD[0], STEADY[0]]);
+    let what = "a phase that opens inside a phase";
+    assert_eq!(read(&inside), Err(Fault::Line(3, what)));
 }
 
 #[test]
@@ -148,7 +186,7 @@ fn the_writer_s_recorded_file_reads_with_its_saturation_counts() {
 #[test]
 fn a_phase_open_at_the_end_or_closed_under_another_name_is_refused_at_its_line() {
     let mut open = LOAD.to_vec();
-    open.push("{\"phase\":\"saturation\",\"begin_us\":40}");
+    open.push(STEADY[0]);
     let what = "a phase still open at the end of the file";
     assert_eq!(read(&file(&open)), Err(Fault::Line(5, what)));
     let other = file(&[LOAD[0], LOAD[1], "{\"phase\":\"steady\",\"end_us\":30}"]);
