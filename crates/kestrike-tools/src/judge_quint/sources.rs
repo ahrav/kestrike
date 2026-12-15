@@ -336,21 +336,21 @@ impl Git<'_> {
         )))
     }
 
-    /// Git exits 1 with both streams empty for an unborn HEAD, which `head` returns as the empty
-    /// text.
+    /// `head` reads the exact ref `HEAD` because revision lookup can resolve `HEAD` to a tag such as
+    /// `refs/tags/HEAD` while HEAD is unborn. It returns the empty text for an unborn HEAD.
     fn head(&self) -> Result<String, Error> {
         let refused = |words: String| {
             tool_failure(format!(
-                "git rev-parse could not read the checkout's commit: {words}"
+                "git show-ref could not read the checkout's commit: {words}"
             ))
         };
         let output = self
-            .ran(&[], &["rev-parse", "--verify", "--quiet", "HEAD"], &[])
+            .ran(&[], &["show-ref", "--verify", "--hash", "HEAD"], &[])
             .map_err(refused)?;
-        if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
-            return Ok(String::new());
-        }
         if !output.status.success() {
+            if self.unborn().map_err(refused)? {
+                return Ok(String::new());
+            }
             return Err(refused(self.above().unwrap_or_else(|| ended(&output))));
         }
         let printed = String::from_utf8_lossy(&output.stdout);
@@ -358,6 +358,27 @@ impl Git<'_> {
             Some(id) if is_object_id(id) => Ok(id.to_owned()),
             _ => Err(refused(format!("git printed {printed:?}"))),
         }
+    }
+
+    /// HEAD is unborn where `git symbolic-ref` exits 0 with the name of a ref under `refs/` and
+    /// `git for-each-ref` exits 0 and omits that ref name from its output.
+    fn unborn(&self) -> Result<bool, String> {
+        let named = self.ran(&[], &["symbolic-ref", "--quiet", "HEAD"], &[])?;
+        let target = std::str::from_utf8(&named.stdout)
+            .ok()
+            .and_then(|printed| printed.strip_suffix('\n'))
+            .filter(|target| target.starts_with("refs/") && !target.contains('\n'));
+        let Some(target) = target.filter(|_| named.status.success() && named.stderr.is_empty())
+        else {
+            return Ok(false);
+        };
+        let listed = self.ran(&[], &["for-each-ref", "--format=%(refname)", target], &[])?;
+        Ok(listed.status.success()
+            && listed.stderr.is_empty()
+            && listed
+                .stdout
+                .split(|byte| *byte == b'\n')
+                .all(|name| name != target.as_bytes()))
     }
 
     fn listed(&self, words: &[&str]) -> Result<Vec<u8>, Error> {

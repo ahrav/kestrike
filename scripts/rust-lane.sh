@@ -2126,7 +2126,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
-  local -a argv identity=() artifact=() sources=() inputs=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a argv identity=() artifact=() sources=() inputs=() built old=() own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt
@@ -2193,7 +2193,9 @@ quint() {
     [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
     exit 1
   fi
-  for name in "${records[@]}"; do rm -f "$resolved/$name"; done
+  # `rm` continues with the remaining records after an unlink fails.
+  for name in "${records[@]}"; do old+=("$resolved/$name"); done
+  rm -f -- "${old[@]}"
   rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
@@ -2217,7 +2219,8 @@ quint() {
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
-  head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
+  # An empty revision represents an unborn HEAD to `judge-quint sources`.
+  head=$("${own[@]}" git show-ref --verify --hash HEAD 2>/dev/null) || head=
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"

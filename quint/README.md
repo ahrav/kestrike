@@ -264,7 +264,9 @@ do, use a checkout at the run's revision and:
    path.
 2. Extract both `quint-shard-INDEX-RUN-ATTEMPT` artifacts into
    `shards/quint-shard-INDEX-RUN-ATTEMPT` under it. Copy the files; the judge
-   refuses a symbolic link.
+   refuses a symbolic link. Leave `cargo-config.json` and `config.txt` out of
+   each extraction, as the paragraph on an earlier run's entries below
+   states.
 3. Set `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` to the producing run and
    attempt on the command that judges the directory, also inside another
    workflow run, whose own values the judge would otherwise read:
@@ -336,7 +338,8 @@ A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its
 evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
 copy both evidence directories under those names into `JOIN/shards/`, as
-files, since the judge refuses a symbolic link, and join them, in a shell
+files, since the judge refuses a symbolic link, and without an entry
+`cargo-config.json` or `config.txt`, and join them, in a shell
 that exports `STABLE` as above:
 
 ```sh
@@ -363,15 +366,34 @@ runner sets GitHub's two variables, unset them on each command of a host run:
 the judge refuses an environment that names both kinds, a host run's name in
 a CI variable and a number in the host variable.
 
-Ahead of its first step, a run or a shard removes the records of an earlier
-run from its `EVIDENCE`: its own, and `cargo-config.json` and `config.txt`,
-which an earlier revision of the lane wrote there, the first as
-`cargo config get` printed Cargo's merged configuration, a registry token
-included where the Cargo home holds one. The join removes `failure.txt`,
-`cargo-config.json` and `config.txt` from `JOIN`, behind its refusal of a
-`JOIN` that is a symbolic link, and changes nothing under `JOIN/shards/`: a
-shard directory holds neither file once a shard of this revision has run in
-it.
+A run or a shard that passes its checks of `EVIDENCE` removes these entries
+of an earlier run from it, ahead of its first step: `results.json`,
+`quint.exit`, `quint.argv`, `report.json`, `receipt.json`, `credit.json`,
+`exit.txt`, `failure.txt`, the directory `quint`, and `cargo-config.json` and
+`config.txt`. An earlier revision of the lane wrote the last two, the first
+as `cargo config get` printed Cargo's merged configuration, with a registry
+token where the Cargo home holds one. A run that ends at one of those checks
+removes none of these entries; the refusal of an `EVIDENCE` that holds
+`shards` replaces `failure.txt` alone. A run whose `rm` fails on one of the
+files ends there with every other file of the list that `rm` could unlink
+removed and the directory `quint` in place. Every other file of an earlier
+run, the runner's log `quint.txt`, the step logs and the identity records
+among them, stays until the step that writes it runs again, so a run that
+ends early leaves them beside its `failure.txt`.
+
+The join removes `failure.txt`, `cargo-config.json` and `config.txt` from
+`JOIN`, behind its refusals of a `JOIN` that is a symbolic link and of one
+without `shards`, and changes nothing under `JOIN/shards/`. A join that ends
+ahead of its judge, at one of those refusals or at an `rm` that fails, leaves
+the `exit.txt`, the report and the receipt of an earlier join in `JOIN`; its
+own line stands in `failure.txt`. A shard directory
+can still hold `cargo-config.json` or `config.txt`: a shard of a revision
+that wrote them leaves both, a later shard that ends at a check of its
+`EVIDENCE` removes neither, and a shard artifact that such a revision
+uploaded holds both. Leave both entries out of each
+copy of a shard directory and of each extraction of a shard artifact: the
+destination receives what the copy holds, and the join removes neither file
+from a shard directory.
 
 The join holds both shards to the one name: in the directory names, in each
 identity record and in each results record, so a host shard and a GitHub

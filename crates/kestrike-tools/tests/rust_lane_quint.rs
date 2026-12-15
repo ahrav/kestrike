@@ -897,23 +897,74 @@ fn a_run_reads_an_evidence_name_with_a_star_as_that_name_alone() {
 
 #[test]
 fn a_run_ends_at_a_record_name_that_is_a_directory() {
-    let lane = Lane::new();
-    let root = rooted(&lane, false);
-    let evidence = lane.path("evidence");
-    written(&evidence.join("results.json/kept"), "kept\n");
-    let before = entries(&evidence);
-    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
-    assert_eq!(step.code, Some(1), "{}", shown(&step));
-    assert_eq!(calls(&lane), "");
-    assert_eq!(
-        step.stderr,
-        format!(
-            "::error::a Quint run removes the earlier records under EVIDENCE, and {}/results.json is a directory\n",
-            evidence.display()
-        )
-    );
-    assert_eq!(read(&evidence.join("results.json/kept")), "kept\n");
-    assert_eq!(entries(&evidence), before);
+    for name in ["results.json", WITHDRAWN[0], WITHDRAWN[1]] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        written(&evidence.join(name).join("kept"), "kept\n");
+        written(&evidence.join("quint.exit"), "earlier\n");
+        let before = entries(&evidence);
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(1), "{name}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{name}");
+        assert_eq!(
+            step.stderr,
+            format!(
+                "::error::a Quint run removes the earlier records under EVIDENCE, and {}/{name} is a directory\n",
+                evidence.display()
+            )
+        );
+        assert_eq!(read(&evidence.join(name).join("kept")), "kept\n", "{name}");
+        assert_eq!(read(&evidence.join("quint.exit")), "earlier\n", "{name}");
+        assert_eq!(entries(&evidence), before, "{name}");
+    }
+}
+
+const RM: &str = r#"#!/bin/bash
+code=0
+options=()
+for word in "$@"; do
+  case $word in
+    --) ;;
+    -*) options+=("$word") ;;
+    */results.json) echo "rm: cannot remove '$word': Operation not permitted" >&2; code=1 ;;
+    *) command -p rm "${options[@]}" -- "$word" || code=1 ;;
+  esac
+done
+exit "$code"
+"#;
+
+#[test]
+fn a_record_the_lane_cannot_unlink_keeps_no_other_record_beside_it() {
+    for words in [&["quint"][..], &["quint", "1"]] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        earlier(&evidence);
+        executable(&lane.bin().join("rm"), RM);
+        let step = lane.run(quint(&lane, &root, words));
+        assert_eq!(step.code, Some(1), "{words:?}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{words:?}");
+        assert_eq!(
+            read(&evidence.join("results.json")),
+            "earlier\n",
+            "{words:?}"
+        );
+        assert_eq!(
+            read(&evidence.join("quint/results.json")),
+            "earlier\n",
+            "{words:?}"
+        );
+        for name in &EARLIER[1..EARLIER.len() - 1] {
+            assert!(absent(&evidence.join(name)), "{words:?}: {name}");
+        }
+        let failure = lane.read("evidence/failure.txt");
+        assert!(
+            failure.starts_with("rust-lane.sh failed at line "),
+            "{words:?}: {failure}"
+        );
+        assert!(failure.contains("rm -f"), "{words:?}: {failure}");
+    }
 }
 
 #[test]
@@ -1033,6 +1084,22 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let evidence = lane.path("evidence");
+    for name in WITHDRAWN {
+        written(&evidence.join(name), "earlier\n");
+    }
+    let step = lane.run(quint(&lane, &root, &["quint", "join"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!(
+            "the Quint join needs both shards' evidence under {}/shards\n",
+            evidence.display()
+        )
+    );
+    for name in WITHDRAWN {
+        assert_eq!(read(&evidence.join(name)), "earlier\n", "{name}");
+    }
     directory(&evidence.join("shards"), 0o700);
     written(&evidence.join("failure.txt"), "earlier\n");
     let shard = evidence.join("shards/quint-shard-1-42-1");
@@ -1419,6 +1486,27 @@ fn a_checkout_that_moves_to_another_commit_while_the_runner_runs_ends_the_lane()
     assert!(absent(&lane.path("evidence/quint.exit")));
     let (directory, _) = built(&lane, &root);
     assert!(absent(&directory), "the lane removes its build");
+}
+
+/// With an unborn HEAD and a tag named `HEAD`, the lane passes an empty `--revision` argument to
+/// `judge-quint sources`.
+#[test]
+fn the_lane_reads_an_unborn_head_as_no_commit_beside_a_tag_named_head() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let tagged = head(&lane, &root);
+    git(&lane, &root, &["update-ref", "refs/tags/HEAD", &tagged]);
+    git(&lane, &root, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        unsourced(
+            "",
+            "the sources the Quint lane builds differ from the commit's blobs: Cargo.lock"
+        )
+    );
 }
 
 #[test]

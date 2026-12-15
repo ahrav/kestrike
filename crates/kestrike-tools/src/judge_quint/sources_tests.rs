@@ -14,6 +14,7 @@ use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error};
 use crate::git::{REPOSITORY_VARIABLES, git_spawned};
 use crate::kani::{COMPILED, MANIFESTS};
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::process::{self, Interrupt};
 #[cfg(target_os = "linux")]
@@ -178,8 +179,8 @@ impl Checkout {
             .create(&bin)
             .expect("the stand-in's directory is made");
         let script = format!(
-            "#!/bin/sh\ncase \" $* \" in *\" {word} \"*) {body} ;; esac\nexec '{}' \"$@\"\n",
-            host_git().display()
+            "#!/bin/sh\ncase \" $* \" in *\" {word} \"*) {body} ;; esac\nexec {} \"$@\"\n",
+            shell_word(host_git())
         );
         crate::stand_in::executable_private(&bin.join("git"), &script);
         let mut path = OsString::from(bin);
@@ -315,36 +316,43 @@ fn a_head_at_another_commit_than_the_one_read_is_refused_with_both_commits() {
     checkout.checked(&after).expect("the commit read passes");
 }
 
-/// The stand-in makes an empty commit ahead of the host Git's `status`, between the check's two
-/// reads of HEAD. When HEAD already names a commit, the empty commit preserves that commit's tree.
+fn hosted(checkout: &Checkout, words: &str) -> String {
+    format!(
+        "{} -C {} {} {words} || exit 70",
+        shell_word(host_git()),
+        shell_word(&checkout.top),
+        COMMITTER.join(" ")
+    )
+}
+
+/// The stand-in makes an empty commit ahead of one Git start that follows the check's first read
+/// of HEAD. When HEAD already names a commit, the empty commit preserves that commit's tree.
 /// For an unborn HEAD, the empty commit creates the root commit.
 #[test]
 fn a_head_that_moves_during_the_scans_to_a_commit_with_the_same_tree_is_refused() {
-    for born in [true, false] {
+    let rows = [
+        (true, "status"),
+        (true, "ls-files"),
+        (true, "ls-tree"),
+        (false, "status"),
+        (false, "ls-files"),
+    ];
+    for (born, word) in rows {
         let mut checkout = if born { committed() } else { unborn() };
         let before = if born { checkout.head() } else { String::new() };
-        let commit = format!(
-            "'{}' -C '{}' {} commit --quiet --allow-empty -m moved || exit 70",
-            host_git().display(),
-            checkout.top.display(),
-            COMMITTER.join(" ")
-        );
-        checkout.stand_in("status", &commit);
+        let commit = hosted(&checkout, "commit --quiet --allow-empty -m moved");
+        checkout.stand_in(word, &commit);
         let refused = refusal(checkout.checked(&before));
         let after = checkout.head();
-        let tree = |commit: &str| checkout.git(&["rev-parse", &format!("{commit}^{{tree}}")]);
-        let (read, commits) = if born {
-            assert_eq!(tree(&before), tree(&after));
-            (before.as_str(), "2")
+        assert_ne!(before, after, "{born} {word}");
+        let read = if born {
+            let tree = |commit: &str| checkout.git(&["rev-parse", &format!("{commit}^{{tree}}")]);
+            assert_eq!(tree(&before), tree(&after), "{word}");
+            before.as_str()
         } else {
-            ("none", "1")
+            "none"
         };
-        assert_eq!(refused, moved(read, &after), "{born}");
-        assert_eq!(
-            checkout.git(&["rev-list", "--count", "HEAD"]),
-            commits,
-            "{born}"
-        );
+        assert_eq!(refused, moved(read, &after), "{born} {word}");
     }
 }
 
@@ -354,15 +362,98 @@ fn a_read_of_head_that_fails_behind_the_scans_is_a_refusal() {
     let head = checkout.head();
     let passed = checkout.scratch.0.join("passed");
     let failing = format!(
-        "[ ! -e '{passed}' ] || {{ echo broken >&2; exit 1; }}; : > '{passed}'",
-        passed = passed.display()
+        "[ ! -e {passed} ] || {{ echo broken >&2; exit 1; }}; : > {passed}",
+        passed = shell_word(&passed)
     );
-    checkout.stand_in("rev-parse", &failing);
+    checkout.stand_in("show-ref", &failing);
     assert_eq!(
         refusal(checkout.checked(&head)),
-        "git rev-parse could not read the checkout's commit: git exited 1: broken"
+        "git show-ref could not read the checkout's commit: git exited 1: broken"
     );
     assert!(passed.is_file());
+}
+
+/// Git resolves the revision `HEAD` to `refs/tags/HEAD` while HEAD is unborn. The stand-in makes
+/// HEAD unborn before `ls-tree` runs. Beside a born HEAD, Git's status warns of that tag on
+/// standard error unless `core.warnAmbiguousRefs` is false, so one row sets it and the other
+/// makes the tag in the stand-in.
+#[test]
+fn a_head_made_unborn_during_the_scans_is_refused_beside_a_tag_named_head() {
+    for early in [true, false] {
+        let mut checkout = committed();
+        let before = checkout.head();
+        let tag = format!("update-ref refs/tags/HEAD {before}");
+        let mut unborn = hosted(&checkout, "symbolic-ref HEAD refs/heads/none");
+        if early {
+            checkout.git(&["config", "core.warnAmbiguousRefs", "false"]);
+            checkout.git(&["update-ref", "refs/tags/HEAD", &before]);
+        } else {
+            unborn = format!("{}; {unborn}", hosted(&checkout, &tag));
+        }
+        checkout.stand_in("ls-tree", &unborn);
+        assert_eq!(
+            refusal(checkout.checked(&before)),
+            moved(&before, "none"),
+            "{early}"
+        );
+        assert_eq!(checkout.git(&["symbolic-ref", "HEAD"]), "refs/heads/none");
+        assert_eq!(checkout.git(&["rev-parse", "--verify", "HEAD"]), before);
+    }
+}
+
+#[test]
+fn an_unborn_head_beside_a_tag_named_head_passes_an_empty_revision() {
+    let checkout = unborn();
+    let tree = checkout.git(&["hash-object", "-w", "-t", "tree", "/dev/null"]);
+    let commit = checkout.git(&["commit-tree", &tree, "-m", "tagged"]);
+    checkout.git(&["update-ref", "refs/tags/HEAD", &commit]);
+    assert_eq!(checkout.git(&["rev-parse", "--verify", "HEAD"]), commit);
+    checkout
+        .checked("")
+        .expect("an unborn HEAD passes an empty revision");
+    assert_eq!(refusal(checkout.checked(&commit)), moved(&commit, "none"));
+}
+
+#[test]
+fn an_unborn_head_that_a_failed_or_differing_read_does_not_show_is_a_refusal() {
+    let target = unborn().git(&["symbolic-ref", "HEAD"]);
+    let listed = format!("echo {target}");
+    let rows = [
+        ("symbolic-ref", "exit 1"),
+        ("symbolic-ref", "echo refs/heads/other"),
+        ("symbolic-ref", "echo HEAD; exit 0"),
+        ("symbolic-ref", "echo broken >&2"),
+        ("for-each-ref", "exit 1"),
+        ("for-each-ref", "echo broken >&2"),
+        ("for-each-ref", listed.as_str()),
+    ];
+    for (word, body) in rows {
+        let mut checkout = unborn();
+        checkout.stand_in(word, body);
+        let refused = refusal(checkout.checked(""));
+        let lead = "git show-ref could not read the checkout's commit: git exited 128: ";
+        assert!(refused.starts_with(lead), "{word}: {body}: {refused}");
+    }
+}
+
+/// Git's stat cache makes `git status` report `scripts/tool.sh` as clean despite its changed
+/// contents. The stand-in writes one line for each read of HEAD.
+#[test]
+fn a_blob_difference_ends_the_check_ahead_of_its_second_read_of_head() {
+    let mut checkout = committed();
+    let head = checkout.head();
+    let file = "scripts/tool.sh";
+    checkout.cached(file);
+    checkout.write(file, "two\n");
+    checkout.dated(file, past());
+    assert_eq!(checkout.status(), "");
+    let reads = checkout.scratch.0.join("reads");
+    checkout.stand_in("show-ref", &format!("echo read >> {}", shell_word(&reads)));
+    assert_eq!(refusal(checkout.checked(&head)), blobs(file));
+    assert_eq!(
+        fs::read_to_string(&reads).expect("the reads are counted"),
+        "read\n"
+    );
 }
 
 #[test]
@@ -534,7 +625,7 @@ fn a_top_below_its_repository_s_top_level_is_refused_with_the_top_and_the_top_le
     assert_eq!(
         refusal(checkout.checked(&head)),
         format!(
-            "git rev-parse could not read the checkout's commit: {} is not the top level of its \
+            "git show-ref could not read the checkout's commit: {} is not the top level of its \
              repository, {}",
             checkout.top.display(),
             level.display()
@@ -571,7 +662,7 @@ fn a_changed_file_that_a_replace_ref_shows_as_the_commit_s_is_refused() {
 #[test]
 fn a_git_that_fails_a_read_is_a_refusal_that_names_the_read_and_git_s_end() {
     let listing = "could not list the sources the Quint lane builds";
-    let commit = "git rev-parse could not read the checkout's commit";
+    let commit = "git show-ref could not read the checkout's commit";
     let rows = [
         (
             "status",
@@ -599,26 +690,27 @@ fn a_git_that_fails_a_read_is_a_refusal_that_names_the_read_and_git_s_end() {
             format!("git status {listing}: git died with signal 9: "),
         ),
         (
-            "rev-parse",
+            "show-ref",
             "echo broken >&2; exit 128",
             format!("{commit}: git exited 128: broken"),
         ),
         (
-            "rev-parse",
+            "show-ref",
             "echo broken >&2; exit 1",
             format!("{commit}: git exited 1: broken"),
         ),
         (
-            "rev-parse",
+            "show-ref",
             "echo junk; exit 1",
             format!("{commit}: git exited 1: "),
         ),
+        ("show-ref", "exit 1", format!("{commit}: git exited 1: ")),
         (
-            "rev-parse",
+            "show-ref",
             "echo junk; exit 0",
             format!("{commit}: git printed \"junk\\n\""),
         ),
-        ("rev-parse", "exit 0", format!("{commit}: git printed \"\"")),
+        ("show-ref", "exit 0", format!("{commit}: git printed \"\"")),
     ];
     for (word, body, refused) in rows {
         let mut checkout = committed();
@@ -637,7 +729,7 @@ fn a_git_that_does_not_start_or_runs_past_the_bound_is_a_refusal() {
     fs::create_dir(&empty).expect("the directory is made");
     environ::set(&mut checkout.environ, "PATH", empty.into());
     let refused = refusal(checkout.checked(&head));
-    let lead = "git rev-parse could not read the checkout's commit: git did not start: ";
+    let lead = "git show-ref could not read the checkout's commit: git did not start: ";
     assert!(refused.starts_with(lead), "{refused}");
     checkout.environ = own;
     checkout.stand_in("status", "exec sleep 60");
@@ -873,12 +965,7 @@ fn the_first_refusal_in_the_order_of_the_checks_is_the_one_returned() {
     checkout.git(&["update-index", "--assume-unchanged", "scripts/tool.sh"]);
     checkout.write("scripts/tool.sh", "two\n");
     checkout.write("Cargo.toml", "three\n");
-    assert_eq!(
-        refusal(checkout.checked(&before)),
-        format!(
-            "the checkout moved from the commit {before} to the commit {after} while the Quint lane ran"
-        )
-    );
+    assert_eq!(refusal(checkout.checked(&before)), moved(&before, &after));
     assert_eq!(
         refusal(checkout.checked(&after)),
         "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
