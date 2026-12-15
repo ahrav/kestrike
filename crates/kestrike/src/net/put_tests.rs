@@ -298,13 +298,12 @@ pub(super) fn spare_nonce(drawn: [u8; 16]) -> [u8; 16] {
 /// resources in the scene's scope, after the scene's own links.
 fn scene_incarnations(
     storage: Storage<TestPlatform>,
-    settings: (OwnerConfig, bool),
-    shape: (ClientConfig, [u32; 2], &[u32]),
+    (config, formatted): (OwnerConfig, bool),
+    (first, [sources, second_sources], put): (ClientConfig, [u32; 2], &[u32]),
     drawn: Option<Drawn<'_>>,
     successors: Vec<Successor>,
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
-    let (first, [sources, _], _) = shape;
     let later = successors.len();
     let later_buffers: Vec<_> = (0..later).map(|_| arena(16)).collect();
     let later_sourcing: Vec<_> = (0..later).map(|_| arena(sources)).collect();
@@ -327,9 +326,15 @@ fn scene_incarnations(
         })
         .collect();
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
-    let arenas = Arenas::new(&storage, &settings.0, shape.1);
+    let arenas = Arenas::new(&storage, &config, [sources, second_sources]);
     let pools = Pools::over(&arenas, &first);
-    let scene = built(&storage, (&arenas, &pools), settings, shape, drawn.as_ref());
+    let scene = built(
+        &storage,
+        &pools,
+        (config, formatted),
+        (first, [sources, second_sources], put),
+        drawn.as_ref(),
+    );
     let clean = [Faults::default(); 2];
     let mut links: Vec<_> = scene.nets.iter().map(Rc::clone).collect();
     let fresh = (0..later)
@@ -374,34 +379,35 @@ fn scene_incarnations(
 /// is built whole as `body` takes it: its links launch, its owner starts
 /// and its clients open their sessions after everything `body` did with
 /// the scene before it.
+///
+/// # Panics
+///
+/// If `body` returns with a scene left untaken, or a link drew a fault
+/// that was no recorded choice.
 pub(super) fn scenes_drawn(
     cells: Vec<(Storage<TestPlatform>, Drawn<'_>)>,
     config: OwnerConfig,
     put: &[u32],
     body: impl for<'s, 'm> FnOnce(&mut dyn Iterator<Item = Scene<'s, 'm>>),
 ) {
-    let (first, sources) = (client_config(0), [SOURCES, 0]);
-    // Arenas are declared before the pools that view them, and pools before the scenes over both.
+    let (first, source_slots) = (client_config(0), [SOURCES, 0]);
     let arenas: Vec<_> = cells
         .iter()
-        .map(|(storage, _)| Arenas::new(storage, &config, sources))
+        .map(|(storage, _)| Arenas::new(storage, &config, source_slots))
         .collect();
     let pools: Vec<_> = arenas
         .iter()
         .map(|arenas| Pools::over(arenas, &first))
         .collect();
     let mut links = Vec::new();
-    let mut scenes =
-        cells
-            .iter()
-            .zip(arenas.iter().zip(&pools))
-            .map(|((storage, drawn), memory)| {
-                let shape = (first, sources, put);
-                let scene = built(storage, memory, (config, true), shape, Some(drawn));
-                links.extend(scene.nets.iter().map(Rc::clone));
-                scene
-            });
+    let mut scenes = cells.iter().zip(&pools).map(|((storage, drawn), pools)| {
+        let shape = (first, source_slots, put);
+        let scene = built(storage, pools, (config, true), shape, Some(drawn));
+        links.extend(scene.nets.iter().map(Rc::clone));
+        scene
+    });
     body(&mut scenes);
+    assert_eq!(links.len(), 2 * cells.len(), "the body took every scene");
     recorded(&links);
 }
 
@@ -454,11 +460,13 @@ impl Arenas {
     }
 }
 
-/// The packet pools over one scene's [`Arenas`] and its clients' release sets.
+/// What one scene borrows from the scope that outlives it: its [`Arenas`], the packet pools over them and its clients' release sets.
 struct Pools<'m> {
+    arenas: &'m Arenas,
     receive: PacketPool<'m>,
-    /// The pools, and under them the release sets, of client 0, client 1 and the spare, in that order.
+    /// The pools of client 0, client 1 and the spare, in that order.
     clients: [PacketPool<'m>; 3],
+    /// The release sets of client 0, client 1 and the spare, in that order.
     releases: [Releases; 3],
 }
 
@@ -467,6 +475,7 @@ impl<'m> Pools<'m> {
     fn over(arenas: &'m Arenas, first: &ClientConfig) -> Self {
         let [receive, clients @ ..] = arenas.packets.each_ref().map(view);
         Self {
+            arenas,
             receive,
             clients,
             releases: [first.caps.slots, 4, first.caps.slots]
@@ -475,10 +484,10 @@ impl<'m> Pools<'m> {
     }
 }
 
-/// One scene over `storage` and its own `arenas` and `pools`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0, and the spare joins client 0's link.
+/// One scene over `storage` and its own `pools`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0 when the owner is live, and the spare joins client 0's link. The settings are those the pools and their arenas were sized from.
 fn built<'s, 'm>(
     storage: &'s Storage<TestPlatform>,
-    (arenas, pools): (&'m Arenas, &'m Pools<'m>),
+    pools: &'m Pools<'m>,
     (config, formatted): (OwnerConfig, bool),
     (first, [sources, second_sources], put): (ClientConfig, [u32; 2], &[u32]),
     drawn: Option<&Drawn<'_>>,
@@ -493,6 +502,12 @@ fn built<'s, 'm>(
             None => super::auth::os_entropy(bytes),
         }
     };
+    let Pools {
+        arenas,
+        receive,
+        clients: pools,
+        releases,
+    } = pools;
     let Arenas {
         buffers,
         sourcing,
@@ -500,11 +515,6 @@ fn built<'s, 'm>(
         second_sourcing,
         ..
     } = arenas;
-    let Pools {
-        receive,
-        clients: pools,
-        releases,
-    } = pools;
     let clean = [Faults::default(); 2];
     let ((end0, owner0, net0), (end1, owner1, net1)) = match drawn {
         Some(drawn) => (

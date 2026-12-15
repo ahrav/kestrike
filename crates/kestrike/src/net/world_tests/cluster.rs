@@ -3773,7 +3773,7 @@ fn nest<'c>(
     body: &mut Body<'_>,
 ) {
     // Each setup from `at` on with its cell's number.
-    let numbered = || (at..).zip(setups.iter().skip(at));
+    let numbered = || setups.iter().enumerate().skip(at);
     let drawn = numbered()
         .map(|(cell, setup)| {
             let (shape, chunk_len) = Geometry::Fixture.shape();
