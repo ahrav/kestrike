@@ -5823,7 +5823,8 @@ record it observed, which a bump wrote and no clear, and
 `watermark-run-two-version-clear-admitted`, in which a capture of value 1,
 which the client can clear, is observed, and another writer's bump
 and another tenure's drop stand two versions and one value above the observed
-record and the process admits the cleared record;
+record and the process admits the cleared record, at six versions, since
+that record is the fifth version;
 `watermark-run-marked-version-clear-refused`, in which the client's lost bump
 marks a version with the named checkpoint, another writer's bump commits
 that version and value with no checkpoint, and the presence rule refuses the
@@ -5860,9 +5861,9 @@ that takes every record without a checkpoint as a clear, breaks
 `ClearFollowsPresence`; `clear-erases-floor`, a drop that erases the adopted
 checkpoint, so that the next process admits the older one named behind it,
 breaks
-`NoAdoptionBelowFloor`; `floor-refuses-the-clear`, a rule that takes no
-record as a clear, as before the fallback, breaks `ClearIsAdmitted` on a
-capture of value 1;
+`NoAdoptionBelowFloor` at six versions; `floor-refuses-the-clear`, a rule
+that takes no record as a clear, as before the fallback, breaks
+`ClearIsAdmitted` on a capture of value 1, at six versions;
 `presence-ignores-the-step`, a rule that reads a clear by its value alone,
 admits the record of `watermark-run-one-version-clear-refused` and breaks
 `ClearFollowsPresence`; `presence-ignores-the-marked-version`, a rule that
@@ -5905,6 +5906,10 @@ floor that takes a record of another generation than the capturing
 session's as a clear, through the `runSafety` of the run
 `watermark-run-clear-of-an-earlier-generations-capture-refused`, whose read
 then ends admitted with every invariant held.
+Seven runs with their reachability cases and three mutations take the
+six-version copy of the model, one run with its reachability case and one
+mutation, `floor-keys-on-the-capture`, the seven-version copy, and every
+other case the four versions of the model's text.
 `watermark-uncommitted-timeout-is-unwitnessed` checks the committed-timeout
 witness itself: with a `bumpTimeoutCommit` that never commits, no state
 meets the witness.
