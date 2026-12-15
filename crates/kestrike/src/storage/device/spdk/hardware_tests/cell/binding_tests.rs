@@ -9799,6 +9799,7 @@ fn re_pointed_to_a_link_ahead_of_the_mark() {
     let unproven = "release: a driver's stop was unproven in this boot";
     assert!(refused.starts_with(unproven), "{refused}");
     assert_eq!(reached, Vec::new(), "a record step ran");
+    assert!(aside.is_dir(), "the re-point ahead of the mark");
     assert_eq!(listing(&aside), listed, "the locked directory");
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
     assert_eq!(
@@ -9884,6 +9885,7 @@ fn re_pointed_at_a_refused_write() {
         reached.contains(&refused),
         "the refused rename: {reached:?}"
     );
+    assert!(aside.is_dir(), "the re-point at the write");
     let locked_names = names(&["bind.lock", "mappings"]);
     assert_eq!(listing(&aside), locked_names, "the locked directory");
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
