@@ -139,6 +139,26 @@ impl Host {
             .find(|(known, _)| known == name)
             .map(|(_, value)| value)
     }
+
+    pub(crate) fn gate<'a>(
+        &'a self,
+        root: &'a Path,
+        device: &'a str,
+        volume: &'a str,
+        options: &Options,
+        user: u32,
+    ) -> Gate<'a> {
+        Gate {
+            root,
+            sys: &self.sys,
+            device,
+            volume,
+            wait: gate_wait(options.limit_s),
+            boot: &self.boot,
+            room: self.room,
+            user,
+        }
+    }
 }
 
 /// `verified` returns an error if preparation, command construction, or measurement startup fails,
@@ -299,16 +319,8 @@ impl Run {
         let measure = regular(top.join(OUT).join(MEASURE_NAME))?;
         let tools = regular(top.join(OUT).join(TOOLS_NAME))?;
         let contract = contract(top, host.var(BASE).cloned())?;
-        let gate = admitted(&Gate {
-            root: &root,
-            sys: &host.sys,
-            device: &device,
-            volume: &volume,
-            wait: gate_wait(options.limit_s),
-            boot: &host.boot,
-            room: host.room,
-            user: custody::user()?,
-        })?;
+        let user = custody::user()?;
+        let gate = admitted(&host.gate(&root, &device, &volume, options, user))?;
         let name = name()?;
         let state = root.join(&name);
         let inputs = Inputs {

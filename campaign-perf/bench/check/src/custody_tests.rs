@@ -135,9 +135,10 @@ fn a_fifo_at_the_lock_s_name_is_refused_at_once() {
         .status()
         .expect("mkfifo starts");
     assert!(made.success());
-    let started = Instant::now();
-    assert!(Lock::take(&path, Duration::from_secs(5)).is_err());
-    assert!(started.elapsed() < Duration::from_secs(2));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(Lock::take(&path, Duration::from_secs(5)).is_err()));
+    let refused = receiver.recv_timeout(Duration::from_secs(2));
+    assert_eq!(refused, Ok(true), "the open of a FIFO returns at once");
 }
 
 #[test]

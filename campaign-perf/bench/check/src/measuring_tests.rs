@@ -417,6 +417,38 @@ fn the_gate_waits_at_most_two_minutes_inside_the_run_s_limit() {
 }
 
 #[test]
+fn the_gate_verify_enters_holds_the_host_s_facts_and_a_wait_of_two_minutes_at_most() {
+    let host = Host {
+        vars: Vec::new(),
+        sys: PathBuf::from("/sys-of-the-host"),
+        boot: BOOT.to_owned(),
+        room: 7,
+    };
+    let limit = |limit_s| Options {
+        bytes: 4096,
+        seed: 1,
+        limit_s,
+    };
+    let root = Path::new("/state-root");
+    let gate = host.gate(
+        root,
+        "/dev/nvme1n1",
+        "vol0123456789abcdef0",
+        &limit(5400),
+        3,
+    );
+    assert_eq!(gate.wait, Duration::from_secs(120));
+    assert_eq!((gate.root, gate.sys), (root, Path::new("/sys-of-the-host")));
+    assert_eq!(
+        (gate.device, gate.volume),
+        ("/dev/nvme1n1", "vol0123456789abcdef0")
+    );
+    assert_eq!((gate.boot, gate.room, gate.user), (BOOT, 7, 3));
+    let short = host.gate(root, "/dev/nvme1n1", "vol0123456789abcdef0", &limit(30), 3);
+    assert_eq!(short.wait, Duration::from_secs(30));
+}
+
+#[test]
 fn a_root_with_too_few_free_bytes_is_refused() {
     let scratch = Scratch::new("room");
     assert_eq!(room(&scratch.0, 1), Ok(()));
@@ -777,6 +809,10 @@ impl Cell {
             host,
         };
         for (name, value) in [
+            (
+                "CAMPAIGN_PERF_VOLUME_OF_ANOTHER_CELL",
+                "vol0fedcba9876543210",
+            ),
             ("CAMPAIGN_PERF_DEVICE", "/dev/nvme1n1"),
             ("CAMPAIGN_PERF_VOLUME", "vol0123456789abcdef0"),
             ("CAMPAIGN_PERF_WC_MANIFEST", "/m/wc.json"),
