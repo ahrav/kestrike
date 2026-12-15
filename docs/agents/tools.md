@@ -2847,6 +2847,12 @@ exit 0, and exits 1 with one line for a PREFIX outside this rule:
   resolves to a directory the real user can search and write. The word prints the resolved parent and
   that name. A `..` behind a missing component, as `absent/../occupied`, is refused, since its parent
   does not resolve.
+- The kernel reaches one directory through one mount by PREFIX as spelled and by its resolved path,
+  or by the parent of each for a PREFIX that names no entry: `statx` gives both the same device,
+  inode and mount ID. The word resolves a link by its text, and the kernel follows a link of procfs
+  such as `/proc/<pid>/root` into that process's view of the file system, where the same text can
+  name another directory. Such a PREFIX is refused with
+  `native-install: PREFIX names another directory than <path>, the path its links resolve to by their text; name the directory by that path`.
 - A lookup that fails for another cause than a missing entry is a refusal that carries the error: a
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and
   a directory the user cannot search or list are refused this way.
@@ -2891,7 +2897,9 @@ hold each acceptance and refusal on directories of their own. The rows of a list
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
 and a guard returns each mode to 0700 ahead of the scratch tree's removal.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
-the line `arm-part` prints and the script's `LISTED` to the tool's. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
+the line `arm-part` prints and the script's `LISTED` to the tool's. Its case of a PREFIX through
+`/proc/<pid>/root` starts `unshare` for a process with a mount namespace of its own and is skipped
+with a line where the system gives the user none. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the build case of
 `crates/kestrike-tools/tests/rust_lane_native.rs`, start the tool through the launcher: they fail on a
 host without the pinned toolchain. The first case of `select_tests.rs` to start `bash` starts the

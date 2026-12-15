@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::tools::native_install::USAGE;
@@ -202,4 +203,74 @@ fn prefix_prints_the_resolved_path_and_refuses_with_one_line_at_exit_1() {
     let head = format!("native-install: {} holds the byte `$`; ", dollar.display());
     assert!(stderr.starts_with(&head), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
+/// A process in a user and mount namespace of its own, whose view alone holds a tmpfs with one
+/// entry over the directory it was started for. Dropping it kills and reaps the process.
+struct Guest(Child);
+
+impl Guest {
+    /// `over` returns `None` where the system gives this user no such namespace or no mount in it.
+    fn over(directory: &Path) -> Option<Self> {
+        let script =
+            "mount -t tmpfs tmpfs \"$1\" && : > \"$1/entry\" && echo ready && exec sleep 60";
+        let mut child = Command::new("unshare")
+            .args([
+                "--user",
+                "--map-root-user",
+                "--mount",
+                "sh",
+                "-c",
+                script,
+                "sh",
+            ])
+            .arg(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let output = child.stdout.take();
+        let guest = Guest(child);
+        let mut line = String::new();
+        let read = BufReader::new(output?).read_line(&mut line);
+        (read.is_ok() && line == "ready\n").then_some(guest)
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The kernel follows a link of procfs into its target's view of the file system, while the link's
+/// text names a path of the caller's view. Through `/proc/<pid>/root` of a process whose view holds
+/// another directory at one path, a PREFIX names that process's directory and resolves by its text
+/// to the caller's, so the word refuses it for an existing PREFIX and for the parent of an absent one.
+#[test]
+fn prefix_refuses_a_spelling_that_the_kernel_resolves_to_another_directory_than_its_text() {
+    let case = Case::new();
+    let root = &case.0;
+    if !listed(root) {
+        eprintln!("skipped: the scratch root holds a byte outside the list");
+        return;
+    }
+    let directory = root.join("directory");
+    fs::create_dir(&directory).unwrap();
+    let Some(guest) = Guest::over(&directory) else {
+        eprintln!("skipped: this user starts no process with a mount namespace of its own");
+        return;
+    };
+    let through = format!("/proc/{}/root{}", guest.0.id(), directory.display());
+    for spelled in [PathBuf::from(&through), Path::new(&through).join("absent")] {
+        let (code, stdout, stderr) = ran(&[OsStr::new("prefix"), spelled.as_os_str()]);
+        let shown = spelled.display();
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{shown}: {stderr}");
+        let line = format!("native-install: {shown} names another directory than ");
+        assert!(stderr.starts_with(&line), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+    assert!(fs::read_dir(&directory).unwrap().next().is_none());
 }
