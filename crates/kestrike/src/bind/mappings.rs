@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -25,8 +26,37 @@ use crate::net::MAX_PEERS;
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
 
 /// [`Mappings::write_kept`] writes a record's bytes at the record's path plus this suffix and renames that file over
-/// the record. `FileLog::new` refuses a log name that ends in `.tmp`, so no log's path is another log's staging name.
+/// the record. [`check_record_name`] reserves each name that ends in the suffix, in any ASCII case, for staging, so
+/// a record's name differs from every record's staging name.
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
+
+/// `staged_record` maps a staging name to its record's name. A case-folding directory resolves every ASCII
+/// spelling of [`STAGING_SUFFIX`] to one entry, so the match ignores the case of ASCII letters.
+pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
+    let at = name.len().checked_sub(STAGING_SUFFIX.len())?;
+    name[at..]
+        .eq_ignore_ascii_case(STAGING_SUFFIX.as_bytes())
+        .then_some(&name[..at])
+}
+
+/// `check_record_name` reserves names recognized by [`staged_record`] for staging entries.
+///
+/// # Errors
+///
+/// For a staging name, `check_record_name` returns `InvalidInput` with a message identifying `name` and
+/// [`STAGING_SUFFIX`].
+pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
+    if staged_record(name.as_bytes()).is_none() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "the record name {name:?} ends in {STAGING_SUFFIX:?}, the staging suffix in any ASCII case, which is \
+             reserved for staging files"
+        ),
+    ))
+}
 
 /// One NVMe controller bound to `vfio-pci`, as identified while it was on its kernel driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,8 +419,10 @@ impl Mappings {
     /// # Errors
     ///
     /// The I/O error of the first failed step, or `InvalidInput` for a file
-    /// recording no device, a value that would forge a field, or a record
-    /// [`Mappings::read`] would refuse or read as another. A failure
+    /// recording no device, a value that would forge a field, a record
+    /// [`Mappings::read`] would refuse or read as another, or a `path`
+    /// whose last name ends in `.tmp` in any ASCII case, the suffix of a
+    /// staging name. A failure
     /// before the rename leaves `path` unchanged. If the write fails after
     /// creating its staging file and before its rename call succeeds, the
     /// writer compares the staging name's entry with the created file and,
@@ -499,6 +531,7 @@ impl Mappings {
     ///
     /// # Errors
     ///
+    /// `write_kept` returns `InvalidInput` ahead of its first step for a name [`check_record_name`] refuses.
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
@@ -531,8 +564,14 @@ impl Mappings {
     /// Writes and syncs the staging file, matches the staging name to it through [`HeldDirectory::links`] and
     /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
     /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
+    ///
+    /// # Errors
+    ///
+    /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
+    /// [`check_record_name`] refuses.
     fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
         HeldDirectory::admits(name)?;
+        check_record_name(name)?;
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         // A fresh, unlinked-first temporary file gets this mode and follows no planted link.

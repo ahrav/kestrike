@@ -552,14 +552,13 @@ impl FileLog {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a path with no file name or a name ending in `.tmp`: the writer stages a log at its path
-    /// with `.tmp` appended, so no log's path is another log's staging name.
+    /// `new` returns `InvalidInput` if `path` lacks a file name or has a file name ending in `.tmp` in any ASCII case.
+    /// The record writer appends `.tmp` to each record path for staging.
+    /// Reserving that suffix keeps record paths distinct from staging paths.
     pub fn new(path: PathBuf) -> io::Result<Self> {
-        let name = path.file_name().map(|name| name.as_encoded_bytes());
-        let staging = name.is_none_or(|name| name.ends_with(b".tmp"));
-        (!staging)
-            .then_some(Self { path, table: None })
-            .ok_or(io::ErrorKind::InvalidInput.into())
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        crate::bind::check_record_name(name)?;
+        Ok(Self { path, table: None })
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free

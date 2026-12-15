@@ -1915,20 +1915,31 @@ fn watermark_round_trips_through_its_file_log() {
     );
 
     let directory = fresh_directory("watermark");
-    for path in [
-        directory.join("mark.tmp"),
-        directory.join(".tmp"),
-        PathBuf::new(),
-        directory.join(".."),
-    ] {
-        assert_eq!(
-            FileLog::new(path.clone())
-                .map(|_| ())
-                .map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidInput),
-            "{path:?}: a log never takes another log's staging name"
-        );
-    }
+    let refused = [
+        ("mark.tmp", true),
+        ("mark.TMP", true),
+        ("mark.Tmp", true),
+        (".tmp", true),
+        ("", false),
+        ("..", false),
+    ];
+    let seen = refused.map(|(name, _)| {
+        let path = match name {
+            "" => PathBuf::new(),
+            name => directory.join(name),
+        };
+        let log = FileLog::new(path).map(|_| ()).map_err(|error| {
+            let text = error.to_string();
+            let named = text.contains(&format!("{name:?}")) && text.contains("\".tmp\"");
+            (error.kind(), named)
+        });
+        (name, log)
+    });
+    assert_eq!(
+        seen,
+        refused.map(|(name, staging)| (name, Err((std::io::ErrorKind::InvalidInput, staging)))),
+        "(the path's last name, (the refusal, the error names the staging name and the suffix))"
+    );
     for name in ["mark", "mark.next"] {
         let mut log = FileLog::new(directory.join(name)).unwrap();
         assert_eq!(

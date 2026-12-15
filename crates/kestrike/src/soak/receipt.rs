@@ -43,7 +43,7 @@ use super::store::STORE_DIR;
 use crate::bind::record_step::sync_directory;
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock,
-    REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
+    REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 
 /// `open_receipt` resolves every state-record lookup through the directory `state` holds. After those lookups and
@@ -445,10 +445,7 @@ fn digested(name: &[u8]) -> bool {
 /// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
 /// the case of ASCII letters. `STORE_DIR` is reserved because the soak store creates its directory under that name.
 fn reserved(name: &[u8]) -> bool {
-    let record = match name.len().checked_sub(STAGING_SUFFIX.len()) {
-        Some(at) if name[at..].eq_ignore_ascii_case(STAGING_SUFFIX.as_bytes()) => &name[..at],
-        _ => name,
-    };
+    let record = staged_record(name).unwrap_or(name);
     FIXED
         .iter()
         .any(|fixed| record.eq_ignore_ascii_case(fixed.as_bytes()))
