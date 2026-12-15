@@ -1796,8 +1796,11 @@ impl Drop for StandIn<'_> {
 }
 
 /// `WITNESSED` sets the minimum number of placements in which the watcher completes a whole lookup between the two
-/// `reads` loads.
+/// `reads` loads. Those loads bracket the sibling's reservation, both exchanges, the identity read and the stand-in's
+/// removal.
 const WITNESSED: u64 = 64;
+
+const PLACED: u64 = 256;
 
 #[test]
 fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exchange_leaves_no_directory()
@@ -1806,9 +1809,10 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
     let path = setup.state.as_path();
     let done = AtomicBool::new(false);
     let reads = AtomicU64::new(0);
-    let ((held, placed, witnessed), vacant) = std::thread::scope(|threads| {
+    let started = Instant::now();
+    let ((held, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
         let watcher = threads.spawn(|| {
-            let (started, mut vacant) = (Instant::now(), 0_u64);
+            let mut vacant = 0_u64;
             while !done.load(Ordering::Acquire) && started.elapsed() < WATCHDOG {
                 vacant += u64::from(std::fs::symlink_metadata(path).is_err());
                 reads.fetch_add(1, Ordering::AcqRel);
@@ -1817,18 +1821,21 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
         });
         let placements = {
             let _done = Done(&done);
-            let started = Instant::now();
             let (mut held, mut placed, mut witnessed) = (true, 0_u64, 0_u64);
             // Two lookups that end inside one placement include one that also began inside it, since the watcher
             // runs one lookup at a time.
-            while held && (placed < 256 || witnessed < WITNESSED) && started.elapsed() < WATCHDOG {
+            while held && (placed < PLACED || witnessed < WITNESSED) && started.elapsed() < WATCHDOG
+            {
                 let before = reads.load(Ordering::Acquire);
                 held = StandIn::new(path).holds(&setup.lock);
                 placed += 1;
                 let ended = reads.load(Ordering::Acquire).saturating_sub(before);
                 witnessed += u64::from(ended >= 2);
             }
-            (held, placed, witnessed)
+            // The watcher runs until `done` or a clock reading at or past `WATCHDOG`, so a reading below `WATCHDOG`
+            // behind the last placement shows that the watcher outlasted every placement.
+            let expired = started.elapsed() >= WATCHDOG;
+            (held, placed, witnessed, expired)
         };
         (placements, watcher.join().expect("the watcher"))
     });
@@ -1837,8 +1844,9 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
         "each stand-in's reserved name holds the locked directory"
     );
     assert!(
-        witnessed >= WITNESSED,
-        "of {placed} placements, those a lookup of the watcher began and ended inside: {witnessed}"
+        !expired && placed >= PLACED && witnessed >= WITNESSED,
+        "{placed} placements of {PLACED}, a lookup of the watcher begun and ended inside {witnessed} of \
+         {WITNESSED}, the placements ended by the watchdog of {WATCHDOG:?}: {expired}"
     );
     let reads = reads.into_inner();
     assert_eq!(
