@@ -65,14 +65,41 @@ fn stand_in(
     (status, began.elapsed(), scratch)
 }
 
-fn group_gone(scratch: &Scratch) -> bool {
+fn pgid(scratch: &Scratch) -> libc::pid_t {
     let text = std::fs::read_to_string(scratch.path().join("stand-in.pgid")).expect("the group id");
-    let group: libc::pid_t = text.trim().parse().expect("a group id");
+    text.trim().parse().expect("a group id")
+}
+
+fn members(group: libc::pid_t) -> Option<usize> {
+    let mut live = 0;
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let entry = entry.ok()?;
+        let numbered = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()));
+        let Some(stat) = numbered
+            .then(|| std::fs::read_to_string(entry.path().join("stat")).ok())
+            .flatten()
+        else {
+            continue;
+        };
+        let Some((_, fields)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = fields.split_whitespace();
+        let (state, pgrp) = (fields.next(), fields.nth(1));
+        if state != Some("Z") && pgrp == Some(group.to_string().as_str()) {
+            live += 1;
+        }
+    }
+    Some(live)
+}
+
+fn gone(group: libc::pid_t) -> bool {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
-        // SAFETY: Signal 0 makes `kill(-group, 0)` a read-only probe. `ESRCH` means the group is empty.
-        let sent = unsafe { libc::kill(-group, 0) };
-        if sent == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        if members(group) == Some(0) {
             return true;
         }
         if Instant::now() >= until {
@@ -82,17 +109,42 @@ fn group_gone(scratch: &Scratch) -> bool {
     }
 }
 
+fn group_gone(scratch: &Scratch) -> bool {
+    gone(pgid(scratch))
+}
+
 fn recorded(scratch: &Scratch, suffix: &str) -> String {
     std::fs::read_to_string(scratch.path().join(format!("stand-in.{suffix}")))
         .expect("a recorded file")
 }
 
 #[test]
+fn a_group_of_zombies_alone_is_gone_and_a_live_member_is_not() {
+    let mut exited = Command::new("true")
+        .process_group(0)
+        .spawn()
+        .expect("a child");
+    let group = exited.id() as libc::pid_t;
+    assert!(gone(group), "an unreaped, exited leader is a zombie");
+    exited.wait().expect("the child is reaped");
+    let mut live = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .expect("a child");
+    let group = live.id() as libc::pid_t;
+    assert_eq!(members(group), Some(1));
+    live.kill().expect("the child is killed");
+    live.wait().expect("the child is reaped");
+}
+
+#[test]
 fn a_stand_in_that_outlives_its_deadline_is_stopped_at_it() {
     let (status, took, scratch) = stand_in("sleep 30", 1, 10, &AtomicI32::new(0));
     assert_eq!(status, Status::Sent(124));
+    // The deadline plus the grace is 11 seconds; 6 leaves room for a loaded host.
     assert!(
-        took >= Duration::from_secs(1) && took < Duration::from_millis(2500),
+        took >= Duration::from_secs(1) && took < Duration::from_secs(6),
         "{took:?}"
     );
     assert_eq!(recorded(&scratch, "status"), "sent 124\n");
@@ -104,12 +156,13 @@ fn a_stand_in_deaf_to_sigterm_takes_sigkill_a_grace_later() {
     let (status, took, scratch) = stand_in(
         "trap '' TERM; sleep 30 & wait; sleep 30",
         1,
-        3,
+        5,
         &AtomicI32::new(0),
     );
     assert_eq!(status, Status::Sent(124));
+    // SIGKILL is due at 6 seconds; a second grace would end the phase at 11.
     assert!(
-        took >= Duration::from_secs(4) && took < Duration::from_millis(6500),
+        took >= Duration::from_secs(6) && took < Duration::from_secs(10),
         "{took:?}"
     );
     assert!(group_gone(&scratch));
@@ -120,7 +173,7 @@ fn a_grandchild_holding_the_streams_holds_the_phase_to_its_deadline() {
     let (status, took, scratch) = stand_in("sleep 30 & exit 0", 1, 10, &AtomicI32::new(0));
     assert_eq!(status, Status::Sent(124));
     assert!(
-        took >= Duration::from_secs(1) && took < Duration::from_millis(2500),
+        took >= Duration::from_secs(1) && took < Duration::from_secs(6),
         "{took:?}"
     );
     assert!(group_gone(&scratch));
@@ -236,4 +289,494 @@ fn a_phase_sees_the_passed_variables_and_its_own_alone() {
             .lines()
             .any(|line| line == "KESTRIKE_REQUIRE_BODY=1")
     );
+}
+
+fn refused_with(
+    name: &str,
+    argv: &[&str],
+    seconds: u64,
+    grace: u64,
+    stop: i32,
+) -> (String, Scratch) {
+    let scratch = fresh();
+    let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+    let phase = Phase {
+        name,
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &[],
+        seconds,
+    };
+    let stop = AtomicI32::new(stop);
+    let context = Context {
+        dir: scratch.path(),
+        grace,
+        stop: &stop,
+    };
+    let detail = run(&phase, &context, &mut Clock::default())
+        .expect_err("a refused phase")
+        .detail;
+    (detail, scratch)
+}
+
+fn entries(scratch: &Scratch) -> usize {
+    std::fs::read_dir(scratch.path())
+        .expect("the directory")
+        .count()
+}
+
+#[test]
+fn a_phase_with_no_program_or_a_name_that_leaves_its_directory_is_refused_unrun() {
+    let (detail, scratch) = refused_with("stand-in", &[], 60, 10, 0);
+    assert!(detail.contains("no program"), "{detail}");
+    assert_eq!(entries(&scratch), 0);
+    for name in ["../stand-in", "a/b", "", ".", ".."] {
+        let (detail, scratch) = refused_with(name, &["true"], 60, 10, 0);
+        assert!(detail.contains("one path component"), "{name}: {detail}");
+        assert_eq!(entries(&scratch), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_deadline_out_of_range_is_refused_before_the_spawn() {
+    let (detail, scratch) = refused_with("stand-in", &["sh", "-c", "touch ran"], u64::MAX, 10, 0);
+    assert!(detail.contains("out of range"), "{detail}");
+    assert_eq!(entries(&scratch), 0);
+    let (status, took, scratch) = stand_in("exec sleep 30", 1, u64::MAX, &AtomicI32::new(0));
+    assert_eq!(status, Status::Sent(124));
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert!(group_gone(&scratch));
+}
+
+#[test]
+fn a_stop_flag_of_another_signal_stops_the_group_and_is_refused() {
+    let (detail, scratch) = refused_with("stand-in", &["sleep", "30"], 60, 10, libc::SIGHUP);
+    assert!(detail.contains("neither SIGINT nor SIGTERM"), "{detail}");
+    assert!(!scratch.path().join("stand-in.status").exists());
+    assert!(group_gone(&scratch));
+}
+
+#[test]
+fn a_stream_over_the_limit_stops_the_group_and_leaves_no_status() {
+    let over = crate::ledger::READ_LIMIT + 4096;
+    for (stream, redirect) in [("out", ""), ("err", " >&2")] {
+        let script = format!("head -c {over} /dev/zero{redirect}; exec sleep 30");
+        let began = Instant::now();
+        let (detail, scratch) = refused_with("stand-in", &["sh", "-c", &script], 20, 10, 0);
+        assert!(began.elapsed() < Duration::from_secs(15), "{stream}");
+        assert!(
+            detail.contains(&format!("more than {} bytes", crate::ledger::READ_LIMIT)),
+            "{stream}: {detail}"
+        );
+        let kept = std::fs::metadata(scratch.path().join(format!("stand-in.{stream}")))
+            .expect("the stream file")
+            .len();
+        assert_eq!(kept, crate::ledger::READ_LIMIT + 1, "{stream}");
+        assert!(!scratch.path().join("stand-in.status").exists(), "{stream}");
+        assert!(group_gone(&scratch), "{stream}");
+    }
+}
+
+const HELPER: &str = "KESTRIKE_JUDGES_PHASE_HELPER";
+
+#[test]
+fn helper() {
+    let Ok(case) = std::env::var(HELPER) else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var_os("KESTRIKE_JUDGES_PHASE_DIR").expect("a directory"));
+    // SAFETY: an all-zero `sigaction` is SIG_DFL with no flags and an empty mask.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    match case.as_str() {
+        "ignored" => action.sa_sigaction = libc::SIG_IGN,
+        "nocldwait" => action.sa_flags = libc::SA_NOCLDWAIT,
+        _ => {}
+    }
+    // SAFETY: `action` is a valid SIGCHLD disposition, and each helper process runs a single case.
+    assert_eq!(
+        unsafe { libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut()) },
+        0
+    );
+    let words: &[&str] = if case == "environment" {
+        &["env"]
+    } else {
+        &["sleep", "30"]
+    };
+    let argv: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+    let env = [("KESTRIKE_REQUIRE_BODY".to_owned(), "1".to_owned())];
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: &dir,
+        env: &env,
+        seconds: 60,
+    };
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: &dir,
+        grace: 10,
+        stop: &stop,
+    };
+    match run(&phase, &context, &mut Clock::default()) {
+        Ok(status) => println!("helper: ran: {status:?}"),
+        Err(verdict) => println!("helper: refused: {}", verdict.detail),
+    }
+}
+
+fn helper_process(case: &str, dir: &Path) -> std::process::Command {
+    let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+    command
+        .args([
+            "--exact",
+            "phase::tests::helper",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HELPER, case)
+        .env("KESTRIKE_JUDGES_PHASE_DIR", dir)
+        .stdin(Stdio::null());
+    command
+}
+
+#[test]
+fn a_judge_whose_children_are_reaped_unseen_runs_no_phase() {
+    for case in ["ignored", "nocldwait"] {
+        let scratch = fresh();
+        let output = helper_process(case, scratch.path())
+            .output()
+            .expect("the helper");
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{case}: {printed}");
+        assert!(
+            printed.contains("helper: refused: SIGCHLD"),
+            "{case}: {printed}"
+        );
+        assert_eq!(entries(&scratch), 0, "{case}");
+    }
+}
+
+#[test]
+fn a_phase_passes_each_of_the_six_variables_and_clears_the_rest() {
+    let scratch = fresh();
+    let mut helper = helper_process("environment", scratch.path());
+    let seeded = |key: &str| match key {
+        "PATH" => std::env::var("PATH").expect("the test's own PATH"),
+        key => format!("/seeded/{key}"),
+    };
+    for key in PASSED {
+        helper.env(key, seeded(key));
+    }
+    let output = helper
+        .env("RUSTFLAGS", "--cfg sentinel")
+        .output()
+        .expect("the helper");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let printed = recorded(&scratch, "out");
+    let mut lines: Vec<&str> = printed.lines().collect();
+    lines.sort_unstable();
+    let mut wanted: Vec<String> = PASSED
+        .iter()
+        .map(|key| format!("{key}={}", seeded(key)))
+        .collect();
+    wanted.push("KESTRIKE_REQUIRE_BODY=1".to_owned());
+    wanted.sort_unstable();
+    assert_eq!(lines, wanted);
+}
+
+#[test]
+fn a_killed_judge_takes_its_phase_with_it() {
+    let scratch = fresh();
+    let mut helper = helper_process("parent-death", scratch.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("the helper");
+    let until = Instant::now() + Duration::from_secs(20);
+    let written = scratch.path().join("stand-in.pgid");
+    while !std::fs::read_to_string(&written).is_ok_and(|text| text.ends_with('\n')) {
+        assert!(Instant::now() < until, "the helper's phase started");
+        thread::sleep(POLL);
+    }
+    let group = pgid(&scratch);
+    assert_eq!(members(group), Some(1));
+    helper.kill().expect("the helper is killed");
+    helper.wait().expect("the helper is reaped");
+    assert!(gone(group), "the phase's child outlived its killed judge");
+}
+
+#[test]
+fn a_child_event_reads_only_its_terminal_codes() {
+    assert_eq!(
+        decode(libc::CLD_EXITED, 3).ok(),
+        Some(Some(Status::Exited(3)))
+    );
+    assert_eq!(
+        decode(libc::CLD_KILLED, 9).ok(),
+        Some(Some(Status::Signaled(9)))
+    );
+    assert_eq!(
+        decode(libc::CLD_DUMPED, 11).ok(),
+        Some(Some(Status::Signaled(11)))
+    );
+    for code in [libc::CLD_TRAPPED, libc::CLD_STOPPED, libc::CLD_CONTINUED] {
+        assert_eq!(decode(code, libc::SIGTRAP).ok(), Some(None), "{code}");
+    }
+    assert!(decode(99, 0).is_err());
+}
+
+#[test]
+fn a_capture_keeps_one_byte_past_its_limit() {
+    let scratch = fresh();
+    for (bytes, kept, fits) in [
+        (&b"abc"[..], 3, true),
+        (b"abcd", 4, true),
+        (b"abcdefgh", 5, false),
+    ] {
+        let path = scratch.path().join(format!("capture-{kept}"));
+        let file = File::create_new(&path).expect("a file");
+        let captured = capture(&mut &bytes[..], &file, 4);
+        assert_eq!(captured.is_ok(), fits, "{captured:?}");
+        assert_eq!(std::fs::metadata(&path).expect("the file").len(), kept);
+    }
+}
+
+#[test]
+fn an_owned_child_dropped_early_takes_its_group_and_is_reaped() {
+    let child = Command::new("sh")
+        .args(["-c", "sleep 30 & exec sleep 30"])
+        .process_group(0)
+        .spawn()
+        .expect("a child");
+    let pid = child.id() as libc::pid_t;
+    let until = Instant::now() + Duration::from_secs(10);
+    while members(pid) != Some(2) {
+        assert!(Instant::now() < until, "the group holds two members");
+        thread::sleep(POLL);
+    }
+    drop(Owned { child, armed: true });
+    assert!(gone(pid));
+    let reaped = exited(pid).expect_err("the child was reaped");
+    assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD));
+}
+
+fn with_sync(script: &str, seconds: u64, sync: Sync) -> (Judged<Status>, Duration, Scratch) {
+    let scratch = fresh();
+    let argv: Vec<String> = ["sh", "-c", script]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &[],
+        seconds,
+    };
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let began = Instant::now();
+    let status = run_with(&phase, &context, &mut Clock::default(), sync);
+    (status, began.elapsed(), scratch)
+}
+
+#[test]
+fn a_sync_slower_than_the_deadline_keeps_the_childs_own_end() {
+    fn slow(file: &File) -> io::Result<()> {
+        thread::sleep(Duration::from_millis(1500));
+        file.sync_all()
+    }
+    let (status, took, scratch) = with_sync("echo out; exit 0", 1, slow);
+    assert_eq!(status.expect("the phase runs"), Status::Exited(0));
+    assert!(took >= Duration::from_millis(1500), "{took:?}");
+    assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+}
+
+#[test]
+fn a_failed_sync_of_a_stream_leaves_no_status() {
+    fn failing(_: &File) -> io::Result<()> {
+        Err(io::Error::other("a failed sync"))
+    }
+    let (status, _, scratch) = with_sync("echo out; exit 0", 60, failing);
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(detail.contains("a failed sync"), "{detail}");
+    assert!(!scratch.path().join("stand-in.status").exists());
+}
+
+#[test]
+fn a_deadline_already_passed_stops_the_group_at_the_first_poll() {
+    let scratch = fresh();
+    let child = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .expect("a child");
+    let mut owned = Owned { child, armed: true };
+    let (done, events) = mpsc::channel();
+    let ended = |index: usize| {
+        let done = done.clone();
+        thread::spawn(move || {
+            let _ = done.send(Event::Ended(index, Ok(())));
+        })
+    };
+    let readers = [ended(0), ended(1)];
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(5))
+        .unwrap_or_else(Instant::now);
+    let began = Instant::now();
+    let (status, _) = watch(&mut owned, past, &context, "stand-in", &events, &readers)
+        .expect("the phase is watched");
+    assert_eq!(status, Status::Sent(124));
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn a_stop_or_a_deadline_seen_with_the_childs_end_is_recorded_as_the_stop() {
+    for (script, seconds, signal, code) in [
+        ("kill -TERM $$", 60, libc::SIGTERM, 143),
+        ("exit 0", 60, libc::SIGINT, 130),
+        ("exit 0", 0, 0, 124),
+    ] {
+        let (status, _, scratch) = stand_in(script, seconds, 10, &AtomicI32::new(signal));
+        assert_eq!(status, Status::Sent(code), "{script}");
+        assert_eq!(recorded(&scratch, "status"), format!("sent {code}\n"));
+    }
+}
+
+#[test]
+fn a_member_left_behind_by_an_ended_child_takes_the_last_sigkill() {
+    let (status, took, scratch) = stand_in(
+        "sleep 30 >/dev/null 2>&1 & exit 0",
+        60,
+        10,
+        &AtomicI32::new(0),
+    );
+    assert_eq!(status, Status::Exited(0));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+    assert!(group_gone(&scratch));
+}
+
+#[test]
+fn a_stream_held_outside_the_group_ends_the_phase_two_graces_after_its_deadline() {
+    let script = "setsid sh -c 'echo $$ > held.pid; exec sleep 30' & exit 0";
+    let (status, took, scratch) = stand_in(script, 1, 1, &AtomicI32::new(0));
+    let held = std::fs::read_to_string(scratch.path().join("held.pid")).expect("the holder's id");
+    let held: libc::pid_t = held.trim().parse().expect("a process id");
+    // SAFETY: `kill` takes integer arguments; `held` is the holder this case started.
+    unsafe { libc::kill(held, libc::SIGKILL) };
+    assert_eq!(status, Status::Sent(124));
+    assert!(
+        took >= Duration::from_secs(3) && took < Duration::from_secs(8),
+        "{took:?}"
+    );
+    assert_eq!(recorded(&scratch, "status"), "sent 124\n");
+}
+
+fn state(pid: libc::pid_t) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().next().map(str::to_owned)
+}
+
+#[test]
+fn an_exited_child_stays_unreaped_until_the_last_signal_to_its_group() {
+    let scratch = fresh();
+    let argv: Vec<String> = ["sh", "-c", "sleep 30 & exit 0"]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+    let stop = AtomicI32::new(0);
+    thread::scope(|scope| {
+        let phase = Phase {
+            name: "stand-in",
+            argv: &argv,
+            cwd: scratch.path(),
+            env: &[],
+            seconds: 2,
+        };
+        let context = Context {
+            dir: scratch.path(),
+            grace: 1,
+            stop: &stop,
+        };
+        let began = Instant::now();
+        let ran = scope.spawn(move || run(&phase, &context, &mut Clock::default()));
+        let written = scratch.path().join("stand-in.pgid");
+        while !std::fs::read_to_string(&written).is_ok_and(|text| text.ends_with('\n')) {
+            thread::sleep(POLL);
+        }
+        let leader = pgid(&scratch);
+        while state(leader).as_deref() != Some("Z") {
+            assert!(
+                began.elapsed() < Duration::from_millis(1500),
+                "the leader exits"
+            );
+            thread::sleep(POLL);
+        }
+        while began.elapsed() < Duration::from_millis(1800) {
+            assert_eq!(
+                state(leader).as_deref(),
+                Some("Z"),
+                "the leader stays unreaped"
+            );
+            thread::sleep(POLL);
+        }
+        assert_eq!(
+            ran.join().expect("the phase").expect("the phase runs"),
+            Status::Sent(124)
+        );
+        assert_eq!(state(leader), None, "the leader is reaped");
+    });
+}
+
+#[test]
+fn a_phase_runs_in_its_directory_and_the_clock_spans_the_phases() {
+    let scratch = fresh();
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let mut clock = Clock::default();
+    let argv = vec!["pwd".to_owned()];
+    for name in ["first", "second"] {
+        let phase = Phase {
+            name,
+            argv: &argv,
+            cwd: scratch.path(),
+            env: &[],
+            seconds: 60,
+        };
+        let before = clock.first;
+        let last = clock.last;
+        assert_eq!(
+            run(&phase, &context, &mut clock).expect("the phase runs"),
+            Status::Exited(0)
+        );
+        if let Some(before) = before {
+            assert_eq!(clock.first, Some(before));
+        }
+        assert!(clock.last > last && clock.last >= clock.first.map(|(at, _)| at));
+    }
+    let printed = std::fs::read_to_string(scratch.path().join("first.out")).expect("the output");
+    let canonical = scratch.path().canonicalize().expect("the directory");
+    assert_eq!(printed, format!("{}\n", canonical.display()));
 }
