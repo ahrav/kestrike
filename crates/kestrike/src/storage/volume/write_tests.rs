@@ -1,18 +1,36 @@
 //! The fill write path's in-flight right and its write-set array over the simulated device: a set's first command of an interval with nothing outstanding installs the set's one right from a zero count on its `Filling` slot before the driver call, in the set's first interval and again in a second one, and panics before that call when the slot's word refuses the install; and when the array is full while an ended fill's write is still at the device, a new fill's first receive leaves two sets in the array, where it leaves one when that write completed first, and once the held write and the new fill's tail write have reached their terminals the ended fill's slot counts no right and the new fill's progress holds its tail's units as completed.
+//!
+//! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. In the written arm the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract. The scenario asserts its premises and returns its readings; each test judges the readings of its property:
+//! - until the held command's terminal the slot counts one right, service holds the slot and no reservation receives a unit of the extent; the terminal, of either status, releases the right, and the extent is granted again;
+//! - that terminal changes nothing a recovery reads: the metadata region's bytes, the index's sequence word and count of visible keys, the membership and the neighbour's bytes are equal before and after it; a written terminal changes the bytes of its own command's range alone, and a failed terminal moves no byte;
+//! - after the landing one held slot names the extent, fill B's read ends in the header's identity refusal with no byte delivered, and the neighbour reads its own bytes.
 
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::Ordering;
 
+use super::super::allocation::AllocationId;
 use super::super::attempt_tests::service;
-use super::super::device::{IO_UNIT, Operation, PoolKind};
+use super::super::budget::WorkBudget;
+use super::super::device::sim::{Attempt, Fault};
+use super::super::device::{DeviceStatus, IO_UNIT, Operation, PoolKind};
 use super::super::grace_tests::refs;
+use super::super::ledger::SlotPartition;
 use super::super::owner::Pool;
-use super::super::owner_fixture::write_tokens;
-use super::super::publish_tests::key;
-use super::super::volume_fixture::{DEPTH, Device, ample_io, settle, step};
+use super::super::owner_fixture::{write_tokens, writes_from};
+use super::super::publish_tests::{TRIES, budget, key};
+use super::super::record::HeaderMismatch;
+use super::super::tables::{SlotIndex, SlotState};
+use super::super::volume_fixture::{
+    DEPTH, Device, MEDIA, ample_io, arena_with, device_byte, drive, read_back, settle, step,
+};
 use super::super::word;
-use super::super::writable_tests::{bytes, reserve, wide};
-use super::volume_tests::{TICK, arena, attach, storage, write, write_set};
+use super::super::writable_tests::{bytes, partition, reserve, wide, wide_over};
+use super::super::{RawPartition, ReserveError};
+use super::volume_tests::{TICK, TestVolume, arena, attach, storage, write, write_set};
 use super::write_guard::{self, Guarded};
+use super::{RawRead, ReadStatus};
+use crate::index::{Key, ShardIndex};
 
 /// The panic `Volume::write_at` raises when the slot's word refuses the install.
 const REFUSED: &str = "a filling slot's count is nonzero or its word names another object";
@@ -466,4 +484,613 @@ fn reclaims_around(held: bool, sets: u32) {
 #[should_panic(expected = "the reclaim takes every ended set with nothing outstanding")]
 fn negative_control_a_reclaimed_set_whose_write_the_check_holds_fails_the_set_count() {
     reclaims_around(false, 2);
+}
+
+/// Payload units of the held-write scenario's volume: the neighbour's one, fill A's nine, three reservations of
+/// two and the allocator's clean reserve of one. The reservations beside fill A's extent therefore end for want of
+/// units. Seven units are free outside fill A's extent, fewer than fill B's nine with the reserve's one, so a grant
+/// to fill B takes units of fill A's extent; the allocator places it at the start of the one free run, which is
+/// fill A's first unit.
+const UNITS: usize = 1 + 9 + 3 * 2 + 1;
+
+/// The byte `key` builds fill A's key from; a refill under that key is the same-key case.
+const A_KEY: u8 = 1;
+
+/// The status of the late terminal that ends fill A's held write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Written,
+    Failed,
+}
+
+/// The state a negative control plants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plant {
+    /// The slot's count is zero while the held command is outstanding.
+    ZeroCount,
+    /// The read after the landing expects the stale image's identity, as an index entry naming fill A would.
+    StaleIdentity,
+}
+
+/// What the scenario read while fill A's header write was held.
+struct Hold {
+    /// The slot's count with the held command alone outstanding, behind the sibling's failed terminal, and again
+    /// after the abort, the service and the reservations.
+    count: [usize; 2],
+    /// The volume's write sets after the abort.
+    sets: u32,
+    /// Obligations service returned and slots it held after the abort.
+    pass: (usize, usize),
+    /// Reservations the allocator granted before it refused one.
+    granted: usize,
+    /// Why the allocator refused that one.
+    refusal: ReserveError,
+    /// The bytes the allocator's raw partition counts free at that refusal.
+    free: usize,
+    /// Whether a granted reservation shares a unit with fill A's extent.
+    overlap: bool,
+}
+
+/// What a recovery reads: the media, the index shard's words and the pool's membership.
+struct Snapshot {
+    /// Every byte of the media.
+    media: Vec<u8>,
+    /// The index shard's sequence word and its count of visible keys.
+    index: (u64, usize),
+    /// Each slot's membership step word.
+    steps: Vec<u64>,
+    /// The member count, the members' extent rows and the last insert step.
+    counts: [u64; 3],
+}
+
+/// What the scenario read from the late terminal to the service behind it.
+struct Ended {
+    /// The slot's count once the device settled.
+    count: usize,
+    /// The volume's write sets once the device settled.
+    sets: u32,
+    /// Obligations the service after the terminal returned and slots it held.
+    pass: (usize, usize),
+    /// The slot's state after that service.
+    state: SlotState,
+    /// The allocator's two partitions before fill A and after that service.
+    ledger: [(RawPartition, SlotPartition); 2],
+    /// What a recovery reads, before the terminal and after that service.
+    recovery: [Snapshot; 2],
+    /// The metadata region's byte range on the media.
+    metadata: Range<usize>,
+    /// The neighbour extent's byte range on the media.
+    neighbour: Range<usize>,
+    /// The write attempt the device recorded for the held command, in the written arm.
+    attempt: Option<Attempt>,
+}
+
+/// What the scenario read after the held command's recorded attempt landed again on the reused extent.
+struct Landing {
+    /// How the read of fill B's object ended, and the count of payload bytes it delivered.
+    read: (ReadStatus, usize),
+    /// How the neighbour's read ended, and whether it delivered the neighbour's payload.
+    neighbour: (ReadStatus, bool),
+    /// The held slots whose extent shares a byte with the reused extent, read from the slot table.
+    holders: Vec<AllocationId>,
+    /// Fill B's allocation.
+    owner: AllocationId,
+    /// The allocation word the stale image's header names, fill A's.
+    stale: u64,
+}
+
+/// The readings of one run. The scenario ends at the hold when those readings show it broken, since the held
+/// command's terminal would then release a right the slot no longer counts. It ends at the service after the
+/// terminal when that service leaves the slot held or the partitions short of their reading before the fill,
+/// since fill B then has no freed extent to take. It ends behind fill B's read in the failed arm, which records
+/// no attempt to land.
+struct Run {
+    hold: Hold,
+    /// The readings from the late terminal on, of a run whose hold kept.
+    ended: Option<Ended>,
+    /// The readings behind the stale landing, of a written arm whose terminal released the extent.
+    landing: Option<Landing>,
+}
+
+/// Runs the held-write scenario on one storage of eight slots and [`UNITS`] payload units and one simulated device
+/// that records its write attempts once the volume is bootstrapped, with the late terminal `late` names and fill B
+/// under the key `refill`, and returns its readings. Fill A's key is `key(A_KEY)`. `plant` sets a negative
+/// control's state. The steps:
+/// 1. One neighbour object is published.
+/// 2. Fill A receives its whole payload and submits its record as three write commands. A payload command is given
+///    a failed status, the command that writes the header at the extent's first byte is held, and the device is
+///    stepped until the held command alone is outstanding.
+/// 3. The owner aborts the fill, service runs once, and reservations are taken until the allocator refuses one.
+/// 4. A snapshot of what a recovery reads.
+/// 5. The late terminal: the hold ends and the command executes, or it is first given a failed status and moves no
+///    byte.
+/// 6. Once the device settles: the count, the write sets, a second service, the ledger and a second snapshot.
+/// 7. Fill B of A's size takes A's extent, is published and reads back its own bytes.
+/// 8. In the written arm the attempt the device recorded for the held command lands on the media again, and fill
+///    B's object and the neighbour are read.
+fn held_write(late: Late, refill: Key, plant: Option<Plant>) -> Run {
+    use super::super::volume_fixture::BUFFER;
+    /// The failed status of the sibling's terminal and of the late terminal's failed arm.
+    const FAILED: Fault = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
+
+    let storage = wide_over(4, 8, UNITS);
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.control.record_attempts();
+    let pool = storage.live_pool().expect("live");
+    let snapshot = |dev: &Device<'_, '_>| {
+        let shard = storage.shard_report(ShardIndex(0)).expect("a shard");
+        Snapshot {
+            media: dev.control.device(0, MEDIA as usize),
+            index: (shard.sequence, shard.visible),
+            steps: (pool.steps().iter())
+                .map(|step| step.load(Ordering::Relaxed))
+                .collect(),
+            counts: [
+                pool.eligible.load(Ordering::Relaxed) as u64,
+                pool.member_rows.load(Ordering::Relaxed),
+                pool.insert_step.load(Ordering::Relaxed),
+            ],
+        }
+    };
+    let on_device = |slot: usize| {
+        let locator = pool.records()[slot].locator();
+        let start = device_byte(&storage, locator);
+        start..start + locator.len_units() as usize * IO_UNIT
+    };
+
+    // Step 1.
+    let near = bytes(300, 9);
+    let mut fill = reserve(&storage, &key(9), 4, near.len() - 4)
+        .expect("premise: the neighbour's reservation");
+    dev.fill(&mut fill, &near);
+    let neighbour = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .expect("premise: the neighbour publishes");
+    let before_fill = partition(&storage);
+
+    // Step 2.
+    let len = 2 * BUFFER as usize + 100;
+    let stale_payload = bytes(len, 1);
+    let mut a = reserve(&storage, &key(A_KEY), 4, len - 4).expect("premise: fill A's reservation");
+    let (slot, stale) = (a.id().slot_index(), a.id().record_tag());
+    let extent = on_device(slot);
+    assert_eq!(
+        a.receive(&mut dev.volume, &stale_payload, &mut ample_io()),
+        Ok(len),
+        "premise: fill A takes its whole payload"
+    );
+    let commands = writes_from(&dev.control, extent.start as u64);
+    let [sibling, _, header] = commands[..] else {
+        panic!("premise: fill A's record is three write commands, not {commands:?}");
+    };
+    assert_eq!(
+        writes_from(&dev.control, extent.start as u64 + 1),
+        commands[..2],
+        "premise: the last command writes the header at the extent's first byte"
+    );
+    dev.control.fault(sibling, FAILED);
+    dev.control.hold(header);
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        if a.progress(&dev.volume).outstanding_commands == 1 {
+            break;
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    let progress = a.progress(&dev.volume);
+    assert_eq!(
+        (
+            progress.outstanding_commands,
+            progress.failed,
+            dev.control.outstanding()
+        ),
+        (1, true, 1),
+        "premise: the sibling's terminal failed and the held command alone is outstanding"
+    );
+    let held_count = pool.refs(slot);
+    if plant == Some(Plant::ZeroCount) {
+        pool.set_refs(slot, 0);
+    }
+
+    // Step 3.
+    a.abort();
+    let pass = storage
+        .service(&mut WorkBudget::new(1 << 12))
+        .expect("service");
+    let mut others = Vec::new();
+    let refusal = loop {
+        match storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
+            Ok(other) => others.push(other),
+            Err(refusal) => break refusal,
+        }
+    };
+    let shares = |bytes: Range<usize>| bytes.start < extent.end && extent.start < bytes.end;
+    let hold = Hold {
+        count: [held_count, pool.refs(slot)],
+        sets: dev.volume.write_sets(),
+        pass: (pass.serviced, pass.held),
+        granted: others.len(),
+        refusal,
+        free: partition(&storage).0.free,
+        overlap: (others.iter()).any(|other| shares(on_device(other.id().slot_index()))),
+    };
+    if (hold.count, hold.pass, hold.overlap) != ([1, 1], (0, 1), false) {
+        return Run {
+            hold,
+            ended: None,
+            landing: None,
+        };
+    }
+    // Each cancel returns its reservation's extent here, so the service after the terminal has fill A's slot alone
+    // to act on.
+    for other in others {
+        other
+            .cancel()
+            .expect("premise: a reservation nothing wrote rolls back");
+    }
+    assert_ne!(
+        partition(&storage),
+        before_fill,
+        "premise: the held extent stands in the allocator's partitions"
+    );
+
+    // Step 4.
+    let before = snapshot(&dev);
+
+    // Step 5.
+    let report = dev.volume.report();
+    let terminals = (report.writes_done, report.writes_failed);
+    let recorded = dev.control.attempts().len();
+    if late == Late::Failed {
+        dev.control.fault(header, FAILED);
+    }
+    dev.control.release(header);
+    settle(&mut dev.volume, &dev.control);
+    let settled = dev.volume.report();
+    let written = late == Late::Written;
+    assert_eq!(
+        (
+            settled.writes_done - terminals.0,
+            settled.writes_failed - terminals.1
+        ),
+        (u64::from(written), u64::from(!written)),
+        "premise: the held command's one terminal reaches the volume with the arm's status"
+    );
+    let mut attempts = dev.control.attempts().split_off(recorded);
+    assert_eq!(
+        attempts.len(),
+        usize::from(written),
+        "premise: the held command moves its bytes once in the written arm and moves none in the failed arm"
+    );
+    let attempt = attempts.pop();
+    assert!(
+        attempt.as_ref().is_none_or(|attempt| {
+            attempt.start as usize == extent.start && attempt.bytes.len() <= extent.len()
+        }),
+        "premise: the recorded attempt is the held command's, inside fill A's extent from its first byte"
+    );
+
+    // Step 6.
+    let released = (pool.refs(slot), dev.volume.write_sets());
+    let last_pass = storage
+        .service(&mut WorkBudget::new(1 << 12))
+        .expect("service");
+    settle(&mut dev.volume, &dev.control);
+    let ended = Ended {
+        count: released.0,
+        sets: released.1,
+        pass: (last_pass.serviced, last_pass.held),
+        state: storage.slot_state(SlotIndex(slot)).expect("a slot").0,
+        ledger: [before_fill, partition(&storage)],
+        recovery: [before, snapshot(&dev)],
+        metadata: 0..pool.descriptor().geometry.metadata_units() as usize * IO_UNIT,
+        neighbour: on_device(neighbour.id().slot_index()),
+        attempt,
+    };
+    if ended.state != SlotState::Free || ended.ledger[0] != ended.ledger[1] {
+        return Run {
+            hold,
+            ended: Some(ended),
+            landing: None,
+        };
+    }
+
+    // Step 7. The fill service releases fill A's departed attempt record, which a second attempt on A's key waits
+    // for.
+    service(&storage);
+    let payload = bytes(len, 2);
+    let mut b = reserve(&storage, &refill, 4, len - 4).expect("premise: fill B's reservation");
+    let owner = b.id();
+    assert_eq!(
+        on_device(owner.slot_index()),
+        extent,
+        "premise: fill B takes fill A's extent"
+    );
+    dev.fill(&mut b, &payload);
+    let lease = b
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .expect("premise: fill B publishes");
+    let own = read_back(&mut dev.volume, &dev.control, &lease);
+    assert_eq!(
+        (own.status, own.bytes == payload),
+        (ReadStatus::Complete, true),
+        "fill B, on the freed extent, reads back its own bytes"
+    );
+    let published = snapshot(&dev);
+    let behind_service = &ended.recovery[1];
+    assert!(
+        published.index.0 != behind_service.index.0
+            && published.steps != behind_service.steps
+            && published.counts != behind_service.counts,
+        "premise: a publication moves the index's sequence word, a slot's step word and the membership's counts"
+    );
+
+    // Step 8.
+    let Some(attempt) = ended.attempt.as_ref() else {
+        return Run {
+            hold,
+            ended: Some(ended),
+            landing: None,
+        };
+    };
+    let unit = dev.control.device(extent.start, IO_UNIT);
+    dev.control.land_attempt(attempt);
+    assert!(
+        dev.control.device(extent.start, IO_UNIT) != unit,
+        "premise: the landing changes the bytes of the extent's first unit"
+    );
+    let read = if plant == Some(Plant::StaleIdentity) {
+        let expected = RawRead {
+            key: key(A_KEY),
+            allocation: stale,
+            ..TestVolume::request(pool, owner, &refill)
+        };
+        let op = (dev.volume.read_raw(&expected, u64::MAX)).expect("premise: the read is admitted");
+        let read = drive(&mut dev.volume, &dev.control, op);
+        assert!(
+            !read.bytes.is_empty() && stale_payload.starts_with(&read.bytes),
+            "premise: the read that expects the stale identity is served bytes of fill A's payload"
+        );
+        read
+    } else {
+        read_back(&mut dev.volume, &dev.control, &lease)
+    };
+    let near_read = read_back(&mut dev.volume, &dev.control, &neighbour);
+    let mut held = Vec::new();
+    let unlisted = storage.held_extents_into(&mut held).expect("live");
+    assert_eq!(
+        unlisted, 0,
+        "premise: the lens reads every held slot's extent"
+    );
+    held.retain(|held| shares(held.bytes.start as usize..held.bytes.end as usize));
+    let landing = Landing {
+        read: (read.status, read.bytes.len()),
+        neighbour: (near_read.status, near_read.bytes == near),
+        holders: held.into_iter().map(|held| held.holder).collect(),
+        owner,
+        stale,
+    };
+    Run {
+        hold,
+        ended: Some(ended),
+        landing: Some(landing),
+    }
+}
+
+/// Step 3's no-overlap judgment: the reservations ended for want of units, and none received a unit of fill A's
+/// extent while its write was held.
+fn no_reservation_overlaps(hold: &Hold) {
+    assert!(
+        hold.granted > 0,
+        "premise: the allocator grants reservations beside the held extent"
+    );
+    assert_eq!(
+        hold.refusal,
+        ReserveError::CleanReserve,
+        "premise: the allocator refuses the next reservation for want of free units"
+    );
+    assert!(
+        !hold.overlap,
+        "a reservation received a unit of an extent under a held write: service returned {} and held {}",
+        hold.pass.0, hold.pass.1
+    );
+}
+
+/// Judges the hold and its release. While the held command is outstanding the slot counts one right, the write set
+/// outlives its fill, service holds the slot, and the allocator refuses a reservation for want of units with the
+/// fill's nine units held. The command's terminal releases the right and frees the write set, service then returns
+/// the slot and leaves it free, and the allocator's partitions equal their reading before the fill. Returns the
+/// readings from the terminal on; behind these judgments the scenario ran step 7, the refill of the freed extent.
+fn held_until_its_terminal(run: &Run) -> &Ended {
+    let hold = &run.hold;
+    assert_eq!(
+        hold.count,
+        [1, 1],
+        "the slot counts one right while the held command is outstanding: behind its sibling's failed terminal, \
+         and after the abort, the service and the reservations"
+    );
+    assert_eq!(
+        (hold.pass, hold.sets),
+        ((0, 1), 1),
+        "service returns nothing and holds the slot whose write is at the device, and the write set outlives its \
+         fill"
+    );
+    no_reservation_overlaps(hold);
+    assert_eq!(
+        (hold.granted, hold.free),
+        (3, IO_UNIT),
+        "premise: three reservations of two units leave the clean reserve's one unit free"
+    );
+    let ended = (run.ended.as_ref()).expect("the scenario runs past a hold its readings show kept");
+    assert_eq!(
+        (ended.count, ended.sets),
+        (0, 0),
+        "the held command's terminal releases the right and frees the write set"
+    );
+    assert_eq!(
+        (ended.pass, ended.state),
+        ((1, 0), SlotState::Free),
+        "the service after the terminal returns the slot and nothing else"
+    );
+    let [before, after] = ended.ledger;
+    assert_eq!(
+        after, before,
+        "the allocator's partitions equal their reading before the fill"
+    );
+    ended
+}
+
+/// Judges that the late terminal changed nothing a recovery reads: the metadata region's bytes, the neighbour's
+/// bytes, the index's sequence word and count of visible keys, and the membership are equal before and after it.
+fn recovery_reads_the_same(ended: &Ended) {
+    let [before, after] = &ended.recovery;
+    let ((_, visible), [members, _, _]) = (before.index, before.counts);
+    assert_eq!(
+        (visible, members),
+        (1, 1),
+        "premise: the neighbour is the one visible key and the one member"
+    );
+    let (metadata, neighbour) = (ended.metadata.clone(), ended.neighbour.clone());
+    assert!(
+        after.media[metadata.clone()] == before.media[metadata],
+        "the late terminal changed the metadata region's bytes"
+    );
+    assert!(
+        after.media[neighbour.clone()] == before.media[neighbour],
+        "the late terminal changed the neighbour's bytes"
+    );
+    assert_eq!(
+        after.index, before.index,
+        "the late terminal changed the index's sequence word or its count of visible keys"
+    );
+    assert_eq!(
+        (&after.steps, after.counts),
+        (&before.steps, before.counts),
+        "the late terminal changed the membership"
+    );
+}
+
+/// The readings behind the landing, of a run whose hold kept and whose written terminal released the extent.
+fn landed(run: &Run) -> &Landing {
+    (run.landing.as_ref())
+        .expect("premise: the held write ended written and released its extent, so its attempt landed again")
+}
+
+/// Step 8's judge: the read of the reused extent ended in `refusal`, the header's identity refusal, with no byte
+/// delivered.
+fn refused_by_identity(landing: &Landing, refusal: HeaderMismatch) {
+    assert_eq!(
+        landing.read,
+        (ReadStatus::HeaderMismatch(refusal), 0),
+        "a read of the reused extent was not refused by identity with no byte delivered"
+    );
+}
+
+/// Judges that the extent has one owner at the landing and that the landing reached no other object: fill B's slot
+/// is the one held slot of the slot table that names the extent, and the neighbour reads its own bytes. The landing
+/// writes the media alone, so the first reading shows the reuse granted the extent once.
+fn gains_no_owner(landing: &Landing) {
+    assert_eq!(
+        landing.holders,
+        [landing.owner],
+        "one held slot, fill B's, names the reused extent"
+    );
+    assert_eq!(
+        landing.neighbour,
+        (ReadStatus::Complete, true),
+        "the neighbour reads its own bytes after the landing"
+    );
+}
+
+/// The written arm. An ended fill's header write is held at the device behind a failed sibling terminal: the slot
+/// counts one right, service holds the slot, and the reservations that take every free unit but the clean reserve
+/// lie outside the fill's extent. The held write's written terminal releases the right, service returns the slot,
+/// and a fill of the same size under another key takes the extent and reads back its own bytes. The terminal
+/// changes nothing a recovery reads, and the media differs from its reading before the terminal by the held
+/// command's recorded attempt alone.
+#[test]
+fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_ends() {
+    let run = held_write(Late::Written, key(2), None);
+    let ended = held_until_its_terminal(&run);
+    recovery_reads_the_same(ended);
+    let attempt = (ended.attempt.as_ref()).expect("premise: the written arm records one attempt");
+    let [before, after] = &ended.recovery;
+    let mut expected = before.media.clone();
+    let at = attempt.start as usize;
+    expected[at..at + attempt.bytes.len()].copy_from_slice(&attempt.bytes);
+    assert!(
+        expected != before.media,
+        "premise: the held command's bytes differ from the bytes its range held"
+    );
+    assert!(
+        after.media == expected,
+        "the written terminal changed a byte outside the held command's range"
+    );
+}
+
+/// The failed arm: the held write ends in a failed status. The same hold and release, with the refill under the
+/// ended fill's own key, and the terminal moves no byte of the media.
+#[test]
+fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_fails() {
+    let run = held_write(Late::Failed, key(A_KEY), None);
+    let ended = held_until_its_terminal(&run);
+    recovery_reads_the_same(ended);
+    let [before, after] = &ended.recovery;
+    assert!(
+        after.media == before.media,
+        "a failed terminal moved a byte of the media"
+    );
+}
+
+/// The held write's recorded attempt lands again on the extent fill B reused under another key. The header on the
+/// extent's first unit then names fill A's key, so fill B's read ends `HeaderMismatch::Key` with no byte
+/// delivered; one held slot names the extent and the neighbour reads its own bytes.
+#[test]
+fn a_stale_attempt_on_an_extent_reused_under_another_key_is_refused_by_key_and_serves_no_byte() {
+    let run = held_write(Late::Written, key(2), None);
+    let landing = landed(&run);
+    refused_by_identity(landing, HeaderMismatch::Key);
+    gains_no_owner(landing);
+}
+
+/// The same landing on the extent fill B reused under fill A's key. The stale header names the key the index entry
+/// names and fill A's allocation, so fill B's read ends `HeaderMismatch::Allocation`, naming both allocations,
+/// with no byte delivered.
+#[test]
+fn a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_and_serves_no_byte() {
+    let run = held_write(Late::Written, key(A_KEY), None);
+    let landing = landed(&run);
+    let refusal = HeaderMismatch::Allocation {
+        expected: landing.owner.record_tag(),
+        found: landing.stale,
+    };
+    refused_by_identity(landing, refusal);
+    gains_no_owner(landing);
+}
+
+/// The slot's count is set to zero while the held command is outstanding, the state a release at the sibling's
+/// failed terminal would leave: service returns the slot under the write, and a reservation receives units of the
+/// fill's extent.
+#[test]
+#[should_panic(expected = "a reservation received a unit of an extent under a held write")]
+fn negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment() {
+    let run = held_write(Late::Written, key(2), Some(Plant::ZeroCount));
+    assert_eq!(
+        (run.hold.count[0], run.hold.pass),
+        (1, (1, 0)),
+        "premise: the slot counted its right until the plant, and service then returned it under the write"
+    );
+    no_reservation_overlaps(&run.hold);
+}
+
+/// The read after the landing expects the stale image's own identity, fill A's key and allocation, the state in
+/// which the header's identity check admits the stale image: the read delivers bytes of fill A's payload from the
+/// extent fill B owns, which the scenario asserts as the control's premise.
+#[test]
+#[should_panic(expected = "a read of the reused extent was not refused by identity with no byte")]
+fn negative_control_a_read_that_expects_the_stale_identity_fails_the_refusal_judgment() {
+    let run = held_write(Late::Written, key(2), Some(Plant::StaleIdentity));
+    refused_by_identity(landed(&run), HeaderMismatch::Key);
 }
