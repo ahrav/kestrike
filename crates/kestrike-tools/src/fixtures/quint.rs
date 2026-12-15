@@ -85,7 +85,7 @@ impl fmt::Display for Failure {
 /// On Linux, the pool skips overlong `PATH` entries during lookup, and `run_with_limit` starts Quint directly from the resolved path.
 #[cfg_attr(
     not(target_os = "linux"),
-    doc = "The launch follows the platform contract of `Command::spawn`."
+    doc = "On other targets, `run` follows the platform contract of `Command::spawn`."
 )]
 pub fn run(
     program: &OsStr,

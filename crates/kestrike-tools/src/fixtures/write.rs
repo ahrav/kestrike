@@ -475,12 +475,12 @@ pub(super) fn model_path(top: &Path, model: &Model) -> PathBuf {
     top.join("quint").join(format!("{}.qnt", model.name))
 }
 
+/// `read_model` follows the open and read rules of [`bounded`] and prefixes errors with `source.display()`.
 pub(super) fn read_model(
     source: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Vec<u8>, String> {
-    open_for_read(source)
-        .and_then(|opened| bounded(opened, close))
+    bounded(source, close)
         .map(|(bytes, _)| bytes)
         .map_err(at(source))
 }
@@ -681,25 +681,22 @@ pub(crate) fn drained(
     read.and(closed).map(|()| bytes)
 }
 
-/// The largest model or trace the writer reads, in bytes; `quint_check::traces` reads committed traces and models under the same 64 MiB bound.
+/// The writer and `quint_check::traces` enforce the same 64 MiB limit on models and traces.
 /// `write.rs` defines `LIMIT` locally to keep its `crate::` dependencies within `CHAOS_FILES`. `the_writers_bound_is_the_judges_bound` checks that `LIMIT` equals `quint_check::FIXTURE_LIMIT`.
 pub(super) const LIMIT: u64 = 64 << 20;
 
-/// `O_NONBLOCK` lets a FIFO open for reading without waiting for a writer.
-/// `O_NOFOLLOW` makes the open fail with `ELOOP` if the final path component is a symbolic link.
+/// `bounded` returns the bytes and low nine permission bits from a single open of `file`, taking the bits from pre-read metadata.
+/// `O_NONBLOCK` lets a FIFO open for reading without waiting for a writer; on Linux it also makes the open fail at once with `EWOULDBLOCK` where another process holds a write lease on `file`.
+/// `O_NOFOLLOW` makes the open fail if the final path component is a symbolic link, with `ELOOP` on Linux.
 /// `O_NOCTTY` preserves the process's controlling-terminal status when `file` names a terminal.
-fn open_for_read(file: &Path) -> io::Result<File> {
-    OpenOptions::new()
+/// Before reading, `bounded` returns `InvalidInput` for a nonregular file or `FileTooLarge` for a regular file whose reported size exceeds [`LIMIT`].
+/// `bounded` uses [`sized`] to require the byte count to match the file's pre-read size.
+/// Each successful open triggers one `close` call, even after a metadata or read error. `bounded` returns that error if `close` also fails.
+fn bounded(file: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<(Vec<u8>, u32)> {
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
-        .open(file)
-}
-
-/// `bounded` returns the file bytes and the low nine permission bits from the pre-read metadata.
-/// `bounded` reads only regular files whose reported size is at most [`LIMIT`] bytes.
-/// `bounded` requires the byte count to match the pre-read file size.
-/// `bounded` calls `close` once whatever the read gives, and returns the read's error where both fail.
-fn bounded(opened: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<(Vec<u8>, u32)> {
+        .open(file)?;
     let read = opened.metadata().and_then(|status| {
         if !status.is_file() {
             return Err(io::Error::new(
@@ -749,9 +746,9 @@ pub(super) fn sized(reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
 }
 
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
-/// `read_trace` parses the trace only from a regular file of at most [`LIMIT`] bytes whose read returns its size at the open.
-/// For a FIFO at `file`, `open_for_read` returns immediately even with no writer, then `bounded` returns `InvalidInput`.
-/// A symbolic link at `file` fails the open with `ELOOP`, and an absent path fails it with `ENOENT`.
+/// `read_trace` parses the trace only from a regular file of at most [`LIMIT`] bytes whose byte count matches its pre-read size.
+/// [`bounded`] opens a FIFO in nonblocking mode and returns `InvalidInput` if the open succeeds.
+/// A symbolic link at `file` fails the open with `ELOOP` on Linux, and an absent path fails it with `ENOENT`.
 /// `read_trace` prefixes I/O errors with `trace.name` for `Style::RecipeWithTraceCount`, `Style::Kept { .. }`, or `trace.unreadable`; otherwise it prefixes them with `file.display()`.
 pub(crate) fn read_trace(
     file: &Path,
@@ -776,9 +773,7 @@ pub(crate) fn read_trace(
             unreadable(&error)
         }
     };
-    let (bytes, mode) = open_for_read(file)
-        .and_then(|opened| bounded(opened, close))
-        .map_err(io_failure)?;
+    let (bytes, mode) = bounded(file, close).map_err(io_failure)?;
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));
