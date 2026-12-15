@@ -95,6 +95,37 @@ fn a_jar_java_reads_as_more_than_one_class_path_entry_is_refused() {
 }
 
 #[test]
+fn typeok_or_safety_listed_as_a_conjunct_is_refused() {
+    let declared: Value =
+        serde_json::from_str(r#"{"models": {"Device.tla": ["TypeOK", "Safety"]}}"#)
+            .expect("a declaration");
+    for name in ["TypeOK", "Safety"] {
+        let text = format!("--model tla/DeviceMC.tla --config tla/Device.cfg --invariant {name}");
+        let detail = Selectors::parse(&selected(&text), &declared)
+            .expect_err("a listed TypeOK or Safety")
+            .detail;
+        assert_eq!(
+            detail,
+            format!(
+                "{name} of verification/tlc/expected.json is no single conjunct: the judge checks \
+                 TypeOK beside it, and Safety is their conjunction"
+            )
+        );
+    }
+}
+
+#[test]
+fn many_invariant_headers_are_refused_before_any_is_rewritten() {
+    let name = format!("S{}", "a".repeat(60_000));
+    let text = format!("INVARIANT {name}\n").repeat(30_000);
+    let refused = configuration(&text, &name).expect_err("many headers");
+    assert_eq!(
+        refused,
+        refuse("the configuration holds 30000 INVARIANT or INVARIANTS sections")
+    );
+}
+
+#[test]
 fn typeok_another_models_operator_and_an_unlisted_model_are_refused() {
     let in_device =
         |name: &str| format!("--model tla/DeviceMC.tla --config tla/Device.cfg --invariant {name}");
@@ -922,6 +953,7 @@ fn java_out_of_memory_is_incomplete() {
     for err in [
         "java.lang.OutOfMemoryError: Java heap space\n",
         "Caused by: java.lang.OutOfMemoryError\n",
+        "Exception: java.lang.OutOfMemoryError thrown from the UncaughtExceptionHandler in thread \"main\"\n",
     ] {
         assert_eq!(verdict(255, &run(""), err, &chosen), incomplete, "{err}");
     }

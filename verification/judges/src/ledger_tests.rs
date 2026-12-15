@@ -159,6 +159,10 @@ fn the_tools_list_pins_each_wanted_tool_once() {
             "holds 2 tools lists",
         ),
         ("system: kestrike\n", "holds 0 tools lists"),
+        (
+            "tools:\n  - cargo 1.99.0 # c\r  - cargo 1.98.0\n  - rustc 1.99.0\n",
+            "holds a carriage return outside a CRLF line end",
+        ),
     ];
     for (project, reason) in cases {
         fs::write(&path, project).expect("a project");

@@ -131,6 +131,12 @@ impl Selectors {
                 "{invariant} of {DECLARATION} is no TLA+ operator name"
             )));
         }
+        if ["TypeOK", "Safety"].contains(&invariant) {
+            return Err(refuse(format!(
+                "{invariant} of {DECLARATION} is no single conjunct: the judge checks TypeOK \
+                 beside it, and Safety is their conjunction"
+            )));
+        }
         Ok(Selectors {
             model: name.to_owned(),
             invariant: invariant.to_owned(),
@@ -358,8 +364,16 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
         }
         heads[token.line] = Some(keyword);
     }
+    let invariants = heads
+        .iter()
+        .filter(|head| matches!(head, Some("INVARIANT" | "INVARIANTS")))
+        .count();
+    if invariants != 1 {
+        return Err(refuse(format!(
+            "the configuration holds {invariants} INVARIANT or INVARIANTS sections"
+        )));
+    }
     let mut rewritten = String::new();
-    let mut invariants = 0;
     for (at, line) in lines.iter().enumerate() {
         let Some(keyword @ ("INVARIANT" | "INVARIANTS" | "PROPERTY" | "PROPERTIES")) = heads[at]
         else {
@@ -381,14 +395,8 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
             )));
         }
         if keyword.starts_with("INVARIANT") {
-            invariants += 1;
             rewritten.push_str(&format!("INVARIANTS TypeOK {invariant}\n"));
         }
-    }
-    if invariants != 1 {
-        return Err(refuse(format!(
-            "the configuration holds {invariants} INVARIANT or INVARIANTS sections"
-        )));
     }
     Ok(rewritten)
 }
@@ -464,6 +472,10 @@ fn thrown(line: &str) -> bool {
         || threaded
         || line.strip_prefix("Caused by: ").is_some_and(named)
         || line.strip_prefix("The exception was a ").is_some_and(named)
+        || line
+            .strip_prefix("Exception: ")
+            .and_then(|rest| rest.strip_prefix(OUT_OF_MEMORY_ERROR))
+            .is_some_and(|tail| tail.starts_with(" thrown from the UncaughtExceptionHandler"))
 }
 
 fn starved(out: &str, err: &str) -> bool {

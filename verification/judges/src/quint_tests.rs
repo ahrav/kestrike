@@ -348,6 +348,14 @@ fn an_import_outside_the_models_directory_is_refused() {
             .detail;
         assert_eq!(detail, reason, "{from}");
     }
+    let long = "a".repeat(IMPORT + 1);
+    let detail = declared(&importing(&long), &[], "safety")
+        .expect_err("a long import")
+        .detail;
+    assert_eq!(
+        detail,
+        format!("{file} imports a path of more than {IMPORT} bytes")
+    );
     let nested = [(
         "keyops.qnt",
         "module keyops {\n  import helper.* from \"../verification/statements/helper\"\n}\n",
