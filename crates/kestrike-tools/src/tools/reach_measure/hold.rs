@@ -188,7 +188,11 @@ fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) ->
         Err(error) => Launch::Failed(error),
     };
     match launch {
-        Launch::Started(child) => stopped(child, group, signal, stop, &open, &name),
+        Launch::Started(child, alive) => {
+            let code = stopped(child, group, signal, stop, &open, &name);
+            drop(alive);
+            code
+        }
         Launch::Failed(error) => {
             say(&format!("reach-measure: {name} is not started: {error}"));
             if error.kind() == io::ErrorKind::NotFound {
@@ -202,8 +206,9 @@ fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) ->
 }
 
 enum Launch {
-    /// The launch returned the child before a stop request.
-    Started(Child),
+    /// The launch returned the child before a stop request. The sender holds the thread that
+    /// forked the child, which ends when the sender drops.
+    Started(Child, mpsc::Sender<()>),
     Failed(io::Error),
     /// A stop request came during the launch. The value is the status the tool reports.
     Cut(u8),
@@ -234,9 +239,11 @@ fn launched(
         Err(error) => return Launch::Failed(error),
     };
     let (handed, taken) = mpsc::channel();
+    let (alive, ended) = mpsc::channel::<()>();
     let starter = thread::Builder::new().spawn(move || {
         let _ = handed.send(command.spawn());
         drop(finished);
+        let _ = ended.recv();
     });
     if let Err(error) = starter {
         return Launch::Failed(error);
@@ -246,7 +253,7 @@ fn launched(
         match ready(&[done.as_raw_fd(), stop], open, None) {
             Ok(events) if events.first().is_some_and(|&event| event != 0) => {
                 match returned(&taken) {
-                    Some(Ok(child)) => return Launch::Started(child),
+                    Some(Ok(child)) => return Launch::Started(child, alive),
                     Some(Err(error)) => return Launch::Failed(error),
                     None => {}
                 }
@@ -321,7 +328,7 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 fn timespec(time: Duration) -> libc::timespec {
     libc::timespec {
         tv_sec: libc::time_t::try_from(time.as_secs()).unwrap_or(libc::time_t::MAX),
-        tv_nsec: libc::c_long::from(time.subsec_nanos()),
+        tv_nsec: time.subsec_nanos() as libc::c_long,
     }
 }
 
@@ -432,7 +439,7 @@ fn ended(
     let mut halt = Some(halt);
     let mut watching = true;
     let mut halted: Option<Instant> = None;
-    let mut killed = false;
+    let mut killed: Option<Instant> = None;
     let ended = loop {
         if halted.is_none()
             && (!watching || INTERRUPT.recorded().is_some())
@@ -443,29 +450,27 @@ fn ended(
         }
         let mut left = None;
         if let Some(at) = halted {
-            let waited = at.elapsed();
-            if !killed && waited >= ESCALATE {
-                killed = true;
-                say(&format!(
-                    "reach-measure: {name} runs {} seconds after its stop; sending SIGKILL",
-                    ESCALATE.as_secs()
-                ));
+            if killed.is_none() && at.elapsed() >= ESCALATE {
                 if let Some(leader) = leader {
                     let _ = by_id(leader, true, libc::SIGKILL);
                 }
-                if let Err(error) = process::killed_through(descriptor) {
+                let sent = process::killed_through(descriptor);
+                killed = Some(Instant::now());
+                say(&format!(
+                    "reach-measure: {name} ran {} seconds after its stop; it got SIGKILL",
+                    ESCALATE.as_secs()
+                ));
+                if let Err(error) = sent {
                     say(&format!(
                         "reach-measure: the SIGKILL of {name} failed: {error}"
                     ));
                 }
             }
-            let bound = if killed {
-                ESCALATE.saturating_add(REAP)
-            } else {
-                ESCALATE
+            let time = match killed {
+                Some(sent) => REAP.saturating_sub(sent.elapsed()),
+                None => ESCALATE.saturating_sub(at.elapsed()),
             };
-            let time = bound.saturating_sub(waited);
-            if killed && time.is_zero() {
+            if killed.is_some() && time.is_zero() {
                 break Ok(false);
             }
             left = Some(timespec(time));

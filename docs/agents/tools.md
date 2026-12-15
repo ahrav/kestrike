@@ -2427,7 +2427,8 @@ seconds with `IFS` empty, so an inherited `TMOUT` or `IFS` changes neither the w
 tool checks that both descriptors are pipe ends of the right side, refuses an `O_PATH` descriptor and
 the two ends of one pipe with exit 2, marks them close-on-exec, starts its command as its child with
 the tool's standard streams on a thread of its own and holds the child by a process descriptor from
-the start's return to its reap. The tool keeps SIGHUP, SIGINT and SIGTERM blocked outside its waits,
+the start's return to its reap. That thread lives until the reap, since the kernel sends a child the
+parent-death signal it asked for when the thread that forked it ends. The tool keeps SIGHUP, SIGINT and SIGTERM blocked outside its waits,
 and each wait is a `ppoll` that admits them and watches the stop end at once. A stop is the close of
 the stop end, a byte on it, or a SIGHUP, SIGINT or SIGTERM to the tool. A stop that the tool reads
 ahead of the start starts no command. A stop during the start sends SIGKILL, through a process
