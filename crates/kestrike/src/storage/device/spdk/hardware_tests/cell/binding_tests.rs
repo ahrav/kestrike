@@ -8568,6 +8568,7 @@ impl Bound {
         Binder::new(self.host.clone(), self.state.clone())
     }
 
+    /// `held` returns a path to the state directory through its descriptor.
     pub(crate) fn held(&self) -> PathBuf {
         super::commands::within(&self.state_dir)
     }

@@ -131,6 +131,7 @@ impl BuildScratch {
         let (held, at) = (within(&parent).join(&rest), path);
         let mut walk = Walk::new(self.device, mounted);
         let removed = match std::fs::symlink_metadata(&held) {
+            _ if rest.iter().count() > 1 => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.to_string()),
             Ok(meta) if meta.is_dir() => walk.removed(&held, at, Walk::LEVELS),
@@ -140,7 +141,7 @@ impl BuildScratch {
         walk.left
             .extend(removed.err().map(|why| format!("{at_name}: {why}")));
         if made && walk.left.is_empty() {
-            let created = Self::made_anew(&within(&parent), &rest);
+            let created = Self::made_anew(&parent, &rest);
             let created = created.map_err(|error| error.to_string());
             walk.left
                 .extend(created.err().map(|why| format!("{at_name}: {why}")));
@@ -164,6 +165,13 @@ impl BuildScratch {
         };
         let mut dir = self.root.try_clone().map_err(|error| error.to_string())?;
         let mut at = self.path.clone();
+        let found = dir.metadata().map_err(|error| error.to_string())?;
+        if (found.dev(), found.ino()) != (self.device, self.inode) {
+            let root = at.display();
+            return Err(format!(
+                "{root}: the root's descriptor names another directory"
+            ));
+        }
         let inside = Self::boundary(&dir, self.device, mounted);
         inside.map_err(|why| format!("{}: {why}", at.display()))?;
         for (index, name) in names[..parents].iter().enumerate() {
@@ -182,11 +190,12 @@ impl BuildScratch {
         Ok((dir, PathBuf::from(names[parents])))
     }
 
-    fn made_anew(parent: &Path, rest: &Path) -> std::io::Result<()> {
-        let mut held = parent.to_owned();
+    fn made_anew(parent: &std::fs::File, rest: &Path) -> std::io::Result<()> {
+        let mut dir = parent.try_clone()?;
         for name in rest {
-            held.push(name);
+            let held = within(&dir).join(name);
             std::fs::create_dir(&held)?;
+            dir = Self::directory(&held)?;
         }
         Ok(())
     }
@@ -763,16 +772,21 @@ fn written_where_another_directory_holds_the_roots_number() {
         let elsewhere =
             "premise: the root's number names the other directory in the thread's table";
         assert_eq!(named, Some((other.device, other.inode)), "{elsewhere}");
-        scratch
-            .with_state(made("elsewhere"))
-            .map_err(|error| error.kind())
+        let written = scratch.with_state(made("elsewhere"));
+        let reset = scratch.renewed(&scratch.path().join("state"), true);
+        (written.map_err(|error| error.kind()), reset)
     };
-    let written = std::thread::scope(|scope| scope.spawn(replaced).join().unwrap());
+    let (written, reset) = std::thread::scope(|scope| scope.spawn(replaced).join().unwrap());
     let refused = matches!(written, Err(std::io::ErrorKind::Other));
     assert!(
         refused,
         "a write through another directory at the root's number: {written:?}"
     );
+    let another = format!(
+        "{}: the root's descriptor names another directory",
+        scratch.path().display()
+    );
+    assert_eq!(reset, [another], "a reset through that number");
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(
         listed(&other.path().join("state")),
@@ -5540,6 +5554,14 @@ fn a_reset_refuses_a_mount_or_a_link_between_its_root_and_its_directory_and_leav
     let boundary = "a file system boundary, a mount point";
     assert_eq!(left, [format!("{}: {boundary}", into.display())]);
     assert!(deeper.join("made").is_file(), "the tree below the mount");
+    let rooted_at = std::fs::metadata(scratch.path()).unwrap().ino();
+    let mounted = |dir: &std::fs::File| dir.metadata().map(|meta| meta.ino() == rooted_at);
+    let left = scratch.renewed_under(&deeper, true, &mounted);
+    assert_eq!(left, [format!("{}: {boundary}", scratch.path().display())]);
+    assert!(
+        deeper.join("made").is_file(),
+        "the tree below a mounted root"
+    );
 
     std::fs::create_dir(outside.path().join("deeper")).unwrap();
     put(&outside.path().join("deeper/kept"), b"kept").unwrap();
@@ -5566,13 +5588,13 @@ fn a_reset_makes_no_directory_at_a_name_that_holds_an_entry() {
     let scratch = BuildScratch::new();
     let taken = scratch.path().join("taken");
     std::fs::create_dir(&taken).unwrap();
-    let made = BuildScratch::made_anew(&scratch.anchored(), Path::new("taken"));
+    let made = BuildScratch::made_anew(&scratch.root, Path::new("taken"));
     let exists = Err(std::io::ErrorKind::AlreadyExists);
     assert_eq!(made.map_err(|error| error.kind()), exists);
-    let made = BuildScratch::made_anew(&scratch.anchored(), Path::new("taken/below"));
+    let made = BuildScratch::made_anew(&scratch.root, Path::new("taken/below"));
     assert_eq!(made.map_err(|error| error.kind()), exists, "a taken parent");
     let below = scratch.path().join("absent/below");
-    let made = BuildScratch::made_anew(&scratch.anchored(), Path::new("absent/below"));
+    let made = BuildScratch::made_anew(&scratch.root, Path::new("absent/below"));
     assert_eq!(made.map_err(|error| error.kind()), Ok(()));
     assert!(below.is_dir(), "a directory made with its absent parent");
 }

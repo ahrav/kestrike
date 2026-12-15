@@ -13235,10 +13235,14 @@ fn a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds() {
                 launch: Some(launch.clone()),
                 ..base(&bound.state)
             };
+            let at = match swapped {
+                true => bound.state.clone(),
+                false => bound.held(),
+            };
             let open = open_record(&at_path, 1, &opened(Opened::Warm));
-            state::publish(&bound.state, &record_name("open", 1), open.as_bytes()).unwrap();
+            state::publish(&at, &record_name("open", 1), open.as_bytes()).unwrap();
             let ready = ready_record(&at_path, 1, &loaded_digest());
-            state::publish(&bound.state, &record_name("ready", 1), ready.as_bytes()).unwrap();
+            state::publish(&at, &record_name("ready", 1), ready.as_bytes()).unwrap();
             Ok(())
         };
         let now = std::cell::Cell::new(0);
