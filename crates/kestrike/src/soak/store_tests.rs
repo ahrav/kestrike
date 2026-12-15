@@ -724,6 +724,101 @@ fn an_exact_write_at_the_last_version_refuses() {
     remove(&state);
 }
 
+/// A slot overwrite changes the bytes under every hard link of the record's file, so the store admits a record
+/// with one link alone.
+#[test]
+fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
+    let state = state("second-name");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let (record, second) = (state.join("soak-store/shard-1"), state.join("second-name"));
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let mut store = LocalStore {
+        dir: HeldDir::open(&state.join(STORE_DIR)).unwrap(),
+        owner: owner(),
+    };
+    let item = store.read(&key).unwrap().expect("the shard record");
+    ShardRecord::decode(&item.value).expect("a valid shard record");
+    let exact = Write::Exact {
+        expect: item.version,
+        value: item.value,
+    };
+    let held = fs::read(&record).unwrap();
+    fs::hard_link(&record, &second).unwrap();
+    let written = store.write(&key, &exact);
+    let read = store.read(&key);
+    let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert_eq!(
+        (written, read, run.is_err()),
+        (
+            Outcome::NotCommitted(Refusal::Rejected),
+            Err(Unavailable),
+            true
+        ),
+        "a record under two names: {run:?}"
+    );
+    assert_eq!(
+        (fs::read(&record).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held.clone()),
+        "the bytes under the record's name and under the second name"
+    );
+    fs::remove_file(&second).unwrap();
+    assert_eq!(
+        store.write(&key, &exact),
+        Outcome::Committed(item.version.next().unwrap()),
+        "control: the same write commits over the record under one name"
+    );
+    assert_ne!(fs::read(&record).unwrap(), held);
+    let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(
+        run.is_ok(),
+        "control: the record under one name admits a run: {run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_name_linked_after_a_write_s_open_refuses_the_write_ahead_of_its_slot() {
+    let state = state("linked-late");
+    let mut store = LocalStore {
+        dir: HeldDir::open(&state).unwrap(),
+        owner: owner(),
+    };
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let (record, second) = (state.join("shard-1"), state.join("second-name"));
+    assert_eq!(
+        store.write(&key, &Write::Create(b"a".to_vec())),
+        Outcome::Committed(Version::FIRST)
+    );
+    let held = fs::read(&record).unwrap();
+    let exact = Write::Exact {
+        expect: Version::FIRST,
+        value: b"b".to_vec(),
+    };
+    let (from, to) = (record.clone(), second.clone());
+    LOADED.set(Some(Box::new(move || fs::hard_link(&from, &to).unwrap())));
+    let written = store.write(&key, &exact);
+    assert!(
+        LOADED.take().is_none(),
+        "premise: the write loaded the record"
+    );
+    assert_eq!(written, Outcome::NotCommitted(Refusal::Rejected));
+    assert_eq!(
+        (fs::read(&record).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held.clone()),
+        "the bytes under the record's name and under the second name"
+    );
+    fs::remove_file(&second).unwrap();
+    assert_eq!(
+        store.write(&key, &exact),
+        Outcome::Committed(Version::FIRST.next().unwrap()),
+        "control: the same write commits over the record under one name"
+    );
+    assert_ne!(fs::read(&record).unwrap(), held);
+    remove(&state);
+}
+
 /// A first run that stopped after seeding the empty watermark resumes: the next run creates shard 1 and takes the
 /// first session.
 #[test]

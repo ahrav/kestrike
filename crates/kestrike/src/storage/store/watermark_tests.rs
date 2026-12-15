@@ -146,3 +146,93 @@ fn a_rename_over_the_path_during_the_reload_refuses_the_reload() {
         "each case: whether a file was renamed over the path, and the reload"
     );
 }
+
+#[test]
+fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_their_bytes() {
+    use std::os::unix::fs::MetadataExt;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-linked", 0o700);
+    let (path, second) = (directory.join("mark"), directory.join("second"));
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let marked = |version| {
+        let mut mark = Watermark::default();
+        assert_eq!(
+            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            Ok(true)
+        );
+        mark
+    };
+    let (first, raised) = (marked(1), marked(2));
+    let mut seen = Vec::new();
+    for linked in [true, false] {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        log.record(&first).unwrap();
+        let held = std::fs::read(&path).unwrap();
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        if linked {
+            std::fs::hard_link(&path, &second).unwrap();
+        }
+        let raise = log.raise(&raised, &[key]).map_err(|error| error.kind());
+        let kept = [&path, &second].map(|name| std::fs::read(name).ok().map(|bytes| bytes == held));
+        let in_place = std::fs::metadata(&path).unwrap().ino() == inode;
+        let loaded = log.load().map_err(|error| error.kind());
+        seen.push((linked, raise, kept, in_place, loaded));
+        std::fs::remove_file(&second).ok();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        seen,
+        [
+            (
+                true,
+                Err(std::io::ErrorKind::InvalidData),
+                [Some(true), Some(true)],
+                true,
+                Ok(first)
+            ),
+            (false, Ok(()), [Some(false), None], true, Ok(raised)),
+        ],
+        "each case: whether a second name links the file, the raise, whether the path and the second name hold \
+         the recorded bytes, whether the path names the recorded file, and a later load of the path"
+    );
+}
+
+/// A reload writes the file it read and keeps it for in-place raises, so the log rejects the reload of a file
+/// with a second hard link before it writes. A write-back changes the file's modification time.
+#[test]
+fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
+    let directory =
+        crate::scratch::own_dir(&std::env::temp_dir(), "watermark-linked-reload", 0o700);
+    let (path, second) = (directory.join("mark"), directory.join("second"));
+    let mut mark = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        mark.observe(key, (Version::new(1).unwrap(), (7, 7))),
+        Ok(true)
+    );
+    FileLog::new(path.clone()).unwrap().record(&mark).unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let mut seen = Vec::new();
+    for linked in [true, false] {
+        if linked {
+            std::fs::hard_link(&path, &second).unwrap();
+        }
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+        let reloaded = FileLog::new(path.clone()).unwrap().reload();
+        let unwritten = std::fs::metadata(&path).unwrap().modified().unwrap() == past;
+        seen.push((linked, reloaded.map_err(|error| error.kind()), unwritten));
+        std::fs::remove_file(&second).ok();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        seen,
+        [
+            (true, Err(std::io::ErrorKind::InvalidData), true),
+            (false, Ok(mark), false)
+        ],
+        "each case: whether a second name links the file, the reload, and whether the file keeps the \
+         modification time set ahead of the reload"
+    );
+}

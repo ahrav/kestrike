@@ -568,7 +568,8 @@ impl FileLog {
     ///
     /// # Errors
     ///
-    /// The write's, the sync's or a metadata read's error, or `NotFound` when the path no longer names the written
+    /// `InvalidData`, with nothing written, for an open file with more than one hard link. The write's, the sync's or
+    /// a metadata read's error, or `NotFound` when the path no longer names the written
     /// file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
     /// written file keeps a link under another name: a later load of the path reads none of this write.
     fn write_slots(&mut self, mark: &Watermark, entries: &BTreeSet<Entry>) -> io::Result<bool> {
@@ -591,6 +592,7 @@ impl FileLog {
             let index = table.slots.get(&entry).copied().unwrap_or(next);
             slots.push((entry, index, held));
         }
+        unshared(&table.file)?;
         for &(entry, index, held) in &slots {
             let offset = SLOT * (1 + index);
             table
@@ -656,7 +658,8 @@ impl WatermarkLog for FileLog {
     }
 
     /// Returns `InvalidData` for a file it opens for reading and writing that [`load`](Self::load) refuses on its
-    /// metadata or decoding, and `NotFound` when the path no longer names the file it read once the directory is
+    /// metadata or decoding, and for a file with more than one hard link, before the write-back. Returns `NotFound`
+    /// when the path no longer names the file it read once the directory is
     /// synced, as after another writer renamed a file over it: a later load of the path reads another watermark. A path it cannot open for reading and writing, such as a directory or a file without
     /// owner write permission, returns the open error, and later I/O errors propagate. Writing the bytes back before the sync
     /// sends them to the device even when the page cache holds them clean after a failed writeback.
@@ -678,6 +681,7 @@ impl WatermarkLog for FileLog {
             .ok()
             .filter(|_| bytes.len() as u64 <= LOAD_LIMIT)
             .ok_or(io::ErrorKind::InvalidData)?;
+        unshared(&file)?;
         file.write_all_at(&bytes, 0)?;
         file.sync_data()?;
         crate::bind::Mappings::sync_directory_of(&self.path)?;
@@ -706,6 +710,19 @@ fn names(path: &Path, file: &File) -> io::Result<bool> {
 
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
+}
+
+/// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
+/// the link count through the open `file` before they write.
+///
+/// # Errors
+///
+/// `InvalidData` for a count above one, or the metadata read's error.
+fn unshared(file: &File) -> io::Result<()> {
+    if file.metadata()?.nlink() > 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

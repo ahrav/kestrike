@@ -96,8 +96,8 @@ impl HeldDir {
     }
 }
 
-/// Records in the held directory `dir`, one file per key named by the key, each a file of the user `owner` with mode
-/// 0600 holding two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
+/// Records in the held directory `dir`, one file per key named by the key. Each file belongs to the user `owner`, has
+/// mode 0600 and exactly one hard link, and holds two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
 /// version is zero, whose length passes [`ITEM_LIMIT`] or whose digest fails, holds no item; the record is the item
 /// of the highest version among the slots that hold one, and a file whose slots hold no item fails to load with
 /// `InvalidData`.
@@ -120,8 +120,8 @@ impl LocalStore {
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
     /// Opening a final symbolic link fails with `ELOOP`, a FIFO opens without blocking, and an opened file other than
-    /// a regular file of the user `owner` with mode 0600 and at most [`SECOND`] plus the longest slot's bytes fails
-    /// with `InvalidData`. Any other open error returns unchanged: with `write`, that includes EISDIR for a directory
+    /// a regular file of the user `owner` with mode 0600, exactly one hard link and a length of at most [`SECOND`] plus
+    /// the longest slot's bytes fails with `InvalidData`. Any other open error returns unchanged: with `write`, that includes EISDIR for a directory
     /// and EACCES for a file without write permission, and without `write` a directory returns `InvalidData`.
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
         let file = match OpenOptions::new()
@@ -136,7 +136,8 @@ impl LocalStore {
         };
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
+        let admitted = meta.is_file() && private && meta.nlink() == 1;
+        if !admitted || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Some(file))
@@ -231,10 +232,12 @@ impl Store for LocalStore {
         NAMESPACE
     }
 
-    /// A create writes the first slot through the crate's atomic writer. An exact-version write overwrites the slot
-    /// that does not hold the record and syncs the file's data. Unless an earlier writeback of the record's slot
-    /// failed, a crash leaves that slot's previous, torn or new bytes beside the intact record, and the file loads
-    /// the record before or after the write.
+    /// A create writes the first slot through the crate's atomic writer. An exact-version write overwrites the
+    /// alternate slot and syncs the file's data. A slot write changes the bytes under every hard link of the file,
+    /// so an exact-version write reads the open file's link count again before its slot write and returns
+    /// `Refusal::Rejected`, with nothing written, for a count other than one. Unless an earlier writeback of the
+    /// record's slot failed, a crash leaves the alternate slot's previous, torn or new bytes beside the intact
+    /// record, and the file loads the record before or after the write.
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         let path = self.path(key);
         let Ok(file) = self.open(&path, true) else {
@@ -260,6 +263,13 @@ impl Store for LocalStore {
                 let Some(version) = expect.next() else {
                     return Outcome::NotCommitted(Refusal::Rejected);
                 };
+                #[cfg(test)]
+                if let Some(change) = LOADED.take() {
+                    change();
+                }
+                if !file.metadata().is_ok_and(|meta| meta.nlink() == 1) {
+                    return Outcome::NotCommitted(Refusal::Rejected);
+                }
                 let target = if at == 0 { SECOND } else { 0 };
                 let item = Item {
                     version,
@@ -395,6 +405,11 @@ fn behind(step: Admission) {
         Some((at, change)) if at == step => change(),
         other => BEHIND.set(other),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOADED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside
