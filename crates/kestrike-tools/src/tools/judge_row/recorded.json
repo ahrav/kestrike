@@ -1,0 +1,309 @@
+{
+  "recorded": {
+    "commit": "080200decbaa879a6e43d4b21a0b89c60eda2521",
+    "toolchain": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "command": "RUSTUP_TOOLCHAIN=1.99.0 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_TARGET_DIR={scratch}/target cargo test --locked -p kestrike (--test storage_unit | --lib) -- --exact TESTS, in {scratch}/tree",
+    "streams": "Each stream is what one run of the command printed on an aarch64 Linux host, with the run's directory written as {scratch}. A standard error stream keeps its last lines; the failed check ran with the row's one-line change `if custody::cancels(admission, command.shape.phase()) {` in crates/kestrike/src/storage/device/table.rs, and the build failure with a line there that does not type-check. The rows of a stopped run, of a failing status, of two summaries and of a missing header hold the credited run's streams cut short, whole, doubled or with standard error left out; their statuses, the drifted probes and the judge's signal are written by hand."
+  },
+  "cases": [
+    {
+      "name": "credit",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 0,
+      "exit": 0,
+      "detail": "2 of 2 selected tests ok: storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees, storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+    },
+    {
+      "name": "credit in the library",
+      "target": "lib",
+      "tests": [
+        "host::serve::record_tests::a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 1 test\ntest host::serve::record_tests::a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6078 filtered out; finished in 0.00s\n\n",
+      "stderr": "    Finished `test` profile [optimized + debuginfo] target(s) in 0.06s\n     Running unittests src/lib.rs ({scratch}/target/debug/deps/kestrike-7923bc0201fafb89)\n",
+      "status": 0,
+      "exit": 0,
+      "detail": "1 of 1 selected tests ok: host::serve::record_tests::a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn"
+    },
+    {
+      "name": "failed check",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... FAILED\n\nfailures:\n\n---- storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees stdout ----\n\nthread 'storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees' (101904) panicked at crates/kestrike/src/storage/device/table_tests.rs:640:5:\nassertion `left == right` failed\n  left: Err(Stale)\n right: Ok(())\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling kestrike v0.1.0 ({scratch}/tree/crates/kestrike)\n    Finished `test` profile [optimized + debuginfo] target(s) in 38.23s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\nerror: test failed, to rerun pass `-p kestrike --test storage_unit`\n",
+      "status": 101,
+      "exit": 1,
+      "detail": "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees: failed: assertion `left == right` failed"
+    },
+    {
+      "name": "missing witness",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::no_such_test"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4037 filtered out; finished in 0.00s\n\n",
+      "stderr": "warning: spdk-sys@0.1.0: src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2 records no archive lineage from a controlled native build\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.07s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 0,
+      "exit": 1,
+      "detail": "storage::device::table_tests::no_such_test: not run"
+    },
+    {
+      "name": "missing witness beside a passing test",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned",
+        "storage::device::table_tests::no_such_test"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 0,
+      "exit": 1,
+      "detail": "storage::device::table_tests::no_such_test: not run"
+    },
+    {
+      "name": "missing witness in the library",
+      "target": "lib",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6079 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling kestrike v0.1.0 ({scratch}/tree/crates/kestrike)\n    Finished `test` profile [optimized + debuginfo] target(s) in 4m 26s\n     Running unittests src/lib.rs ({scratch}/target/debug/deps/kestrike-7923bc0201fafb89)\n",
+      "status": 0,
+      "exit": 1,
+      "detail": "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees: not run"
+    },
+    {
+      "name": "version drift",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
+      ],
+      "probe": "cargo 1.98.0 (d7e8f9a0b 2026-07-16)",
+      "stdout": "",
+      "stderr": "",
+      "status": null,
+      "exit": 2,
+      "detail": "version drift: pinned 1.99.0, found cargo 1.98.0 (d7e8f9a0b 2026-07-16)"
+    },
+    {
+      "name": "version drift to a longer release",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
+      ],
+      "probe": "cargo 1.99.01 (5f94df478 2026-08-27)",
+      "stdout": "",
+      "stderr": "",
+      "status": null,
+      "exit": 2,
+      "detail": "version drift: pinned 1.99.0, found cargo 1.99.01 (5f94df478 2026-08-27)"
+    },
+    {
+      "name": "version drift to a nightly",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
+      ],
+      "probe": "cargo 1.99.0-nightly (5f94df478 2026-08-27)",
+      "stdout": "",
+      "stderr": "",
+      "status": null,
+      "exit": 2,
+      "detail": "version drift: pinned 1.99.0, found cargo 1.99.0-nightly (5f94df478 2026-08-27)"
+    },
+    {
+      "name": "failed probe",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
+      ],
+      "probe": "",
+      "stdout": "",
+      "stderr": "",
+      "status": null,
+      "exit": 2,
+      "detail": "version drift: pinned 1.99.0, found nothing"
+    },
+    {
+      "name": "build failure",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "",
+      "stderr": "warning: spdk-sys@0.1.0: src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2 records no archive lineage from a controlled native build\n   Compiling kestrike v0.1.0 ({scratch}/tree/crates/kestrike)\nerror[E0308]: mismatched types\n    --> crates/kestrike/src/storage/device/table.rs:1208:84\n     |\n1208 |         if !custody::cancels(admission, command.shape.phase()) { let unbuilt: u8 = \"text\";\n     |                                                                               --   ^^^^^^ expected `u8`, found `&str`\n     |                                                                               |\n     |                                                                               expected due to this\n\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `kestrike` (lib) due to 1 previous error\n",
+      "status": 101,
+      "exit": 2,
+      "detail": "no summary line for storage_unit"
+    },
+    {
+      "name": "timeout",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": null,
+      "exit": 3,
+      "detail": "stopped at the limit of 3600 s"
+    },
+    {
+      "name": "status 124",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 124,
+      "exit": 3,
+      "detail": "stopped with status 124"
+    },
+    {
+      "name": "status 130",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 130,
+      "exit": 3,
+      "detail": "stopped with status 130"
+    },
+    {
+      "name": "status 137",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 137,
+      "exit": 3,
+      "detail": "stopped with status 137"
+    },
+    {
+      "name": "status 143",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 143,
+      "exit": 3,
+      "detail": "stopped with status 143"
+    },
+    {
+      "name": "signal to the judge",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": null,
+      "exit": 3,
+      "detail": "stopped by signal 15",
+      "signal": 15
+    },
+    {
+      "name": "empty streams",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "",
+      "stderr": "",
+      "status": 0,
+      "exit": 2,
+      "detail": "no summary line for storage_unit"
+    },
+    {
+      "name": "summary of another executable",
+      "target": "storage_unit",
+      "tests": [
+        "host::serve::record_tests::a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 1 test\ntest host::serve::record_tests::a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_next_turn ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6078 filtered out; finished in 0.00s\n\n",
+      "stderr": "    Finished `test` profile [optimized + debuginfo] target(s) in 0.06s\n     Running unittests src/lib.rs ({scratch}/target/debug/deps/kestrike-7923bc0201fafb89)\n",
+      "status": 0,
+      "exit": 2,
+      "detail": "no summary line for storage_unit"
+    },
+    {
+      "name": "summary without its header",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n",
+      "stderr": "",
+      "status": 0,
+      "exit": 2,
+      "detail": "no summary line for storage_unit"
+    },
+    {
+      "name": "passing lines behind a failing status",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 101,
+      "exit": 2,
+      "detail": "every selected test ok, summary lines 1, status 101"
+    },
+    {
+      "name": "two summaries",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "status": 0,
+      "exit": 2,
+      "detail": "every selected test ok, summary lines 2, status 0"
+    }
+  ]
+}

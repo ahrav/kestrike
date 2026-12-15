@@ -1,0 +1,427 @@
+//! The judge's unit cases: the recorded decisions, the refusals of a detail, the words of a
+//! command line and the row of a ledger. No case starts a process.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+
+use super::{
+    Capture, Key, Run, Selection, Verdict, decide, detail, ending, judged, outcome, rendered,
+    request, row,
+};
+use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
+
+const PIN: &str = "1.99.0";
+
+/// The directory that takes the place of `{scratch}` in a recorded stream: a run's scratch
+/// directory, with the copy in `tree` and the build in `target`.
+const SCRATCH: &str = "/tmp/judge-row-recorded";
+
+/// One row of `recorded.json`: a selection, what a run left, and the exit and detail it decides.
+struct Case {
+    name: String,
+    selection: Selection,
+    capture: Capture,
+    exit: u8,
+    detail: String,
+}
+
+fn text(case: &Object, name: &str) -> String {
+    match case.get(name) {
+        Some(Value::String(text)) => text.to_str().expect("text").replace("{scratch}", SCRATCH),
+        other => panic!("{name} is {other:?}"),
+    }
+}
+
+fn number(case: &Object, name: &str) -> Option<i32> {
+    match case.get(name) {
+        Some(Value::Integer(number)) => Some(number.to_string().parse().expect("a small number")),
+        Some(Value::Null) | None => None,
+        other => panic!("{name} is {other:?}"),
+    }
+}
+
+fn cases() -> Vec<Case> {
+    let recorded = json::parse(include_str!("recorded.json")).expect("the recorded cases parse");
+    let Value::Object(recorded) = recorded else {
+        panic!("the recorded cases are no object");
+    };
+    let Some(Value::Array(cases)) = recorded.get("cases") else {
+        panic!("the record holds no cases");
+    };
+    let case = |case: &Value| {
+        let Value::Object(case) = case else {
+            panic!("{case:?} is no case");
+        };
+        let Some(Value::Array(tests)) = case.get("tests") else {
+            panic!("a case selects no tests");
+        };
+        let id = |test: &Value| match test {
+            Value::String(id) => id.to_str().expect("text").to_owned(),
+            other => panic!("{other:?} is no test id"),
+        };
+        Case {
+            name: text(case, "name"),
+            selection: Selection {
+                target: text(case, "target"),
+                tests: tests.iter().map(id).collect(),
+            },
+            capture: Capture {
+                probe: text(case, "probe"),
+                stdout: text(case, "stdout"),
+                stderr: text(case, "stderr"),
+                status: number(case, "status"),
+                signal: number(case, "signal"),
+            },
+            exit: u8::try_from(number(case, "exit").expect("an exit")).expect("an exit code"),
+            detail: text(case, "detail"),
+        }
+    };
+    cases.iter().map(case).collect()
+}
+
+/// The exit and the detail a run of `case` writes: its decision's, with the copy's path cut.
+fn decided(case: &Case) -> (u8, Result<String, String>) {
+    let Verdict { exit, detail: raw } = decide(&case.selection, PIN, &case.capture);
+    (exit, detail(&raw, &Path::new(SCRATCH).join("tree")))
+}
+
+/// A tracker word made of two pieces, so the word stands whole in no line of this file.
+fn word(head: &str, tail: &str) -> String {
+    [head, tail].concat()
+}
+
+fn words(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+/// Each recorded row holds what a run of the judge's command left at the commit the record
+/// names, whole or cut short, and the judge decides each as the row states.
+#[test]
+fn each_recorded_case_decides_as_its_row_states() {
+    let cases = cases();
+    let required = ["credit", "failed check", "missing witness", "version drift"];
+    let stopped = [
+        "timeout",
+        "status 124",
+        "status 130",
+        "status 137",
+        "status 143",
+    ];
+    for name in required
+        .iter()
+        .chain(&stopped)
+        .chain(&["build failure", "empty streams"])
+    {
+        assert!(
+            cases.iter().any(|case| case.name == *name),
+            "no recorded case {name}"
+        );
+    }
+    for case in &cases {
+        let (exit, detail) = decided(case);
+        let stated = (case.exit, Ok(case.detail.as_str()));
+        assert_eq!((exit, detail.as_deref()), stated, "{}", case.name);
+    }
+}
+
+/// An ignored test did not run, so its line is no result line of a selected test.
+#[test]
+fn an_ignored_selected_test_is_a_mismatch() {
+    let header =
+        "     Running src/storage_unit.rs (target/debug/deps/storage_unit-0123456789abcdef)";
+    let summary = "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out; \
+                   finished in 0.00s";
+    let capture = Capture {
+        probe: format!("cargo {PIN} (0123abcd 2026-01-01)"),
+        stdout: format!("\nrunning 1 test\ntest a::b ... ignored\n\n{summary}\n"),
+        stderr: format!("{header}\n"),
+        status: Some(0),
+        signal: None,
+    };
+    let selection = Selection {
+        target: "storage_unit".to_owned(),
+        tests: vec!["a::b".to_owned()],
+    };
+    let stated = Verdict {
+        exit: 1,
+        detail: "a::b: not run".to_owned(),
+    };
+    assert_eq!(decide(&selection, PIN, &capture), stated);
+}
+
+/// The copy's path is cut from a detail. A detail that then still holds an absolute path, or
+/// that holds a text in a form the tracker-reference rule fails, ends the run with exit 2 and one
+/// line, and the receipt of each recorded case holds no scratch root.
+#[test]
+fn a_detail_with_an_absolute_path_or_a_tracker_reference_is_refused_with_exit_2() {
+    let tree = Path::new(SCRATCH).join("tree");
+    let run = |said: &str| {
+        let cut = detail(&format!("a::b: failed: {said}"), &tree);
+        ending(cut.map(|detail| (1, format!("{detail}\n"))))
+    };
+    let cut = run(&format!(
+        "{SCRATCH}/tree/crates/kestrike/src/lib.rs is short"
+    ));
+    let cut = cut.expect_err("a mismatch");
+    assert_eq!(cut.code, 1);
+    assert_eq!(
+        cut.stdout,
+        "a::b: failed: crates/kestrike/src/lib.rs is short\n"
+    );
+    let (issue, review) = (word("iss", "ue"), word("P", "R"));
+    let request = word("pull req", "uest");
+    let held = [
+        (
+            format!("{SCRATCH}/target/debug/deps/x is short"),
+            "an absolute path",
+        ),
+        ("/etc/hosts is short".to_owned(), "an absolute path"),
+        ("left: \"/home/user\"".to_owned(), "an absolute path"),
+        ("see //build.host/x".to_owned(), "an absolute path"),
+        (format!("see {}12", '#'), "a tracker reference"),
+        (format!("see {issue} 12"), "a tracker reference"),
+        (
+            format!("see {} 12", word("tic", "ket")),
+            "a tracker reference",
+        ),
+        (format!("see {request} 12"), "a tracker reference"),
+        (format!("see {review} 12"), "a tracker reference"),
+        (
+            format!("see {} 12", word("merge req", "uest")),
+            "a tracker reference",
+        ),
+        (
+            format!("see github.com/owner/name/{issue}s/12"),
+            "a tracker reference",
+        ),
+        (format!("see owner/name{}12", '#'), "a tracker reference"),
+        (
+            format!("the blotter {issue} of that tracker"),
+            "a tracker reference",
+        ),
+        (
+            format!("the blotter {request} of that tracker"),
+            "a tracker reference",
+        ),
+        (
+            format!("the blotter {review} of that tracker"),
+            "a tracker reference",
+        ),
+        (format!("{issue}: 12 is its number"), "a tracker reference"),
+        (
+            format!("{}=12 is its number", word("pull_req", "uest")),
+            "a tracker reference",
+        ),
+        (format!("see {request}\n12"), "a tracker reference"),
+    ];
+    for (said, what) in held {
+        let refused = run(&said).expect_err("a refusal");
+        assert_eq!(
+            (refused.code, refused.stdout.as_str(), refused.named),
+            (2, "", true),
+            "{said}"
+        );
+        let opening = format!("the detail holds {what}");
+        assert!(
+            refused.stderr.starts_with(&opening),
+            "{said}: {}",
+            refused.stderr
+        );
+        assert!(!refused.stderr.contains('\n'), "{said}: {}", refused.stderr);
+    }
+    for case in cases() {
+        let (exit, detail) = decided(&case);
+        let detail = detail.expect("a recorded detail is clean");
+        let inputs = BTreeMap::from([("Cargo.lock".to_owned(), "0".repeat(64))]);
+        let key = Key {
+            row: "d-recorded",
+            mode: "live",
+            command: &case.selection.tests,
+            inputs: &inputs,
+            version: Some(PIN),
+            outcome: outcome(exit),
+            detail: &detail,
+        };
+        let run = Run {
+            started: "2026-12-15T00:00:00Z",
+            seconds: 1.5,
+            commit: &"0".repeat(40),
+        };
+        let receipt = rendered(&key, &run).expect("a receipt");
+        assert!(!receipt.contains(SCRATCH), "{}: {receipt}", case.name);
+    }
+}
+
+#[test]
+fn a_command_line_in_the_grammar_reads_as_its_row_its_selection_its_receipt_and_its_mode() {
+    let grammar = [
+        "d-row",
+        "--lane",
+        "workspace",
+        "--test",
+        "a::b",
+        "--test",
+        "a::c",
+    ];
+    let live = request(&words(&[&grammar[..], &["--receipt", "out.json"]].concat()));
+    let live = live.expect("a request");
+    assert_eq!((live.row.as_str(), live.mutant), ("d-row", false));
+    assert_eq!(live.receipt, Path::new("out.json"));
+    assert_eq!(live.selection.tests, ["a::b", "a::c"]);
+    assert_eq!(
+        (live.selection.target.as_str(), live.selection.executable()),
+        ("lib", "kestrike")
+    );
+
+    let grammar = [
+        "d-row",
+        "--lane",
+        "workspace",
+        "--target",
+        "net_unit",
+        "--test",
+        "a::b",
+    ];
+    let mutant = request(&words(
+        &[&grammar[..], &["--receipt", "out.json", "--mutant"]].concat(),
+    ));
+    let mutant = mutant.expect("a request");
+    assert!(mutant.mutant);
+    assert_eq!(mutant.selection.executable(), "net_unit");
+}
+
+#[test]
+fn a_command_line_outside_the_grammar_is_refused_with_its_reason() {
+    let lanes = [
+        "miri", "loom", "quint", "long-run", "verus", "kani", "tlc", "genmc", "bench",
+    ];
+    let lanes = lanes.map(|lane| {
+        let said = format!("argument --lane: the judge runs no lane '{lane}'");
+        (
+            vec!["--lane", lane, "--test", "a::b", "--receipt", "out.json"],
+            said,
+        )
+    });
+    let workspace = ["--lane", "workspace"];
+    let rest = ["--test", "a::b", "--receipt", "out.json"];
+    let others = [
+        (
+            [&workspace[..], &["--target", "kestrike"], &rest].concat(),
+            "argument --target: no cargo target of a row: 'kestrike'",
+        ),
+        (
+            [
+                &workspace[..],
+                &["--test", "storage::a b", "--receipt", "out.json"],
+            ]
+            .concat(),
+            "argument --test: no test id of [A-Za-z0-9_:]+: 'storage::a b'",
+        ),
+        (
+            [&workspace[..], &workspace, &rest].concat(),
+            "--lane stands 2 times, not once",
+        ),
+        (rest.to_vec(), "--lane stands 0 times, not once"),
+        (
+            [
+                &workspace[..],
+                &["--target", "lib", "--target", "lib"],
+                &rest,
+            ]
+            .concat(),
+            "--target stands 2 times, not once",
+        ),
+        (
+            [&workspace[..], &rest, &["--test", "a::b"]].concat(),
+            "--test names a::b twice",
+        ),
+        (
+            [&workspace[..], &["--receipt", "out.json"]].concat(),
+            "--test stands 0 times, and a row selects a test",
+        ),
+        (
+            [&workspace[..], &["--test", "a::b"]].concat(),
+            "--receipt stands 0 times, not once",
+        ),
+        (
+            [&workspace[..], &rest, &["--replay"]].concat(),
+            "unrecognized arguments: --replay",
+        ),
+    ];
+    let others = others.map(|(words, said)| (words, said.to_owned()));
+    for (given, said) in lanes.into_iter().chain(others) {
+        let refused = request(&words(&[&["d-row"], &given[..]].concat()));
+        assert_eq!(refused, Err(said), "{given:?}");
+    }
+    let unnamed = request(&words(&[&workspace[..], &rest].concat()));
+    assert!(unnamed.is_err(), "a command line without a row");
+}
+
+#[test]
+fn a_row_is_read_by_its_id_with_its_statement_path_and_its_mutant() {
+    let ledger = r#"{"rows": [
+        {"id": "d-a", "statement": {"path": "s.rs"}, "mutant": {"path": "m.rs", "old": "1", "new": "2"}},
+        {"id": "d-b", "statement": {"path": "s.rs"}, "mutant": {"path": "m.rs", "old": "1"}},
+        {"id": "d-c", "mutant": {"path": "m.rs", "old": "1", "new": "2"}},
+        {"id": "d-d"}, {"id": "d-d"}]}"#;
+    let read = row(ledger, "d-a").expect("a row");
+    let mutant = (
+        read.mutant.path.as_str(),
+        read.mutant.old.as_str(),
+        read.mutant.new.as_str(),
+    );
+    assert_eq!(
+        (read.statement.as_str(), mutant),
+        ("s.rs", ("m.rs", "1", "2"))
+    );
+    let refused = [
+        (
+            "d-b",
+            "the row d-b holds no mutant of a path, an old and a new text",
+        ),
+        ("d-c", "the row d-c names no statement path"),
+        ("d-d", "the ledger holds no single row d-d"),
+        ("d-e", "the ledger holds no single row d-e"),
+    ];
+    for (id, said) in refused {
+        assert_eq!(row(ledger, id).err().as_deref(), Some(said));
+    }
+    assert!(row("[", "d-a").is_err_and(|said| said.starts_with("the ledger is no JSON")));
+}
+
+/// A run reads the words and then the row. It starts no lane, so a command line in the grammar
+/// ends as every other lane word does: one line, exit 2 and no receipt.
+#[test]
+fn a_run_reads_the_words_and_the_row_and_refuses_the_lane_word_workspace_with_exit_2() {
+    let scratch = Scratch::new("judge-row");
+    let receipt = scratch.0.join("receipt.json");
+    let file = receipt.to_str().expect("a text path");
+    let run = |row: &str| {
+        let grammar = [
+            row,
+            "--lane",
+            "workspace",
+            "--test",
+            "a::b",
+            "--receipt",
+            file,
+        ];
+        let refused = ending(judged(&scratch.0, &words(&grammar))).expect_err("a refusal");
+        assert_eq!(
+            (refused.code, refused.stdout.as_str(), refused.named),
+            (2, "", true)
+        );
+        assert!(!receipt.exists(), "{row}: a receipt is written");
+        refused.stderr
+    };
+    assert!(run("d-a").starts_with("verification/ledger.json cannot be read: "));
+    fs::create_dir(scratch.0.join("verification")).expect("a directory");
+    let ledger = r#"{"rows": [{"id": "d-a", "statement": {"path": "s.rs"},
+        "mutant": {"path": "m.rs", "old": "1", "new": "2"}}]}"#;
+    fs::write(scratch.0.join("verification/ledger.json"), ledger).expect("a ledger");
+    assert_eq!(run("d-a"), "the judge runs no lane 'workspace'");
+    assert_eq!(run("d-b"), "the ledger holds no single row d-b");
+}
