@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
 | Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty; and an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops because a pre-send check of that step fails or cannot be completed, its format comparison record check, its current deployment check or its read of the two history lists and of the shard records with their stops, also where it reads `Halted`, `Held` or `Done` and no host is in flight, a stop that needs no alarm and no faulty release; and an installed wave that [RB-wave](RB-wave.md) step 3 or [RB-rollback](RB-rollback.md) step 3 stops ahead of a move of a host outside the gate, because that move's read of the two history lists and of the shard records failed or met a stop, because the hold of step 2's action was shown neither to stand nor to have ended as step 2 states, because a family of its compatibility comparison failed in either direction or could not be shown, or because its format comparison record check or its current deployment check failed or could not be completed, an owner the wave restarted that is found on a build other than the release's target and missing evidence that the checked deployment holds until the move has ended among those failures, also where the wave reads `Done` and no host is in flight. And an installed wave that [RB-wave](RB-wave.md) step 4's escalation of a hold `inventory` stops ahead of a directory change that lists an omitted shard again, also where the wave reads `Held` and no host is in flight, a stop that needs no alarm and no faulty release. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5), apart from an installed wave that one of those steps stops, whose halt stays latched. A halted wave whose `Resume` is withheld ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3), because the read of the two history lists and of the shard records failed or met a stop, because the hold of step 2's action was shown neither to stand nor to have ended as step 2 states, or because an abandoned restart of it holds no proof of step 4, is stopped here with its halt left latched. A halted wave whose `Resume` is withheld there at a failed format comparison record check or current deployment check stays halted and is escalated there where none of those causes holds. A halted wave whose cause is repaired, with those two checks passed, both lists and the shard records read clear under a hold shown to stand, or to have ended as step 2 states, and no such restart, is resumed there and not stopped here, and a halt with no wave installed has no release target and takes neither that read nor this stop. |
@@ -85,7 +85,8 @@ abandoned action is accounted for.
   abandoned in the zone, by step 2 or by the controller itself (this step's read of its action log). While that
   read is `TBD - BLOCKS EXECUTION` the controller's own abandons are unknown: keep the dispatch stopped and
   escalate to `{escalation_owner}`, as the Action states.
-- **Evidence:** the time, the authorization's `until_us`, the page's alarm id or the approver, and the action ids
+- **Evidence:** the time, the authorization's `until_us` as read at the stop (step 2 reads the end on the
+  authorization the gate holds), the page's alarm id or the approver, and the action ids
   of the controller's own abandons read from its log.
 
 ### Step 2: Let the authorization lapse and abandon the unreleased actions
@@ -124,8 +125,8 @@ abandoned action is accounted for.
   follows a deploy phase proved at or above `until_us`. The proof is the record of an accepted `ZoneLoop::actuate`
   call for a tick whose `observed_us` reads at or above `until_us`, kept by the loop's caller:
   `TBD - BLOCKS EXECUTION` (`ZoneLoop::actuate` has no production caller on this tree). The abandons below wait
-  for no such proof: `observed_us` at or above `until_us`, in a document of the authorization's run of the loop,
-  proves the end. The gate
+  for no such proof: `observed_us` at or above the `until_us` of the authorization the gate holds, in a document
+  of that authorization's run of the loop, proves the end. The gate
   reads `Held` with reason `Authorization` only when nothing earlier masks it: a latched `Halted`, another `Held`
   reason or `Done` can show instead; do not send `Resume` to reveal the reason. An unreleased handoff that resumed
   in place masks it too while it waits for its one retry: `Gate::advance` runs `Gate::retry` ahead of its
@@ -146,10 +147,10 @@ abandoned action is accounted for.
   admissions sooner than the authorization's end, so the stop is as fast as the controller is and no faster than
   the authorization's remaining life. A `Handoff` command needs no authorization, and an unreleased transfer keeps
   its deliveries; step 1 keeps the controller from sending new ones, and its abandon here drops it.
-- **Timeout:** the authorization's remaining life plus one tick, for a document whose `observed_us` reads at or
-  above `until_us`; then one tick for the deploy phase that decides the abandons (`ZoneLoop::command` queues a
-  command and the next deploy phase takes the queue, `failover/zone_loop/deploy.rs`), and one more for each repeat
-  of the list read.
+- **Timeout:** the remaining life of the authorization the gate holds plus one tick, for a document whose
+  `observed_us` reads at or above that `until_us`; then one tick for the deploy phase that decides the abandons
+  (`ZoneLoop::command` queues a command and the next deploy phase takes the queue,
+  `failover/zone_loop/deploy.rs`), and one more for each repeat of the list read.
 - **Deviation:** an action is admitted after the authorization's end: escalate, whatever the action. One rule
   covers a restart of the release, the transfer of a `Handoff` command and the gate's one retry of a handoff that
   resumed in place. The retry is no failure of the stop: past the end the gate admits a handoff again, never a
