@@ -5,9 +5,10 @@
 //! any refusal drops every acquired handle.
 //!
 //! The scenario's arena holds eight read-response buffers. The first test holds one of them and asks
-//! `sources` for eight: the call acquires the seven free buffers, finds none for the eighth and refuses
-//! `Exhausted`. The caller's budget, which already carries an earlier charge, reads as it did before the
-//! call, and the pool's free count is back at seven. A budget one byte short of the slots refuses
+//! `sources` for eight: the call finds seven free buffers for eight slots and refuses `Exhausted` before
+//! it takes one, so the pool's high-water mark of buffers off its free stack stays at the one held. The
+//! caller's budget, which already carries an earlier charge, reads as it did before the
+//! call, and the pool's free count is still seven. A budget one byte short of the slots refuses
 //! `Budget` in the same state, with that budget unchanged and no buffer taken. The second test runs the
 //! same steps and then releases the held buffer: the call returns eight slots, the budget grew by eight
 //! slots' bytes and nothing else, and the slots hold every buffer of the pool until they drop.
@@ -53,6 +54,8 @@ struct Seen {
     before: (usize, u32),
     /// The call for every buffer of the pool while one is held.
     exhausted: Call,
+    /// The most buffers off the pool's free stack at once, read behind that call.
+    off_stack: u32,
     /// The call under a budget one byte short of the slots, in the same state; its `used` is that
     /// short budget's.
     short: Call,
@@ -86,6 +89,7 @@ fn run(release: bool) -> Seen {
         }
     };
     let exhausted = call(&mut budget);
+    let off_stack = shared.report(PoolKind::ReadResponse).held_high_water;
     let mut short = EngineBudget::new(slots_bytes() - 1);
     let short = call(&mut short);
     let released = if release {
@@ -101,17 +105,18 @@ fn run(release: bool) -> Seen {
         pool,
         before,
         exhausted,
+        off_stack,
         short,
         released,
         after,
     }
 }
 
-/// A call that finds the pool one buffer short refuses `Exhausted`, leaves the caller's budget as it
-/// was and returns the seven buffers it acquired. A budget too small for the slots refuses `Budget`,
-/// unchanged, with no buffer taken.
+/// A call that finds the pool one buffer short refuses `Exhausted` from the pool's count, before a
+/// buffer leaves the free stack, and leaves the caller's budget as it was. A budget too small for the
+/// slots refuses `Budget`, unchanged, with no buffer taken.
 #[test]
-fn a_refused_sources_call_leaves_the_budget_and_returns_every_buffer_it_acquired() {
+fn a_refused_sources_call_leaves_the_budget_and_takes_no_buffer() {
     let seen = run(false);
     assert_eq!(
         (seen.pool, seen.before),
@@ -127,6 +132,10 @@ fn a_refused_sources_call_leaves_the_budget_and_returns_every_buffer_it_acquired
         },
         "an `Exhausted` refusal leaves the budget's used bytes and the pool's free count as \
          they were before the call: {seen:?}"
+    );
+    assert_eq!(
+        seen.off_stack, 1,
+        "the refusal takes no buffer: only the held one ever left the stack: {seen:?}"
     );
     assert!(
         matches!(seen.short.outcome, Err(SourcesError::Budget(_))),

@@ -281,16 +281,16 @@ pub enum SourcesError {
     Count,
     /// A `ReadResponse` buffer is shorter than one fragment, for a `count` above zero.
     Capacity,
-    /// Fewer than `count` `ReadResponse` buffers are free.
+    /// Fewer than `count` `ReadResponse` buffers are free, or a packet view or a device mempool claims the kind.
     Exhausted,
     Budget(EngineBudgetExceeded),
 }
 
-/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging `count * size_of::<SourceSlot>()` bytes to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
+/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging `count * size_of::<SourceSlot>()` bytes, which are the bytes the slots allocate, to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
 ///
 /// # Errors
 ///
-/// The first failing check, in this order: `Count`, `Capacity`, `Budget`, then `Exhausted`. Each leaves `budget` unchanged and holds no buffer.
+/// The first failing check, in this order: `Count`, `Capacity`, `Budget`, then `Exhausted`, which a pool with fewer than `count` free buffers meets before a buffer leaves it. Each leaves `budget` unchanged and holds no buffer.
 pub fn sources<'a, P: Platform>(
     arena: &'a BufferArena<P>,
     count: u32,
@@ -307,10 +307,18 @@ pub fn sources<'a, P: Platform>(
     staged
         .charge(count as usize * size_of::<SourceSlot<'a>>())
         .map_err(SourcesError::Budget)?;
-    let slots = (0..count)
-        .map(|_| arena.acquire(PoolKind::ReadResponse).map(SourceSlot::new))
-        .collect::<Result<Box<[_]>, _>>()
-        .map_err(|_| SourcesError::Exhausted)?;
+    // A pool known to be short refuses before a buffer leaves it. An acquire can still refuse behind the count, for a kind that a packet view or a device mempool claims; the slots built by then drop with the vector and release their buffers.
+    if arena.report(PoolKind::ReadResponse).free < count {
+        return Err(SourcesError::Exhausted);
+    }
+    // A capacity of exactly `count` holds the build to the charged bytes, and the boxed slice takes the vector's allocation as it stands.
+    let mut slots = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let buffer = arena
+            .acquire(PoolKind::ReadResponse)
+            .map_err(|_| SourcesError::Exhausted)?;
+        slots.push(SourceSlot::new(buffer));
+    }
     *budget = staged;
-    Ok(slots)
+    Ok(slots.into_boxed_slice())
 }

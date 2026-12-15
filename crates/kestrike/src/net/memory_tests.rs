@@ -109,7 +109,8 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     // panics on the pool's refusal with no table built; each reads as before its call. Each refusal is taken
     // twice, the first to warm the thread's panic and backtrace state: the second on the pool alone gives the
     // bytes the panic itself allocates, and the second through `initialize` stays within the allowance of
-    // them, against a table of 65 MiB.
+    // them, against a table of 65 MiB. The first through `initialize`, whose frames a backtrace resolves
+    // anew, stays below one whole table.
     let spent = |limit: usize| {
         let mut budget = EngineBudget::new(limit);
         budget.charge(1000).unwrap();
@@ -144,9 +145,10 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
         &mut || drop(PacketPool::new(&arena, PoolKind::PacketReceive, 2).expect("viewed once"));
     let (_warm, alone) = (panics(pool), panics(pool));
     let again = &mut || drop(wide.initialize(&arena, &mut fits));
-    let (_warm, built) = (panics(again), panics(again));
+    let (first, built) = (panics(again), panics(again));
     let bound = alone + REFUSED_PANIC_ALLOWANCE;
     assert!(built < bound, "no table precedes the refusal");
+    assert!(first < wide.charge(), "nor the first refusal");
     assert_eq!(fits, spent(1000 + wide.charge()), "a refused view");
     drop(memory);
 
@@ -1434,7 +1436,7 @@ fn a_count_one_past_the_slot_index_width_is_refused_on_a_pool_that_holds_it() {
     assert_eq!(free_buffers(&shared), 1, "the refused count took no buffer");
 }
 
-/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer, and the pool then admits 8, charged once, with no buffer left.
+/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer, and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
 #[test]
 fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     const POOL: u32 = 8;
@@ -1447,7 +1449,14 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
         Some(SourcesError::Count)
     );
     assert_eq!(budget, before, "a refused count charges nothing");
+    let unbuilt = crate::instrument::allocated_bytes();
     let slots = sources(&shared, POOL, &mut budget).unwrap();
+    let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
+    assert_eq!(
+        built,
+        sources_charge(POOL),
+        "the build allocates its charge"
+    );
     assert_eq!(slots.len(), POOL as usize);
     assert_eq!(
         budget.used() - before.used(),
