@@ -427,6 +427,201 @@ fn an_existing_record_moved_aside_during_the_alias_scan_and_put_back_is_refused_
     }
 }
 
+/// `BEHIND_OPEN` moves the shard record out of the store ahead of the alias scan and `BEHIND_ALIAS` puts it back,
+/// so the alias scan runs while the record stands outside the store. `BEHIND_STILL_STORE` renames the store
+/// directory after `still_store` compares the store's name with the scanned directory. The receipt's path runs
+/// through a descriptor of the store and reaches the record after the rename. The parent-and-name rule matches the
+/// opened parent against the directory the scan listed.
+#[test]
+fn a_store_record_is_refused_where_the_store_leaves_its_name_behind_the_last_store_check() {
+    let state = state("receipt-store-leaves");
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    let record = store.join("shard-0");
+    fs::write(&record, b"a shard record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&store).unwrap();
+    let receipt = held.anchored().join("shard-0");
+    let aside = state.with_extension("record-aside");
+    let away = state.with_extension("store-away");
+    let (at, moved) = (record.clone(), aside.clone());
+    BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let (at, moved) = (record.clone(), aside.clone());
+    BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+    let (at, moved) = (store.clone(), away.clone());
+    BEHIND_STILL_STORE.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = [
+        BEHIND_OPEN.take().is_none(),
+        BEHIND_ALIAS.take().is_none(),
+        BEHIND_STILL_STORE.take().is_none(),
+    ];
+    if ran[2] {
+        fs::rename(&away, &store).unwrap();
+    }
+    let kept = fs::read(&record).ok();
+    drop(held);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        ran, [true; 3],
+        "premise: the record stood aside through the scan, and the store left its name behind still_store"
+    );
+    assert_eq!(
+        refused,
+        Some(format!(
+            "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/shard-0 record"
+        )),
+        "the scanned store directory refuses a receipt opened in it"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(&b"a shard record"[..]),
+        "the store record keeps its bytes"
+    );
+}
+
+/// `BEHIND_OPEN` moves a fixed record or its staging file out of the state directory ahead of the fixed-name
+/// probes, and `BEHIND_FIXED` puts it back between those probes and the state listing. The receipt is a hard link
+/// in another directory, so its parent and its resolved path stand outside the state, and the state listing alone
+/// reaches the record.
+#[test]
+fn a_fixed_record_back_at_its_name_for_the_state_listing_refuses_an_outside_link_and_keeps_its_bytes()
+ {
+    let state = state("receipt-fixed-listed");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let aside = state.with_extension("record-aside");
+    let receipt = outside.join("receipt");
+    let mut results = Vec::new();
+    for fixed in FIXED {
+        for name in [fixed.to_owned(), format!("{fixed}{STAGING_SUFFIX}")] {
+            let record = state.join(&name);
+            fs::write(&record, b"a fixed record").unwrap();
+            fs::hard_link(&record, &receipt).unwrap();
+            let (at, moved) = (record.clone(), aside.clone());
+            BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+            let (at, moved) = (record.clone(), aside.clone());
+            BEHIND_FIXED.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+            let refused = open_receipt(&receipt, &lock).err();
+            let aside_ran = BEHIND_OPEN.take().is_none();
+            let back = match BEHIND_FIXED.take() {
+                None => true,
+                Some(restore) => {
+                    if aside_ran {
+                        restore();
+                    }
+                    false
+                }
+            };
+            let kept = fs::read(&record).ok();
+            fs::remove_file(&receipt).unwrap();
+            fs::remove_file(&record).unwrap();
+            results.push((name, refused, aside_ran && back, kept));
+        }
+    }
+    drop(lock);
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    for (name, refused, moved, kept) in results {
+        assert!(
+            moved,
+            "{name}: premise: the record stood aside at its probe and back for the listing"
+        );
+        assert_eq!(
+            refused,
+            Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+            "{name}: the listed record's inode refuses the receipt"
+        );
+        assert_eq!(
+            kept.as_deref(),
+            Some(&b"a fixed record"[..]),
+            "{name}: the record keeps its bytes"
+        );
+    }
+}
+
+#[test]
+fn an_outside_symbolic_link_to_a_record_moved_aside_around_the_scan_is_refused_and_the_record_keeps_its_bytes()
+ {
+    let state = state("receipt-symlink-aside");
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let unrelated = outside.join("unrelated");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let aside = state.with_extension("record-aside");
+    let receipt = outside.join("receipt");
+    let rows = [
+        (store.join("shard-0"), Some(format!("{STORE_DIR}/shard-0"))),
+        (state.join(MAPPINGS_NAME), Some(MAPPINGS_NAME.to_owned())),
+        (state.join(REFUSAL), Some(REFUSAL.to_owned())),
+        (unrelated, None),
+    ];
+    let mut results = Vec::new();
+    for (record, name) in rows {
+        fs::write(&record, b"a record").unwrap();
+        std::os::unix::fs::symlink(&record, &receipt).unwrap();
+        let (at, moved) = (record.clone(), aside.clone());
+        BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+        let (at, moved) = (record.clone(), aside.clone());
+        BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+        let opened = open_receipt(&receipt, &lock).map(drop);
+        let aside_ran = BEHIND_OPEN.take().is_none();
+        let back = match BEHIND_ALIAS.take() {
+            None => true,
+            Some(restore) => {
+                if aside_ran {
+                    restore();
+                }
+                false
+            }
+        };
+        let kept = fs::read(&record).ok();
+        fs::remove_file(&receipt).unwrap();
+        fs::remove_file(&record).unwrap();
+        results.push((record, name, opened, aside_ran && back, kept));
+    }
+    drop(lock);
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    for (record, name, opened, moved, kept) in results {
+        let shown = record.display();
+        assert!(
+            moved,
+            "{shown}: premise: the target stood aside through the scan and back for the last checks"
+        );
+        match name {
+            Some(name) => {
+                assert_eq!(
+                    opened,
+                    Err(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+                    "{shown}: the resolved entry's parent and name refuse the receipt"
+                );
+                assert_eq!(
+                    kept.as_deref(),
+                    Some(&b"a record"[..]),
+                    "{shown}: the record keeps its bytes"
+                );
+            }
+            None => {
+                assert_eq!(
+                    opened,
+                    Ok(()),
+                    "{shown}: a link to a file outside the state opens"
+                );
+                assert_eq!(
+                    kept.as_deref(),
+                    Some(&b""[..]),
+                    "{shown}: the open truncates it"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_listed_record_missing_at_its_lookup_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
     type Hook = &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
