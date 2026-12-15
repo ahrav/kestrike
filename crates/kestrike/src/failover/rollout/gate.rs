@@ -952,12 +952,15 @@ pub struct TickOutcome {
 pub struct Gate {
     bounds: Bounds,
     rebuilt: bool,
+    seeded: bool,
+    refused: bool,
     wave: Option<Started>,
     actions: Vec<Admitted>,
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     kept: BTreeSet<Shard>,
+    recovered: Option<Members>,
     dispatched: BTreeSet<[u8; 16]>,
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
@@ -993,17 +996,28 @@ pub struct Kept {
 
 pub const MAX_KEPT: usize = 2 * MAX_SLOTS;
 
+/// [`Gate::members`] returns the installed wave's owed members for [`Gate::rebuild`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Members {
+    pub release: u64,
+    pub color: Color,
+    pub shards: Vec<Shard>,
+}
+
 impl Gate {
     pub fn new(bounds: Bounds) -> Self {
         Self {
             bounds,
             rebuilt: false,
+            seeded: false,
+            refused: false,
             wave: None,
             actions: Vec::new(),
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
             kept: BTreeSet::new(),
+            recovered: None,
             dispatched: BTreeSet::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -1045,13 +1059,18 @@ impl Gate {
         log: impl IntoIterator<Item = Action>,
         moves: impl IntoIterator<Item = (Host, MoveId)>,
         kept: impl IntoIterator<Item = Kept>,
+        members: Option<Members>,
         now_us: u64,
     ) -> Result<(), RebuildError> {
         let staged = (self.staged(log, now_us))
             .and_then(|rows| self.staged_moves(moves).map(|moves| (rows, moves)))
             .and_then(|(rows, moves)| {
                 let kept = self.staged_kept(kept, &rows.1)?;
-                Ok((rows, moves, kept))
+                let owed = (members.as_ref()).map_or(0, |members| members.shards.len());
+                match owed > MAX_KEPT {
+                    true => Err(RebuildError::Length),
+                    false => Ok((rows, moves, kept)),
+                }
             });
         match staged {
             Ok(((actions, restored), moves, kept)) => {
@@ -1060,7 +1079,7 @@ impl Gate {
                         held.read_us = None;
                     }
                 }
-                for (shard, before) in kept.into_iter().chain(restored) {
+                for (shard, before) in kept {
                     self.owners.insert(shard, before);
                     self.kept.insert(shard);
                 }
@@ -1073,7 +1092,11 @@ impl Gate {
                     }
                 }
                 self.actions = actions;
+                if !self.seeded {
+                    self.recovered = members;
+                }
                 self.rebuilt = true;
+                self.seeded = true;
                 Ok(())
             }
             Err(error) => {
@@ -1128,18 +1151,18 @@ impl Gate {
                 return Err(RebuildError::Kept(kept.shard));
             }
         }
-        if self.rebuilt {
-            listed.retain(|shard, _| !self.kept.contains(shard));
+        if self.seeded {
+            listed.clear();
         }
-        let rows: BTreeSet<Shard> = (restored.iter())
-            .map(|&(shard, _)| shard)
-            .filter(|shard| !self.kept.contains(shard) && !listed.contains_key(shard))
-            .collect();
+        for &(shard, before) in restored {
+            if !(self.seeded && self.kept.contains(&shard)) {
+                listed.entry(shard).or_insert(before);
+            }
+        }
         let added = (listed.keys())
-            .filter(|shard| !self.kept.contains(shard))
+            .filter(|shard| !self.owners.contains_key(shard))
             .count();
-        let held = self.kept.len().saturating_add(added);
-        if held.saturating_add(rows.len()) > MAX_KEPT {
+        if self.owners.len().saturating_add(added) > MAX_KEPT {
             return Err(RebuildError::Length);
         }
         Ok(listed)
@@ -1292,7 +1315,8 @@ impl Gate {
     /// input that a `Resume` left standing, or one a `Start` made active), then admits at most one wave action or
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
-        if self.overfull(observation) {
+        self.refused = self.overfull(observation);
+        if self.refused {
             return self.refuse(observation, commands);
         }
         let mut admitted = Vec::new();
@@ -1387,13 +1411,17 @@ impl Gate {
     }
 
     fn overfull(&self, observation: &Observation<'_>) -> bool {
-        if self.owners.len() <= MAX_SLOTS {
+        if self.owners.len() <= MAX_SLOTS && observation.shards.len() <= MAX_SLOTS {
             return false;
         }
-        let listed = (observation.shards.iter())
-            .filter(|fact| self.owners.contains_key(&fact.shard))
-            .count();
-        self.owners.len() - listed > MAX_SLOTS
+        let (mut listed, mut new) = (0_usize, 0_usize);
+        for fact in &observation.shards {
+            match self.owners.contains_key(&fact.shard) {
+                true => listed += 1,
+                false => new += usize::from(fact.record.is_some()),
+            }
+        }
+        self.owners.len() - listed > MAX_SLOTS || self.owners.len().saturating_add(new) > MAX_KEPT
     }
 
     fn refuse(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
@@ -1402,9 +1430,14 @@ impl Gate {
                 Command::Removed { shard, directory } => {
                     self.removed(shard, directory, observation)
                 }
-                _ => Decision::Refused(Reason::Inventory),
+                command => match self.replayed(&command) {
+                    Some(decision) => decision,
+                    _ => Decision::Refused(Reason::Inventory),
+                },
             })
             .collect();
+        let (owners, kept) = (&self.owners, &mut self.kept);
+        kept.extend((owners.keys()).filter(|shard| observation.shard(**shard).is_none()));
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
@@ -1418,6 +1451,59 @@ impl Gate {
             reason,
             hold_alarm,
         }
+    }
+
+    fn replayed(&self, command: &Command) -> Option<Decision> {
+        match command {
+            Command::Start {
+                release,
+                authorization,
+            }
+            | Command::Rollback {
+                release,
+                authorization,
+            } => {
+                let same = (self.wave.as_ref()).is_some_and(|started| {
+                    started.release == *release && started.authorization == *authorization
+                });
+                same.then_some(Decision::Accepted)
+            }
+            Command::Handoff {
+                id,
+                shard,
+                generation,
+                attempts,
+            } => {
+                let held = self.actions[self.find(*id)?].action;
+                let same =
+                    target(&held).is_some() && held.shard == (*shard, *generation, *attempts);
+                Some(match same {
+                    true => Decision::Admitted(held),
+                    false => Decision::Refused(Reason::Unknown),
+                })
+            }
+            Command::HostMove { host, id } => {
+                let standing = self.moves.get(host).is_some_and(|held| held.id == *id);
+                standing.then_some(Decision::Accepted)
+            }
+            Command::HostMoved { host, id } => {
+                let ended = !self.moves.contains_key(host) && self.ended.get(host) == Some(id);
+                ended.then_some(Decision::Accepted)
+            }
+            Command::Resume | Command::Abandon { .. } | Command::Removed { .. } => None,
+        }
+    }
+
+    pub fn members(&self) -> Option<Members> {
+        let Some(started) = self.wave.as_ref().filter(|started| !started.settled()) else {
+            return self.recovered.clone();
+        };
+        let restarted = self.restarted(started.release.id);
+        Some(Members {
+            release: started.release.id,
+            color: started.authorization.wave.color,
+            shards: (started.members.difference(&restarted)).copied().collect(),
+        })
     }
 
     pub fn kept(&self) -> impl Iterator<Item = Kept> + '_ {
@@ -1805,6 +1891,9 @@ impl Gate {
         if observation.directory != directory || observation.shard(shard).is_some() {
             return Decision::Refused(Reason::Unknown);
         }
+        if self.unreleased().any(|action| action.shard.0 == shard) {
+            return Decision::Refused(Reason::Busy);
+        }
         if !self.owners.contains_key(&shard) {
             return Decision::Accepted;
         }
@@ -1826,6 +1915,9 @@ impl Gate {
         self.kept.remove(&shard);
         if let Some(started) = self.wave.as_mut() {
             started.members.remove(&shard);
+        }
+        if let Some(recovered) = self.recovered.as_mut() {
+            recovered.shards.retain(|member| *member != shard);
         }
         Decision::Accepted
     }
@@ -1873,20 +1965,31 @@ impl Gate {
         if release.colors.first() != Some(&color) && planted_later_color_done() {
             return None;
         }
-        (self.owed(release.id, members, observation))
+        (self.owed(release.id, color, members, observation))
             .or_else(|| self.canary_owed(release.id, observation))
     }
 
     fn owed(
         &self,
         release: u64,
+        color: Color,
         members: &BTreeSet<Shard>,
         observation: &Observation<'_>,
     ) -> Option<Reason> {
         let restarted = self.restarted(release);
-        let mut owed = members.difference(&restarted);
-        let first = owed.next()?;
         let omitted = |shard: &Shard| observation.shard(*shard).is_none();
+        let of_color = |owner: Host| {
+            (observation.host(owner)).is_some_and(|fact| fact.placement.color == color)
+        };
+        let done = |shard: &Shard| {
+            let recorded = (self.owners.get(shard)).filter(|&&(owner, ..)| of_color(owner));
+            match recorded.filter(|_| omitted(shard)) {
+                Some(&(owner, ..)) => (self.evidence(release, owner, *shard)).any(|(_, full)| full),
+                None => restarted.contains(shard),
+            }
+        };
+        let mut owed = members.iter().filter(|shard| !done(shard));
+        let first = owed.next()?;
         match omitted(first) || owed.any(omitted) {
             true => Some(Reason::Inventory),
             false => Some(Reason::Moved),
@@ -1918,10 +2021,18 @@ impl Gate {
         let installed = (self.wave.as_ref()).filter(|started| {
             started.release.id == release && started.authorization.wave.color == color
         });
-        match installed {
-            Some(started) => started.members.clone(),
-            None => self.known(observation, color),
+        if let Some(started) = installed {
+            return started.members.clone();
         }
+        let mut members = self.known(observation, color);
+        let recovered = (self.recovered.as_ref())
+            .filter(|recovered| (recovered.release, recovered.color) == (release, color));
+        members.extend(
+            recovered
+                .into_iter()
+                .flat_map(|recovered| &recovered.shards),
+        );
+        members
     }
 
     /// Ends the move of `host` that stands under `id` and keeps `id` as the host's receipt. While no move of the
@@ -2133,6 +2244,7 @@ impl Gate {
             self.halt = None;
         }
         let members = self.members_of(release.id, wave.color, observation);
+        (self.recovered).take_if(|owed| owed.release != release.id || owed.color == wave.color);
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
         }
@@ -2256,6 +2368,9 @@ impl Gate {
         }
         if self.halt.is_some() {
             return Err(Reason::Halted);
+        }
+        if self.refused {
+            return Err(Reason::Inventory);
         }
         if let Some(reason) = self.hold(observation) {
             return Err(reason);

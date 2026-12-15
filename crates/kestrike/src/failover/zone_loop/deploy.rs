@@ -108,8 +108,8 @@ use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, MoveId, Observation as View,
-    Reason, RebuildError, ShardFact, State, TickOutcome,
+    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
+    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -322,18 +322,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         log: Vec<Action>,
         moves: Vec<(Host, MoveId)>,
         kept: Vec<Kept>,
+        members: Option<Members>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        let rebuilt = deploy.gate.rebuild(log, moves, kept, now_us);
+        let rebuilt = deploy.gate.rebuild(log, moves, kept, members, now_us);
         if rebuilt.is_ok() {
             self.survey.revoke();
         }
         Some(rebuilt)
     }
 
+    pub fn members(&self) -> Option<Members> {
+        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
+        rebuilt.and_then(|deploy| deploy.gate.members())
+    }
+
     pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
-        self.deploy.as_ref().map(|deploy| deploy.gate.kept())
+        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
+        rebuilt.map(|deploy| deploy.gate.kept())
     }
 
     /// # Errors

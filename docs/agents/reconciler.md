@@ -197,7 +197,7 @@ deploy controller served goes back to `Controller::Absent` only while the
 controller's record holds no standing move. A loop under
 `Controller::Serves` gives no host a new role and flips no replacement
 until its controller has opened the deploy phase and rebuilt it from its
-action log, its standing moves and its record of the gate's kept owners
+action log, its standing moves and its records of the gate's kept owners and owed members
 (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.

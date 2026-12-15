@@ -4,7 +4,7 @@
 use super::rules::handoff;
 use super::*;
 use crate::failover::records::VolumeState;
-use crate::failover::rollout::{Kept, MAX_KEPT};
+use crate::failover::rollout::{Kept, MAX_KEPT, Members};
 use crate::failover::standbys::MAX_SLOTS;
 
 type Read = (State, Option<Reason>);
@@ -419,7 +419,8 @@ fn a_successor_gate_takes_the_kept_baselines_from_the_controller() {
     let kept: Vec<Kept> = earlier.kept().collect();
     assert_eq!(kept_shards(&earlier), [5]);
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], kept.clone(), world.now_us).unwrap();
+    gate.rebuild([], [], kept.clone(), None, world.now_us)
+        .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
     world.later(20);
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
@@ -445,7 +446,8 @@ fn a_successor_gate_compares_a_shard_its_predecessor_listed_again_under_a_halt()
     assert_eq!(kept_shards(&earlier), [5]);
     world.inputs.store_alarm = false;
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], earlier.kept(), world.now_us).unwrap();
+    gate.rebuild([], [], earlier.kept(), None, world.now_us)
+        .unwrap();
     let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
     assert_eq!(listed, [TAKEOVER]);
 }
@@ -463,18 +465,21 @@ fn a_rebuild_refuses_kept_baselines_past_its_bound_and_a_shard_under_two_tenures
     };
     let rows = |count: usize| (1..=count as u32).map(move |at| row(at, 1));
     let mut gate = Gate::new(bounds());
-    assert_eq!(gate.rebuild([], [], rows(MAX_KEPT), 0), Ok(()));
+    assert_eq!(gate.rebuild([], [], rows(MAX_KEPT), None, 0), Ok(()));
     assert_eq!(gate.kept().count(), MAX_KEPT);
     let mut gate = Gate::new(bounds());
-    let past = gate.rebuild([], [], rows(MAX_KEPT + 1), 0);
+    let past = gate.rebuild([], [], rows(MAX_KEPT + 1), None, 0);
     assert_eq!(past, Err(RebuildError::Length));
     assert!(!gate.rebuilt());
     assert_eq!(gate.kept().count(), 0);
-    let twice = gate.rebuild([], [], [row(7, 1), row(7, 2)], 0);
+    let twice = gate.rebuild([], [], [row(7, 1), row(7, 2)], None, 0);
     assert_eq!(twice, Err(RebuildError::Kept(shard(7))));
-    assert_eq!(gate.rebuild([], [], [row(7, 1), row(7, 1)], 0), Ok(()));
+    assert_eq!(
+        gate.rebuild([], [], [row(7, 1), row(7, 1)], None, 0),
+        Ok(())
+    );
     assert_eq!(kept_shards(&gate), [7]);
-    assert_eq!(gate.rebuild([], [], [row(7, 2)], 0), Ok(()));
+    assert_eq!(gate.rebuild([], [], [row(7, 2)], None, 0), Ok(()));
     let held: Vec<Kept> = gate.kept().collect();
     assert_eq!(held, [row(7, 1)]);
 }
@@ -575,7 +580,7 @@ fn a_removal_on_a_refused_tick_makes_room_under_the_bound() {
     world.omitted.clone_from(&extra);
     let (over, _) = run(&mut gate, &mut world, Vec::new(), 2);
     assert_eq!(over, [HELD, HELD]);
-    assert_eq!(gate.kept().count(), 0);
+    assert_eq!(gate.kept().count(), MAX_SLOTS + 1);
     let last = extra[MAX_SLOTS].get();
     gone(&mut world, last);
     let commands = vec![removal(&world, last), Command::Resume];
@@ -620,13 +625,14 @@ fn a_first_rebuild_s_kept_baseline_replaces_what_the_gate_s_own_ticks_read() {
         gate.kept().map(|kept| kept.owner).collect::<Vec<_>>(),
         [host(4)]
     );
-    gate.rebuild([], [], kept.clone(), world.now_us).unwrap();
+    gate.rebuild([], [], kept.clone(), None, world.now_us)
+        .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
     let mine = Kept {
         owner: host(4),
         ..kept[0]
     };
-    gate.rebuild([], [], [mine], world.now_us).unwrap();
+    gate.rebuild([], [], [mine], None, world.now_us).unwrap();
     assert_eq!(
         gate.kept().collect::<Vec<_>>(),
         kept,
@@ -635,4 +641,306 @@ fn a_first_rebuild_s_kept_baseline_replaces_what_the_gate_s_own_ticks_read() {
     world.omitted.clear();
     let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
     assert_eq!(listed, [TAKEOVER]);
+}
+
+#[test]
+fn a_refused_tick_delivers_no_action() {
+    let (mut gate, mut world, extra) = crowded();
+    let id = gate.unreleased().next().unwrap().id;
+    world.omitted.extend(&extra[..MAX_SLOTS]);
+    run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
+    world.omitted.push(extra[MAX_SLOTS]);
+    let (over, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(over, [HELD]);
+    let refused = Err(Reason::Inventory);
+    assert_eq!(gate.deliverable(id, &world.observation()), refused);
+    let last = extra[MAX_SLOTS].get();
+    gone(&mut world, last);
+    let command = removal(&world, last);
+    world.later(20);
+    let removed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(removed.decisions, [Decision::Accepted]);
+    assert_eq!(gate.deliverable(id, &world.observation()), refused);
+    run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
+}
+
+#[test]
+fn a_refused_tick_answers_a_replayed_handoff_from_its_receipt() {
+    let extra: Vec<Shard> = (0..=MAX_SLOTS as u32).map(|at| shard(6 + at)).collect();
+    let mut world = solo();
+    for at in &extra {
+        world.put(shard_record(at.get(), 3, Some(4)));
+    }
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let first = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.omitted.clone_from(&extra);
+    world.later(20);
+    let commands = vec![command, handoff(&world, 2, 7), handoff(&world, 2, 8)];
+    let over = tick(&mut gate, &mut world, commands);
+    let answers = [
+        Decision::Admitted(first.admitted[0]),
+        Decision::Refused(Reason::Unknown),
+        Decision::Refused(Reason::Inventory),
+    ];
+    assert_eq!(over.decisions, answers);
+    assert_eq!((read(&over), over.admitted.len()), (HELD, 0));
+    assert_eq!(gate.unreleased().count(), 1);
+}
+
+#[test]
+fn a_kept_baseline_stands_over_a_restored_row_of_its_shard() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let logged = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    let (written, _) = run(&mut earlier, &mut world, Vec::new(), 1);
+    assert_ne!(written[0].0, State::Halted);
+    world.omitted.push(shard(1));
+    run(&mut earlier, &mut world, Vec::new(), 1);
+    let kept: Vec<Kept> = earlier.kept().collect();
+    assert_eq!(
+        kept.iter().map(|row| row.owner).collect::<Vec<_>>(),
+        [host(3)]
+    );
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([logged], [], kept.clone(), None, world.now_us)
+        .unwrap();
+    assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
+    take_over(&mut world, 1, 1);
+    world.omitted.clear();
+    let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(listed, [TAKEOVER]);
+}
+
+#[test]
+fn a_rebuilt_gate_keeps_its_own_record_through_a_failed_and_a_repeated_rebuild() {
+    let (earlier, mut world, _) = held_by_shard_5();
+    let kept: Vec<Kept> = earlier.kept().collect();
+    let other = Kept {
+        owner: host(4),
+        ..kept[0]
+    };
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([], [], kept.clone(), None, world.now_us)
+        .unwrap();
+    let twice = gate.rebuild([], [], [kept[0], other], None, world.now_us);
+    assert_eq!(twice, Err(RebuildError::Kept(shard(5))));
+    assert!(!gate.rebuilt());
+    gate.rebuild([], [], [other], None, world.now_us).unwrap();
+    assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
+    world.omitted.clear();
+    let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_ne!(listed, [TAKEOVER]);
+    assert_eq!(kept_shards(&gate), [] as [u32; 0]);
+    gate.rebuild([], [], kept, None, world.now_us).unwrap();
+    assert_eq!(
+        kept_shards(&gate),
+        [] as [u32; 0],
+        "a compared baseline stays ended"
+    );
+}
+
+#[test]
+fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
+    let row = |at: u32| {
+        let record = shard_record(at, 1, Some(3));
+        Kept {
+            shard: record.shard,
+            owner: record.owner,
+            generation: record.generation,
+            attempts: record.attempts,
+        }
+    };
+    let rows = || (100..100 + MAX_KEPT as u32).map(row);
+    let mut world = World::new();
+    for at in 100..100 + MAX_SLOTS as u32 {
+        world.put(shard_record(at, 1, Some(3)));
+    }
+    let mut ticked = Gate::new(bounds());
+    tick(&mut ticked, &mut world, Vec::new());
+    let past = ticked.rebuild([], [], rows(), None, world.now_us);
+    assert_eq!(past, Err(RebuildError::Length));
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([], [], rows(), None, world.now_us), Ok(()));
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&over), HELD, "five further records pass the bound");
+    assert_eq!(gate.kept().count(), MAX_KEPT);
+    for at in 1..=5 {
+        world.records.remove(&shard(at));
+    }
+    world.later(20);
+    let fits = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(read(&fits), HELD);
+    assert!(gate.kept().count() <= MAX_KEPT);
+    let mut successor = Gate::new(bounds());
+    let taken = successor.rebuild([], [], gate.kept(), None, world.now_us);
+    assert_eq!(taken, Ok(()));
+}
+
+#[test]
+fn a_removal_waits_for_the_release_of_an_action_on_its_shard() {
+    let mut world = solo();
+    world.records.remove(&shard(5));
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.omitted.push(shard(1));
+    gone(&mut world, 1);
+    let command = removal(&world, 1);
+    world.later(20);
+    let busy = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
+    assert_eq!(kept_shards(&gate), [1]);
+    let id = first.admitted[0].id;
+    world.later(20);
+    let commands = vec![Command::Abandon { id }, command];
+    let removed = tick(&mut gate, &mut world, commands);
+    assert_eq!(removed.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(kept_shards(&gate), [] as [u32; 0]);
+}
+
+#[test]
+fn an_omitted_member_s_restart_on_a_host_of_another_color_leaves_it_owed() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let (earlier, _) = run(&mut gate, &mut world, first.admitted, 12);
+    assert_eq!(earlier.last(), Some(&DONE));
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    run(&mut gate, &mut world, moved.admitted, 4);
+    assert_eq!(world.records[&shard(1)].owner, host(3));
+    world.later(20);
+    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(later.decisions, [Decision::Accepted]);
+    world.omitted.push(shard(1));
+    gone(&mut world, 1);
+    let (reads, _) = run(&mut gate, &mut world, later.admitted, 10);
+    assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
+    assert_eq!(reads.last(), Some(&HELD));
+}
+
+#[test]
+fn a_reopened_gate_takes_the_installed_wave_s_owed_members() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    world.omitted.push(shard(2));
+    run(&mut earlier, &mut world, first.admitted, 8);
+    world.retired.push(host(2));
+    world.omitted.clear();
+    let (listed, _) = run(&mut earlier, &mut world, Vec::new(), 2);
+    assert_eq!(listed.last(), Some(&MOVED));
+    let owed = earlier.members();
+    let expected = Members {
+        release: 1,
+        color: A,
+        shards: vec![shard(2)],
+    };
+    assert_eq!(owed, Some(expected));
+    for (members, read) in [(owed.clone(), MOVED), (None, DONE)] {
+        let mut gate = Gate::new(bounds());
+        let recovered = members.is_some();
+        gate.rebuild([], [], earlier.kept(), members, world.now_us)
+            .unwrap();
+        assert_eq!(gate.members().is_some(), recovered);
+        let mut world = world.clone();
+        world.later(20);
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(first.decisions, [Decision::Accepted]);
+        let (reads, _) = run(&mut gate, &mut world, first.admitted, 12);
+        assert_eq!(reads.last(), Some(&read), "recovered {recovered}");
+    }
+    let later = Members {
+        release: 1,
+        color: B,
+        shards: vec![shard(3)],
+    };
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([], [], [], Some(later), world.now_us).unwrap();
+    world.later(20);
+    let other = tick(&mut gate, &mut world, vec![start(A, release(2, NEW))]);
+    assert_eq!(other.decisions, [Decision::Accepted]);
+    assert_eq!(gate.members().map(|members| members.release), Some(2));
+    let (reads, _) = run(&mut gate, &mut world, other.admitted, 12);
+    assert_eq!(reads.last(), Some(&DONE));
+    assert_eq!(
+        gate.members(),
+        None,
+        "another release id ends the recovered members"
+    );
+}
+
+#[test]
+fn a_reopened_gate_holds_a_recovered_member_under_a_retired_owner_until_its_removal() {
+    let (earlier, mut world, _) = held_by_shard_5();
+    let owed = earlier.members();
+    assert_eq!(
+        owed.as_ref().map(|owed| owed.shards.clone()),
+        Some(vec![shard(5)])
+    );
+    world.records.remove(&shard(1));
+    world.retired.push(host(1));
+    gone(&mut world, 5);
+    world.entries.remove(&shard(5));
+    let record = world.records.remove(&shard(5)).unwrap();
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([], [], earlier.kept(), owed, world.now_us)
+        .unwrap();
+    world.later(20);
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    assert_eq!(read(&first), HELD);
+    world.later(20);
+    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(later.decisions, [Decision::Refused(Reason::Order)]);
+    let command = Command::Removed {
+        shard: record.shard,
+        directory: world.directory,
+    };
+    world.later(20);
+    let removed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(removed.decisions, [Decision::Accepted]);
+    assert_eq!(read(&removed), DONE);
+    assert_eq!(gate.members(), None);
+}
+
+#[test]
+fn a_rebuild_refuses_more_owed_members_than_its_bound() {
+    let shards = (1..=MAX_KEPT as u32 + 1).map(shard).collect();
+    let members = Members {
+        release: 1,
+        color: A,
+        shards,
+    };
+    let mut gate = Gate::new(bounds());
+    let refused = gate.rebuild([], [], [], Some(members), 0);
+    assert_eq!(refused, Err(RebuildError::Length));
+    assert!(!gate.rebuilt());
+}
+
+#[test]
+fn a_retired_host_s_last_report_refuses_a_removal_on_every_tick() {
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.entry(5).volume_state = Some(VolumeState::Retired);
+    world.retired.push(host(4));
+    for _ in 0..3 {
+        let command = removal(&world, 5);
+        world.now_us += 20;
+        for number in [1, 2, 3] {
+            world.hosts.get_mut(&host(number)).unwrap().sequence += 1;
+        }
+        let retired = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(retired.decisions, [Decision::Refused(Reason::Inventory)]);
+        assert_eq!(kept_shards(&gate), [5]);
+    }
 }

@@ -93,7 +93,9 @@ fn a_rebuilt_row_s_baseline_stands_while_the_view_omits_its_shard() {
     record.attempts += 1;
     record.standby = None;
     let mut restarted = Gate::new(bounds());
-    restarted.rebuild([logged], [], [], world.now_us).unwrap();
+    restarted
+        .rebuild([logged], [], [], None, world.now_us)
+        .unwrap();
     world.omitted.push(shard(1));
     let omitted = tick(&mut restarted, &mut world, Vec::new());
     assert_ne!(omitted.state, State::Halted);
@@ -161,7 +163,8 @@ fn the_first_wave_a_gate_installs_keeps_the_baseline_of_an_omitted_shard() {
     let mut world = solo();
     let restored = logged(&world, 7, 1);
     let mut gate = Gate::new(bounds());
-    gate.rebuild([restored], [], [], world.now_us).unwrap();
+    gate.rebuild([restored], [], [], None, world.now_us)
+        .unwrap();
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);
     world.omitted.push(shard(2));
@@ -201,11 +204,7 @@ fn the_gate_refuses_a_tick_whose_view_omits_more_than_max_slots_baselines() {
             false => Decision::Accepted,
         };
         assert_eq!(over.decisions, [answer], "{name}");
-        assert_eq!(
-            gate.kept().count(),
-            if refuses { 0 } else { omitted },
-            "{name}"
-        );
+        assert_eq!(gate.kept().count(), omitted, "{name}");
         world.later(1);
         take(&mut world, extra[omitted - 1].get());
         world.omitted.clear();
@@ -880,7 +879,9 @@ fn a_rebuilt_row_s_baseline_stands_behind_a_halt_the_tick_reads_ahead_of_its_sha
     record.attempts += 1;
     record.standby = None;
     let mut restarted = Gate::new(bounds());
-    restarted.rebuild([logged], [], [], world.now_us).unwrap();
+    restarted
+        .rebuild([logged], [], [], None, world.now_us)
+        .unwrap();
     held_at(&mut world, 1, true);
     let ahead = tick(&mut restarted, &mut world, Vec::new());
     assert_eq!(read(&ahead), (State::Halted, Some(Reason::ReplacementHeld)));
@@ -895,7 +896,8 @@ fn a_rebuilt_row_s_baseline_stands_through_the_install_of_another_wave() {
     let mut world = solo();
     let restored = logged(&world, 7, 1);
     let mut gate = Gate::new(bounds());
-    gate.rebuild([restored], [], [], world.now_us).unwrap();
+    gate.rebuild([restored], [], [], None, world.now_us)
+        .unwrap();
     world.omitted.push(shard(1));
     let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(started.decisions, [Decision::Accepted]);

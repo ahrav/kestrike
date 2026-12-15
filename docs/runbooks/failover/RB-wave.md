@@ -41,12 +41,25 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   removal (REMOVED). A gate opened anew takes the record from the controller with its rebuild
   (`Gate::rebuild`, `ZoneLoop::rebuild_deploy`), beside the action log and the standing moves: the controller
   reads `ZoneLoop::kept` behind each tick and hands the rows of its last read to the successor. That read and
-  that hand-over are `TBD - BLOCKS EXECUTION` (O-12). A rebuild also keeps the tenure of each row it restores
-  unverified (`Gate::rebuild`). The gate holds the kept owners of at most 4,096 omitted shards (`MAX_SLOTS`).
-  A tick whose directory omits more shards with a recorded owner is refused whole: it reads `Held` with
-  `inventory`, answers each command but a `Removed` as refused `inventory`, grades and admits nothing and
-  changes no record, so the gate drops no kept owner at the bound, and its ticks go on once a listing or an
-  accepted removal leaves 4,096 or fewer. The tick that lists the shard again compares its owner with the
+  that hand-over are `TBD - BLOCKS EXECUTION` (O-12). `ZoneLoop::kept` reads nothing until the phase's gate
+  has rebuilt, so the controller keeps its last record across an open and a failed rebuild. The rows seed a
+  gate's first successful rebuild: they replace what the gate's own ticks read, and a kept row stands over the
+  tenure of an unverified action row of its shard, since the kept row is the later reading. An action row
+  with no kept row still sets its shard's owner. A gate that has rebuilt once keeps its own record through
+  every later rebuild, a failed one between included, and takes no listed row again, so a row of a shard the
+  gate compared, verified or removed brings nothing back. The gate holds the kept owners of at most 4,096
+  omitted shards (`MAX_SLOTS`) and at most 8,192 recorded owners in all (`MAX_KEPT`). A tick whose directory
+  omits more shards with a recorded owner, or whose records would take the gate past 8,192 owners, is refused
+  whole: it reads `Held` with `inventory`, or `Halted` with the latched reason under a standing halt, or
+  `Held` with `rebuilding` on a gate that has not rebuilt. It answers a `Removed` as any tick does, answers a
+  copy of a command the gate already holds by that command's first decision (a `Handoff` under an id it
+  holds, the installed `Start` or `Rollback`, a standing `HostMove`, an ended `HostMoved`), and refuses every
+  other command `inventory`. It grades and admits nothing, delivers no request on that tick, the tick of an
+  accepted removal included (`Gate::deliverable`), and records no listed owner; it marks each recorded owner
+  the directory omits as kept, so the gate drops no owner at the bound, and its ticks go on once a listing or
+  an accepted removal leaves 4,096 or fewer. A rebuild that would leave the gate more than 8,192 recorded
+  owners is refused `Length`; where the gate's own readings ahead of its first rebuild cause it, open the
+  phase again and rebuild ahead of its first tick. The tick that lists the shard again compares its owner with the
   recorded one and halts `takeover` on a change, as it does for a listed shard, on a gate with no wave too. The
   comparison reads the owner alone: a shard listed again under the recorded owner reads unchanged, whatever
   tenures passed between. A shard listed again keeps the recorded owner until a tick compares it. A halt
@@ -67,7 +80,11 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   release with full evidence or has left the membership by an accepted removal, and the release's canary holds
   full evidence (`Gate::advance`). A member stays a member where a handoff, of the gate or outside it, or a
   takeover moves it to a host of another color, a color recorded done included: its restart ahead of the move
-  completes it, and without that restart the wave does not read `Done`. With every listed shard of the color
+  completes it, and without that restart the wave does not read `Done`. For a member the directory omits
+  whose recorded owner is a host of the wave's color, only a restart on that owner counts. A gate opened anew
+  takes the installed wave's owed members from the controller with its rebuild (`Gate::members`,
+  `ZoneLoop::members`, read as the kept owners are), and a `Start` or `Rollback` of that release and color,
+  and of a later color of it, reads them beside what the gate knows. With every listed shard of the color
   done and no action of the release unreleased, the gate reads `Held` with `inventory` while the directory
   omits a member, and `Held` with `moved` while a listed member holds no restart of the release with full
   evidence, or while the canary's shard has left its host or holds no record ahead of the canary's full
@@ -81,7 +98,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   accepts it only on a rebuilt gate (`rebuilding` before), on a tick whose directory carries that version and
   omits the shard (`unknown` otherwise), while every listed host holds a fresh report (`stale`) and no fresh
   report, and no report the loop holds for a retired host, lists a volume of the shard whose
-  `entries.volume_state` reads neither `retired` nor `deleted` (`inventory`). An accepted removal ends the
+  `entries.volume_state` reads neither `retired` nor `deleted` (`inventory`), and while no action of the gate
+  stands unreleased on the shard (`busy`). The loop keeps a retired host's last report, so such an entry in it
+  refuses the removal on every tick. A fresh report with no entry of the shard does not show that its host
+  holds no volume of the shard: step 8's proofs carry that. An accepted removal ends the
   shard's kept owner and its membership. A copy reads `Accepted` while the directory carries the same version
   and omits the shard, and `unknown` behind any later version, so a copy removes no later omission of the
   shard. The gate reads reports alone: it reads no instance's termination, and a retired host for which the
@@ -606,8 +626,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   escalation's answer. That wait has the same bound, counted from the escalation's record: past `{wave_progress_us}` with no answer, the procedure ends with the later color unsent and the rollout partial, and records the host, the shard and the unanswered escalation. A later run of this procedure sends that color only behind the escalation's answer. This bound and the bound of a refused `HostMove` read the gate's clock, on which this step's other timeouts run: the zone loop's elapsed clock, in microseconds, which never steps back and counts suspended time. A count does not carry across a controller restart or a rebuilt gate, whose clock may be another host's or another boot's: the new run starts it again from its first reading of the standing refusal or escalation, and the earlier refusal's record stands as evidence, so each restart lengthens the wait by up to one bound. A restart in place moves that shard's owner to the target only through a `Start` of
   another release id under step 2. Where the shard's record names an enrolled standby whose host runs the target or belongs to a color whose wave of the release is still to run, a handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other path, and a send for a later color waits until that transfer has settled onto that standby. The read of the build that the standby's host runs, and that its supervisor would start, for the process that takes the shard: `TBD - BLOCKS EXECUTION`. The condition is read on the transfer's target, which the gate takes from the record's standby at the tick that admits the handoff (`Gate::handoff`), and RB-handoff step 2 marks a handoff that must reach a named standby `TBD - BLOCKS EXECUTION`, a mark this path carries: read the admitted action's target, and where it is another standby than the one read here, the path ends there and the escalation stands, with that target recorded. Where the admitted handoff ends with no transfer, at a refusal, an `Abandon` or an outcome unresolved at RB-handoff's bound, the path ends there the same way, with the shard and the action's state recorded.
   The order at the controller's start: a controller that finds the loop it serves with no open phase, a loop in
-  a new process or one never opened, first opens the deploy phase and rebuilds it from its action log, its
-  standing moves and its record of the gate's kept owners (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds), and only then
+  a new process or one never opened, first opens the deploy phase and rebuilds it from its action log, its standing moves and its records of the gate's kept owners and owed members (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds), and only then
   sends a command or moves a host outside the gate. The controller passes that open a `started_s` strictly
   above every one an earlier loop of the zone opened with (SEQUENCE in the loop's deploy phase): an owner that
   outlives the earlier loop refuses a request at or below the sequence it has seen `LowSequence`, and a
@@ -641,7 +660,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   action that the halt withheld out of the log it gives the rebuild, under step 7's proofs and approval, or
   records why it sends it again, as for a successor. Where the
   controller's record holds no successful rebuild of the open phase, the controller rebuilds it from
-  its action log, its standing moves and its record of the gate's kept owners, opens no second phase, and sends no command and moves no host outside
+  its action log, its standing moves and its records of the gate's kept owners and owed members, opens no second phase, and sends no command and moves no host outside
   the gate until that rebuild succeeds. The loop holds its side of that order by itself: a loop
   whose configuration names the controller gives no host a new role and flips no replacement from its own
   start until that rebuild has succeeded (What the code does), so a host under a standing move gains no shard
@@ -807,8 +826,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `Start` or `Rollback` of a later color reads `order`, until the directory lists the shard again and the wave
   restarts it, by the route above, or [step 8](#step-8-record-a-shards-removal-from-the-zone) records its
   removal. Second, the directory omits more than 4,096 shards with a recorded owner: the gate refuses each tick
-  whole and answers each command but a `Removed` `inventory`, until a directory change that lists shards again
-  or step 8's removals leave 4,096 or fewer. The list of the kept owners (`Gate::kept`, `ZoneLoop::kept`) names
+  whole, sends no request, and answers each command `inventory` but a `Removed` and a copy of a command it
+  already holds, until a directory change that lists shards again or step 8's removals leave 4,096 or fewer.
+  Under a latched halt such a tick reads `Halted` with the halt's reason, and a `Resume` reads `Refused` with
+  `inventory` and leaves the halt: read the command's decision, not the state, and clear the bound first. The list of the kept owners (`Gate::kept`, `ZoneLoop::kept`) names
   each omitted shard with its recorded owner; its readback through the controller is `TBD - BLOCKS EXECUTION`
   (O-12). Escalate both at once, as above.
   `moved` beside `Held` with every listed shard of the installed color done (COMPLETE): a listed member of the
@@ -1066,8 +1087,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
 - **Precondition:** the shard left the zone for good and the directory omits it: `{escalation_owner}` recorded
   the change that removed it. The gate's list of kept owners names the shard (`Gate::kept`; its readback is
-  `TBD - BLOCKS EXECUTION`), or step 4 read `Held` with `inventory` over it. `{approver}` checked the target
-  proof. A shard the directory will list again takes step 4's route and no removal.
+  `TBD - BLOCKS EXECUTION`), or step 4 read `Held` with `inventory` over it. No action of the gate stands
+  unreleased on the shard: settle or abandon it first (step 7). `{approver}` checked the target proof. A shard
+  the directory will list again takes step 4's route and no removal.
 - **Target proof:** three reads, made now by `{oncall}` and again by `{approver}`.
   1. The `directory_version` of the latest `status.json`
      ([reading the reconciler status](README.md#reading-the-reconciler-status)), whose `shards` hold no row of
@@ -1075,33 +1097,41 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      record and the command name it, and a tick time names nothing.
   2. Every listed host of the zone holds a fresh report
      ([reading a host report](README.md#reading-a-host-report)), and no report holds an entry of the shard whose
-     `entries.volume_state` reads neither `retired` nor `deleted`.
-  3. For each host the directory reads retired: its instance reads terminated, as step 7's proof 1 reads it, or
-     the last report held for it holds no such entry and the volume listing shows no volume of the shard
-     attached to its instance. The gate reads the reports the loop holds for retired hosts and no instance
-     state, so a retired host with no held report is covered by this read alone.
+     `entries.volume_state` reads neither `retired` nor `deleted`. A report with no entry of the shard is no
+     proof that its host holds no volume of it: the volume listing shows no volume of the shard attached to
+     any listed host's instance. The read of the volume listing by shard is `TBD - BLOCKS EXECUTION`.
+  3. For each host the directory reads retired: the last report the loop holds for it holds no such entry,
+     and its instance reads terminated, as step 7's proof 1 reads it, or the volume listing shows no volume of
+     the shard attached to its instance. The gate reads the reports the loop holds for retired hosts and no
+     instance state, so a retired host with no held report is covered by this read alone, and a retired host
+     whose last report holds such an entry refuses the removal whatever its instance reads.
 - **Action:** `TBD - BLOCKS EXECUTION`. The act is `Command::Removed { shard, directory }` through the
   controller's command path, with `directory` the version of proof 1.
 - **Expected invariant:** the gate accepts the removal only where its own tick reads the directory at that
   version without the shard, every listed host fresh, and no volume of the shard that may hold a role in a
   fresh report or in a retired host's held report (REMOVED, What the code does). An accepted removal ends the
-  shard's kept owner and its place in the installed wave's membership, and nothing else: an unreleased action
-  on the shard stands until its evidence or an `Abandon` (step 7). A wave that the shard alone held reads
-  `Done` on that tick. Where the removed shard is the shard of the release's canary and the canary holds no
+  shard's kept owner and its place in the installed wave's membership, and nothing else. The gate refuses the
+  removal `busy` while an action of the gate stands unreleased on the shard, so no action log brings the
+  removed shard's owner back at a rebuild. A wave that the shard alone held reads `Done` in the deploy phase
+  that decides the removal, where no hold or halt stands. Where the removed shard is the shard of the release's canary and the canary holds no
   full evidence, the color reads `Held` with `moved` behind the removal, and the way on is the `Start` of
   another release id (step 4).
 - **Timeout:** the decision of the tick that takes the command.
 - **Deviation:** `unknown`: the directory stands at another version or lists the shard. Read proof 1 again and
   make a new record under the version read; never resend the earlier command. `stale`: a listed host holds no
   fresh report; repeat the three reads once it does. `inventory`: a report lists a volume of the shard that may
-  hold a role, so the shard has not left the zone: send no removal and escalate to `{escalation_owner}`.
-  `rebuilding`: the gate has not rebuilt; wait for `ZoneLoop::rebuild_deploy`.
+  hold a role. In a listed host's fresh report the shard has not left the zone: send no removal and escalate to
+  `{escalation_owner}`. In a retired host's last report the entry stands for as long as the loop keeps that
+  report: the way on for a retired host whose instance reads terminated is `TBD - BLOCKS EXECUTION`, so
+  escalate. `busy`: an action of the gate stands unreleased on the shard; settle or abandon it by step 7, then
+  repeat the reads. `rebuilding`: the gate has not rebuilt; wait for `ZoneLoop::rebuild_deploy`.
 - **Retry or reconcile:** behind a lost reply, read the list of kept owners before any resend
   (`TBD - BLOCKS EXECUTION`). A resend carries the same shard and version: it reads `Accepted` and changes
   nothing where the first was accepted and the directory stands at that version.
 - **Rollback or roll-forward:** none. The gate holds no record of the shard behind an accepted removal. A shard
-  listed again later is read as a first listing: the gate compares its owner with no earlier one, and a wave
-  restarts it only where the wave is installed behind that listing.
+  listed again later is read as a first listing: the gate compares its owner with no earlier one. The
+  installed wave can restart it where its owner is a host of the installed color and that color has not read
+  `Done`; a color recorded done proposes no restart for it.
 - **Evidence:** the requester and the approver, the shard, the `directory_version`, the three reads with their
   times, the command, its decision and the `gate` field of the deciding tick.
 
