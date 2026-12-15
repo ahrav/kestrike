@@ -1613,6 +1613,14 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
     split_and_stored.evidence.shard_versions[beside]
         .1
         .push(version);
+    let mut cut = legal.clone();
+    assert!(records.len() > 1);
+    cut.evidence.histories[beside].1 = vec![cleared];
+    assert_eq!(
+        cut.evidence.shard_versions[beside].1.len(),
+        records.len(),
+        "the row of store versions keeps every version the store committed"
+    );
     let faulted = legal.evidence.histories[FAULTED].0;
     assert_ne!(faulted, *next);
     let mut misfiled = legal.clone();
@@ -1698,6 +1706,10 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
         (
             "the next shard's history row filed twice with equal records",
             &twin,
+        ),
+        (
+            "the next shard's history row replaced by its cleared last record, beside its longer row of store versions",
+            &cut,
         ),
     ];
     let mut credited = Vec::new();
