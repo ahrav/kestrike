@@ -22,7 +22,7 @@ use super::owner::{Cpus, Shape, cpus, recover_held_store, recover_store, startab
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
-use super::shape::Record;
+use super::shape::{Record, arena_pages};
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -857,6 +857,24 @@ pub(crate) fn held_to<'r>(
 
 pub(crate) fn handed_serial<'s>(probed: &'s str, wrote: Option<&'s Recorded>) -> &'s str {
     wrote.map_or(probed, Recorded::serial)
+}
+
+pub(crate) const UNHELD_BIND: &str =
+    "measure holds no record of its bind: it handed nothing back, and the binding stands for stop";
+
+pub(crate) fn unwound(
+    device: &Device,
+    standing: Standing,
+    binder: &dyn Steps,
+    limit_us: u64,
+) -> Released {
+    handed_back(standing, |wrote| {
+        let Some(whole) = held_to(device.step, device.bound.as_ref(), wrote) else {
+            return Err(UNHELD_BIND.to_owned());
+        };
+        let serial = handed_serial(&device.serial, wrote);
+        release(serial, Some(whole), binder, || limit_us)
+    })
 }
 
 fn standing_of(step: Binding) -> Standing {
@@ -1840,7 +1858,6 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
 
 pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages";
 const NODE_PAGES: &str = "hugepages/hugepages-2048kB/free_hugepages";
-const HUGEPAGE_BYTES: usize = 2 << 20;
 
 fn free_pages(count: &Path) -> Option<u64> {
     let count = shown_attribute(Path::new("/sys"), count)?;
@@ -1859,7 +1876,7 @@ pub(crate) fn hugepaged(
         return Ok(None);
     };
     let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
-    let arena = pools.backing_len().div_ceil(HUGEPAGE_BYTES) as u64;
+    let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(
             "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
@@ -2069,11 +2086,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: handed_back(standing, |wrote| {
-            let whole = held_to(device.step, device.bound.as_ref(), wrote);
-            let serial = handed_serial(&device.serial, wrote);
-            release(serial, whole, &*binder, || limit_us)
-        }),
+        released: unwound(&device, standing, &*binder, limit_us),
         teardown: None,
         unstopped: false,
         unproven: false,
