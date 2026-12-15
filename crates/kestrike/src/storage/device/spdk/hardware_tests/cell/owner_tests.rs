@@ -6973,6 +6973,52 @@ fn a_directory_that_takes_the_destination_at_the_sync_behind_a_rename_is_refused
     }
 }
 
+/// A recovery that resumes an install checks the live name again behind its first directory sync. With a substitute at the live name at that sync, it renames the substitute to the kept name and returns a `Cut`. The replaced store keeps its records at `soak-store.removed` under `RETIRING`, and the keep marker identifies the installed store at `moved-store`.
+#[test]
+fn a_directory_that_takes_the_live_name_at_the_first_sync_of_a_recovery_that_resumes_an_install_is_refused()
+ {
+    let (live, kept, staged) = (crate::soak::STORE_DIR, owner::KEPT, "soak-store.removed");
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, b"the installed store");
+    store_at(&dir.join(live), b"the replaced store");
+    let (installed, replaced) = (held_at(dir, kept), held_at(dir, live));
+    let (cut, _) = store_cut_behind(dir, Some(2), || owner::recover_store(dir));
+    assert!(cut.is_err(), "premise: the sync behind the install failed");
+    let stands = (held_at(dir, live), held_at(dir, staged), held_at(dir, kept));
+    let resumable = (installed.clone(), replaced.clone(), None);
+    assert_eq!(stands, resumable, "premise: an install to resume");
+    store_at(&dir.join("other-store"), b"another directory");
+    let substitute = held_at(dir, "other-store");
+
+    let observe = substituted(dir, live, 1);
+    let (recovered, reached) = scripted(Vec::new(), observe, || owner::recover_store(dir));
+    let records = held_at(dir, staged);
+    assert_eq!(records, replaced, "the replaced store's records");
+    let refused = "soak-store is another directory than the admitted store";
+    assert_eq!(recovered, Err(Cut::new(refused)));
+    let steps: Vec<_> = reached.iter().map(|(step, _)| *step).collect();
+    let sync = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    assert_eq!(
+        steps,
+        [sync, sync].concat(),
+        "the swap's sync, then the sync behind the rename back"
+    );
+    let mut left = ["moved-store", owner::KEEPING, kept, staged, RETIRING];
+    left.sort_unstable();
+    assert_eq!(named(dir), left);
+    let retiring = state::read(dir, RETIRING).unwrap();
+    assert_eq!(retiring, replaced.map(|(_, line)| line));
+    assert_eq!(held_at(dir, kept), substitute);
+    assert_eq!(held_at(dir, "moved-store"), installed);
+    assert_eq!(keep_marker(dir), installed.map(|(_, line)| line));
+    let before = standing(dir);
+    let again = owner::recover_store(dir);
+    let other = format!("{KEPT_REFUSED}: the keep marker names another directory");
+    assert_eq!(again, Err(Cut::new(other)));
+    assert_eq!(standing(dir), before);
+}
+
 /// The mount reader substitutes `other-store` at `name` on call `swap` and restores both entries on call `swap + 1`. It returns `Ok(false)` on success and propagates rename errors.
 fn swapped_for_one_check<'a>(
     dir: &'a std::path::Path,
