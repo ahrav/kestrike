@@ -2268,6 +2268,7 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
 /// `Report::credit` judges the duty-exit rule first, and a host run's credit needs both.
 pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdict> {
+    let mut judged = Vec::with_capacity(report.evidence.histories.len());
     for (shard, versions) in report.evidence.histories.iter() {
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
@@ -2338,8 +2339,17 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             });
             kept || unpublished || earlier || foreign
         });
-        let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
-        let clears: usize = admitted.iter().map(Vec::len).sum();
+        judged.push((
+            *shard,
+            changed,
+            admitted.iter().map(Vec::len).sum::<usize>(),
+        ));
+    }
+    for &(shard, changed, _) in &judged {
+        let drops = report.evidence.drops.iter();
+        let receipts = drops.filter(|drop| drop.shard == shard).count();
+        let rows = judged.iter().filter(|(of, ..)| *of == shard);
+        let clears: usize = rows.map(|&(.., clears)| clears).sum();
         if changed || receipts != clears {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));

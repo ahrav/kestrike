@@ -767,6 +767,32 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
     }
 }
 
+#[test]
+fn a_doubled_history_row_credits_its_drop_receipt_once() {
+    let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
+    assert_eq!(hosts::checkpoint_outcome(&legal), None);
+    assert_eq!(legal.evidence.drops.len(), 1);
+    let failed = Some(Verdict::Fail(
+        hosts::CHECKPOINT,
+        format!("shard {}", FAULTED + 1),
+    ));
+    let mut doubled = legal.clone();
+    let again = doubled.evidence.histories[FAULTED].clone();
+    doubled.evidence.histories.push(again);
+    assert_eq!(
+        hosts::checkpoint_outcome(&doubled),
+        failed,
+        "two history rows of one shard beside one recorded drop"
+    );
+    let receipt = doubled.evidence.drops[0];
+    doubled.evidence.drops.push(receipt);
+    assert_eq!(
+        hosts::checkpoint_outcome(&doubled),
+        failed,
+        "two history rows of one shard beside the same drop recorded twice"
+    );
+}
+
 /// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.
 /// The rule pairs a clear with the record directly before it in the shard's whole history.
 #[test]
