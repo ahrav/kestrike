@@ -178,7 +178,31 @@ pub fn record(dir: &Path, value: &Value) -> Judged<()> {
             crate::ledger::VALUE_LIMIT
         )));
     }
+    room(text.len(), "record")?;
     crate::phase::write(&dir.join("record.json"), &text)
+}
+
+fn fits(len: usize, soft: libc::rlim_t) -> bool {
+    soft == libc::RLIM_INFINITY || len as u64 <= soft
+}
+
+fn room(len: usize, what: &str) -> Judged<()> {
+    // SAFETY: an all-zero `rlimit` is a valid value for `getrlimit` to fill.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: `limit` is a live, writable `rlimit`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
+        let error = io::Error::last_os_error();
+        return Err(refuse(format!(
+            "reading the judge's file-size limit: {error}"
+        )));
+    }
+    if !fits(len, limit.rlim_cur) {
+        return Err(refuse(format!(
+            "the judge's file-size limit of {} bytes is below the {len} bytes of the {what}",
+            limit.rlim_cur
+        )));
+    }
+    Ok(())
 }
 
 fn counted(value: &Value) -> usize {
@@ -244,6 +268,8 @@ fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
             .and_then(|()| (syncs.dir)(&target.dir))
             .map_err(fail("the evidence directory"))?;
     }
+    let body = text(value);
+    room(body.len(), "receipt")?;
     let flags = libc::O_TMPFILE | libc::O_WRONLY | libc::O_CLOEXEC;
     let here = c".";
     // SAFETY: `here` is a NUL-terminated name that outlives the `openat` call.
@@ -254,7 +280,7 @@ fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
     // SAFETY: `openat` returned a new descriptor, and this `File` is its only owner.
     let mut staged = unsafe { File::from_raw_fd(fd) };
     staged
-        .write_all(text(value).as_bytes())
+        .write_all(body.as_bytes())
         .and_then(|()| staged.sync_all())
         .map_err(fail("writing"))?;
     link(&staged, &target.dir, &target.name).map_err(fail("linking"))?;
