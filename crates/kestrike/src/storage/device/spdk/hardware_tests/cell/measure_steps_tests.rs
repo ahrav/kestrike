@@ -2953,10 +2953,7 @@ fn an_identity_replaced_at_a_failed_directory_sync_is_left_in_place() {
     let kept = std::fs::read_to_string(&named).ok();
     assert_eq!(kept.as_deref(), Some("another\n"), "replaced at the link");
     assert_eq!(Some(identity_of(&named)), planted.get(), "at the link");
-    assert!(
-        !dir.join("cell-identity.tmp").exists(),
-        "the mark is unlinked"
-    );
+    assert_eq!(entries(&dir), ["cell-identity"], "the mark is unlinked");
 
     for (bytes, what) in [
         ("another\n", "other bytes"),
@@ -2979,6 +2976,58 @@ fn an_identity_replaced_at_a_failed_directory_sync_is_left_in_place() {
         let kept = std::fs::read_to_string(&named).ok();
         assert_eq!(kept.as_deref(), Some(bytes), "{what}");
         assert_eq!(Some(identity_of(&named)), planted.get(), "{what}");
+        assert_eq!(
+            entries(&dir),
+            ["cell-identity"],
+            "{what}: the mark is removed"
+        );
+    }
+
+    // The rollback behind the failed verdict sync checks the identity's name and then takes it aside; an entry
+    // that replaces the claim's file between the check and the rename stays at the name by its inode and bytes.
+    for (bytes, what) in [
+        ("another\n", "other bytes"),
+        (line.as_str(), "the claim's bytes"),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().to_owned();
+        let named = dir.join("cell-identity");
+        let planted = Planted::default();
+        let (held, side, at) = (
+            std::rc::Rc::clone(&planted),
+            dir.join("side"),
+            named.clone(),
+        );
+        let bytes_planted = bytes.to_owned();
+        let replacing = move || {
+            std::fs::write(&side, &bytes_planted).unwrap();
+            std::fs::rename(&side, &at).unwrap();
+            held.set(Some(identity_of(&at)));
+        };
+        state::TAKING.set(Some(Box::new(replacing)));
+        let unsynced =
+            |_: &Path| -> io::Result<()> { Err(io::Error::from_raw_os_error(libc::EIO)) };
+        let refused = super::measure::claimed_by(&dir, &line, super::ledger::linked, unsynced);
+        let unreached = state::TAKING.take().is_some();
+        let replaced =
+            "cell-identity was linked and unsynced, and another entry stands at its name: ";
+        assert!(
+            matches!(&refused, Err(Unclaimed::Refused(why))
+                if why.starts_with(replaced) && why.ends_with(&mismatch(&dir))),
+            "an identity replaced behind the rollback's check, {what}: {refused:?}"
+        );
+        assert!(!unreached, "{what}: the rollback took the name aside");
+        let kept = std::fs::read_to_string(&named).ok();
+        assert_eq!(
+            kept.as_deref(),
+            Some(bytes),
+            "{what}: the replacement's bytes"
+        );
+        assert_eq!(
+            Some(identity_of(&named)),
+            planted.get(),
+            "{what}: by its inode"
+        );
         assert_eq!(
             entries(&dir),
             ["cell-identity"],

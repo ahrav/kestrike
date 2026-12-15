@@ -608,7 +608,7 @@ fn linked_claim(
     let claimed = claim_kind(
         linked,
         || verdict_sync(state),
-        || installed().and_then(|()| fs::remove_file(&named)),
+        || state::unlinked_unsynced(state, super::record::IDENTITY, file).map(drop),
     )?;
     match claimed {
         true => installed().map(|()| true).map_err(unread),

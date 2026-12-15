@@ -1,5 +1,5 @@
 //! Files of the state directory: published by an exclusive create and a rename or installed by a link of a file with no name, read through one descriptor, and removed by a rename aside where the removal names a file.
-//! [`unlinked`] removes `name` from `dir` only if `name` refers to `file`.
+//! [`unlinked`] and [`unlinked_unsynced`] unlink the aside name only if its device and inode match `file`. On a mismatch at the aside name, they try to restore the entry to `dir/name`. If the rename fails, the entry stays at the aside name.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -267,8 +267,10 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
 }
 
 /// `unlinked` removes the entry at `dir/name` where it is `file` and returns whether it removed one; an absent
-/// name returns `false`. An entry that is another file than `file` stays at `dir/name` and the call returns the
-/// error [`replaced`] reads true for.
+/// name returns `false`. If the initial check finds a different file at `dir/name`, `unlinked` returns the
+/// mismatch error, which [`replaced`] reads true for. If the check at the aside name finds a different file,
+/// `unlinked` tries to restore the entry to `dir/name`. `unlinked` syncs `dir` behind the unlink, so an error of
+/// that sync follows a completed unlink.
 ///
 /// The removal never unlinks `dir/name`. Behind a first check of the entry it renames the entry to a name of this
 /// process, `<name>.<pid>.aside`, by [`aside`], and unlinks it there only where it has the device and inode of
@@ -276,6 +278,21 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
 /// is absent from `dir/name` between the two renames. Where an entry stands at the process's name, or at
 /// `dir/name` when the entry returns, the call fails with the rename's error and the entries stay where they are.
 pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
+    unlinked_by(dir, name, file, Files::discard)
+}
+
+/// `unlinked_unsynced` removes the entry at `dir/name` by the checks and renames of [`unlinked`]. It returns
+/// `Ok(true)` after unlinking the aside name, and the caller syncs `dir`.
+pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
+    unlinked_by(dir, name, file, |taken| fs::remove_file(taken))
+}
+
+fn unlinked_by(
+    dir: &Path,
+    name: &str,
+    file: &fs::File,
+    discard: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<bool> {
     let target = dir.join(name);
     match installed(&target, file) {
         Ok(()) => {}
@@ -293,7 +310,7 @@ pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bo
         Err(error) => return Err(error),
     }
     match installed(&taken, file) {
-        Ok(()) => Files::discard(&taken).map(|()| true),
+        Ok(()) => discard(&taken).map(|()| true),
         Err(unread) => {
             aside(&taken, &target).map_err(|error| {
                 let (taken, target) = (taken.display(), target.display());
