@@ -92,6 +92,11 @@ fn group_gone(scratch: &Scratch) -> bool {
     gone(pgid(scratch))
 }
 
+fn owned(child: Child) -> Owned {
+    let pid = child.id() as libc::pid_t;
+    Owned::pinned(pid, signalled).expect("the child's descriptor")
+}
+
 fn recorded(scratch: &Scratch, suffix: &str) -> String {
     std::fs::read_to_string(scratch.path().join(format!("stand-in.{suffix}")))
         .expect("a recorded file")
@@ -383,17 +388,15 @@ fn a_stop_flag_of_another_signal_is_refused_before_the_spawn_and_stops_a_running
 }
 
 #[test]
-fn a_stream_over_the_limit_stops_the_group_and_leaves_no_status() {
+fn a_stream_over_the_limit_stops_the_group_and_records_its_cut() {
     let over = crate::ledger::READ_LIMIT + 4096;
-    for (stream, redirect) in [("out", ""), ("err", " >&2")] {
+    for (stream, redirect, cut) in [("out", "", Stream::Out), ("err", " >&2", Stream::Err)] {
         let script = format!("head -c {over} /dev/zero{redirect}; exec sleep 30");
-        let began = Instant::now();
-        let (detail, scratch) = refused_with("stand-in", &["sh", "-c", &script], 20, 10, 0);
-        assert!(began.elapsed() < Duration::from_secs(15), "{stream}");
-        assert!(
-            detail.contains(&format!("more than {} bytes", crate::ledger::READ_LIMIT)),
-            "{stream}: {detail}"
-        );
+        let (status, took, scratch) = stand_in(&script, 20, 10, &AtomicI32::new(0));
+        assert!(took < Duration::from_secs(15), "{stream}: {took:?}");
+        assert_eq!(status, Status::Cut(cut), "{stream}");
+        assert_eq!(recorded(&scratch, "status"), format!("cut {stream}\n"));
+        assert_eq!(Status::parse(&recorded(&scratch, "status")), Some(status));
         let kept = std::fs::metadata(scratch.path().join(format!("stand-in.{stream}")))
             .expect("the stream file")
             .len();
@@ -401,9 +404,17 @@ fn a_stream_over_the_limit_stops_the_group_and_leaves_no_status() {
         let path = scratch.path().join(format!("stand-in.{stream}"));
         let refused = crate::ledger::read(&path).expect_err("a stream file over the limit");
         assert!(refused.detail.contains("holds more than"), "{stream}");
-        assert!(!scratch.path().join("stand-in.status").exists(), "{stream}");
         assert!(group_gone(&scratch), "{stream}");
     }
+}
+
+#[test]
+fn a_cut_after_the_deadline_keeps_the_deadlines_code() {
+    let over = crate::ledger::READ_LIMIT + 4096;
+    let script = format!("trap '' TERM; sleep 2; head -c {over} /dev/zero; exec sleep 30");
+    let (status, _, scratch) = stand_in(&script, 1, 3, &AtomicI32::new(0));
+    assert_eq!(status, Status::Sent(124));
+    assert_eq!(recorded(&scratch, "status"), "sent 124\n");
 }
 
 const HELPER: &str = "KESTRIKE_JUDGES_PHASE_HELPER";
@@ -441,6 +452,8 @@ fn helper() {
         unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     }
     let storm = (case == "interrupted").then(interrupting);
+    let gated = "touch ran; sleep 30 & exec sleep 30";
+    let released = "cat stand-in.pgid > seen; cut -d ' ' -f 5 /proc/$$/stat > group";
     let words: &[&str] = match case.as_str() {
         "environment" => &["env"],
         "fsize" => &["sh", "-c", "head -c 2097152 /dev/zero"],
@@ -451,6 +464,8 @@ fn helper() {
         ],
         "xfsz" => &["sh", "-c", "grep SigIgn /proc/$$/status"],
         "relative" => &["tool"],
+        "held" | "held-stop" | "noting" | "gated" => &["sh", "-c", gated],
+        "released" => &["sh", "-c", released],
         _ => &["sleep", "30"],
     };
     let argv: Vec<String> = words.iter().map(|word| word.to_string()).collect();
@@ -459,12 +474,16 @@ fn helper() {
         _ => ("KESTRIKE_REQUIRE_BODY", "1", dir.as_path()),
     };
     let env = [(key.to_owned(), value.to_owned())];
+    let seconds = match case.as_str() {
+        "held" | "noting" => 1,
+        _ => 60,
+    };
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
         cwd,
         env: &env,
-        seconds: 60,
+        seconds,
     };
     let stop = &HELPER_STOP;
     let context = Context {
@@ -472,7 +491,50 @@ fn helper() {
         grace: 10,
         stop,
     };
-    let ran = run(&phase, &context, &mut Clock::default());
+    fn stall() {
+        // SAFETY: `sleep` is async-signal-safe, so the forked child may call it.
+        unsafe { libc::sleep(30) };
+    }
+    fn three() {
+        thread::sleep(Duration::from_secs(3));
+    }
+    fn thirty() {
+        thread::sleep(Duration::from_secs(30));
+    }
+    fn half() {
+        thread::sleep(Duration::from_millis(500));
+    }
+    let seams = match case.as_str() {
+        "held" | "held-stop" => Seams {
+            held: stall,
+            ..SEAMS
+        },
+        "noting" => Seams {
+            noting: three,
+            ..SEAMS
+        },
+        "gated" => Seams {
+            noting: thirty,
+            ..SEAMS
+        },
+        "released" => Seams {
+            noting: half,
+            ..SEAMS
+        },
+        _ => SEAMS,
+    };
+    let raiser = (case == "held-stop").then(|| {
+        thread::spawn(|| {
+            thread::sleep(Duration::from_millis(300));
+            HELPER_STOP.store(libc::SIGINT, Ordering::SeqCst);
+        })
+    });
+    let began = Instant::now();
+    let ran = run_with(&phase, &context, &mut Clock::default(), seams);
+    println!("helper: took {} ms", began.elapsed().as_millis());
+    if let Some(raiser) = raiser {
+        raiser.join().expect("the stop is raised");
+    }
     if let Some((halt, storm)) = storm {
         halt.store(true, Ordering::SeqCst);
         let sent = storm.join().expect("the storm thread");
@@ -634,15 +696,25 @@ fn a_child_event_reads_only_its_terminal_codes() {
 #[test]
 fn a_capture_keeps_one_byte_past_its_limit() {
     let scratch = fresh();
-    for (bytes, kept, fits) in [
-        (&b"abc"[..], 3, true),
-        (b"abcd", 4, true),
-        (b"abcdefgh", 5, false),
+    for (bytes, kept, cut) in [
+        (&b"abc"[..], 3, false),
+        (b"abcd", 4, false),
+        (b"abcdefgh", 5, true),
     ] {
         let path = scratch.path().join(format!("capture-{kept}"));
         let file = File::create_new(&path).expect("a file");
-        let captured = capture(&mut &bytes[..], &file, 4);
-        assert_eq!(captured.is_ok(), fits, "{captured:?}");
+        let (reader, mut writer) = io::pipe().expect("a pipe");
+        writer.write_all(bytes).expect("the bytes");
+        drop(writer);
+        let from = File::from(OwnedFd::from(reader));
+        nonblocking(&from).expect("a reader without blocking");
+        let (done, events) = mpsc::channel();
+        let copied = capture(0, &from, &file, 4, &AtomicBool::new(false), &done);
+        assert_eq!(copied, Copied::Ended, "{bytes:?}");
+        let seen = events
+            .try_iter()
+            .any(|event| matches!(event, Event::Cut(0)));
+        assert_eq!(seen, cut, "{bytes:?}");
         assert_eq!(std::fs::metadata(&path).expect("the file").len(), kept);
     }
 }
@@ -660,7 +732,7 @@ fn an_owned_child_dropped_early_takes_its_group_and_is_reaped() {
         assert!(Instant::now() < until, "the group holds two members");
         thread::sleep(POLL);
     }
-    drop(Owned::take(child, signalled).expect("the child's descriptor"));
+    drop(owned(child));
     assert!(gone(pid));
     // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to fill.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -751,7 +823,7 @@ fn a_deadline_already_passed_stops_the_group_at_the_first_poll() {
         .process_group(0)
         .spawn()
         .expect("a child");
-    let mut owned = Owned::take(child, signalled).expect("the child's descriptor");
+    let mut owned = owned(child);
     let (done, events) = mpsc::channel();
     let ended = |index: usize| {
         let done = done.clone();
@@ -1044,38 +1116,140 @@ fn a_status_that_cannot_sync_is_removed() {
     assert!(!scratch.path().join("stand-in.status.partial").exists());
 }
 
+fn helper_lines(case: &str, scratch: &Scratch) -> String {
+    let output = helper_process(case, scratch.path())
+        .output()
+        .expect("the helper");
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{case}: {printed}");
+    printed
+}
+
+fn took_ms(printed: &str) -> u64 {
+    printed
+        .lines()
+        .find_map(|line| line.split_once("helper: took ").map(|(_, rest)| rest))
+        .and_then(|line| line.strip_suffix(" ms"))
+        .and_then(|ms| ms.parse().ok())
+        .expect("the phase's time")
+}
+
 #[test]
-fn a_slow_record_of_the_group_id_leaves_the_deadline_on_time() {
-    fn slow_first(file: &File) -> io::Result<()> {
-        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
-            thread::sleep(Duration::from_secs(3));
-        }
-        file.sync_all()
+fn a_slow_record_of_the_group_id_holds_the_program_and_the_deadline_still_stops_it() {
+    let scratch = fresh();
+    let printed = helper_lines("noting", &scratch);
+    assert!(printed.contains("helper: ran: Sent(124)"), "{printed}");
+    let took = took_ms(&printed);
+    assert!((3000..9000).contains(&took), "{printed}");
+    assert!(!scratch.path().join("ran").exists(), "the program ran");
+    assert_eq!(recorded(&scratch, "status"), "sent 124\n");
+    assert!(group_gone(&scratch));
+}
+
+#[test]
+fn a_launch_held_before_exec_is_stopped_at_its_deadline_or_stop() {
+    for (case, line, code) in [
+        ("held", "helper: ran: Sent(124)", 124),
+        ("held-stop", "helper: ran: Sent(130)", 130),
+    ] {
+        let scratch = fresh();
+        let printed = helper_lines(case, &scratch);
+        assert!(printed.contains(line), "{case}: {printed}");
+        assert!(took_ms(&printed) < 6000, "{case}: {printed}");
+        assert!(
+            !scratch.path().join("ran").exists(),
+            "{case}: the program ran"
+        );
+        assert_eq!(recorded(&scratch, "status"), format!("sent {code}\n"));
+        assert!(group_gone(&scratch), "{case}");
     }
-    let script = "trap 'date +%s%N > termed; exit 0' TERM; sleep 30 & wait";
-    let began = SystemTime::now();
-    let (status, took, scratch) = with_seams(
-        script,
-        1,
-        Seams {
-            record: slow_first,
-            ..SEAMS
-        },
-    );
-    assert_eq!(status.expect("the phase runs"), Status::Sent(124));
-    assert!(took >= Duration::from_secs(3), "{took:?}");
-    let termed = std::fs::read_to_string(scratch.path().join("termed")).expect("the trap ran");
-    let termed: u128 = termed.trim().parse().expect("nanoseconds");
-    let began = began
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("a time")
-        .as_nanos();
-    let after = Duration::from_nanos(u64::try_from(termed - began).expect("a span"));
-    assert!(
-        after < Duration::from_millis(2500),
-        "SIGTERM came {after:?} after the start"
-    );
+}
+
+fn children(parent: u32) -> Vec<libc::pid_t> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").expect("the process list") {
+        let Ok(entry) = entry else { continue };
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, fields)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let ppid = fields.split_whitespace().nth(1);
+        if ppid == Some(parent.to_string().as_str()) {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_judge_killed_while_its_launch_is_held_starts_no_program() {
+    let scratch = fresh();
+    let mut helper = helper_process("gated", scratch.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("the helper");
+    let until = Instant::now() + Duration::from_secs(20);
+    let held = loop {
+        if let Some(&pid) = children(helper.id()).first() {
+            break pid;
+        }
+        assert!(Instant::now() < until, "the helper's launch started");
+        thread::sleep(POLL);
+    };
+    thread::sleep(Duration::from_millis(500));
+    assert!(!scratch.path().join("ran").exists(), "the program ran");
+    helper.kill().expect("the helper is killed");
+    helper.wait().expect("the helper is reaped");
+    assert!(gone(held), "the held child outlived its killed judge");
+    thread::sleep(Duration::from_millis(500));
+    assert!(!scratch.path().join("ran").exists(), "the program ran");
+}
+
+#[test]
+fn a_released_program_reads_its_whole_group_id() {
+    let scratch = fresh();
+    let printed = helper_lines("released", &scratch);
+    assert!(printed.contains("helper: ran: Exited(0)"), "{printed}");
+    let group = recorded(&scratch, "pgid");
+    let seen = std::fs::read_to_string(scratch.path().join("seen")).expect("the read record");
+    let own = std::fs::read_to_string(scratch.path().join("group")).expect("the own group");
+    assert_eq!(seen, group);
+    assert_eq!(own, group);
+}
+
+#[test]
+fn a_stream_holder_outside_the_group_changes_no_file_after_the_status() {
+    let script = "setsid sh -c 'trap \"\" PIPE; echo $$ > held.pid; sleep 6; \
+                  if echo late; then echo wrote > fate; else echo refused > fate; fi; \
+                  exec sleep 30' & exit 0";
+    let (status, took, scratch) = stand_in(script, 1, 1, &AtomicI32::new(0));
+    assert_eq!(status, Status::Sent(124));
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    let kept = recorded(&scratch, "out");
+    let until = Instant::now() + Duration::from_secs(15);
+    let fate = loop {
+        if let Ok(fate) = std::fs::read_to_string(scratch.path().join("fate")) {
+            break fate;
+        }
+        assert!(Instant::now() < until, "the holder wrote");
+        thread::sleep(POLL);
+    };
+    let held = std::fs::read_to_string(scratch.path().join("held.pid")).expect("the holder's id");
+    let held: libc::pid_t = held.trim().parse().expect("a process id");
+    // SAFETY: `kill` takes integer arguments; `held` is the holder this case started.
+    unsafe { libc::kill(held, libc::SIGKILL) };
+    assert_eq!(fate, "refused\n", "the holder's write reached a copy");
+    assert_eq!(recorded(&scratch, "out"), kept);
+    assert_eq!(recorded(&scratch, "status"), "sent 124\n");
 }
 
 #[test]
@@ -1139,10 +1313,16 @@ fn a_stop_keeps_its_code_when_the_child_outlives_its_sigkill() {
     let concluded = |sent, end, fault: Option<&str>| {
         concluded(sent, end, fault.map(str::to_owned), 7).map_err(|verdict| verdict.detail)
     };
-    assert_eq!(concluded(Some(Ok(124)), None, None), Ok(Status::Sent(124)));
-    assert_eq!(concluded(Some(Ok(130)), None, None), Ok(Status::Sent(130)));
     assert_eq!(
-        concluded(Some(Ok(143)), Some(Status::Exited(0)), None),
+        concluded(Some(Ok(Status::Sent(124))), None, None),
+        Ok(Status::Sent(124))
+    );
+    assert_eq!(
+        concluded(Some(Ok(Status::Sent(130))), None, None),
+        Ok(Status::Sent(130))
+    );
+    assert_eq!(
+        concluded(Some(Ok(Status::Sent(143))), Some(Status::Exited(0)), None),
         Ok(Status::Sent(143))
     );
     assert_eq!(
@@ -1155,7 +1335,7 @@ fn a_stop_keeps_its_code_when_the_child_outlives_its_sigkill() {
     );
     assert_eq!(
         concluded(
-            Some(Ok(124)),
+            Some(Ok(Status::Sent(124))),
             Some(Status::Exited(0)),
             Some("syncing x.out: no")
         ),
@@ -1199,7 +1379,7 @@ fn a_stop_or_deadline_at_the_first_look_at_an_ended_child_is_recorded_as_the_sto
             .spawn()
             .expect("a child");
         let pid = child.id() as libc::pid_t;
-        let mut owned = Owned::take(child, signalled).expect("the child's descriptor");
+        let mut owned = owned(child);
         let until = Instant::now() + Duration::from_secs(5);
         while !zombie(pid) {
             assert!(Instant::now() < until, "the child exits");
@@ -1246,7 +1426,7 @@ fn a_traced_childs_stop_is_no_end() {
     }
     let child = command.spawn().expect("a traced child");
     let pid = child.id() as libc::pid_t;
-    let mut owned = Owned::take(child, signalled).expect("the child's descriptor");
+    let mut owned = owned(child);
     let until = Instant::now() + Duration::from_secs(5);
     while state(pid).as_deref() != Some("t") {
         assert!(Instant::now() < until, "the child stops at its exec");
@@ -1281,8 +1461,11 @@ fn the_reader_takes_a_stream_file_up_to_the_limit_and_refuses_one_byte_more() {
             assert_eq!(kept.len() as u64, size, "{stream}");
         }
         let script = format!("head -c {} /dev/zero{redirect}", READ_LIMIT + 1);
-        let (detail, scratch) = refused_with("stand-in", &["sh", "-c", &script], 60, 10, 0);
-        assert!(detail.contains("more than"), "{stream}: {detail}");
+        let (status, _, scratch) = stand_in(&script, 60, 10, &AtomicI32::new(0));
+        assert_eq!(
+            status,
+            Status::Cut(Stream::at(usize::from(stream == "err")))
+        );
         let path = scratch.path().join(format!("stand-in.{stream}"));
         let detail = crate::ledger::read(&path)
             .expect_err("a stream file over the limit")
@@ -1357,11 +1540,18 @@ fn a_stop_raised_while_the_files_are_created_starts_nothing() {
 
 #[test]
 fn a_copy_error_that_reaches_the_settling_phase_is_refused() {
+    let finished = || {
+        let handles = [thread::spawn(|| ()), thread::spawn(|| ())];
+        while !handles.iter().all(thread::JoinHandle::is_finished) {
+            thread::sleep(POLL);
+        }
+        handles
+    };
     let (done, events) = mpsc::channel();
     done.send(Event::Ended(0, Err(io::Error::other("a cut copy"))))
         .expect("an event");
     done.send(Event::Noted(Ok(()))).expect("an event");
-    let detail = settled(&events, Streams::default(), false, 1, "stand-in")
+    let detail = settled(&events, Streams::default(), &finished(), 1, "stand-in")
         .expect_err("a refused phase")
         .detail;
     assert!(
@@ -1375,11 +1565,20 @@ fn a_copy_error_that_reaches_the_settling_phase_is_refused() {
         noted: Some(Ok(())),
         ..Streams::default()
     };
-    let detail = settled(&events, noted, false, 1, "stand-in")
+    let detail = settled(&events, noted, &finished(), 1, "stand-in")
         .expect_err("a refused phase")
         .detail;
     assert!(
         detail.contains("the stream stand-in.err: a late cut"),
+        "{detail}"
+    );
+    let (done, events) = mpsc::channel();
+    done.send(Event::Synced(0, Ok(()))).expect("an event");
+    let detail = settled(&events, Streams::default(), &finished(), 1, "stand-in")
+        .expect_err("a refused phase")
+        .detail;
+    assert!(
+        detail.contains("the copy of stand-in.err ended unsynced"),
         "{detail}"
     );
 }

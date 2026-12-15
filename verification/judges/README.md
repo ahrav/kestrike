@@ -12,17 +12,25 @@ paths stand beside them.
 
 `phase::run` starts one phase's program in a process group of its own, with
 `stdin` read from `/dev/null` and `stdout` and `stderr` copied into
-`<name>.out` and `<name>.err`. A thread writes the group id into
-`<name>.pgid` while the phase runs, and the phase writes its end into
+`<name>.out` and `<name>.err`. The forked child writes its process id to the
+runner and waits for one release byte before it starts the program; the
+runner writes the group id into `<name>.pgid`, syncs it, and only then
+writes that byte, so the program and every process it starts run behind a
+recorded group id. The phase writes its end into
 `<name>.status`, one line of `exit N`, `signal N` (a signal the judge did not
-send), `sent 124`, `sent 130`, `sent 143` or `unstarted`. The program gets
+send), `sent 124`, `sent 130`, `sent 143`, `cut out` or `cut err` (the stream
+that passed its bound), or `unstarted`. The program gets
 `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
 `SPDK_PKG_CONFIG_PATH` from the judge and the phase's own variables; every
-other variable is cleared. The program itself has a parent-death SIGKILL;
-the other members of its group have none, and a grader stops them by the
-group id in `<name>.pgid`. The program starts
+other variable is cleared. The program itself has a parent-death SIGKILL,
+which the kernel sends when the runner's thread that forked it ends, and
+that thread lives until the program is reaped; a judge that dies before the
+release ends the child unstarted. The other members of its group have no
+parent-death signal, and a grader stops them by the group id in
+`<name>.pgid`. The program starts
 with descriptors 0, 1 and 2 alone: every other descriptor is marked
-close-on-exec ahead of `execve`, and SIGXFSZ at its default. The runner
+close-on-exec ahead of `execve`, the signal mask of the thread that called
+`phase::run`, and SIGXFSZ at its default. The runner
 tries the paths `execvp` tries (a name with a slash as given, another name
 in each directory of the phase's `PATH`, made absolute from the judge's and
 the phase's directory), goes on after the errors `execvp` goes on after, and
@@ -33,7 +41,12 @@ component and its program the first word of a nonempty `argv`.
 A phase's deadline is a count of whole seconds on `CLOCK_MONOTONIC`, the
 clock of Rust's `Instant` on Linux, which stops while the host is suspended.
 It runs from the spawn, after the phase's files are created, to the
-program's exit and the end of both its output streams. A deadline and two
+program's exit and the end of both its output streams, and it covers the
+launch: the fork, the child's steps ahead of `execve`, the group id's record
+and the release. A deadline or a stop that comes during the launch sends
+SIGKILL to the child and its group, closes the release, waits up to 10
+seconds for the start to return, reaps the child, and records `sent 124`,
+`sent 130` or `sent 143` once the group id's record has ended. A deadline and two
 graces that `Instant` cannot hold are refused before any file is created; a
 grace of zero sends SIGKILL with SIGTERM. Before any file, the runner also
 refuses an existing `<name>.out`, `.err`, `.pgid`, `.status` or
@@ -47,7 +60,8 @@ read before the files leaves `<name>.status` alone, and one read after them
 leaves it beside the empty `<name>.out`, `<name>.err` and `<name>.pgid`.
 
 The phase sends SIGTERM to the group at the deadline, once the judge's stop
-flag holds SIGINT or SIGTERM, or once a stream copy, a stream's sync or the
+flag holds SIGINT or SIGTERM, once a stream passes its bound, or once a
+stream copy, a stream's sync or the
 group id's record fails; it sends SIGKILL to the program itself and then to
 the group a grace of whole seconds after that send, or at once when the
 program and both streams have ended. A group signal that the kernel refuses
@@ -56,12 +70,17 @@ deadline, or with the stop flag set, is recorded as that stop, and so is a
 program that outlives its SIGKILL by a grace, which a thread of the judge
 reaps once it ends. A stop flag of another signal, a failed stream copy,
 sync or record, and an unsynced spawn diagnostic are refused. Each stream
-file keeps at most 64 MiB and one byte more; a stream over the limit is a
-failed copy, and its reader drains the rest. A phase that ended by itself
-writes its status once both stream files and the group id have synced,
-within a grace of its end and at least one second; a stopped phase waits as
-long for the group id and for each stream whose copy has ended. A phase with
-a failed copy or sync writes no status. Each record is written into
+file keeps at most 64 MiB and one byte more. A stream that passes 64 MiB is
+cut: its copy keeps the one byte more, reads and drops the rest, and the
+phase records `cut out` or `cut err`, unless a stop came first, whose code
+stands. Each copy reads its pipe without blocking, in polls of 20
+milliseconds, and ends at the pipe's end or once the runner cancels it. The
+runner cancels both copies once it has its end, and on every return, an
+unwind included; a phase writes its status only once both copies have ended
+and synced their files and the group id has synced, within a grace and at
+least one second, so no stream file changes after its status. A copy that
+does not end within that bound, a failed copy and a failed sync refuse the
+phase with no status. Each record is written into
 `<file>.partial`, synced, and renamed to its name with `RENAME_NOREPLACE`, so
 the name appears once the record is synced and never replaces an entry; a
 record whose write or sync fails is removed. The runner's own threads block

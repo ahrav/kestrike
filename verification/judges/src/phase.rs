@@ -1,12 +1,14 @@
 use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -44,13 +46,40 @@ pub struct Bounds {
 }
 
 /// A phase's recorded end: the child's exit code, a signal the judge did not send, the code
-/// of the judge's own stop (124, 130 or 143), or a spawn that failed.
+/// of the judge's own stop (124, 130 or 143), the stream whose capture passed its bound of
+/// `READ_LIMIT` bytes, or a spawn that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Exited(i32),
     Signaled(i32),
     Sent(i32),
+    Cut(Stream),
     Unstarted,
+}
+
+/// One of a phase's two captured streams, `stdout` into `<name>.out` and `stderr` into
+/// `<name>.err`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Out,
+    Err,
+}
+
+impl Stream {
+    /// The stream's file suffix and its word in a `cut` status line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stream::Out => "out",
+            Stream::Err => "err",
+        }
+    }
+
+    fn at(index: usize) -> Stream {
+        match index {
+            0 => Stream::Out,
+            _ => Stream::Err,
+        }
+    }
 }
 
 impl Status {
@@ -59,6 +88,7 @@ impl Status {
             Status::Exited(code) => format!("exit {code}\n"),
             Status::Signaled(signal) => format!("signal {signal}\n"),
             Status::Sent(code) => format!("sent {code}\n"),
+            Status::Cut(stream) => format!("cut {}\n", stream.name()),
             Status::Unstarted => "unstarted\n".to_owned(),
         }
     }
@@ -70,13 +100,15 @@ impl Status {
             Some(("exit", number)) => Status::Exited(number.parse().ok()?),
             Some(("signal", number)) => Status::Signaled(number.parse().ok()?),
             Some(("sent", number)) => Status::Sent(number.parse().ok()?),
+            Some(("cut", "out")) => Status::Cut(Stream::Out),
+            Some(("cut", "err")) => Status::Cut(Stream::Err),
             _ => return None,
         };
         let known = match status {
             Status::Exited(code) => (0..=255).contains(&code),
             Status::Signaled(signal) => (1..=64).contains(&signal),
             Status::Sent(code) => [124, 128 + libc::SIGINT, 128 + libc::SIGTERM].contains(&code),
-            Status::Unstarted => true,
+            Status::Cut(_) | Status::Unstarted => true,
         };
         (known && status.line() == text).then_some(status)
     }
@@ -299,61 +331,43 @@ struct Owned {
     pid: libc::pid_t,
     pin: Option<OwnedFd>,
     send: Signaller,
+    /// The sender keeps the thread that forked the child alive until the sender drops; the
+    /// kernel sends the child its parent-death signal when that thread ends.
+    alive: Option<mpsc::Sender<()>>,
 }
 
 impl Owned {
-    fn take(child: Child, send: Signaller) -> Judged<Owned> {
-        let pid = child.id() as libc::pid_t;
-        let pin = match pidfd(pid) {
-            Ok(pin) => pin,
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
-                return Err(refuse(format!(
-                    "opening a process descriptor of process {pid}: another waiter reaped it"
-                )));
-            }
-            Err(error) => {
-                // SAFETY: `kill(pid, ...)` and `kill(-pid, ...)` require the child to remain
-                // unreaped through the calls, so its PID still names it and its process group.
-                unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                    libc::kill(-pid, libc::SIGKILL);
-                }
-                let mut child = child;
-                let _ = thread::Builder::new().spawn(move || {
-                    masked();
-                    child.wait()
-                });
-                return Err(refuse(format!(
-                    "opening a process descriptor of process {pid}: {error}"
-                )));
-            }
-        };
-        let mut owned = Owned {
+    /// `pinned` opens a process descriptor on `pid` and verifies through it that `pid` names an
+    /// unreaped child of this process.
+    fn pinned(pid: libc::pid_t, send: Signaller) -> io::Result<Owned> {
+        let pin = pidfd(pid)?;
+        waited(&pin, UNREAPED)?;
+        Ok(Owned {
             pid,
             pin: Some(pin),
             send,
+            alive: None,
+        })
+    }
+
+    fn grouped(&self) -> Judged<()> {
+        let (pid, Some(pin)) = (self.pid, &self.pin) else {
+            return Ok(());
         };
-        let Some(pin) = &owned.pin else {
-            return Err(refuse(format!("process {pid} has no descriptor")));
-        };
-        if let Err(error) = waited(pin, UNREAPED) {
-            if error.raw_os_error() == Some(libc::ECHILD) {
-                owned.kill();
-                owned.pin = None;
-            }
-            return Err(refuse(format!("waiting for process {pid}: {error}")));
+        match (self.send)(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
+            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(refuse(format!(
+                "signalling the group of process {pid} through its descriptor, which takes \
+                 Linux 6.9: {error}"
+            ))),
+            _ => Ok(()),
         }
-        match send(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
-            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => {
-                // SAFETY: the child is unreaped, so its PID still names its process group.
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
-                Err(refuse(format!(
-                    "signalling the group of process {pid} through its descriptor, which takes \
-                     Linux 6.9: {error}"
-                )))
-            }
-            _ => Ok(owned),
-        }
+    }
+
+    /// `forget` releases the descriptor and the forking thread's sender once another waiter has
+    /// reaped the child.
+    fn forget(&mut self) {
+        self.pin = None;
+        self.alive = None;
     }
 
     /// `signal` targets the child's process group and returns `Ok(())` when the group is empty
@@ -432,10 +446,12 @@ impl Owned {
     }
 
     fn hand_off(&mut self) {
+        let alive = self.alive.take();
         if let Some(pin) = self.pin.take() {
             let _ = thread::Builder::new().spawn(move || {
                 masked();
                 while let Ok(None) = waited(&pin, libc::WEXITED) {}
+                drop(alive);
             });
         }
     }
@@ -464,6 +480,7 @@ impl Drop for Owned {
 
 enum Event {
     Ended(usize, io::Result<()>),
+    Cut(usize),
     Synced(usize, io::Result<()>),
     Noted(io::Result<()>),
 }
@@ -479,6 +496,8 @@ struct Seams {
     start: fn(usize) -> io::Result<()>,
     opened: fn(),
     signal: Signaller,
+    held: fn(),
+    noting: fn(),
 }
 
 fn started(_: usize) -> io::Result<()> {
@@ -493,6 +512,8 @@ const SEAMS: Seams = Seams {
     start: started,
     opened,
     signal: signalled,
+    held: opened,
+    noting: opened,
 };
 
 fn masked() {
@@ -516,55 +537,158 @@ fn masked() {
     }
 }
 
-fn capture(from: &mut impl Read, mut to: &File, limit: u64) -> io::Result<()> {
-    let mut bounded = from.by_ref().take(limit + 1);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Copied {
+    Ended,
+    Cancelled,
+    Faulted,
+}
+
+fn readable(from: &File) -> io::Result<bool> {
+    let mut polled = libc::pollfd {
+        fd: from.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let slice = libc::c_int::try_from(POLL.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `polled` is one live, writable `pollfd`.
+    match unsafe { libc::poll(&mut polled, 1, slice) } {
+        0 => Ok(false),
+        -1 => {
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => Ok(false),
+                _ => Err(error),
+            }
+        }
+        _ => Ok(true),
+    }
+}
+
+fn capture(
+    index: usize,
+    mut from: &File,
+    mut to: &File,
+    limit: u64,
+    cancel: &AtomicBool,
+    done: &mpsc::Sender<Event>,
+) -> Copied {
+    let mut buffer = vec![0u8; 1 << 16];
+    let (mut kept, mut keeping, mut faulted) = (0u64, true, false);
+    let fault = |faulted: bool, error| {
+        if !faulted {
+            let _ = done.send(Event::Ended(index, Err(error)));
+        }
+        Copied::Faulted
+    };
     loop {
-        match io::copy(&mut bounded, &mut to) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            copied => break copied.map(drop)?,
+        if cancel.load(Ordering::SeqCst) {
+            return if faulted {
+                Copied::Faulted
+            } else {
+                Copied::Cancelled
+            };
+        }
+        match readable(from) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => return fault(faulted, error),
+        }
+        let count = match from.read(&mut buffer) {
+            Ok(0) if faulted => return Copied::Faulted,
+            Ok(0) => return Copied::Ended,
+            Ok(count) => count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return fault(faulted, error),
+        };
+        if !keeping {
+            continue;
+        }
+        let room = limit.saturating_add(1).saturating_sub(kept);
+        let room = usize::try_from(room).map_or(count, |room| room.min(count));
+        match to.write_all(&buffer[..room]) {
+            Ok(()) => {
+                kept = kept.saturating_add(room as u64);
+                if kept > limit {
+                    keeping = false;
+                    let _ = done.send(Event::Cut(index));
+                }
+            }
+            Err(error) => {
+                (keeping, faulted) = (false, true);
+                let _ = done.send(Event::Ended(index, Err(error)));
+            }
         }
     }
-    let kept = limit + 1 - bounded.limit();
-    if kept > limit {
-        return Err(io::Error::other(format!("more than {limit} bytes")));
+}
+
+fn nonblocking(file: &File) -> io::Result<()> {
+    let fd = file.as_raw_fd();
+    // SAFETY: `fcntl` with `F_GETFL` takes a descriptor alone and reads its status flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and an integer of status flags.
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
 fn copier(
     index: usize,
-    mut from: impl Read + Send + 'static,
+    from: impl Into<OwnedFd>,
     to: File,
     seams: Seams,
     done: mpsc::Sender<Event>,
+    cancel: Arc<AtomicBool>,
 ) -> io::Result<thread::JoinHandle<()>> {
     (seams.start)(index)?;
+    let from = File::from(from.into());
+    nonblocking(&from)?;
     thread::Builder::new().spawn(move || {
         masked();
-        match capture(&mut from, &to, READ_LIMIT) {
-            Ok(()) => {
-                let _ = done.send(Event::Ended(index, Ok(())));
-                let _ = done.send(Event::Synced(index, (seams.stream)(&to)));
-            }
-            Err(error) => {
-                let _ = done.send(Event::Ended(index, Err(error)));
-                let _ = io::copy(&mut from, &mut io::sink());
-            }
+        let copied = capture(index, &from, &to, READ_LIMIT, &cancel, &done);
+        if copied == Copied::Ended {
+            let _ = done.send(Event::Ended(index, Ok(())));
+        }
+        if copied != Copied::Faulted {
+            let _ = done.send(Event::Synced(index, (seams.stream)(&to)));
         }
     })
+}
+
+struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    fn set(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.set();
+    }
 }
 
 fn noter(
     pid: libc::pid_t,
     mut to: File,
-    sync: Flush,
+    seams: Seams,
     done: mpsc::Sender<Event>,
 ) -> io::Result<thread::JoinHandle<()>> {
     thread::Builder::new().spawn(move || {
         masked();
+        (seams.noting)();
         let noted = to
             .write_all(format!("{pid}\n").as_bytes())
-            .and_then(|()| sync(&to));
+            .and_then(|()| (seams.record)(&to));
         let _ = done.send(Event::Noted(noted));
     })
 }
@@ -608,12 +732,52 @@ const NEXT: [libc::c_int; 6] = [
     libc::ETIMEDOUT,
 ];
 
-fn command(program: &str, args: &[String], phase: &Phase) -> Command {
+/// The child writes its process ID into `told`, which the parent reads through `report`
+/// without blocking, and then reads one byte from `held` before it starts the program: the end
+/// of `release` ahead of that byte ends the child unstarted. Every end is close-on-exec.
+struct Gate {
+    report: File,
+    told: OwnedFd,
+    release: UnixStream,
+    held: UnixStream,
+}
+
+impl Gate {
+    fn new() -> io::Result<Gate> {
+        let mut ends = [0; 2];
+        // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
+        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `pipe2` returned two open descriptors that nothing else owns.
+        let (report, told) = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let (release, held) = UnixStream::pair()?;
+        Ok(Gate {
+            report,
+            told,
+            release,
+            held,
+        })
+    }
+}
+
+/// The parent's ends of a [`Gate`].
+struct Ends {
+    report: File,
+    release: UnixStream,
+}
+
+fn command(
+    program: &str,
+    args: &[String],
+    phase: &Phase,
+    gate: Gate,
+    seams: Seams,
+) -> (Command, Ends) {
     let env = environment(phase);
     let mut command = Command::new(program);
     command
         .args(args)
-        .current_dir(phase.cwd)
         .env_clear()
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
@@ -621,6 +785,7 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
         .stderr(Stdio::piped())
         .process_group(0);
     let paths = candidates(program, &env, phase.cwd);
+    let cwd = cstring(phase.cwd.as_os_str()).ok();
     let words = |text: OsString| CString::new(text.into_vec()).unwrap_or_default();
     let argv: Vec<CString> = std::iter::once(OsString::from(program))
         .chain(args.iter().map(OsString::from))
@@ -641,7 +806,20 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
     pointers.push(0);
     let parent = std::process::id() as libc::pid_t;
     let (killed, zero) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
-    // SAFETY: `pre_exec` runs the hook in the forked child.
+    // SAFETY: an all-zero `sigset_t` is a valid value for `pthread_sigmask` to fill.
+    let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new set makes `pthread_sigmask` only read the calling thread's mask.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask) };
+    let Gate {
+        report,
+        told,
+        release,
+        held,
+    } = gate;
+    let theirs: RawFd = release.as_raw_fd();
+    // SAFETY: `pre_exec` runs the hook in the forked child, which holds one thread. The hook
+    // makes async-signal-safe calls alone, on values built ahead of the fork; it allocates
+    // nothing and its errors hold a raw code alone.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, killed, zero, zero, zero) != 0 {
@@ -649,6 +827,14 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
             }
             if libc::getppid() != parent {
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            let id = libc::getpid().to_ne_bytes();
+            let wrote = libc::write(told.as_raw_fd(), id.as_ptr().cast(), id.len());
+            if usize::try_from(wrote) != Ok(id.len()) {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            if libc::close(theirs) != 0 {
+                return Err(io::Error::last_os_error());
             }
             let marked = libc::syscall(
                 libc::SYS_close_range,
@@ -664,6 +850,29 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
             }
             if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
+            }
+            let Some(cwd) = &cwd else {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            };
+            if libc::chdir(cwd.as_ptr()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            (seams.held)();
+            let mut byte = [0u8; 1];
+            loop {
+                match libc::read(held.as_raw_fd(), byte.as_mut_ptr().cast(), 1) {
+                    1 => break,
+                    0 => return Err(io::Error::from_raw_os_error(libc::ECANCELED)),
+                    _ => {
+                        let error = io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::EINTR) {
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            if libc::pthread_sigmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
             }
             let _ = (&argv, &envp);
             let (mut denied, mut last) = (false, libc::ENOENT);
@@ -687,7 +896,7 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
             }))
         });
     }
-    command
+    (command, Ends { report, release })
 }
 
 /// Runs one phase under the sole-waiter invariant: the phase's child stays unreaped until this
@@ -752,7 +961,12 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
     let mut err = create(&file(dir, name, "err"))?;
     let pgid = create(&file(dir, name, "pgid"))?;
     (seams.opened)();
-    let mut command = command(program, args, phase);
+    let gate = Gate::new().map_err(|error| {
+        refuse(format!(
+            "opening the {name} phase's launch channels: {error}"
+        ))
+    })?;
+    let (command, ends) = command(program, args, phase, gate, seams);
     if let Some(sent) = stop(&status)? {
         return Ok(sent);
     }
@@ -761,59 +975,305 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
         .checked_add(Duration::from_secs(seconds))
         .ok_or_else(range)?;
     clock.first.get_or_insert((spawned, SystemTime::now()));
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
+    let (done, events) = mpsc::channel();
+    let run = Run {
+        phase,
+        context,
+        seams,
+        deadline,
+        done,
+        events,
+    };
+    let mut streams = Streams::default();
+    let ended = match launched(&run, command, ends, pgid, &mut streams) {
+        Ok(Launch::Started(child, owned)) => supervise(&run, child, owned, [out, err], streams),
+        Ok(Launch::Failed(error)) => {
             let noted = writeln!(err, "{program}: {error}").and_then(|()| (seams.record)(&err));
-            clock.last = Some(Instant::now());
             let shown = file(dir, name, "err");
-            noted.map_err(|error| refuse(format!("{}: {error}", shown.display())))?;
-            if let Some(sent) = stop(&status)? {
-                return Ok(sent);
-            }
-            written(&status, &Status::Unstarted.line(), seams.record)?;
-            return Ok(Status::Unstarted);
+            noted
+                .map_err(|error| refuse(format!("{}: {error}", shown.display())))
+                .and_then(|()| recorded(&run.events, &mut streams, grace, name))
+                .and_then(|()| stop(&status))
+                .and_then(|sent| match sent {
+                    Some(sent) => Ok(sent),
+                    None => written(&status, &Status::Unstarted.line(), seams.record)
+                        .map(|()| Status::Unstarted),
+                })
+        }
+        Ok(Launch::Cut(Ok(code))) => recorded(&run.events, &mut streams, grace, name)
+            .and_then(|()| written(&status, &Status::Sent(code).line(), seams.record))
+            .map(|()| Status::Sent(code)),
+        Ok(Launch::Cut(Err(fault))) => Err(refuse(fault)),
+        Err(verdict) => Err(verdict),
+    };
+    clock.last = Some(Instant::now());
+    ended
+}
+
+struct Run<'a> {
+    phase: &'a Phase<'a>,
+    context: &'a Context<'a>,
+    seams: Seams,
+    deadline: Instant,
+    done: mpsc::Sender<Event>,
+    events: mpsc::Receiver<Event>,
+}
+
+enum Launch {
+    Started(Child, Owned),
+    Failed(io::Error),
+    Cut(Result<i32, String>),
+}
+
+fn reported(mut report: &File) -> Option<libc::pid_t> {
+    let mut id = [0; size_of::<libc::pid_t>()];
+    match report.read(&mut id) {
+        Ok(count) if count == id.len() => Some(libc::pid_t::from_ne_bytes(id)),
+        _ => None,
+    }
+}
+
+fn adopted(
+    run: &Run,
+    pid: libc::pid_t,
+    pgid: &mut Option<File>,
+    streams: &mut Streams,
+) -> (Option<Owned>, Option<String>) {
+    let owned = match Owned::pinned(pid, run.seams.signal) {
+        Ok(owned) => owned,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::ECHILD)) => {
+            return (None, None);
+        }
+        Err(error) => {
+            let fault = format!("opening a process descriptor of process {pid}: {error}");
+            return (None, Some(fault));
         }
     };
-    let supervised = supervise(child, deadline, phase, context, [out, err, pgid], seams);
-    clock.last = Some(Instant::now());
-    supervised
+    if let Err(verdict) = owned.grouped() {
+        return (Some(owned), Some(verdict.detail));
+    }
+    if let Some(to) = pgid.take() {
+        match noter(pid, to, run.seams, run.done.clone()) {
+            Ok(_) => streams.noting = true,
+            Err(error) => {
+                let name = run.phase.name;
+                let fault = format!("starting the record of the group id of {name}: {error}");
+                return (Some(owned), Some(fault));
+            }
+        }
+    }
+    (Some(owned), None)
+}
+
+fn launched(
+    run: &Run,
+    command: Command,
+    ends: Ends,
+    pgid: File,
+    streams: &mut Streams,
+) -> Judged<Launch> {
+    let name = run.phase.name;
+    let Ends { report, release } = ends;
+    let (handed, taken) = mpsc::channel();
+    let (alive, ended) = mpsc::channel::<()>();
+    let mut command = command;
+    thread::Builder::new()
+        .spawn(move || {
+            masked();
+            let started = command.spawn();
+            drop(command);
+            match handed.send(started) {
+                Ok(()) => {
+                    let _ = ended.recv();
+                }
+                Err(mpsc::SendError(Ok(mut child))) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                Err(_) => {}
+            }
+        })
+        .map_err(|error| refuse(format!("starting the launch of the {name} phase: {error}")))?;
+    let (mut owned, mut pgid, mut release) = (None, Some(pgid), Some(release));
+    let (mut cut, mut started) = (None, None);
+    while cut.is_none() {
+        if owned.is_none()
+            && let Some(pid) = reported(&report)
+        {
+            let (pinned, fault) = adopted(run, pid, &mut pgid, streams);
+            (owned, cut) = (pinned, fault.map(Err));
+        }
+        streams.take(&run.events, name);
+        cut = cut.or_else(|| streams.fault.take().map(Err));
+        if cut.is_none()
+            && matches!(streams.noted, Some(Ok(())))
+            && let Some(mut end) = release.take()
+            && let Err(error) = end.write_all(b"1")
+        {
+            cut = Some(Err(format!(
+                "releasing the {name} phase's program: {error}"
+            )));
+        }
+        if cut.is_none() {
+            match taken.try_recv() {
+                Ok(Ok(child)) => {
+                    let pid = child.id() as libc::pid_t;
+                    if owned.is_none() {
+                        let (pinned, fault) = adopted(run, pid, &mut pgid, streams);
+                        (owned, cut) = (pinned, fault.map(Err));
+                    }
+                    match owned.take() {
+                        Some(mut held) if cut.is_none() && held.pid == pid => {
+                            held.alive = Some(alive);
+                            return Ok(Launch::Started(child, held));
+                        }
+                        held => {
+                            owned = held;
+                            cut = cut.or(Some(Err(format!(
+                                "the {name} phase's program {pid} started with no pinned descriptor"
+                            ))));
+                            started = Some(Ok(child));
+                        }
+                    }
+                }
+                Ok(Err(error)) => {
+                    if let Some(held) = &mut owned {
+                        held.forget();
+                    }
+                    return Ok(Launch::Failed(error));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    cut = Some(Err(format!(
+                        "the thread that starts the {name} phase ended with no answer"
+                    )));
+                }
+            }
+        }
+        if cut.is_none() {
+            let due = (Instant::now() >= run.deadline).then_some(Ok(124));
+            cut = stopped(run.context.stop).or(due);
+        }
+        if cut.is_none() {
+            thread::sleep(POLL);
+        }
+    }
+    drop(release);
+    halted(run, owned, started, taken, &report, alive);
+    Ok(Launch::Cut(cut.unwrap_or(Ok(124))))
+}
+
+fn halted(
+    run: &Run,
+    mut owned: Option<Owned>,
+    mut started: Option<io::Result<Child>>,
+    taken: mpsc::Receiver<io::Result<Child>>,
+    report: &File,
+    alive: mpsc::Sender<()>,
+) {
+    let (until, mut killed) = (Instant::now() + REAPED, false);
+    loop {
+        if owned.is_none() {
+            owned = reported(report).and_then(|pid| Owned::pinned(pid, run.seams.signal).ok());
+        }
+        if let Some(held) = owned.as_ref().filter(|_| !killed) {
+            held.kill();
+            killed = true;
+        }
+        if started.is_some() {
+            break;
+        }
+        match taken.try_recv() {
+            Ok(result) => started = Some(result),
+            Err(mpsc::TryRecvError::Empty) if Instant::now() < until => thread::sleep(POLL),
+            Err(_) => break,
+        }
+    }
+    match (started, owned) {
+        (Some(Ok(child)), Some(mut held)) if held.pid == child.id() as libc::pid_t => {
+            held.alive = Some(alive);
+            drop(child);
+            drop(held);
+        }
+        (Some(Ok(mut child)), held) => {
+            if let Some(mut held) = held {
+                held.forget();
+            }
+            let _ = child.kill();
+            let _ = thread::Builder::new().spawn(move || {
+                masked();
+                let _ = child.wait();
+                drop(alive);
+            });
+        }
+        (_, Some(mut held)) => held.forget(),
+        (_, None) => {}
+    }
+}
+
+fn recorded(
+    events: &mpsc::Receiver<Event>,
+    streams: &mut Streams,
+    grace: u64,
+    name: &str,
+) -> Judged<()> {
+    let (bound, began) = (Duration::from_secs(grace.max(1)), Instant::now());
+    while streams.noting && streams.noted.is_none() {
+        match events.recv_timeout(bound.saturating_sub(began.elapsed())) {
+            Ok(Event::Noted(noted)) => streams.noted = Some(noted),
+            Ok(_) => {}
+            Err(_) => {
+                return Err(refuse(format!(
+                    "the {name} phase's records did not sync within {grace} seconds"
+                )));
+            }
+        }
+    }
+    match &streams.noted {
+        Some(Err(error)) => Err(refuse(format!("recording the group id of {name}: {error}"))),
+        _ => Ok(()),
+    }
 }
 
 fn supervise(
+    run: &Run,
     mut child: Child,
-    deadline: Instant,
-    phase: &Phase,
-    context: &Context,
-    files: [File; 3],
-    seams: Seams,
+    mut owned: Owned,
+    files: [File; 2],
+    mut launch: Streams,
 ) -> Judged<Status> {
-    let (dir, name) = (context.dir, phase.name);
+    let (dir, name) = (run.context.dir, run.phase.name);
     let piped = (child.stdout.take(), child.stderr.take());
-    let mut owned = Owned::take(child, seams.signal)?;
+    drop(child);
     let (Some(stdout), Some(stderr)) = piped else {
         return Err(refuse(format!("the {name} phase's streams are not piped")));
     };
-    let [out, err, pgid] = files;
-    let (done, events) = mpsc::channel();
-    let unstarted =
-        |what: &str, error| refuse(format!("starting {what} of the {name} phase: {error}"));
-    let copy = |error| unstarted("a stream copy", error);
-    let first = copier(0, stdout, out, seams, done.clone()).map_err(copy)?;
-    let second = copier(1, stderr, err, seams, done.clone()).map_err(copy)?;
-    noter(owned.pid, pgid, seams.record, done)
-        .map_err(|error| unstarted("the group id's record", error))?;
-    let (status, streams) = watch(
+    let [out, err] = files;
+    let cancel = Cancel(Arc::new(AtomicBool::new(false)));
+    let copy = |error| {
+        refuse(format!(
+            "starting a stream copy of the {name} phase: {error}"
+        ))
+    };
+    let flag = || Arc::clone(&cancel.0);
+    let first = copier(0, stdout, out, run.seams, run.done.clone(), flag()).map_err(copy)?;
+    let second = copier(1, stderr, err, run.seams, run.done.clone(), flag()).map_err(copy)?;
+    let readers = [first, second];
+    let (status, mut streams) = watch(
         &mut owned,
-        deadline,
-        context,
+        run.deadline,
+        run.context,
         name,
-        &events,
-        &[first, second],
+        &run.events,
+        &readers,
     )?;
-    let waits = !matches!(status, Status::Sent(_));
-    settled(&events, streams, waits, context.grace, name)?;
-    written(&file(dir, name, "status"), &status.line(), seams.record)?;
+    cancel.set();
+    streams.noting = launch.noting;
+    if streams.noted.is_none() {
+        streams.noted = launch.noted.take();
+    }
+    settled(&run.events, streams, &readers, run.context.grace, name)?;
+    written(&file(dir, name, "status"), &status.line(), run.seams.record)?;
     Ok(status)
 }
 
@@ -832,6 +1292,8 @@ struct Streams {
     ended: [bool; 2],
     faulted: [bool; 2],
     synced: [Option<io::Result<()>>; 2],
+    cut: Option<usize>,
+    noting: bool,
     noted: Option<io::Result<()>>,
     fault: Option<String>,
 }
@@ -841,6 +1303,9 @@ impl Streams {
         for event in events.try_iter() {
             match event {
                 Event::Ended(index, Ok(())) => self.ended[index] = true,
+                Event::Cut(index) => {
+                    self.cut.get_or_insert(index);
+                }
                 Event::Ended(index, Err(error)) => {
                     self.faulted[index] = true;
                     let stream = STREAMS[index];
@@ -903,7 +1368,7 @@ fn watch(
     let grace = Duration::from_secs(context.grace);
     let mut observed = None;
     let mut streams = Streams::default();
-    let mut sent: Option<(Result<i32, String>, Instant)> = None;
+    let mut sent: Option<(Result<Status, String>, Instant)> = None;
     let mut killed: Option<Instant> = None;
     loop {
         let seen = owned.observe()?;
@@ -914,13 +1379,15 @@ fn watch(
         let done = observed.is_some() && streams.done(readers);
         let now = Instant::now();
         if sent.is_none() {
-            let due = (now >= deadline).then_some(Ok(124));
+            let due = (now >= deadline).then_some(Ok(Status::Sent(124)));
+            let cut = streams.cut.map(|index| Ok(Status::Cut(Stream::at(index))));
             let reason = streams
                 .fault
                 .take()
                 .map(Err)
-                .or_else(|| stopped(context.stop))
-                .or(due);
+                .or_else(|| stopped(context.stop).map(|stop| stop.map(Status::Sent)))
+                .or(due)
+                .or(cut);
             match reason {
                 Some(reason) => {
                     if !done {
@@ -961,11 +1428,12 @@ fn watch(
     Ok((status, streams))
 }
 
-/// A fault after the judge's own stop refuses the phase. A judge-issued stop code takes
-/// precedence over the child's observed status. The child's status determines the phase result
-/// when both `sent` and `fault` are `None`.
+/// A fault after the judge's own stop refuses the phase. A judge-issued stop code or a capture
+/// cut takes precedence over the child's observed status. When `sent` and `fault` are both
+/// `None`, `concluded` returns the observed child status if present and refuses the phase
+/// otherwise.
 fn concluded(
-    sent: Option<Result<i32, String>>,
+    sent: Option<Result<Status, String>>,
     end: Option<Status>,
     fault: Option<String>,
     pid: libc::pid_t,
@@ -978,7 +1446,7 @@ fn concluded(
     }
     match (sent, end) {
         (Some(Err(fault)), _) => Err(refuse(fault)),
-        (Some(Ok(code)), _) => Ok(Status::Sent(code)),
+        (Some(Ok(stop)), _) => Ok(stop),
         (None, Some(end)) => Ok(end),
         (None, None) => Err(refuse(format!("process {pid} outlived its SIGKILL"))),
     }
@@ -987,47 +1455,33 @@ fn concluded(
 fn settled(
     events: &mpsc::Receiver<Event>,
     mut streams: Streams,
-    waits: bool,
+    readers: &[thread::JoinHandle<()>; 2],
     grace: u64,
     name: &str,
 ) -> Judged<()> {
     let (bound, began) = (Duration::from_secs(grace.max(1)), Instant::now());
-    let pending = |streams: &Streams| {
-        streams.noted.is_none()
-            || (0..2)
-                .any(|index| streams.synced[index].is_none() && (waits || streams.ended[index]))
-    };
-    let absorb = |streams: &mut Streams, event: Event| -> Judged<()> {
-        match event {
-            Event::Synced(index, result) => streams.synced[index] = Some(result),
-            Event::Noted(result) => streams.noted = Some(result),
-            Event::Ended(index, Err(error)) => {
-                let stream = STREAMS[index];
-                return Err(refuse(format!("the stream {name}.{stream}: {error}")));
-            }
-            Event::Ended(index, Ok(())) => streams.ended[index] = true,
+    loop {
+        streams.take(events, name);
+        let finished = readers.iter().all(thread::JoinHandle::is_finished);
+        if finished && (!streams.noting || streams.noted.is_some()) {
+            break;
         }
-        Ok(())
-    };
-    while pending(&streams) {
-        match events.recv_timeout(bound.saturating_sub(began.elapsed())) {
-            Ok(event) => absorb(&mut streams, event)?,
-            Err(_) => {
-                return Err(refuse(format!(
-                    "the {name} phase's records did not sync within {grace} seconds"
-                )));
-            }
+        if began.elapsed() >= bound {
+            return Err(refuse(format!(
+                "the {name} phase's records did not sync within {grace} seconds"
+            )));
         }
+        thread::sleep(POLL);
     }
-    for event in events.try_iter() {
-        absorb(&mut streams, event)?;
+    streams.take(events, name);
+    if let Some(fault) = streams.fault.take() {
+        return Err(refuse(fault));
     }
-    if let Some(Err(error)) = streams.noted {
-        return Err(refuse(format!("recording the group id of {name}: {error}")));
-    }
-    for (stream, result) in STREAMS.iter().zip(streams.synced) {
-        if let Some(Err(error)) = result {
-            return Err(refuse(format!("syncing {name}.{stream}: {error}")));
+    for (stream, synced) in STREAMS.iter().zip(&streams.synced) {
+        if !matches!(synced, Some(Ok(()))) {
+            return Err(refuse(format!(
+                "the copy of {name}.{stream} ended unsynced"
+            )));
         }
     }
     Ok(())
