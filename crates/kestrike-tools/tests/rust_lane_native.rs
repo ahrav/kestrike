@@ -284,6 +284,14 @@ fn removed(directory: &Path) {
     }
 }
 
+fn patch_set(patches: &[(&str, &str)]) -> String {
+    let line = |(name, contents): &(&str, &str)| {
+        format!("{}  patches/{name}\n", hexdigest(contents.as_bytes()))
+    };
+    let listing: String = patches.iter().map(line).collect();
+    hexdigest(listing.as_bytes())
+}
+
 /// The one patch `preflight_in` writes under `native/patches/` for the patch-set row.
 const PATCH: &str = "--- a\n+++ b\n";
 
@@ -439,8 +447,7 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
         ("a configure line", measured("Configure: "), None, one_build),
         ("an archive line", measured("Archive: "), None, one_build),
     ];
-    let listing = format!("{}  patches/0001-fix.patch\n", hexdigest(PATCH.as_bytes()));
-    let patches = format!("Patches: {}", hexdigest(listing.as_bytes()));
+    let patches = format!("Patches: {}", patch_set(&[("0001-fix.patch", PATCH)]));
     for (row, text, patch, refusal) in rows {
         let (step, _, evidence) = preflight_in(&lane, &machine, &text, patch);
         assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
@@ -744,11 +751,7 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
         }
     };
     lay();
-    let listing: String = names
-        .iter()
-        .map(|name| format!("{}  patches/{name}\n", hexdigest(name.as_bytes())))
-        .collect();
-    let digest = hexdigest(listing.as_bytes());
+    let digest = patch_set(&names.map(|name| (name, name)));
     let applied = lane.path("applied");
     let record = bytes(&rig.record);
     let bin = [lane.bin()];
@@ -1230,11 +1233,8 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let script = krate.join("native/install.sh");
     let step = measured(&lane, &script, &[]);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let listing = format!(
-        "{}  patches/0002-readable.patch\n",
-        hexdigest(PATCH.as_bytes())
-    );
-    let line = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
+    let readable = ("0002-readable.patch", PATCH);
+    let line = format!("Patches: {}\n", patch_set(&[readable]));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
     let step = measured(&lane, &script, &[("CDPATH", ".")]);
     assert_eq!(step.code, Some(0), "an inherited CDPATH: {}", step.stderr);
@@ -1275,20 +1275,10 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     for name in spaced {
         written(&patches.join(name), name);
     }
-    let step = measured(&lane, &script, &[]);
+    let step = measured(&lane, &script, &[("LC_ALL", "en_US.UTF-8")]);
     assert_eq!(step.code, Some(0), "named patches: {}", step.stderr);
-    let mut listing = String::new();
-    for (name, bytes) in [
-        (spaced[0], spaced[0]),
-        ("0002-readable.patch", PATCH),
-        (spaced[1], spaced[1]),
-    ] {
-        listing.push_str(&format!(
-            "{}  patches/{name}\n",
-            hexdigest(bytes.as_bytes())
-        ));
-    }
-    let line = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
+    let ordered = [(spaced[0], spaced[0]), readable, (spaced[1], spaced[1])];
+    let line = format!("Patches: {}\n", patch_set(&ordered));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
     let unhashed = concat!(
         "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
@@ -1341,11 +1331,7 @@ fn measure_refuses_a_listing_of_patches_it_reads_short() {
     };
     let step = kept(whole);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let listing: String = names
-        .iter()
-        .map(|name| format!("{}  patches/{name}\n", hexdigest(name.as_bytes())))
-        .collect();
-    let line = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
+    let line = format!("Patches: {}\n", patch_set(&names.map(|name| (name, name))));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
     for (bytes, read) in [(first, 1), (whole - 6, 1), (whole - 1, 1), (0, 0)] {
         let step = kept(bytes);
