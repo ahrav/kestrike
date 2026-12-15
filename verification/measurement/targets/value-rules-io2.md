@@ -114,7 +114,7 @@ The recorded baseline is the first figures of the measure over the hosted client
 
 ## Which runs are ordered, and which rows a run prints
 
-For a row's judgment at a head, five candidate runs are ordered on the kind's cell, one for each seed. A run that reads void by the seal's gates is ordered again with its seed. A run that ends with no verdict, or that prints no line for a row, is not ordered again: the row then reads as unmeasured or with no verdict, and the report names the run and its reason.
+For a row's judgment at a head, five candidate runs are ordered on the kind's cell, one for each seed. A candidate run that reads void by the seal's gates is ordered again with its seed. A candidate run that ends with no verdict, or that prints no line for a row, is not ordered again: the row then reads as unmeasured or with no verdict, and the report names the run and its reason.
 
 A candidate run prints a line only for a row that the kind's sealed targets file holds, read from the copy the seal's verification exports for the run. A run of any other class prints every row it can measure.
 
