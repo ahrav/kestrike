@@ -82,10 +82,14 @@ latest pick; `lost`, the latched device loss; and `loss_word`, the handle on the
 stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;` of `cell/binding.rs` names. In
 `cell/binding_start.rs` the macro expands to an empty item list, since the `Disk` trait of the start commit holds
 none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
-text. The head's command table reads `drained` behind each pick of a poll, and `lost` behind each pick
-and each accepted submit while it has recorded no loss, a timed span's polls and submits included. A run on the
-head form therefore makes those reads of the inner driver, and the table of the start commit makes neither
-read.
+text. The head's command table reads `drained` behind each pick of a poll. It reads `lost` in three places:
+behind each pick and each accepted submit while it has recorded no loss; at each call of its own loss query,
+`CommandTable::lost`, while its admission is open, which the volume makes at a read's admission and the cell's
+settle makes in a turn, each while the volume has observed no loss; and ahead of a quiesce call's stop request,
+where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
+has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. A timed span's polls,
+submits, read admissions and settles are among those calls. A run on the head form therefore makes those reads
+of the inner driver, and the table of the start commit makes none of them.
 
 The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
 of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the
@@ -99,7 +103,8 @@ checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is t
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
-In the binding file's own calls, a baseline on the start form and a run on the head form differ by the verdict's
+In the binding file's own calls, apart from the capped driver's forwards that the paragraph on
+`forward_single_reach!` lists, a baseline on the start form and a run on the head form differ by the verdict's
 read at those two places and by the detach's form at the driver's teardown, and neither read stands inside a
 timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's first clock reading. The
 teardown of a clean stop, of a stop behind a run's last span and of a zeroing ends ahead of the next span's
