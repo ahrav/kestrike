@@ -104,8 +104,10 @@ absolute() {
 # returns 0 when the nearest existing ancestor is a searchable directory and calls `die` otherwise.
 absent() {
   local dir=$1
+  absolute "$1"
   [ ! -e "$1" ] && [ ! -L "$1" ] || return 1
-  until dir=$(dirname -- "$dir"); [ -e "$dir" ] || [ -L "$dir" ]; do :; done
+  # `${dir%/*}` preserves trailing line feeds in ancestor names.
+  until dir=${dir%/*}; dir=${dir:-/}; [ -e "$dir" ] || [ -L "$dir" ]; do :; done
   [ -d "$dir" ] && [ -x "$dir" ] \
     || die "$1 cannot be looked up: $dir stands in its path and is no directory this user can search"
 }

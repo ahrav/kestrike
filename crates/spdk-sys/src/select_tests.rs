@@ -1046,6 +1046,11 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
             Listing::Unresolved("link-to-itself"),
         ),
         ("stub/git/under", Listing::Unresolved("stub/git")),
+        // An ancestor name cut at its trailing line feed would name the searchable directory above it.
+        (
+            "line-feed-name/\n/under",
+            Listing::Unresolved("line-feed-name/\n"),
+        ),
     ] {
         let prefix = root.join(name);
         judged(&prefix, listing, built(&prefix));
