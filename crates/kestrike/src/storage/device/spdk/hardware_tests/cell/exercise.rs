@@ -128,7 +128,12 @@ Optional:
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or
                              cycle than this cell's open record;
-                             a successor reads check:6 until a runner supplies the takeover boundary
+                             under the fixture owner a successor reads check:6 until a runner supplies
+                             the takeover boundary; under the gated owner a successor is an unsupported
+                             input until the gated successor is built, the work of milestone M16: the
+                             gated cases, and fill and check behind a gated open record, exit 2 with
+                             `KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner`,
+                             the gated cases ahead of the launch and fill and check ahead of any connect
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
@@ -314,6 +319,9 @@ thread_local! {
 
 pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
 
+pub(crate) const GATED_SUCCESSOR: &str =
+    "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
     pub(crate) base: Base,
@@ -369,6 +377,15 @@ impl Exercise {
 
     pub(crate) fn header(&self) -> Header {
         Header::new(&self.base.run, self.base.cycle, self.seed, self.keys)
+    }
+
+    /// A successor's version-0 hit can come from the former's fill.
+    pub(crate) fn supported_under(&self, composition: Composition) -> Result<(), String> {
+        let successor = self.event == Event::Successor || self.peer.is_some();
+        match composition {
+            Composition::Cache { .. } if successor => Err(GATED_SUCCESSOR.to_owned()),
+            Composition::Cache { .. } | Composition::Fixture => Ok(()),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {

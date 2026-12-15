@@ -1048,7 +1048,9 @@ fn a_gated_start_given_another_arm_word_exits_2_ahead_of_its_launch() {
 }
 
 #[test]
-fn the_control_arm_reads_a_successor_s_peer_variables() {
+fn the_reader_takes_a_successor_s_peer_variables_under_either_arm_and_the_gated_cases_refuse_them()
+{
+    use super::super::cell::exercise::GATED_SUCCESSOR;
     let setup = owner_setup();
     let state = setup.state.to_str().unwrap().to_owned();
     let read = |arm: &str| {
@@ -1071,11 +1073,23 @@ fn the_control_arm_reads_a_successor_s_peer_variables() {
             };
             Some(std::ffi::OsString::from(value))
         };
-        let read = super::super::cell::exercise::Exercise::read(&var);
-        read.map(|exercise| (exercise.event, exercise.arm, exercise.peer.is_some()))
+        super::super::cell::exercise::Exercise::read(&var)
     };
-    assert_eq!(read("event"), Ok((Event::Successor, Arm::Event, true)));
-    assert_eq!(read("control"), Ok((Event::Successor, Arm::Control, true)));
+    for (word, arm) in [("event", Arm::Event), ("control", Arm::Control)] {
+        let exercise = read(word).unwrap();
+        assert_eq!(
+            (exercise.event, exercise.arm, exercise.peer.is_some()),
+            (Event::Successor, arm, true),
+            "{word}"
+        );
+        assert_eq!(
+            super::commands::carried(&exercise, &"00".repeat(32)),
+            Err(GATED_SUCCESSOR.to_owned()),
+            "{word}: the refusal stands ahead of the workload's read"
+        );
+        let fixture = exercise.supported_under(Composition::Fixture);
+        assert_eq!(fixture, Ok(()), "{word}: the fixture owner's successor");
+    }
 }
 
 #[test]
@@ -2094,6 +2108,25 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the sizing refuses the default key count ahead of every custody step: {:?}",
         unsized_log.borrow()
     );
+    cycle.vars.insert(keys, "8".to_owned());
+    for (name, value) in [
+        ("EVENT", "successor"),
+        ("PEER_OPEN", "/etc/kestrike/peer-open"),
+        ("PEER_LEDGER", "/etc/kestrike/peer-ledger"),
+    ] {
+        let name = super::super::cell::inputs::Reader::name(name);
+        cycle.vars.insert(name, value.to_owned());
+    }
+    let successor_log = custody::Log::default();
+    let records = cycle.records(&cycle.host.0);
+    let refused =
+        super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&successor_log), &records);
+    assert_eq!(
+        (refused, successor_log.borrow().len()),
+        (2, 0),
+        "the gated owner refuses a successor's exercise ahead of every custody step: {:?}",
+        successor_log.borrow()
+    );
     for kind in ["open", "end", "took"] {
         let name = super::super::cell::exercise::record_name(kind, 3);
         assert!(!cycle.state.join(&name).exists(), "{name}");
@@ -2198,14 +2231,7 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     assert!(out.is_empty(), "no OPEN line");
 }
 
-#[test]
-fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_workload() {
-    let host = super::super::cell::binding::Host::system();
-    if host.in_initial_pid_namespace().ok() != Some(true) {
-        eprintln!("skipped: the start's rows need the host's PID namespace");
-        return;
-    }
-    let mut cycle = custody::Cycle::new();
+fn manifested(cycle: &custody::Cycle) {
     let manifest = format!(
         "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
          module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
@@ -2215,6 +2241,43 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
     let wc = cycle.root.join("wc");
     std::fs::write(&wc, manifest).unwrap();
     std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+}
+
+fn gated_started(
+    cycle: &custody::Cycle,
+    host: &super::super::cell::binding::Host,
+) -> (i32, u32, u32) {
+    let (launched, made) = (Cell::new(0), Cell::new(0));
+    let started = super::commands::start_under(
+        &cycle.var(),
+        (super::super::cell::commands::own_euid(), (0, host)),
+        &super::commands::ebs,
+        |_| {
+            made.set(made.get() + 1);
+            Lingering {
+                ran: Vec::new(),
+                stopped: Vec::new(),
+                unit: String::new(),
+            }
+        },
+        |_, _, _, _, binder, _| {
+            launched.set(launched.get() + 1);
+            assert_eq!(binder.case(), super::commands::OWNER_CASE);
+            7
+        },
+    );
+    (started, made.get(), launched.get())
+}
+
+#[test]
+fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_workload() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    manifested(&cycle);
     let large = String::from_utf8(custody::WORKLOAD.to_vec())
         .unwrap()
         .replace("200000", "300000");
@@ -2251,27 +2314,8 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         let text =
             workload.unwrap_or_else(|| String::from_utf8(custody::WORKLOAD.to_vec()).unwrap());
         std::fs::write(cycle.root.join("workload.json"), text).unwrap();
-        let (launched, made) = (Cell::new(0), Cell::new(0));
-        let started = super::commands::start_under(
-            &cycle.var(),
-            (super::super::cell::commands::own_euid(), (0, &host)),
-            &super::commands::ebs,
-            |_| {
-                made.set(made.get() + 1);
-                Lingering {
-                    ran: Vec::new(),
-                    stopped: Vec::new(),
-                    unit: String::new(),
-                }
-            },
-            |_, _, _, _, binder, _| {
-                launched.set(launched.get() + 1);
-                assert_eq!(binder.case(), super::commands::OWNER_CASE);
-                7
-            },
-        );
         assert_eq!(
-            (started, made.get(), launched.get()),
+            gated_started(&cycle, &host),
             (exit, 1, u32::from(exit == 7)),
             "{row}: start's own checks pass ahead of the sizing"
         );
@@ -2291,6 +2335,35 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
             "{row}: a workload of another digest than the command's first read"
         );
+    }
+}
+
+#[test]
+fn a_gated_start_given_the_event_successor_exits_2_ahead_of_its_launch() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    manifested(&cycle);
+    assert_eq!(gated_started(&cycle, &host), (7, 1, 1), "no event");
+    let peer = cycle.root.join("peer");
+    for (name, value) in [
+        ("EVENT", "successor".to_owned()),
+        ("PEER_OPEN", peer.join("open").to_str().unwrap().to_owned()),
+        (
+            "PEER_LEDGER",
+            peer.join("ledger").to_str().unwrap().to_owned(),
+        ),
+    ] {
+        cycle.vars.insert(format!("KESTRIKE_CELL_{name}"), value);
+    }
+    for arm in ["event", "control"] {
+        cycle
+            .vars
+            .insert("KESTRIKE_CELL_ARM".to_owned(), arm.to_owned());
+        assert_eq!(gated_started(&cycle, &host), (2, 1, 0), "{arm}");
     }
 }
 
