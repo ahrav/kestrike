@@ -96,7 +96,7 @@ impl Driven {
         Run {
             form: Form::Driven,
             seed: self.seed,
-            zero_unix_us: self.zero_unix_us,
+            zero_unix_us: u128::from(self.zero_unix_us),
             members: self.members.clone(),
             spans: staged()
                 .map(|(stage, span)| (stage, span.begin_us, span.end_us))

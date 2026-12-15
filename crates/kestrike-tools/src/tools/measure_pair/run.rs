@@ -69,8 +69,11 @@ pub(super) struct Run {
     pub(super) form: Form,
     pub(super) seed: u64,
     /// The client's wall clock, in microseconds since the Unix epoch, where the sample clock
-    /// starts.
-    pub(super) zero_unix_us: u64,
+    /// starts: a driver's `zero_unix_us`, read as that clock reads 0, and for the hit gate's
+    /// form its header's `started_unix_ms` times 1,000, a reading of whole milliseconds that
+    /// the cell takes just behind the start of its sample clock. The product of any header's
+    /// number fits the type.
+    pub(super) zero_unix_us: u128,
     /// The members each line carries, in the order the run names them.
     pub(super) members: Vec<(String, u64)>,
     /// `begin_us` and `end_us` of each phase the file opens: the three of a driver's file, none

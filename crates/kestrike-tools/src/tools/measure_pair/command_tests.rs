@@ -375,6 +375,23 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     assert!(!path.exists(), "a refused input creates no record");
 }
 
+/// The hit gate's record gives its header's `started_unix_ms` times 1,000 exactly, also where
+/// the product passes 2^64 - 1: a start of 18,446,744,073,709,552 milliseconds reads
+/// 18,446,744,073,709,552,000 microseconds.
+#[test]
+fn the_hit_gate_s_record_gives_its_start_in_exact_microseconds() {
+    let desk = Desk::new();
+    let mut gate = gate();
+    let late = "\"started_unix_ms\":18446744073709552";
+    gate[0] = gate[0].replace("\"started_unix_ms\":1700000000000", late);
+    let path = desk.path("late.json");
+    let ended = desk.lines(&gate, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let text = fs::read_to_string(&path).expect("the record stands");
+    let zero = "\"zero_unix_us\": 18446744073709552000, ";
+    assert!(text.contains(zero), "{text}");
+}
+
 /// A record whose write fails leaves no entry: `created` removes the entry it made and names
 /// the cause, so the same path is free for the next run. An entry that stands is refused and
 /// stays as it is.

@@ -2,7 +2,9 @@
 //! reads.
 //!
 //! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`; `seed`;
-//! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` in microseconds);
+//! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times 1,000, written
+//! exactly whatever the header's number: a wall reading of whole milliseconds that the cell
+//! takes as its run starts, just behind the start of its sample clock);
 //! `outcomes`, the count of rows by outcome; `owners`, the count of rows by the owner that
 //! answered, under `null` where none did, and for the hit gate's form under the label of the
 //! run's one routed owner, which every row carries; `sizes`, for each body size of the workload file the

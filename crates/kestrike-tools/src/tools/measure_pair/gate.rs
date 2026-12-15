@@ -175,7 +175,7 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             slots: header.slots,
         },
         seed,
-        zero_unix_us: header.started_unix_ms.saturating_mul(1000),
+        zero_unix_us: u128::from(header.started_unix_ms) * 1000,
         members: Vec::new(),
         spans: Vec::new(),
         requests,

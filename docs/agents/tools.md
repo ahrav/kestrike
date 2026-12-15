@@ -2942,8 +2942,10 @@ a note for each row left out.
 syncs the record's bytes ahead of the lines and not the directory that holds its entry, so the record
 stands for every reader behind the tool's end and a host crash behind it can leave no entry at FILE. The
 record is one JSON object on one line that no line reads: `form` (2, or `"hit-gate"`),
-`workload_sha256`, `seed`, `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` in
-microseconds), `outcomes` and `owners` (the count of rows by outcome and by the owner that answered;
+`workload_sha256`, `seed`, `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times
+1,000, exact whatever the header's number: a wall reading of whole milliseconds that the cell takes
+as its run starts, just behind the start of its sample clock, where a driver reads its own as that
+clock reads 0), `outcomes` and `owners` (the count of rows by outcome and by the owner that answered;
 for the hit gate's form `owners` counts every row under its header's `source`),
 `sizes` (for each body size the count and the nearest-rank p50, p90, p99 and p99.9, in microseconds,
 of the steady hits and of the acknowledged steady fills, each quantile `hit_gate::quantile`), `lag_us`
