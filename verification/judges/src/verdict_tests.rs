@@ -932,3 +932,21 @@ fn a_failure_names_how_many_panics_its_thread_printed_and_a_wrong_message_names_
         verdict.detail
     );
 }
+
+#[test]
+fn a_should_panic_test_whose_panic_is_no_string_is_named_by_libtests_note() {
+    let labeled = format!("test {PATH} - should panic ... ");
+    let note = format!(
+        "{PANIC}note: expected panic with string value,\n found non-string value: `TypeId(0x1)`\n     expected substring: `b`"
+    );
+    let failing = block_failed(&note).replace(&format!("test {PATH} ... "), &labeled);
+    let verdict = judged(&out(&failing), 101);
+    assert_eq!(verdict.outcome, Outcome::Mismatch, "{}", verdict.detail);
+    assert!(
+        verdict
+            .detail
+            .contains("FAILED: expected panic with string value"),
+        "{}",
+        verdict.detail
+    );
+}

@@ -308,7 +308,11 @@ fn rolled_back(target: &Target, ours: Option<(u64, u64)>, syncs: &Syncs) -> Stri
     };
     // SAFETY: `hold` is a NUL-terminated name that outlives the `mkdirat` call.
     if unsafe { libc::mkdirat(dir, hold.as_ptr(), 0o700) } != 0 {
-        return "it stands".to_owned();
+        let error = io::Error::last_os_error();
+        return format!(
+            "it stands, since the judge could not make {}: {error}",
+            hold.to_string_lossy()
+        );
     }
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `hold` is a NUL-terminated name that outlives the `openat` call.
@@ -318,7 +322,8 @@ fn rolled_back(target: &Target, ours: Option<(u64, u64)>, syncs: &Syncs) -> Stri
         hold.to_string_lossy()
     );
     if fd < 0 {
-        return kept;
+        let error = io::Error::last_os_error();
+        return format!("{kept}, which the judge could not open: {error}");
     }
     // SAFETY: `openat` returned a new descriptor, and this `File` is its only owner.
     let held = unsafe { File::from_raw_fd(fd) };
@@ -350,7 +355,7 @@ fn rolled_back(target: &Target, ours: Option<(u64, u64)>, syncs: &Syncs) -> Stri
         let error = io::Error::last_os_error();
         return removed(match error.kind() {
             io::ErrorKind::NotFound => "another process removed it".to_owned(),
-            _ => "it stands".to_owned(),
+            _ => format!("it stands, since the judge could not move it: {error}"),
         });
     }
     if entry(&held, moved)

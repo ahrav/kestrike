@@ -275,9 +275,10 @@ fn header(line: &str) -> Option<(&str, &str)> {
     Some((name, place.strip_suffix(':')?))
 }
 
-const NOTES: [&str; 2] = [
+const NOTES: [&str; 3] = [
     "test did not panic as expected",
     "panic did not contain expected string",
+    "expected panic with string value",
 ];
 
 #[derive(Clone)]
