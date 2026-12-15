@@ -29,6 +29,11 @@ const NAMES: [&str; 9] = [
 #[test]
 fn the_nine_states_parse_from_their_names_and_from_no_other_word() {
     assert_eq!(Instant::ALL.map(Instant::name), NAMES);
+    let listed = WORDS.split("unset, or one of ").nth(1).unwrap();
+    let listed = listed.split("; another word").next().unwrap();
+    let listed: Vec<&str> = listed.split([',', ' ', '\n']).collect();
+    let listed: Vec<&str> = listed.into_iter().filter(|word| !word.is_empty()).collect();
+    assert_eq!(listed, NAMES, "the names the refusal's text lists");
     for instant in Instant::ALL {
         assert_eq!(Instant::parse(instant.name()), Some(instant));
     }
@@ -109,8 +114,10 @@ fn header(run: &str, cycle: u64, instant: Instant) -> Header {
 
 /// ONE-RECORD-A-CYCLE: a command arms as the cycle's first tenure beside no writes record and as a later one
 /// beside the record of its own run, cycle and instant, whatever lines follow the header. A record of another
-/// run, cycle or instant, or one that opens with no header, is refused; so is `root-slot-landed`. The control arm
-/// and a command with no instant arm nothing beside any record.
+/// run, cycle or instant, or one that opens with no header, is refused; so is `root-slot-landed`. The header is
+/// the one line its writer writes: the ordinal 0, a member stated twice, a run outside a run's name and another
+/// form, composition or piece length read as no header. An entry that is no regular file is refused, a FIFO
+/// without a wait for its writer. The control arm and a command with no instant arm nothing beside any record.
 #[test]
 fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s() {
     let cycle = Cycle::new();
@@ -155,8 +162,31 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     }
     let path = dir.join(WRITES);
     let line = header("made-run-1", 4, held).line();
+    let members: serde_json::Value =
+        serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap();
+    let stated = serde_json::json!({
+        "record": "cell-writes", "form": 1, "run": "made-run-1", "cycle": 4, "ordinal": 1,
+        "authority": "gated", "coverage": "store", "instant": "header-landed", "piece": 4096,
+    });
+    assert_eq!(members, stated, "the header's members");
+    // Each plant is no header of the record: a line cut ahead of its line feed, another record's, another form,
+    // composition or piece length, the ordinal no start draws, a run outside a run's name, and a run stated twice.
     let of_another = line.replace(WRITES, "cell-other");
-    for planted in ["", "{}\n", line.trim_end(), of_another.as_str()] {
+    let altered = [
+        ("\"form\":1", "\"form\":2"),
+        ("\"gated\"", "\"fixture\""),
+        ("\"store\"", "\"none\""),
+        ("\"piece\":4096", "\"piece\":512"),
+        ("\"ordinal\":1", "\"ordinal\":0"),
+        ("made-run-1", "made run\\n1"),
+        ("{", "{\"run\":\"made-run-2\","),
+    ];
+    let altered = altered.map(|(from, to)| {
+        assert_eq!(line.matches(from).count(), 1, "{from}");
+        line.replacen(from, to, 1)
+    });
+    let plants = ["", "{}\n", line.trim_end(), of_another.as_str()];
+    for planted in plants.into_iter().chain(altered.iter().map(String::as_str)) {
         std::fs::write(&path, planted).unwrap();
         let refused = armed(&event, dir, own).unwrap_err();
         assert!(refused.contains("no header"), "{planted:?}: {refused}");
@@ -167,6 +197,42 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     for tail in ["{\"write\":0}\n", "{\"write\":0}\n{\"comp"] {
         std::fs::write(&path, format!("{line}{tail}")).unwrap();
         assert_eq!(armed(&event, dir, own), Ok(Armed::Later(held)), "{tail:?}");
+    }
+    // An entry that is no regular file does not read: a link to the cycle's own record, a directory, and a FIFO,
+    // whose open would wait for a writer. The thread holds the read to a bound, and the bound's end opens the
+    // FIFO for writing, which lets a waiting open return.
+    let own_record = dir.join("own-record");
+    std::fs::rename(&path, &own_record).unwrap();
+    for plant in ["link", "directory", "fifo"] {
+        match plant {
+            "link" => std::os::unix::fs::symlink(&own_record, &path).unwrap(),
+            "directory" => std::fs::create_dir(&path).unwrap(),
+            _ => {
+                let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+                // SAFETY: `name` is a NUL-terminated path that outlives the call.
+                assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            }
+        }
+        let refused = std::thread::scope(|threads| {
+            let (answer, answered) = std::sync::mpsc::channel();
+            threads.spawn(move || {
+                let event = words(None, Some("header-landed"));
+                answer.send(armed(&event, dir, own)).unwrap();
+            });
+            let bounded = answered.recv_timeout(std::time::Duration::from_secs(20));
+            if bounded.is_err() {
+                let released = std::fs::OpenOptions::new().write(true).open(&path);
+                drop(released);
+            }
+            bounded.expect("the entry's read waits on no writer")
+        });
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("does not read"), "{plant}: {refused}");
+        assert_eq!(armed(&control, dir, own), Ok(Armed::Nothing), "{plant}");
+        match plant {
+            "directory" => std::fs::remove_dir(&path).unwrap(),
+            _ => std::fs::remove_file(&path).unwrap(),
+        }
     }
 }
 

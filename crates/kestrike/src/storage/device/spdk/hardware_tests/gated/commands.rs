@@ -416,16 +416,25 @@ fn tenure(
         }
         return false;
     }
-    let placed = arena(shape, TestPlatform::linux())
-        .and_then(|arena| limits().map(|limits| (arena, (Direct::new(limits), limits))))
-        .and_then(|(arena, driver)| {
-            recorded(base, ordinal, armed).map(|writes| (arena, driver, writes))
-        });
-    let (arena, (mut direct, limits), writes) = match placed {
+    // A refusal behind the arena's placement carries the arena, so the arm below releases it with the environment.
+    let begun =
+        |limits| recorded(base, ordinal, armed).map(|writes| (Direct::new(limits), limits, writes));
+    let placed = match arena(shape, TestPlatform::linux()) {
+        Ok(arena) => match limits().and_then(begun) {
+            Ok(begun) => Ok((arena, begun)),
+            Err(refused) => Err((refused, Some(arena))),
+        },
+        Err(refused) => Err((refused, None)),
+    };
+    let (arena, (mut direct, limits, writes)) = match placed {
         Ok(placed) => placed,
-        Err(refused) => {
+        Err((refused, placed)) => {
             noted(&refusal(&refused.code));
-            if let Err(unfinished) = unbound(env) {
+            let ended = match placed {
+                Some(arena) => finish(env, arena),
+                None => unbound(env),
+            };
+            if let Err(unfinished) = ended {
                 told(format_args!("{unfinished}"));
             }
             hand.back(lock, Some(&binding), true);

@@ -7,9 +7,11 @@
 //! - RECORD-AHEAD: A write reaches the inner driver only behind the synced line that states it, and a write's
 //!   completion reaches the caller's sink only behind the synced line that states it. A read that starts in the
 //!   root area has its line appended ahead of it, and a write the inner driver refused has one behind the refusal.
-//! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every write ahead of the inner
-//!   driver, hands on no write's completion and reports the device lost, so the cache sees no write taken and no
-//!   write completed that the record lacks. A read and an inner refusal pass on without their line.
+//! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
+//!   the inner driver, hands on no write's completion and reports the device lost, so the cache sees no write
+//!   taken and no write completed that the record lacks. The read and the inner refusal whose own line did not
+//!   sync pass on without it. A line that unwinds latches as one that fails, and so does a line due on a record
+//!   whose name no longer holds its file, alone and at the length its lines left.
 //! - PASS-THROUGH: With no latch, every call reaches the inner driver unchanged, and each completion is handed on
 //!   at most once, with the status and in the order the inner driver gave it.
 //! - ONE-RECORD-A-CYCLE: Under an instant, a tenure records only where no entry stands at the record's name, and
@@ -19,14 +21,15 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, BufRead, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
 
 use super::super::cell::cap::Capped;
+use super::super::cell::ledger;
 use super::super::cell::owner::CellRig;
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
@@ -47,7 +50,7 @@ pub(crate) const WRITES: &str = "cell-writes";
 /// The bytes one digest of a write's line covers; a write's last piece is shorter where its length is no multiple.
 pub(crate) const PIECE: usize = IO_UNIT;
 const FORM: u64 = 1;
-const HEADER_LIMIT: u64 = 4096;
+const HEADER_LIMIT: usize = 4096;
 
 /// The first line of the writes record: the record's name, the start that wrote it and the instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,48 +78,40 @@ impl Header {
         format!("{value}\n")
     }
 
-    /// `parse` reads a header line, with its line feed: `None` for a line of another record, form, composition
-    /// or piece length, and for one that lacks a member or its line feed.
+    /// `parse` reads a header line, with its line feed: `None` for a line that is not, byte for byte, the line
+    /// [`Header::line`] writes for the header it states, which refuses another record, form, composition or piece
+    /// length, a repeated or foreign member and a missing line feed. A run outside the rule of a run's name and
+    /// the ordinal 0, which no start draws, read as `None` too.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
-        let (authority, coverage) = Composition::Cache { named: None }.words();
-        let stated = value["record"] == WRITES
-            && value["form"] == FORM
-            && value["authority"] == authority
-            && value["coverage"] == coverage
-            && value["piece"] == PIECE;
-        stated.then_some(())?;
-        Some(Self {
-            run: value["run"].as_str()?.to_owned(),
+        let run = value["run"].as_str().filter(|run| ledger::named(run))?;
+        let header = Self {
+            run: run.to_owned(),
             cycle: value["cycle"].as_u64()?,
-            ordinal: value["ordinal"].as_u64()?,
+            ordinal: value["ordinal"].as_u64().filter(|ordinal| *ordinal > 0)?,
             instant: Instant::parse(value["instant"].as_str()?)?,
-        })
+        };
+        (header.line() == line).then_some(header)
     }
 }
 
-/// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name.
+/// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
+/// opens the entry without following a link or waiting on a FIFO's writer, and reads at most `HEADER_LIMIT`
+/// bytes of it.
 ///
 /// # Errors
 ///
 /// The reason, for a first line that is no header of the record, which a creation cut ahead of the header's line
-/// feed leaves, and for an entry that does not open or read.
+/// feed leaves, and for an entry that is no regular file or does not open or read.
 pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
-    let unread = |error: io::Error| format!("{WRITES} does not read: {:?}", error.kind());
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join(WRITES));
-    let file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(unread(error)),
+    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
+        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
+    let Some(bytes) = read else {
+        return Ok(None);
     };
-    let mut line = String::new();
-    let mut head = io::BufReader::new(io::Read::take(file, HEADER_LIMIT));
-    head.read_line(&mut line).map_err(unread)?;
-    let header = Header::parse(&line);
-    header
+    let line = bytes.split_inclusive(|byte| *byte == b'\n').next();
+    (line.and_then(|line| std::str::from_utf8(line).ok()))
+        .and_then(Header::parse)
         .map(Some)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
 }
@@ -178,13 +173,32 @@ pub(crate) trait Journal {
     fn sync(&mut self) -> io::Result<()>;
 }
 
-impl Journal for File {
+/// The record's file, with the name it was created at and the count of the bytes appended to it.
+struct Filed {
+    file: File,
+    path: PathBuf,
+    len: u64,
+}
+
+impl Journal for Filed {
+    /// An append first holds the record's name to this file, alone and at the length its appends left, so a
+    /// record that was moved, unlinked, linked again or resized since its last line takes no further line. The
+    /// check reads the name once, ahead of the append: a change behind it shows at the next line.
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.write_all(bytes)
+        state::installed(&self.path, &self.file)?;
+        let held = self.file.metadata()?;
+        if (held.nlink(), held.len()) != (1, self.len) {
+            return Err(io::Error::other(format!(
+                "{WRITES} is linked again or resized"
+            )));
+        }
+        self.file.write_all(bytes)?;
+        self.len += bytes.len() as u64;
+        Ok(())
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        self.sync_data()
+        self.file.sync_data()
     }
 }
 
@@ -199,27 +213,30 @@ pub(crate) struct Writes {
 impl Writes {
     /// `begin` creates the record in `dir` with `header` as its first line. The header's line feed is appended
     /// and synced behind the sync of the file and of the directory's entry, so a creation cut ahead of either
-    /// leaves a first line that [`Header::parse`] refuses.
+    /// leaves a first line that [`Header::parse`] refuses. The line feed is appended only where the record's name
+    /// still holds the created file.
     ///
     /// # Errors
     ///
     /// `AlreadyExists` where an entry stands at the record's name, and the error of the open, of a write or of a
     /// sync; a record created ahead of a failed step stays.
     pub(crate) fn begin(dir: &Path, header: &Header) -> io::Result<Self> {
-        let mut file = std::fs::OpenOptions::new()
+        let path = dir.join(WRITES);
+        let file = std::fs::OpenOptions::new()
             .append(true)
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW)
             .mode(0o600)
-            .open(dir.join(WRITES))?;
+            .open(&path)?;
+        let mut filed = Filed { file, path, len: 0 };
         let line = header.line();
         let (stated, feed) = line.split_at(line.len() - 1);
-        file.write_all(stated.as_bytes())?;
-        file.sync_all()?;
+        filed.append(stated.as_bytes())?;
+        filed.file.sync_all()?;
         state::sync_directory(dir)?;
-        file.write_all(feed.as_bytes())?;
-        file.sync_data()?;
-        Ok(Self::over(Box::new(file)))
+        filed.append(feed.as_bytes())?;
+        filed.sync()?;
+        Ok(Self::over(Box::new(filed)))
     }
 
     /// `over` is the record of the lines appended to `journal` behind a header that stands there.
@@ -236,11 +253,14 @@ impl Writes {
     }
 
     /// `line` appends `value` as one line and syncs it. It returns `false`, and latches, where the record is
-    /// latched or the append or the sync fails.
+    /// latched or the append or the sync fails. The latch stands while the journal runs, so an append or a sync
+    /// that unwinds leaves the record latched.
+    #[must_use = "a write or a write's completion passes on only behind its synced line"]
     fn line(&mut self, value: &Value) -> bool {
         if self.latched {
             return false;
         }
+        self.latched = true;
         let line = format!("{value}\n");
         let synced = (self.journal.append(line.as_bytes())).and_then(|()| self.journal.sync());
         self.latched = synced.is_err();
@@ -275,7 +295,8 @@ pub(crate) struct HoldAt<D> {
     writes: Rc<RefCell<Writes>>,
     passed: Vec<Passed>,
     /// Completions the inner driver gave that the caller's sink has not taken, in the inner driver's order: a
-    /// write's completion whose line did not sync, and what a pick that unwound left in `fresh`.
+    /// write's completion whose line did not sync, one the sink had no room for, and what a pick that unwound
+    /// left in `fresh`.
     picked: VecDeque<Completion>,
     /// The buffer of one pick from the inner driver, of the queue depth's capacity.
     fresh: Vec<Completion>,
@@ -327,18 +348,17 @@ impl<D: Disk> HoldAt<D> {
     }
 
     /// `handed` moves picked completions into `sink` in their order while it has room. A write's completion
-    /// moves only behind its synced line; one whose line did not sync stays with the wrapper.
+    /// moves only behind its synced line; one whose line did not sync stays in the queue. Each completion stays
+    /// there until the sink has taken it, so a line that unwinds loses none.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) {
-        let mut withheld = VecDeque::new();
-        while sink.remaining() > 0 {
-            let Some(completion) = self.picked.pop_front() else {
-                break;
-            };
-            let at = (self.passed.iter()).position(|passed| passed.token == completion.token);
-            let lined = match at {
+        let mut at = 0;
+        while sink.remaining() > 0 && at < self.picked.len() {
+            let completion = self.picked[at];
+            let entry = (self.passed.iter()).position(|passed| passed.token == completion.token);
+            let lined = match entry {
                 None => true,
-                Some(at) => {
-                    let Passed { number, len, .. } = self.passed[at];
+                Some(entry) => {
+                    let Passed { number, len, .. } = self.passed[entry];
                     let ok = completion.status.classify(len) == Classification::Success;
                     let line = json!({
                         "completed": number,
@@ -349,31 +369,38 @@ impl<D: Disk> HoldAt<D> {
                 }
             };
             if !lined {
-                withheld.push_back(completion);
+                at += 1;
                 continue;
             }
             // A sink's remaining room never passes its vector's spare capacity, so a sink with room takes the push.
             let pushed = sink.push(completion);
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
-            if let Some(at) = at {
-                self.passed.swap_remove(at);
+            self.picked.remove(at);
+            if let Some(entry) = entry {
+                self.passed.swap_remove(entry);
             }
         }
-        withheld.append(&mut self.picked);
-        self.picked = withheld;
+    }
+
+    /// `reused` forgets the write an earlier submit passed on under `token`. A caller submits a token only while
+    /// no command holds it, so such an entry is one a submit that unwound ahead of the device left, and a
+    /// completion under the token states the command submitted now.
+    fn reused(&mut self, token: CommandToken) {
+        self.passed.retain(|passed| passed.token != token);
     }
 }
 
 // SAFETY: `HoldAt<D>` passes each submission's arguments unchanged to the inner driver, whose contract covers the
 // call, and reads a write's memory only inside `submit_write`, ahead of the inner call (I3). Its own refusal, behind
-// a latch, returns ahead of the inner call and keeps nothing of the write (I1). It reports a token only from a
+// a latch, returns ahead of the inner call and keeps nothing of the command (I1). It reports a token only from a
 // completion the inner driver pushed, at most once, and drops what it holds at a proven stop (I6). It pushes within
-// the sink's room and keeps each completion the inner driver pushed, what an unwound pick left included, until it
-// hands it on or a stop is proven (I5); a submit that unwinds leaves its `passed` entry, so its completion is
-// still stated before it is handed on (I10). Behind a latch
-// it never reports a write's completion, which leaves I2's one completion unreported until a proven stop: a
-// completion that is not picked leaves its buffer with the caller and frees none, and the wrapper reports the
-// device lost, which ends the caller's commands through it.
+// the sink's room and keeps each completion the inner driver pushed, what an unwound pick or an unwound line left
+// included, until the sink has taken it or a stop is proven (I5); a submit that unwinds leaves its `passed` entry,
+// so its completion is still stated before it is handed on (I10), and a later submit under the same token drops
+// the entry, so a completion is stated under the write its token holds. Behind a latch it never reports a
+// write's completion, which leaves I2's one completion unreported until a proven stop: a completion that is not
+// picked leaves its buffer with the caller and frees none. The wrapper then reports the device lost and refuses
+// every submit, so its caller admits no further command and keeps each unreported one until a proven stop.
 unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -385,10 +412,14 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        if self.writes.borrow().latched() {
+            return Err(LATCHED);
+        }
+        self.reused(token);
         if device.start() < ROOT_UNITS * IO_UNIT as u64 {
-            // A read passes on whether or not its line synced: LATCH withholds writes and their completions alone.
+            // The read whose own line does not sync still passes on: it changes nothing on the device.
             let line = json!({ "read": { "start": device.start(), "len": device.byte_len() } });
-            self.writes.borrow_mut().line(&line);
+            let _ = self.writes.borrow_mut().line(&line);
         }
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_read(token, device, memory) }
@@ -404,6 +435,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         let Some(number) = (unsafe { self.stated(device, memory) }) else {
             return Err(LATCHED);
         };
+        self.reused(token);
         // The write counts as passed on before the inner call, so a submit that unwinds leaves its completion's
         // line owed.
         let len = device.byte_len();
@@ -412,8 +444,9 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         let submitted = unsafe { self.disk.submit_write(token, device, memory) };
         if let Err(refusal) = submitted {
             self.passed.retain(|passed| passed.number != number);
+            // The device's refusal passes on unchanged whether or not its line synced.
             let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
-            self.writes.borrow_mut().line(&line);
+            let _ = self.writes.borrow_mut().line(&line);
         }
         submitted
     }
@@ -436,6 +469,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        if self.writes.borrow().latched() {
+            return Err(LATCHED);
+        }
+        self.reused(token);
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         unsafe { self.disk.submit_reservation(token, command, memory) }
     }

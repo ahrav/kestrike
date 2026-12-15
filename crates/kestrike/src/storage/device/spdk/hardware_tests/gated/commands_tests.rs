@@ -32,11 +32,11 @@ const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
 const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
-pub(super) fn acts() -> Acts {
+fn acts() -> Acts {
     Acts::new(SEED, KEYS, shape().classes.clone(), &[3, 1]).unwrap()
 }
 
-pub(super) fn header() -> Header {
+fn header() -> Header {
     Header::new(RUN, CYCLE, SEED, KEYS)
 }
 
@@ -149,7 +149,7 @@ fn invalidations(acts: &Acts) -> Vec<Act> {
 pub(super) struct Killed {
     pub(super) tenured: Tenured,
     pub(super) filled: Result<(), String>,
-    pub(super) page: Vec<u8>,
+    page: Vec<u8>,
 }
 
 pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(

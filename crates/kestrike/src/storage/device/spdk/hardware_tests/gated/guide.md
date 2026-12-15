@@ -82,10 +82,10 @@ Each line is one JSON object, appended and synced at the point its row states:
 | Line | Members | Appended and synced |
 | --- | --- | --- |
 | header | `record` (`cell-writes`), `form`, `run`, `cycle`, `ordinal`, `authority` (`gated`), `coverage` (`store`), `instant`, `piece` (4096) | at the record's creation; its line feed follows the sync of the file and of the directory |
-| a write passed on | `write` (the write's number in the tenure), `start`, `len`, `sha256` (one digest for each piece of 4096 bytes; a last shorter piece has its own) | ahead of the write's submission to the device |
-| a refused write | `refused` (the write's number), `reason` | behind a submission the device refused |
-| a completion handed to the cache | `completed` (the write's number), `status`, `ok` | ahead of the completion's hand-over |
-| a read that starts in the root area | `read` with `start` and `len` | ahead of the read's submission |
+| a write passed on | `write` (the write's number in the tenure, from 0), `start` and `len` (bytes on the device), `sha256` (one digest for each piece of 4096 bytes; a last shorter piece has its own) | ahead of the write's submission to the device |
+| a refused write | `refused` (the write's number), `reason` (the refusal's name, as `QueueFull`) | behind a submission the device refused |
+| a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
+| a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 
 A reader takes the record by these rules.
 
@@ -98,10 +98,18 @@ A reader takes the record by these rules.
   hands it over for each completion in turn, ahead of the cache's reading of any, so the cache may have acted on
   none of the `completed` lines that end the record in a run.
 - A `write` with neither a `completed` nor a `refused` line was in flight.
+- A `completed` line whose `ok` is false states a write the device failed or cut short. It says nothing of
+  which of the write's bytes the device holds.
+- A `read` line states a submission, not that the device took the read. The read of the first unit that each
+  attach of the driver makes ahead of the cache has no line.
 - A whole line that is no object of the table refuses the record.
 
 A line that cannot be appended and synced latches the record, which may then end in that line, whole or in part.
-The wrapper then refuses every write ahead of the device, hands the cache no write's completion and reports the
-device lost, and the tenure does not count as served: the owner ends 1. A read, and a refusal of the device,
-pass on without their line.
+So does a line due on a record whose name no longer holds its file, alone and at the length its lines left: the
+wrapper reads the name once ahead of each append, so a record moved, unlinked or resized behind a line takes no
+further line. The wrapper then refuses every later command ahead of the device, hands the cache no write's
+completion and reports the device lost, and the tenure does not count as served: the owner ends 1. The read and
+the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
+open waits on, as the activation write's, the owner's table keeps that command, and the driver ends contained
+with an unproven stop.
 

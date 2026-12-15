@@ -22,7 +22,8 @@ The gated start and its owner also read:
                              exits 2, and so does root-slot-landed on the network-disk kind
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
-line ahead of each read that starts in the root area and a line behind each write the device refused. A
+line ahead of each read of the cache's that starts in the root area and a line behind each write the device
+refused. The read of the first unit that each attach of the driver makes ahead of the cache has no line. A
 cell-writes of another run, cycle or instant, or one that opens with no header, exits 2.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
