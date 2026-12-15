@@ -1094,7 +1094,7 @@ fn the_attached_pair_reads_and_sets_only_while_live() {
     assert_eq!(storage.phase(), Phase::Finalizing);
     assert_eq!(storage.attached_pair(), None);
     assert_eq!(
-        storage.with_suffix_attached(|_, pair| pair),
+        storage.with_suffix_attached(|_, _| panic!("finalizing: the suffix closure ran")),
         Err(super::CaptureError::Closed),
         "finalizing: the suffix closure does not run"
     );
@@ -1110,7 +1110,7 @@ fn the_attached_pair_reads_and_sets_only_while_live() {
     assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
     assert_eq!(storage.attached_pair(), None);
     assert_eq!(
-        storage.with_suffix_attached(|_, pair| pair),
+        storage.with_suffix_attached(|_, _| panic!("drained: the suffix closure ran")),
         Err(super::CaptureError::Closed),
         "drained: the suffix closure does not run"
     );
