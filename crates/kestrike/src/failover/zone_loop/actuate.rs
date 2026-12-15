@@ -301,8 +301,8 @@ pub enum Reason {
     Foreign,
     /// The receipt's attempt is above `create_attempts_max`.
     Attempts,
-    /// The loop keeps `replace::OWED_MAX` abandons owed, and the step's retirement would add one (ABANDON-OWED in
-    /// `zone_loop::replace`).
+    /// The loop keeps `replace::OWED_MAX` abandons owed, none of them this shard's, and the step's retirement
+    /// would add one (ABANDON-OWED in `zone_loop::replace`).
     Owed,
     /// The shard record the survey read names a spare whose volume or host differs from the volume the replacement
     /// receipt records as created and the step's attaching host, the one that volume's attach event names or else
@@ -619,7 +619,7 @@ pub(crate) type Stage = Option<Staged>;
 /// shard record names the receipt's created volume spare. `recorded` holds that volume's state and event count.
 /// `hold` holds whether the survey's records make the correlated hold due ([`hold_due`]), which decides whether
 /// the step's effect is the hold's write. `kept` holds whether the loop keeps a rejection of the created volume or
-/// owes its abandon's receipt write (ABANDON-OWED in `zone_loop::replace`); either condition determines the step's
+/// keeps an entry of its abandon (ABANDON-OWED in `zone_loop::replace`); either condition determines the step's
 /// write, and the stage reads `landed` and `health` as `None`. `landed` holds the attachment reading for the
 /// created volume ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the
 /// reading of the listing that step read. `health` holds the health the loop's listing memory gives the created
@@ -677,8 +677,8 @@ fn stage(
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
     let flags = [receipt.held, receipt.released, named];
-    let owing = owed.get(&shard).map(|owing| owing.volume);
-    let kept = made.is_some_and(|made| rejected.contains_key(&made) || owing == Some(made));
+    let owing = owed.get(&shard).is_some_and(|owing| owing.fits(receipt));
+    let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
     let listed = made.filter(|_| !kept);
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
@@ -1517,8 +1517,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Drops the time of a shard's last `Replace` call (`Self::replace_call`) when `view` reads the shard's records
     /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
     /// The loop drops a shard's owed abandon (ABANDON-OWED in `zone_loop::replace`) when `view` reads the shard's
-    /// pending receipt with another created volume or none. A shard that `view` omits, or lists with no records,
-    /// keeps its owed abandon.
+    /// records with another pending attempt, another created volume or no pending receipt, and when `view` omits
+    /// the shard. A shard that `view` lists with no records keeps its owed abandon.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
@@ -1563,11 +1563,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
-        self.owed.retain(|shard, owing| {
-            let created = Phase::Created(owing.volume);
-            let records = records(view, *shard);
-            records.is_none_or(|held| pending(held).is_some_and(|receipt| receipt.phase == created))
-        });
+        self.owed
+            .retain(|shard, owing| match records(view, *shard) {
+                Some(held) => pending(held).is_some_and(|receipt| owing.fits(receipt)),
+                None => listed.contains(shard),
+            });
     }
 
     fn step(

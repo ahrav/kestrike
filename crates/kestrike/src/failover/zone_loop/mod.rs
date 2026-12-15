@@ -97,7 +97,7 @@ pub struct ZoneLoop<S, L> {
     displaced: replace::Displaced,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
     rejected: replace::Rejected,
-    /// The abandons whose retirement returned its witness, until their receipt writes land (ABANDON-OWED in
+    /// The abandons this loop decided, from their write spend until their receipt writes land (ABANDON-OWED in
     /// [`replace`]).
     owed: replace::Owed,
     /// `sighted` records when a survey of the current run first found each live, unenrolled entry in a state that

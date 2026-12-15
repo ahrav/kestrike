@@ -245,7 +245,8 @@
     waiting for the operator), or a lost replacement the loop retired before it moved the receipt (`abandon` there
     retires the volume, then moves the receipt by a second write). The loop that made that retirement keeps its
     witness in memory and sends the receipt's write alone on each later step of the shard, whatever the volume
-    then reads, until the write lands (ABANDON-OWED, same file). A restarted loop keeps no witness and reads the
+    then reads, until the write lands or an admitted directory omits the shard (ABANDON-OWED, same file). A
+    restarted loop keeps no witness and reads the
     receipt as a rejection's: it moves the receipt once the volume reads lost again on a complete view over the
     loss run, and until then the shard waits for the operator. The records of the two cases are equal, so this
     step reads both the same way. The volume becomes a candidate only once the receipt has

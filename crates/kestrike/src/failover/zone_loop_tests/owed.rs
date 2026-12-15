@@ -1,6 +1,5 @@
-//! ABANDON-OWED in `zone_loop::replace`: a pending receipt that holds `Phase::Created(volume)` over a volume
-//! record at `VolumeState::Retired` is an abandon owed. The loop's only write for that volume moves the receipt
-//! to its next attempt.
+//! ABANDON-OWED in `zone_loop::replace`: while the loop keeps the entry of its own abandon, its step sends the
+//! receipt's move for the retired volume. A loop with no entry reads the same records as a rejection.
 
 use crate::failover::loss::{Health, Phase};
 use crate::failover::reconcile::StandbyGate;
@@ -10,11 +9,12 @@ use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::replace::{OWED_MAX, Owing, Replaced};
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, shard};
+use super::actuate::{Cell, relist, shard};
 use super::config::config_of;
 use super::observe::{error, in_use};
 use super::replace::{
-    attach_requests, attached, lost_zone, open_with, peer, receipt, record_of, recorded,
+    attach_requests, attached, fail_next_write_to, lost_zone, open_with, peer, receipt, record_of,
+    recorded,
 };
 use super::spend::foreign_instance;
 use super::turns::replace_of;
@@ -145,7 +145,7 @@ fn a_restarted_loop_reads_the_receipt_over_a_retired_volume_as_a_rejection() {
     assert_eq!(versions(&cell, Key::Volume(replacement)), before.0);
 }
 
-/// `OWED_MAX` witnesses stand under shards outside the directory. Shard 1's abandon of its second replacement
+/// `OWED_MAX` witnesses stand under listed shards that hold no record. Shard 1's abandon of its second replacement
 /// returns `Alarm(Owed)` with an empty write log: the replacement's record stays short of retired, the receipt
 /// keeps attempt 2, and `owed` keeps every witness. With one witness removed, the abandon retires the
 /// replacement and opens attempt 3.
@@ -160,14 +160,24 @@ fn at_the_bound_an_abandon_refuses_ahead_of_its_writes_and_keeps_every_witness()
     assert_ne!(second, first);
     let target = Target::of(&cell.shard(1));
     let request = Retirement::new(first, Role::Spare, target, Trigger::VolumeState).unwrap();
-    for outside in 0..OWED_MAX {
+    let unstarted = |number: usize| shard(100 + u32::try_from(number).unwrap());
+    relist(&mut cell, |shards| {
+        let listed = shards[0];
+        shards.extend((0..OWED_MAX).map(|number| {
+            let shard = unstarted(number);
+            crate::failover::zone_loop::directory::ShardEntry { shard, ..listed }
+        }));
+    });
+    let held = receipt(&cell, 1).unwrap();
+    for number in 0..OWED_MAX {
         let retired = peer(&cell).retire_spare(shard(1), &request).unwrap();
         let owing = Owing {
+            request: held.request,
+            attempt: 1,
             volume: first,
-            retired,
+            retired: Some(retired),
         };
-        let key = shard(100 + u32::try_from(outside).unwrap());
-        assert!(cell.zone.owed.insert(key, owing).is_none());
+        assert!(cell.zone.owed.insert(unstarted(number), owing).is_none());
     }
     cell.fixture.world.volume(second, error());
     let refused = Some((Verdict::Alarm(Reason::Owed), None));
@@ -184,7 +194,7 @@ fn at_the_bound_an_abandon_refuses_ahead_of_its_writes_and_keeps_every_witness()
     let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
     assert_eq!(kept, Some((2, Phase::Created(second))));
     assert_eq!(cell.zone.owed.len(), OWED_MAX);
-    assert!(cell.zone.owed.remove(&shard(100)).is_some());
+    assert!(cell.zone.owed.remove(&unstarted(0)).is_some());
     assert_eq!(step_of(&mut cell, 1), ABANDONED);
     assert_eq!(record_of(&cell, second).state, VolumeState::Retired);
     let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
@@ -271,4 +281,104 @@ fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
             "{alternates:?}"
         );
     }
+}
+
+/// The directory omits shard 1 while the loop owes its abandon. The next actuation ends the entry, and after the
+/// shard's return the step reads the receipt over the retired record as a rejection: `Foreign`, an empty write
+/// log, attempt 1.
+#[test]
+fn an_omitted_shard_s_owed_abandon_ends_and_its_receipt_reads_as_a_rejection_on_its_return() {
+    let (mut cell, replacement) = retired_under_its_receipt();
+    cell.fixture.world.volume(replacement, in_use());
+    cell.faults.borrow_mut().unwritten.clear();
+    let listed = cell.fixture.listing.clone().unwrap().shards;
+    relist(&mut cell, |shards| {
+        shards.retain(|entry| entry.shard != shard(1))
+    });
+    cell.tick();
+    assert!(cell.zone.owed.is_empty());
+    relist(&mut cell, |shards| *shards = listed);
+    let foreign = Some((Verdict::Alarm(Reason::Foreign), None));
+    let mut alarms = 0;
+    for tick in 0..40 {
+        let from = cell.fixture.world.events().len();
+        let step = step_of(&mut cell, 1);
+        alarms += usize::from(step == foreign);
+        assert_eq!(writes(&cell, from), [], "tick {tick}: {step:?}");
+    }
+    assert!(alarms >= 20, "{alarms} alarms");
+    let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+    assert_eq!(kept, Some((1, Phase::Created(replacement))));
+}
+
+/// The abandon's retired-state write commits and its settling shard write returns unknown, so the retirement
+/// returns an error and the loop keeps the entry with no witness. The replacement then lists `in_use`. The next
+/// step reads the record retired, settles the shard record, takes the witness and opens attempt 2.
+#[test]
+fn a_retirement_that_fails_behind_its_committed_state_write_is_resumed_by_the_retired_record() {
+    let (mut cell, _) = lost_zone();
+    let replacement = recorded(&mut cell);
+    cell.fixture.world.volume(replacement, error());
+    let mut retired = false;
+    for _ in 0..40 {
+        let behind = Some(Key::Volume(replacement));
+        fail_next_write_to(&cell, Key::Shard(shard(1)), behind);
+        let step = step_of(&mut cell, 1);
+        retired = record_of(&cell, replacement).state == VolumeState::Retired;
+        if retired {
+            assert_eq!(step, UNKNOWN, "the settling write returns unknown");
+            break;
+        }
+    }
+    assert!(retired, "the retired-state write commits");
+    *cell.hook.borrow_mut() = None;
+    *cell.after.borrow_mut() = None;
+    cell.faults.borrow_mut().at = None;
+    let witnessed = cell
+        .zone
+        .owed
+        .get(&shard(1))
+        .map(|owing| owing.retired.is_some());
+    assert_eq!(witnessed, Some(false));
+    cell.fixture.world.volume(replacement, in_use());
+    let written = versions(&cell, Key::Volume(replacement));
+    let from = cell.fixture.world.events().len();
+    assert_eq!(step_of(&mut cell, 1), ABANDONED);
+    let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    assert_eq!(writes(&cell, from), sent);
+    assert_eq!(versions(&cell, Key::Volume(replacement)), written);
+    let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+    assert_eq!(next, Some((2, Phase::Open)));
+    assert!(cell.zone.owed.is_empty());
+}
+
+/// The abandon's retired-state write returns unknown and commits nothing, and the replacement then lists
+/// `in_use`. The next step reads the record short of retired, ends the entry and sends no retirement: the
+/// record stays short of retired and the receipt keeps attempt 1.
+#[test]
+fn a_retirement_that_committed_nothing_ends_its_entry_once_the_record_reads_short_of_retired() {
+    let (mut cell, _) = lost_zone();
+    let replacement = recorded(&mut cell);
+    cell.fixture.world.volume(replacement, error());
+    let mut sent = false;
+    for _ in 0..40 {
+        fail_next_write_to(&cell, Key::Volume(replacement), None);
+        let step = step_of(&mut cell, 1);
+        sent = cell.zone.owed.contains_key(&shard(1));
+        if sent {
+            assert_eq!(step, UNKNOWN, "the retired-state write returns unknown");
+            break;
+        }
+    }
+    assert!(sent, "the abandon spends its write");
+    *cell.hook.borrow_mut() = None;
+    cell.faults.borrow_mut().at = None;
+    assert!(record_of(&cell, replacement).state < VolumeState::Retired);
+    cell.fixture.world.volume(replacement, in_use());
+    for _ in 0..4 {
+        cell.tick();
+        assert!(cell.zone.owed.is_empty());
+        assert!(record_of(&cell, replacement).state < VolumeState::Retired);
+    }
+    assert_eq!(receipt(&cell, 1).map(|held| held.attempt), Some(1));
 }
