@@ -1490,6 +1490,36 @@ fn of_two_shards_that_name_one_spare_the_first_flip_names_it_and_the_second_refu
     assert_eq!(stored_shard(&store, other), second, "shard 8's record");
 }
 
+#[test]
+fn retire_spare_refuses_a_named_spare_that_another_shard_s_flip_activated() {
+    let store = world();
+    let other = extra_shard(&store, 1);
+    let spare = vol("vol-0b");
+    attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    name_spare(&store, sid(), spare, SPARE);
+    name_spare(&store, other, spare, SPARE);
+    assert_eq!(stored_volume(&store, spare).shard, None);
+    let flipped = FLIP(counting(&store).0, sid(), Target::of(&empty()));
+    assert_eq!(flipped, Ok(true), "shard 7's flip");
+    let served = stored_volume(&store, spare);
+    assert_eq!(
+        (stored(&store).1.active, served.shard),
+        (spare, Some(sid())),
+        "shard 7 names the spare active and the spare's record names shard 7"
+    );
+    let second = stored_shard(&store, other);
+    assert_eq!(second.spare, Some((spare, host(SPARE))));
+    let keys = [Key::Shard(other), Key::Volume(spare)];
+    let before = keys.map(|key| commits(&store, key));
+    let (counted, requests) = counting(&store);
+    let refused = RETIRE_SPARE(counted, other, spare, Target::of(&second));
+    assert_eq!(refused, Err(ReconcileError::ForeignVolume));
+    assert_eq!(requests.seen(), (2, 0));
+    assert_eq!(keys.map(|key| commits(&store, key)), before);
+    assert_eq!(stored_volume(&store, spare), served);
+    assert_eq!(stored_shard(&store, other), second);
+}
+
 /// A flip refuses a spare whose volume record is retired, modified, holds another event, has a compacted history,
 /// holds a recorded pair or a raised fence, before any write.
 #[test]
@@ -6647,7 +6677,8 @@ fn an_open_receipt_is_issued_only_for_a_layout_the_provider_admits() {
 
 /// An issued receipt keeps its token under the floor check. The provider refuses the layout, so the create step
 /// calls `Provider::settle`, which returns the volume the provider holds for that token, and the provider
-/// receives zero creates.
+/// receives zero creates. The receipt records that volume, and `create_replacement` returns the provider's
+/// refusal of its layout on each call.
 #[test]
 fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
     use crate::failover::records::prefix_floor;
@@ -6673,17 +6704,28 @@ fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
             volume_units: Some(0),
             ..Provisioner::default()
         };
-        assert!(provider.admits(&refused).is_err(), "{units}");
-        let made = create(&store, &mut provider).unwrap();
-        assert_eq!(made.value().volume, volume, "{units}");
+        let clause = provider.admits(&refused).unwrap_err();
+        let refusal = Err(ReconcileError::Layout(clause));
+        assert_eq!(
+            create(&store, &mut provider).map(|_| ()),
+            refusal,
+            "{units}"
+        );
+        let made = stored_volume(&store, volume);
+        assert_eq!((made.volume, made.shard), (volume, Some(sid())), "{units}");
         assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
         let created = Receipt {
             phase: Phase::Created(volume),
             ..issued.clone()
         };
         assert_eq!(stored_receipt(&store), created, "{units}");
-        let again = create(&store, &mut provider).unwrap();
-        assert_eq!(again.value(), made.value(), "{units}");
+        assert_eq!(
+            create(&store, &mut provider).map(|_| ()),
+            refusal,
+            "{units}"
+        );
+        assert_eq!(stored_volume(&store, volume), made, "{units}");
+        assert_eq!(stored_receipt(&store), created, "{units}");
         assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
     }
 }
