@@ -62,7 +62,7 @@ What each row measures, in one candidate run of three phases on one seed:
 
 A latency is the end of a request less its intended send, both on the client's one monotonic clock. A GET that ends as no hit and a fill that is not acknowledged count for no row; the measuring command counts them in a note, and its record states the count of each outcome. A quantile is the nearest rank, the index `ceil(q * n) - 1` of the sorted values, as the repository's judges compute it. `low` and `high` of a latency line are the values at the two ranks of the 95 percent interval the repository's rank bounds give; of a throughput line, the least and the greatest of ten equal parts of the phase. They describe one run and enter no input of a value.
 
-Each candidate run also writes, into the measuring command's own record, the table by object size: p50, p90, p99 and p99.9 of the hits and of the fills of each record size, and the rate of each closed-loop phase. That table is no row and meets no target.
+Each candidate run also writes, into the measuring command's own record, the table by object size: p50, p90, p99 and p99.9 of the hits and of the fills of each record size, and the rows a second of each closed-loop phase. That table is no row and meets no target.
 
 ## The ceiling of a row
 
