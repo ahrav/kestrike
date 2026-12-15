@@ -138,6 +138,18 @@ fn the_metadata_probe_binds_a_row_to_its_own_packages_target() {
             "{broken}: {detail}"
         );
     }
+    let numbered = METADATA.replace(
+        r#""kind": ["test"]}]}, {"name": "kestrike-tools""#,
+        r#""kind": [7]}]}, {"name": "kestrike-tools""#,
+    );
+    let detail = refused("kestrike", unit.clone(), &numbered);
+    assert!(detail.contains("kind that is no string"), "{detail}");
+    let shared = METADATA.replace(
+        r#"{"name": "kestrike_tools", "kind": ["lib"]}"#,
+        r#"{"name": "kestrike", "kind": ["lib"]}"#,
+    );
+    let detail = refused("kestrike", Kind::Lib, &shared);
+    assert!(detail.contains("2 targets answer"), "{detail}");
 }
 
 #[test]
