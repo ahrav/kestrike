@@ -1863,17 +1863,26 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
 }
 
 #[test]
-fn a_placement_the_filesystem_refuses_fails_its_case_by_the_refusal_s_name_and_leaves_no_directory()
-{
+fn a_placement_the_filesystem_refuses_fails_its_case_by_the_refusal_s_name_and_leaves_the_state_directory_and_no_other()
+ {
+    use std::os::unix::fs::MetadataExt;
     let setup = owner_setup();
     let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
-    let listed = || {
-        let entries = std::fs::read_dir(&setup.state).unwrap();
+    std::fs::write(state.join("kept"), b"the state's file").unwrap();
+    let listed = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).unwrap();
         let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
         names.sort();
         names
     };
-    let before = listed();
+    let stood = || {
+        let directory = std::fs::symlink_metadata(&state).ok();
+        let directory = directory.map(|directory| (directory.dev(), directory.ino()));
+        let file = std::fs::read(state.join("kept")).ok();
+        (directory, file)
+    };
+    let (beside, before) = (listed(&setup.state), stood());
+    assert!(before.0.is_some() && before.1.is_some(), "{before:?}");
     let named = format!(
         "the filesystem of {} refuses renameat2(RENAME_EXCHANGE): ",
         state.display()
@@ -1885,9 +1894,19 @@ fn a_placement_the_filesystem_refuses_fails_its_case_by_the_refusal_s_name_and_l
         let os = io::Error::from_raw_os_error(errno).to_string();
         assert_eq!(said, &format!("{named}{os}"), "errno {errno}");
         assert_eq!(
-            listed(),
-            before,
+            listed(&setup.state),
+            beside,
             "errno {errno}: the entries beside the state"
+        );
+        assert_eq!(
+            stood(),
+            before,
+            "errno {errno}: the state directory's device and inode and its file"
+        );
+        assert_eq!(
+            listed(&state),
+            ["kept"],
+            "errno {errno}: the state's entries"
         );
     }
 }
