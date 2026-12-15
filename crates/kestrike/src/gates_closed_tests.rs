@@ -33,8 +33,8 @@
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
 //! directories, the kernel crate's fuzz package, each file of a `.cargo` directory at the root, in `crates` or in
 //! a crate, each file under `.github`, and each systemd unit file directly in a crate's directory. The lane script
-//! sets the cfg in the flags of its lab step's two commands, by the decision recorded in `docs/DECISIONS.md`; it
-//! stands outside the files the rule reads, and a case of the tools crate holds the script to that one setting.
+//! sets the cfg in the flags of its lab step's two commands; it stands outside the files the rule reads, and a
+//! case of the tools crate holds the script to that one setting.
 //!
 //! The rule judges names in source text. A construction is a subject's name, or `Self` inside an `impl` of it,
 //! directly followed by `(` or `{`, outside an item header and a return type; a pattern of the same shape counts
