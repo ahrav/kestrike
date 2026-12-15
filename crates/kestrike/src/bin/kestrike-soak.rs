@@ -30,7 +30,8 @@
 //!
 //! The device acceptance mode exits 0 when the driver attaches and its
 //! record accepts every supply, 1 when the attach or a supply is refused,
-//! and 2 for a usage or composition error.
+//! 2 for a usage or composition error, and 3 when the write or the flush of
+//! its standard output returns an error or the write outlasts its bound.
 
 use std::env::VarError;
 use std::io::Write;

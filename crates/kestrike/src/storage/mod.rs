@@ -1144,8 +1144,8 @@ pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
-    LossState, Mechanism, Observation, OpenReport, OwnershipReading, Provenance, Supply,
-    SupplyRefusal, SupplySlot, SupplyVerdict,
+    LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
+    SupplySlot, SupplyVerdict,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1176,6 +1176,8 @@ pub use device::{
     SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, check_own_record,
     parse_extended_report, report_exhid,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
