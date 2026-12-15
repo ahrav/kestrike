@@ -5576,3 +5576,27 @@ fn a_reset_makes_no_directory_at_a_name_that_holds_an_entry() {
     assert_eq!(made.map_err(|error| error.kind()), Ok(()));
     assert!(below.is_dir(), "a directory made with its absent parent");
 }
+
+#[test]
+fn a_held_path_admits_the_canonical_spelling_its_fixture_read_at_its_making() {
+    use std::os::unix::fs::symlink;
+    let aside = BuildScratch::new();
+    let (real, other) = (aside.path().join("real"), aside.path().join("other"));
+    let linked = aside.path().join("linked");
+    std::fs::create_dir(aside.held_at(&real)).unwrap();
+    std::fs::create_dir(aside.held_at(&other)).unwrap();
+    symlink(&real, aside.held_at(&linked)).unwrap();
+    let scratch = BuildScratch::made(&linked, "cell-store");
+    let name = scratch.path().file_name().unwrap();
+    let canonical = std::fs::canonicalize(&real).unwrap().join(name);
+    assert_ne!(canonical, scratch.path(), "premise: the two spellings");
+    let into = scratch.anchored().join("into");
+    assert_eq!(scratch.held_at(&canonical.join("into")), into);
+    assert_eq!(scratch.held_at(&scratch.path().join("into")), into);
+    std::fs::remove_file(aside.held_at(&linked)).unwrap();
+    symlink(&other, aside.held_at(&linked)).unwrap();
+    assert!(absent(scratch.path()), "premise: the name leads elsewhere");
+    assert_eq!(scratch.held_at(&canonical.join("into")), into);
+    std::fs::remove_file(aside.held_at(&linked)).unwrap();
+    symlink(&real, aside.held_at(&linked)).unwrap();
+}
