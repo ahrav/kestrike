@@ -2280,7 +2280,8 @@ quint() {
         done
         if [ -n "$refusal" ]; then
           break
-        elif ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "${paths[@]}"); then
+        # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree.
+        elif ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}"); then
           refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
         elif [ -n "$tracked" ]; then
           refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"

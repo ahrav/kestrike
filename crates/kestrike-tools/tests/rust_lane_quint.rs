@@ -570,12 +570,13 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("nested", &["quint", "1"]),
         ("inner", &["quint"]),
         ("between", &["quint", "1"]),
+        ("worktree", &["quint", "1"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let held = match arm {
             "top" => root.clone(),
-            "tracked" => root.join("held"),
+            "tracked" | "worktree" => root.join("held"),
             "alias" => root.join("real/held"),
             "named" => root.join("verification"),
             "other" => lane.path("other/held"),
@@ -668,6 +669,10 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
             }
             _ => {
                 git(&lane, &root, &["add", "held/quint.argv"]);
+                if arm == "worktree" {
+                    let above = root.parent().expect("the top has a parent");
+                    git(&lane, &root, &["config", "core.worktree", utf8(above)]);
+                }
                 let reason = format!(
                     "{lead} Git tracks held/quint.argv under {}\n",
                     held.display()
@@ -1333,6 +1338,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         ("linked", "config.txt"),
         ("summary", "config.txt"),
         ("ampersand", "exit.txt"),
+        ("worktree", "report.json"),
     ];
     arms.extend(
         JOIN_REMOVES
@@ -1402,6 +1408,10 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
                     .join(name);
                 let tracked = utf8(&tracked);
                 git(&lane, &root, &["add", tracked]);
+                if arm == "worktree" {
+                    let above = root.parent().expect("the top has a parent");
+                    git(&lane, &root, &["config", "core.worktree", utf8(above)]);
+                }
                 written(&held.join(name), "edited\n");
                 let reason = format!("{lead} Git tracks {tracked} under {}\n", held.display());
                 (held.clone(), reason)
@@ -1429,7 +1439,8 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         }
         assert_eq!(entries(&held), before, "{row}");
         for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
-            let bytes = if matches!(arm, "tracked" | "summary" | "ampersand") && *kept == name {
+            let edited = matches!(arm, "tracked" | "summary" | "ampersand" | "worktree");
+            let bytes = if edited && *kept == name {
                 "edited\n"
             } else {
                 "earlier\n"
