@@ -15,6 +15,7 @@ use super::super::{
     record_launcher, string, text, written,
 };
 use super::{KANI, kani_toolchain};
+use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
 use crate::rust_lane::Lane;
@@ -199,6 +200,9 @@ impl BatchLane {
             self.lane
                 .lane(&self.top, std::path::Path::new(SCRIPT), &["kani", profile]);
         git_env(&mut command);
+        // Bash and lane-supervise keep an inherited ignored SIGHUP, and the batch case's SIGHUP row
+        // ends its batch by the stand-in's own SIGHUP.
+        defaulted(&mut command, &[libc::SIGHUP]);
         command
             .envs(borrowed(&self.env))
             .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
@@ -217,6 +221,14 @@ impl BatchLane {
         cleared(&self.lane.path("kani-runs.txt"));
         self.lane
             .run_within(self.command(profile, overrides), Duration::from_secs(300))
+    }
+
+    pub(super) fn planned(&self, profile: &str) -> &[Vec<String>] {
+        if profile == "pr" {
+            &self.pr
+        } else {
+            &self.scheduled
+        }
     }
 
     /// `PWD` lets Bash keep `start` as its logical working directory where `start` is a link.
@@ -287,9 +299,14 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
+ended() {
+    for name in "${names[@]}"; do
+        if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi
+        if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "${STUB_SIGNAL:-KILL}" "$$"; fi
+    done
+}
+[ -n "${STUB_WHOLE:-}" ] || ended
 for name in "${names[@]}"; do
-    if [ "$name" = "${STUB_UNREAD:-}" ]; then exit 125; fi
-    if [ "$name" = "${STUB_KILLED:-}" ]; then kill -KILL "$$"; fi
     if [ "$name" = "${STUB_ORPHANED:-}" ]; then exec kill -KILL "$PPID"; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"
@@ -336,5 +353,6 @@ done
 echo 'Manual Harness Summary:'
 printf 'Complete - %d successfully verified harnesses, %d failures, %d total.\n' \
     "$((${#names[@]} - failed))" "$failed" "${#names[@]}"
+ended
 [ "$failed" -eq 0 ]
 "#;
