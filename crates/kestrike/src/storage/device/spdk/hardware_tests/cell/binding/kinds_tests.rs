@@ -3804,6 +3804,7 @@ fn a_local_release_behind_a_re_pointed_state_path_stays_in_the_locked_directory(
     let released = freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
     HANDING.set(None);
     assert_eq!(released.as_ref(), Ok(&handed.recorded));
+    assert!(aside.is_dir(), "the re-point ahead of the mark");
     let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
     let locked = names(&["bind.lock"]);
     assert_eq!(listing(&aside), locked, "the locked directory");
@@ -3841,6 +3842,7 @@ fn a_local_release_re_pointed_at_a_failed_unlink_keeps_its_record_by_the_copy_in
         refused.starts_with("release: mappings failed: "),
         "{refused}"
     );
+    assert!(aside.is_dir(), "the re-point at the unlink");
     let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
     let kept = names(&["bind.lock", "mappings"]);
     assert_eq!(listing(&aside), kept, "the locked directory");
