@@ -172,7 +172,9 @@ fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_t
         if linked {
             std::fs::hard_link(&path, &second).unwrap();
         }
-        let raise = log.raise(&raised, &[key]).map_err(|error| error.kind());
+        let raise = log
+            .raise(&raised, &[key])
+            .map_err(|error| (error.kind(), error.to_string()));
         let kept = [&path, &second].map(|name| std::fs::read(name).ok().map(|bytes| bytes == held));
         let in_place = std::fs::metadata(&path).unwrap().ino() == inode;
         let loaded = log.load().map_err(|error| error.kind());
@@ -185,17 +187,20 @@ fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_t
         [
             (
                 true,
-                Err(std::io::ErrorKind::InvalidData),
+                Err((std::io::ErrorKind::InvalidData, LINKED.to_owned())),
                 [Some(true), Some(true)],
                 true,
                 Ok(first)
             ),
             (false, Ok(()), [Some(false), None], true, Ok(raised)),
         ],
-        "each case: whether a second name links the file, the raise, whether the path and the second name hold \
-         the recorded bytes, whether the path names the recorded file, and a later load of the path"
+        "each case: whether a second name links the file, the raise with its error's text, whether the path and \
+         the second name hold the recorded bytes, whether the path names the recorded file, and a later load of \
+         the path"
     );
 }
+
+const LINKED: &str = "the watermark file has more than one hard link";
 
 /// A reload writes the file it read and keeps it for in-place raises, so the log rejects the reload of a file
 /// with a second hard link before it writes. A write-back changes the file's modification time.
@@ -222,17 +227,30 @@ fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
         drop(file);
         let reloaded = FileLog::new(path.clone()).unwrap().reload();
         let unwritten = std::fs::metadata(&path).unwrap().modified().unwrap() == past;
-        seen.push((linked, reloaded.map_err(|error| error.kind()), unwritten));
+        let reloaded = reloaded.map_err(|error| (error.kind(), error.to_string()));
+        seen.push((linked, reloaded, unwritten));
         std::fs::remove_file(&second).ok();
     }
+    std::fs::write(&path, b"no watermark\n").unwrap();
+    let undecoded = FileLog::new(path.clone()).unwrap().reload();
+    let undecoded = undecoded.map_err(|error| (error.kind(), error.to_string() == LINKED));
     std::fs::remove_dir_all(&directory).unwrap();
     assert_eq!(
         seen,
         [
-            (true, Err(std::io::ErrorKind::InvalidData), true),
+            (
+                true,
+                Err((std::io::ErrorKind::InvalidData, LINKED.to_owned())),
+                true
+            ),
             (false, Ok(mark), false)
         ],
-        "each case: whether a second name links the file, the reload, and whether the file keeps the \
-         modification time set ahead of the reload"
+        "each case: whether a second name links the file, the reload with its error's text, and whether the file \
+         keeps the modification time set ahead of the reload"
+    );
+    assert_eq!(
+        undecoded,
+        Err((std::io::ErrorKind::InvalidData, false)),
+        "control: a file under one name that does not decode refuses with the same kind and another text"
     );
 }

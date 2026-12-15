@@ -202,6 +202,39 @@ fn a_watermark_lost_or_refused_at_the_reload_ends_in_the_restore_step() {
     }
 }
 
+#[test]
+fn a_watermark_with_a_second_hard_link_names_the_link_and_runs_again_under_one_name() {
+    let state = state("watermark-linked");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let (watermark, second) = (
+        state.join("soak-store/watermark"),
+        state.join("second-name"),
+    );
+    let held = fs::read(&watermark).unwrap();
+    fs::hard_link(&watermark, &second).unwrap();
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(
+        refused.starts_with("soak watermark: the watermark file has more than one hard link; ")
+            && refused.contains("remove its other names")
+            && !refused.contains(RESTORE),
+        "{refused}"
+    );
+    assert_eq!(
+        (fs::read(&watermark).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held),
+        "the bytes under the watermark's name and under the second name"
+    );
+    fs::remove_file(&second).unwrap();
+    let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(
+        run.is_ok(),
+        "control: the watermark under one name admits a run: {run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
 /// With the shard record absent, a watermark holding the shard's mark and a watermark that fails its digest each
 /// refuse before any write: the watermark keeps its bytes and no shard record appears.
 #[test]

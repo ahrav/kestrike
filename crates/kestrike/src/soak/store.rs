@@ -45,8 +45,8 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, attaches_kind, exclusion};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable,
-    Version, Watermark, WatermarkLog, Write,
+    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
+    Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -55,6 +55,9 @@ pub const STORE_DIR: &str = "soak-store";
 
 /// The operator step for a store refusal that every later run repeats.
 const RESTORE: &str = "restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
+/// A link-count refusal during reload means the watermark file decoded successfully.
+const UNLINK: &str = "the file decodes, so keep it: remove its other names, which `find -samefile` lists on its mount, and run again";
 
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
@@ -534,14 +537,15 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 }
 
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
-/// [`RESTORE`]. Every other kind is an I/O error of the reload and keeps the plain text.
+/// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
+/// Other reload I/O errors retain their original messages.
 fn unopened(error: io::Error) -> Unopened {
-    match error.kind() {
-        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => {
-            Unopened::Records(format!("soak watermark: {error}; {RESTORE}"))
-        }
-        _ => Unopened::other(format!("soak watermark: {error}")),
-    }
+    let step = match error.kind() {
+        _ if Linked::of(&error) => UNLINK,
+        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => RESTORE,
+        _ => return Unopened::other(format!("soak watermark: {error}")),
+    };
+    Unopened::Records(format!("soak watermark: {error}; {step}"))
 }
 
 /// `Records` identifies a refusal based on the store's own records.

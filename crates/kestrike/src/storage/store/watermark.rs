@@ -720,10 +720,28 @@ fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
 /// `InvalidData` for a count above one, or the metadata read's error.
 fn unshared(file: &File) -> io::Result<()> {
     if file.metadata()?.nlink() > 1 {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
     }
     Ok(())
 }
+
+/// `Linked::of` distinguishes a watermark file's hard-link refusal from other `InvalidData` errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Linked;
+
+impl Linked {
+    pub(crate) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for Linked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the watermark file has more than one hard link")
+    }
+}
+
+impl std::error::Error for Linked {}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]
