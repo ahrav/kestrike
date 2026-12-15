@@ -29,7 +29,7 @@ use crate::storage::owner_fixture::TestPlatform;
 pub(super) const SPAN: Duration = Duration::from_secs(20);
 pub(super) const KEYS: u64 = 12;
 pub(super) const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
-const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
+pub(super) const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
 pub(super) fn acts() -> Acts {

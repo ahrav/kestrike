@@ -29,15 +29,18 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_four_words_an_empty_word_is_none_and_another_word_is_refused() {
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
         ("streaming", Instant::Streaming),
+        ("loss", Instant::Loss),
     ];
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
-        assert_eq!(instant.held(), instant != Instant::Streaming);
+        let parks = matches!(instant, Instant::PayloadWrite | Instant::SuffixWrite);
+        assert_eq!(instant.held(), parks, "{word}");
+        assert_eq!(instant.relayed(), instant != Instant::Loss, "{word}");
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
             (read.instant, read.rounds, read.pace_ms),
@@ -51,9 +54,47 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
+    for word in [
+        "Streaming",
+        "payload",
+        "suffix-write-outstanding ",
+        ASKED,
+        "Loss",
+        "lost",
+    ] {
         let refused = given(&[("INSTANT", word)]);
         assert_eq!(refused, Err("KESTRIKE_CELL_INSTANT".to_owned()), "{word:?}");
+    }
+}
+
+#[test]
+fn a_start_given_loss_hands_its_unit_the_word_alone_and_loss_watches_60_s_where_its_limit_is_unset()
+{
+    let lost = given(&[("INSTANT", "loss"), ("STREAM_ROUNDS", "3")]).unwrap();
+    let word = ("KESTRIKE_CELL_INSTANT".to_owned(), "loss".to_owned());
+    assert_eq!(lost.passed(), [word], "the unit is told to record a loss");
+    assert_eq!(lost.refills(&acts()), Some(0), "a loss sizes no stream");
+    let outstanding = super::instants::Outstanding {
+        payload_writes: 1,
+        metadata_commands: 1,
+        table_commands: 2,
+    };
+    assert_eq!(
+        outstanding.of_kind(Instant::Loss),
+        None,
+        "a loss holds at no operation"
+    );
+    let limit = |value: Option<&str>| {
+        super::instants::loss_limit_s(&|name| {
+            let own = name == "KESTRIKE_CELL_LOSS_LIMIT_S";
+            value.filter(|_| own).map(std::ffi::OsString::from)
+        })
+    };
+    assert_eq!((limit(None), limit(Some(""))), (Ok(60), Ok(60)));
+    assert_eq!(limit(Some("5")), Ok(5));
+    for refused in ["0", "a minute", "-1"] {
+        let name = "KESTRIKE_CELL_LOSS_LIMIT_S".to_owned();
+        assert_eq!(limit(Some(refused)), Err(name), "{refused}");
     }
 }
 
@@ -357,8 +398,22 @@ fn an_act_acknowledged_ahead_of_its_journal_block_s_write_is_owed_once_the_block
 
 #[test]
 fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once() {
-    super::instants::turned(|| unreachable!("no watch is installed on this thread"));
+    super::instants::turned(
+        || unreachable!("no watch is installed on this thread"),
+        || unreachable!("no watch asks whether the device is lost"),
+    );
+    super::instants::exited(|| unreachable!("no watch takes the serving loop's exit"));
+    super::instants::stopped(&Stopped::Clean, &|_, _| {
+        unreachable!("no watch publishes a loss record")
+    });
     let source = include_str!("owner.rs");
+    for behind in ["super::instants::exited(", "super::instants::stopped("] {
+        assert_eq!(
+            source.matches(behind).count(),
+            1,
+            "{behind}: once, behind the serving loop's return"
+        );
+    }
     let call = "super::instants::turned(";
     assert_eq!(source.matches(call).count(), 1);
     let (ahead, behind) = source.split_once(call).unwrap();

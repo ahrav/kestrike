@@ -727,6 +727,8 @@ where
             Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
         };
     }
+    let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+    super::instants::stopped(&tenured.stopped, &published);
     tenured
 }
 
@@ -1491,16 +1493,19 @@ where
                 if let Err(why) = serving.turn(&gated, storage, now) {
                     return Some(turned(exit, why));
                 }
-                super::instants::turned(|| super::instants::Turn {
-                    now_us: now,
-                    acts: serving.wire.acts(),
-                    report: owner.volume_report(),
-                    table_commands: u64::from(owner.report().retained.commands),
-                    storage,
-                    session: session.1,
-                    dir: &scope.dir,
-                    publish: &published,
-                });
+                super::instants::turned(
+                    || super::instants::Turn {
+                        now_us: now,
+                        acts: serving.wire.acts(),
+                        report: owner.volume_report(),
+                        table_commands: u64::from(owner.report().retained.commands),
+                        storage,
+                        session: session.1,
+                        dir: &scope.dir,
+                        publish: &published,
+                    },
+                    || owner.lost(),
+                );
                 match write {
                     Write::Idle => {
                         let checkpoint = (duties.open() == Open::Opened)
@@ -1574,6 +1579,11 @@ where
         };
         (exit, released, write, named_at_end)
     });
+    let detail = |exit: &Exit| match exit {
+        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
+        exit => format!("Exit::{exit:?}"),
+    };
+    super::instants::exited(|| detail(&exit));
     let written = match write {
         Write::Done(done) => Some(done),
         Write::Idle | Write::Running => None,
@@ -1595,10 +1605,6 @@ where
             ..Ending::behind(code, released)
         }));
     }
-    let detail = |exit: &Exit| match exit {
-        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
-        exit => format!("Exit::{exit:?}"),
-    };
     let ended = match (&exit, turns.failed()) {
         (Exit::Stopped, true) => Some("clock".to_owned()),
         (exit, true) => Some(format!("clock, {}", detail(exit))),

@@ -1,18 +1,26 @@
 //! A crash exercise names the instant of its kill. The gated `start` takes the instant's word, the owner holds at a
 //! held instant with device writes outstanding, and the owner states what stood at that turn in a record of its own.
+//! A start that is given `loss` arms no hold: its owner records the device loss it reports, and its end.
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`]; an empty word is no instant, and another
+//! - WORD-ADMITTED: an instant is one of the four words of [`Instant`]; an empty word is no instant, and another
 //!   word is refused ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
-//!   counter.
+//!   counter. [`exited`] and [`stopped`], which the tenure calls once each behind the serving loop's return, read
+//!   the same thread-local and do nothing more where it holds nothing.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread only behind a published record of its turn.
-//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses. It submits no command,
-//!   completes none and changes no slot.
+//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words, the lenses and, where it was given
+//!   `loss`, the owner's own reading of its device's loss. It submits no command, completes none and changes no
+//!   slot.
 //! - EARLIER-ARMS-NOTHING: a start behind an earlier accepted open of its cycle arms no hold; its owner states the
 //!   reuse of the earlier start's recorded ranges.
+//! - LOSS-ONCE: a watch that was given `loss` samples one turn, the first on which the owner reads its device as
+//!   lost, and the tenure publishes [`Lost`] once, behind the serving loop's return and the driver's stop, only
+//!   where that sample and the loop's exit stand. It does so in every tenure that was given the word, the one
+//!   behind an earlier start among them, each under its own ordinal. A watch that was given another word, or
+//!   none, never asks the owner whether its device is lost.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -26,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use super::super::cell::commands::{Var, told};
 use super::super::cell::exercise::{opening, record_name};
 use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::measure::Stopped;
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::{Fate, Pattern};
@@ -37,20 +46,24 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::{AllocationId, Storage, VolumeReport};
 
-/// The short names of the gated cases' own variables: the instant, and the stream's rounds and pace.
+/// The short names of the gated cases' own variables: the instant, the stream's rounds and pace, and the limit of
+/// `loss`.
 pub(crate) const INSTANT: &str = "INSTANT";
 pub(crate) const ROUNDS: &str = "STREAM_ROUNDS";
 pub(crate) const PACE: &str = "STREAM_PACE_MS";
+pub(crate) const LOSS_LIMIT: &str = "LOSS_LIMIT_S";
 /// A stream sends 20 rounds, with 5 ms between two refills, where its variables are unset.
 pub(crate) const DEFAULT_ROUNDS: u64 = 20;
 pub(crate) const DEFAULT_PACE_MS: u64 = 5;
+/// `loss` watches 60 s for the owner's loss record where its variable is unset.
+pub(crate) const DEFAULT_LOSS_LIMIT_S: u64 = 60;
 /// The owner looks for an ask at the end of a turn, at most once in this many microseconds of the turn clock.
 pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 /// The word of a record that answers an ask.
 pub(crate) const ASKED: &str = "asked";
 
-/// The instant of a cycle's kill. The two held instants park the owner; `Streaming` leaves it serving. A record
-/// holds an instant as its word.
+/// The instant of a cycle's kill, or `Loss` for a cycle whose device is lost while its owner serves. The two held
+/// instants park the owner; `Streaming` and `Loss` leave it serving. A record holds an instant as its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Instant {
@@ -61,13 +74,21 @@ pub(crate) enum Instant {
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
+    /// The owner records the device loss it reports: what stood at the turn of the loss, the serving loop's exit
+    /// and the outcome of the driver's stop.
+    Loss,
 }
 
 impl Instant {
     pub(crate) fn parse(word: &str) -> Option<Self> {
-        [Self::PayloadWrite, Self::SuffixWrite, Self::Streaming]
-            .into_iter()
-            .find(|instant| instant.word() == word)
+        [
+            Self::PayloadWrite,
+            Self::SuffixWrite,
+            Self::Streaming,
+            Self::Loss,
+        ]
+        .into_iter()
+        .find(|instant| instant.word() == word)
     }
 
     pub(crate) fn word(self) -> &'static str {
@@ -75,11 +96,18 @@ impl Instant {
             Self::PayloadWrite => "payload-write-outstanding",
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
+            Self::Loss => "loss",
         }
     }
 
     pub(crate) fn held(self) -> bool {
-        self != Self::Streaming
+        matches!(self, Self::PayloadWrite | Self::SuffixWrite)
+    }
+
+    /// Whether a fill relays the owner's record of this instant: at a held instant and beside `streaming`. A fill
+    /// that is given `loss` relays nothing and ends as a fill with no instant does.
+    pub(crate) fn relayed(self) -> bool {
+        self != Self::Loss
     }
 }
 
@@ -121,7 +149,7 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// `read` returns the variable's name for an instant of another word than the three, for text that is no whole
+    /// `read` returns the variable's name for an instant of another word than the four, for text that is no whole
     /// number and for 0 rounds.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
@@ -130,12 +158,8 @@ impl Given {
             None => None,
             Some(word) => Some(Instant::parse(&word).ok_or_else(|| Reader::name(INSTANT))?),
         };
-        let number = |short: &str, unset: u64| match set(short)? {
-            None => Ok(unset),
-            Some(_) => reader.number(short),
-        };
-        let rounds = number(ROUNDS, DEFAULT_ROUNDS)?;
-        let pace_ms = number(PACE, DEFAULT_PACE_MS)?;
+        let rounds = number_or(&reader, ROUNDS, DEFAULT_ROUNDS)?;
+        let pace_ms = number_or(&reader, PACE, DEFAULT_PACE_MS)?;
         Reader::held(ROUNDS, rounds > 0)?;
         Ok(Self {
             instant,
@@ -177,6 +201,26 @@ impl Given {
 pub(crate) fn refilled(acts: &Pattern) -> u64 {
     let filled = |key: &u64| acts.fate(*key) != Fate::Invalidated;
     (0..acts.keys).filter(filled).count() as u64
+}
+
+/// The whole number of the variable `short`, and `unset` where the variable is unset or empty.
+fn number_or(reader: &Reader<'_>, short: &str, unset: u64) -> Result<u64, String> {
+    match reader.set(short)?.filter(|text| !text.is_empty()) {
+        None => Ok(unset),
+        Some(_) => reader.number(short),
+    }
+}
+
+/// `loss_limit_s` reads how many seconds `loss` watches for the owner's loss record: `DEFAULT_LOSS_LIMIT_S` where
+/// its variable is unset or empty.
+///
+/// # Errors
+///
+/// `loss_limit_s` returns the variable's name for text that is no whole number and for 0.
+pub(crate) fn loss_limit_s(var: Var<'_>) -> Result<u64, String> {
+    let limit_s = number_or(&Reader(var), LOSS_LIMIT, DEFAULT_LOSS_LIMIT_S)?;
+    Reader::held(LOSS_LIMIT, limit_s > 0)?;
+    Ok(limit_s)
 }
 
 /// `recorded` reads the record `cell-<kind>.<ordinal>` of `base`'s run and cycle. It returns `None` where no entry
@@ -351,12 +395,13 @@ impl Outstanding {
         }
     }
 
-    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming`, which holds at none.
+    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming` and `loss`, which hold at
+    /// none.
     pub(crate) fn of_kind(&self, instant: Instant) -> Option<u64> {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming => None,
+            Instant::Streaming | Instant::Loss => None,
         }
     }
 }
@@ -427,6 +472,66 @@ impl Record {
     }
 }
 
+/// The outcome of the driver's stop behind a tenure. `cut` reads null behind a clean stop and else holds the cut's
+/// word; `unproven` tells that the stop is not proven, so the owner parts with its stop mark standing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stop {
+    pub(crate) cut: Option<String>,
+    pub(crate) unproven: bool,
+}
+
+impl Stop {
+    pub(crate) fn of(stopped: &Stopped) -> Self {
+        let (cut, unproven) = match stopped {
+            Stopped::Clean => (None, false),
+            Stopped::Unfinished(what) => (Some(what.clone()), false),
+            Stopped::Unproven(what) => (Some(what.clone()), true),
+        };
+        Self { cut, unproven }
+    }
+}
+
+/// The owner's record `cell-loss.<ordinal>` of a tenure that was given `loss` and read its device as lost.
+///
+/// `outstanding`, `journal`, `acked` and `owed` are of one turn: the first on which the owner's `lost()` read true,
+/// which is the turn the serving loop ends on. `journal` and `owed` read null where that turn's one try of the
+/// capture mutex failed; `owed` is counted as in [`Record`], against that turn's persisted prefix. `exit` is the
+/// serving loop's exit in the owner's words, and `stop` the outcome of the driver's stop behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Lost {
+    form: u64,
+    run: String,
+    cycle: u64,
+    ordinal: u64,
+    /// The word `loss`.
+    pub(crate) instant: Instant,
+    pub(crate) session: u64,
+    pub(crate) outstanding: Outstanding,
+    pub(crate) journal: Option<Journal>,
+    pub(crate) acked: u64,
+    pub(crate) owed: Option<u64>,
+    pub(crate) exit: String,
+    pub(crate) stop: Stop,
+}
+
+impl Lost {
+    /// `read` returns the loss record of start `ordinal`, as [`recorded`] reads it.
+    pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
+        recorded(dir, "loss", ordinal, base)
+    }
+}
+
+/// What a watch that was given `loss` read on the turn of the loss.
+struct Sample {
+    session: u64,
+    outstanding: Outstanding,
+    journal: Option<Journal>,
+    acked: u64,
+    owed: Option<u64>,
+}
+
 /// What one serving turn shows its watch: the turn clock's reading, the wire's acts, the volume's report and the
 /// command table's outstanding commands, the storage whose journal and lenses the watch reads, the tenure's
 /// session, and the directory and the publisher of the tenure's records.
@@ -463,12 +568,34 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     Watching(std::marker::PhantomData)
 }
 
-/// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and
-/// returns without calling `turn`.
-pub(super) fn turned<'t>(turn: impl FnOnce() -> Turn<'t>) {
+/// `turned` hands the thread's watch the turn that `turn` builds, with `lost`, the owner's reading of whether its
+/// device is lost. With no watch installed it reads [`WATCH`] and returns without calling either.
+pub(super) fn turned<'t>(turn: impl FnOnce() -> Turn<'t>, lost: impl Fn() -> bool) {
     WATCH.with_borrow_mut(|watch| {
         if let Some(watch) = watch {
-            watch.turn(&turn());
+            watch.turn(&turn(), &lost);
+        }
+    });
+}
+
+/// `exited` hands the thread's watch the serving loop's exit, in the words `exit` builds, behind that loop's
+/// return. It calls `exit` only for a watch that sampled a loss; with no watch installed it reads [`WATCH`] and
+/// returns.
+pub(super) fn exited(exit: impl FnOnce() -> String) {
+    WATCH.with_borrow_mut(|watch| {
+        if let Some(watch) = watch.as_mut().filter(|watch| watch.loss.is_some()) {
+            watch.exit = Some(exit());
+        }
+    });
+}
+
+/// `stopped` tells the thread's watch the outcome of the driver's stop behind the tenure, and a watch that holds
+/// a loss's sample and the serving loop's exit then hands `publish` its loss record. With no watch installed it
+/// reads [`WATCH`] and returns.
+pub(super) fn stopped(stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
+    WATCH.with_borrow_mut(|watch| {
+        if let Some(watch) = watch {
+            watch.stopped(stopped, publish);
         }
     });
 }
@@ -489,7 +616,8 @@ struct Earlier {
 }
 
 /// The watch of one gated tenure. It counts the acts the wire took and the owner acknowledged, answers a
-/// command's ask with the owner's record, and beside a held instant holds the owner at that instant.
+/// command's ask with the owner's record, beside a held instant holds the owner at that instant, and beside
+/// `loss` keeps what stood on the turn of the device's loss for the tenure's loss record.
 pub(crate) struct Watch {
     base: Base,
     ordinal: u64,
@@ -508,6 +636,9 @@ pub(crate) struct Watch {
     parked: bool,
     /// Whether the watch told a refusal of its own records; it tells the first alone.
     refused: bool,
+    /// The sample of the turn of the loss, and the serving loop's exit behind it.
+    loss: Option<Sample>,
+    exit: Option<String>,
     extents: Vec<HeldExtent>,
     facts: Vec<SlotFact>,
 }
@@ -555,6 +686,8 @@ impl Watch {
             answered: 0,
             parked: false,
             refused: false,
+            loss: None,
+            exit: None,
             extents: Vec::new(),
             facts: Vec::new(),
         })
@@ -566,14 +699,58 @@ impl Watch {
         self.instant.is_some_and(Instant::held) && self.earlier.is_none() && acked >= self.keys / 2
     }
 
-    fn turn(&mut self, turn: &Turn<'_>) {
+    fn turn(&mut self, turn: &Turn<'_>, lost: &dyn Fn() -> bool) {
         if self.parked {
             return;
         }
         self.taken(turn);
         self.acknowledged(turn);
+        self.lost(turn, lost);
         if !self.hold(turn) {
             self.asked(turn);
+        }
+    }
+
+    /// A watch that was given `loss` asks the owner once in each turn whether its device is lost, and samples the
+    /// first turn that reads it so: the serving loop ends on that turn, so the sample takes one try of the capture
+    /// mutex and no later turn takes another.
+    fn lost(&mut self, turn: &Turn<'_>, lost: &dyn Fn() -> bool) {
+        if self.instant != Some(Instant::Loss) || self.loss.is_some() || !lost() {
+            return;
+        }
+        let journal = journal(turn.storage).map(|(journal, _)| journal);
+        self.loss = Some(Sample {
+            session: turn.session,
+            outstanding: Outstanding::of(&turn.report, turn.table_commands),
+            journal,
+            acked: turn.acts.acked,
+            owed: journal.map(|journal| owed(&self.ends, journal.persisted)),
+        });
+    }
+
+    /// `stopped` publishes the loss record once: the sample of the turn of the loss, the serving loop's exit and
+    /// the outcome of the driver's stop. A record that `publish` refuses is told and stays unwritten.
+    fn stopped(&mut self, stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
+        let (Some(sample), Some(exit)) = (self.loss.take(), self.exit.take()) else {
+            return;
+        };
+        let record = Lost {
+            form: FORM,
+            run: self.base.run.clone(),
+            cycle: self.base.cycle,
+            ordinal: self.ordinal,
+            instant: Instant::Loss,
+            session: sample.session,
+            outstanding: sample.outstanding,
+            journal: sample.journal,
+            acked: sample.acked,
+            owed: sample.owed,
+            exit,
+            stop: Stop::of(stopped),
+        };
+        let name = record_name("loss", self.ordinal);
+        if let Err(error) = publish(&name, line(&record).as_bytes()) {
+            told(format_args!("{name}: {:?}", error.kind()));
         }
     }
 

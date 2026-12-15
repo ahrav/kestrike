@@ -67,6 +67,15 @@ impl Doubled {
             issues: Cell::new(0),
         }
     }
+
+    /// From this call on the adapter reads the rig's driver stop as unproven once the rig stopped a driver, where
+    /// `unproven` is set, and as proven at every time where it is not.
+    pub(super) fn unproven_at_stop(&mut self, unproven: bool) {
+        self.unstopped = match unproven {
+            true => Unstopped::AtStop,
+            false => Unstopped::Never,
+        };
+    }
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Doubled {
