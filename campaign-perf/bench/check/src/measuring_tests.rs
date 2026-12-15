@@ -971,6 +971,7 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
     });
     let mut err = Vec::new();
     let status = cell.status(&mut writer, &mut err);
+    drop(writer);
     let first = read.join().expect("the reader's thread ends");
     assert_eq!(status, 128);
     let runs = cell.runs();
