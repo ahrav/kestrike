@@ -867,6 +867,7 @@
       "properties": [
         "ClearFollowsPresence",
         "ClearIsAdmitted",
+        "DropClearsActivated",
         "DropKeepsValue",
         "MarkIsDurable",
         "NameFollowsUnnamed",
@@ -876,7 +877,7 @@
         "WithdrawnIsSilent",
         "safety"
       ],
-      "sha256": "6722bbfbfa009adeb7fc234b0b38a1e50113f8cb850ba806979210293a716c2c"
+      "sha256": "bab340033e92e5b7327abc1fcb64ae9da0d149bf492972689f4f48b0bf749360"
     },
     "window.qnt": {
       "properties": [

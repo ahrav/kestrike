@@ -1,12 +1,13 @@
 /// The store client's watermark over one shard record: one client process at a time, restarted from its durable
 /// log, one other writer, and a store whose replies follow its contract or one of the kill arms. A record value `e`
 /// stands for the record's `(g, E)` in its order: the attempt counter at the first generation, and ten plus the
-/// attempt counter after the one flip. Version `v` of the record is the `v`-th committed value, up to four
+/// attempt counter after the one flip. Version `v` of the record is the `v`-th committed value, up to five
 /// versions. Each step is one client call, one store event or one host event. A record also names a checkpoint or
-/// none: `at` is the record value of the session that captured it and `n` its capture number, 0 for none. The
+/// none: `at` is the record value of the session that captured it and `n` its capture number, 0 for none. A tenure
+/// activated a capturing session whose attempt counter is above zero. The
 /// client adopts the checkpoint its own acknowledged write names as a floor, which its log holds, and keeps in
 /// memory the checkpoint the last admitted result named. The drop is the client's exact-version write that clears
-/// the named checkpoint and keeps the record's value.
+/// the named checkpoint of an activated session and keeps the record's value.
 module watermark {
   const BOUND: int
   type Mark = {ver: int, e: int}
@@ -53,7 +54,7 @@ module watermark {
   var late: int
   var ev: Event
   var turn: int
-  pure val VERSIONS = 4
+  pure val VERSIONS = 5
   pure val NONE: Mark = {ver: 0, e: 0}
   pure val UNNAMED: Ck = {at: 0, n: 0}
   pure val NOFLOOR: Floor = {ck: UNNAMED, e: 0}
@@ -65,14 +66,15 @@ module watermark {
   pure def older(a: Ck, b: Ck): bool = a.at < b.at or (a.at == b.at and a.n < b.n)
   /// Whether record values `a` and `b` are of one generation.
   pure def sameGeneration(a: int, b: int): bool = (a >= FLIPPED) == (b >= FLIPPED)
-  /// Whether a record of value `e` that names no checkpoint is a clear of checkpoint `c`: `e` is above the
-  /// capturing session's value.
-  pure def clears(c: Ck, e: int): bool = e > c.at
+  /// Whether a tenure activated the session of record value `a`: its attempt counter is above zero.
+  pure def activated(a: int): bool = a != 0 and a != FLIPPED
+  /// Whether a record of value `e` that names no checkpoint is a clear of checkpoint `c`: a tenure activated the
+  /// capturing session, and `e` is of that session's generation and above its value.
+  pure def clears(c: Ck, e: int): bool = activated(c.at) and sameGeneration(e, c.at) and e > c.at
   /// Whether a result falls beneath the floor `f`: at the generation of the record whose write adopted the floor it
-  /// names an older checkpoint, or it names none and is no clear of the floor's checkpoint. A clear holds the
-  /// generation of the capturing session.
+  /// names an older checkpoint, or it names none and is no clear of the floor's checkpoint.
   def beneath(got: Got, f: Floor): bool = {
-    val early = got.ck.n == 0 and not(sameGeneration(got.e, f.ck.at) and clears(f.ck, got.e))
+    val early = got.ck.n == 0 and not(clears(f.ck, got.e))
     f.ck.n > 0 and sameGeneration(got.e, f.e) and ((got.ck.n > 0 and older(got.ck, f.ck)) or early)
   }
   /// Whether a result's version rose above the mark `m` by more than its value did. Within one generation each
@@ -199,10 +201,11 @@ module watermark {
   /// The client's bump of the value it holds: the next attempt, with the checkpoint the held value names.
   action bump(act: str, applies: bool, acks: bool): bool = write(act, applies, acks, held.e + 1, held.ck)
   /// The drop: the client's exact-version write that clears the checkpoint the held value names and keeps the
-  /// value. The refusing tenure holds a value above the capturing session's.
+  /// value. The held record's value is a clear of that checkpoint: a tenure activated the capturing session, and
+  /// the refusing tenure holds a value of its generation above it.
   action drop(act: str, applies: bool, acks: bool): bool = {
     val kept = held.e
-    all { held.ck.n > 0, held.e > held.ck.at, write(act, applies, acks, kept, UNNAMED) }
+    all { held.ck.n > 0, clears(held.ck, held.e), write(act, applies, acks, kept, UNNAMED) }
   }
   /// The store follows its contract: the write commits when the record is at the expected version.
   action bumpPass = if (withdrawn or hist.length() == held.ver) bump("bumpPass", true, true) else all {
@@ -212,7 +215,7 @@ module watermark {
   }
   /// The drop under the store's contract: it commits when the record is at the expected version.
   action dropPass = if (withdrawn or hist.length() == held.ver) drop("dropPass", true, true) else all {
-    tick, held.ver > 0, hist.length() < VERSIONS, held.ck.n > 0, held.e > held.ck.at,
+    tick, held.ver > 0, hist.length() < VERSIONS, held.ck.n > 0, clears(held.ck, held.e),
     mark' = mark, logMark' = logMark, withdrawn' = withdrawn, held' = held, adopted' = adopted, late' = reached,
     ev' = {act: "dropPass", res: "Refused"}, unchangedStore, unchangedHost, unjudged
   }
@@ -251,14 +254,15 @@ module watermark {
   /// every checkpoint a version named.
   action otherPublishes = otherNames("otherPublishes",
     {at: hist[hist.length() - 1], n: cks.foldl(0, (most, c) => if (c.n > most) c.n else most) + 1})
-  /// Another tenure's drop: it clears the named checkpoint of a session below the record's value.
+  /// Another tenure's drop: its record is a clear of the checkpoint it names.
   action otherDrops = all {
-    cks[hist.length() - 1].n > 0, hist[hist.length() - 1] > cks[hist.length() - 1].at,
+    cks[hist.length() - 1].n > 0, clears(cks[hist.length() - 1], hist[hist.length() - 1]),
     otherNames("otherDrops", UNNAMED)
   }
-  /// Kill arm: the record loses the checkpoint its own value's session captured.
+  /// Kill arm: the record loses a checkpoint that its value is no clear of: one its own value's session
+  /// captured, one of a session at attempt counter zero, or one of an earlier generation.
   action otherClearsEarly = all {
-    cks[hist.length() - 1].n > 0, hist[hist.length() - 1] <= cks[hist.length() - 1].at,
+    cks[hist.length() - 1].n > 0, not(clears(cks[hist.length() - 1], hist[hist.length() - 1])),
     otherNames("otherClearsEarly", UNNAMED)
   }
   /// Kill arm: another writer commits the next attempt over a named record and names no checkpoint, as a bump of a
@@ -326,19 +330,19 @@ module watermark {
       implies (if (b._3.n == 0) b._1.e > a._3.at else not(older(b._3, a._3)))))
   /// The clear is admitted: no result is refused for its checkpoint that names none, is a clear of the floor's
   /// checkpoint or of another generation than the floor's record, and stands above the mark as a stepped clear of
-  /// the checkpoint the process last observed. A refused call keeps the mark, so `mark` is the mark of that
-  /// observation.
+  /// the checkpoint the process last observed. A clear is of a checkpoint whose capturing session a tenure
+  /// activated. A refused call keeps the mark, so `mark` is the mark of that observation.
   val ClearIsAdmitted = ev.res == "Checkpoint" implies not(seen.ck.n == 0
     and (floor.ck.n == 0 or not(sameGeneration(seen.e, floor.e))
-      or (sameGeneration(seen.e, floor.ck.at) and seen.e > floor.ck.at))
+      or (sameGeneration(seen.e, floor.ck.at) and activated(floor.ck.at) and seen.e > floor.ck.at))
     and (pres.n == 0 or (seen.ver > mark.ver and seen.e >= mark.e
       and (not(sameGeneration(seen.e, pres.at))
-        or (seen.e > pres.at and seen.ver - mark.ver > seen.e - mark.e)))))
+        or (activated(pres.at) and seen.e > pres.at and seen.ver - mark.ver > seen.e - mark.e)))))
   /// Within one process, an admitted record that names no checkpoint behind an observed record that named one at
-  /// its generation holds a value above the capturing session's, at a version that rose above that observation's
-  /// mark by more than its value did.
+  /// its generation holds a value above the capturing session's, which a tenure activated, at a version that rose
+  /// above that observation's mark by more than its value did.
   val ClearFollowsPresence = (ev.res == "Ok" and seen.ck.n == 0 and was.n > 0 and sameGeneration(seen.e, was.at))
-    implies (seen.e > was.at and seen.ver - under.ver > seen.e - under.e)
+    implies (activated(was.at) and seen.e > was.at and seen.ver - under.ver > seen.e - under.e)
   /// Within one process, an admitted record that names a checkpoint above an observed record that named none
   /// names a capture of that record's value or a later one.
   val NameFollowsUnnamed = (ev.res == "Ok" and seen.ck.n > 0 and had and was.n == 0 and seen.ver > under.ver)
@@ -349,9 +353,21 @@ module watermark {
   val DropKeepsValue = ((ev.act == "dropPass" or ev.act == "dropTimeoutCommit") and grew) implies (
     cks[hist.length() - 1].n == 0
     and hist[hist.length() - 1] == (if (ev.res == "Ok") under.e else held.e))
+  /// A drop commits a clear: the record a drop's write appended holds a value above the capturing session's value
+  /// of the checkpoint the client held before the call, at that session's generation, and a tenure activated that
+  /// session. The record of another tenure's drop holds such a value for the checkpoint the version before it
+  /// named.
+  val DropClearsActivated = {
+    val own = (ev.act == "dropPass" or ev.act == "dropTimeoutCommit") and grew
+    val e = hist[hist.length() - 1]
+    (own or ev.act == "otherDrops") implies {
+      val c = if (not(own)) cks[hist.length() - 2] else if (ev.res == "Ok") was else held.ck
+      c.at != 0 and c.at != FLIPPED and sameGeneration(e, c.at) and e > c.at
+    }
+  }
   val safety = NoAdoptionBelowMark and RefusalWithdraws and WithdrawnIsSilent and MarkIsDurable
     and NoAdoptionBelowFloor and ClearIsAdmitted and ClearFollowsPresence and DropKeepsValue
-    and NameFollowsUnnamed
+    and NameFollowsUnnamed and DropClearsActivated
   val witnessRead = ev.act == "readPass" and ev.res == "Ok"
   val witnessStaleAdmitted = ev.act == "readStale" and ev.res == "Ok"
   val witnessStaleRegression = ev.act == "readStale" and ev.res == "Regression"
