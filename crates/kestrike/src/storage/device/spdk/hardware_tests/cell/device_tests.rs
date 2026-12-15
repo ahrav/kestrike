@@ -349,7 +349,11 @@ fn walked_with_one_descriptor_a_level() {
         depths.insert(std::fs::metadata(&deepest).unwrap().ino(), level);
     }
     put(&deepest.join("leaf"), b"made").unwrap();
-    let open = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let open = || {
+        let listing = std::fs::read_dir("/proc/self/fd").unwrap();
+        let names: std::io::Result<Vec<_>> = listing.collect();
+        names.unwrap().len()
+    };
     let counts = std::cell::RefCell::new(Vec::new());
     let mounted = |dir: &std::fs::File| {
         let depth = depths[&dir.metadata()?.ino()];
@@ -373,9 +377,8 @@ fn walked_with_one_descriptor_a_level() {
         "the root and each directory: {counts:?}"
     );
     assert_eq!(counts[0].0, 0, "the root first: {counts:?}");
-    let base = counts[0].1;
     for (depth, count) in &counts {
-        assert_eq!(count - base, *depth, "one descriptor a level: {counts:?}");
+        assert_eq!(*count, before + depth, "one descriptor a level: {counts:?}");
     }
     std::mem::forget(scratch);
 }
@@ -5298,28 +5301,30 @@ fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_f
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
     let session = crate::storage::recovery::session_at(3, 0);
     let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, foreign);
-    let accepted = rig.admitted(&authority);
-    if !head {
-        assert_eq!(super::binding::authority_pair(&authority), Some(own));
-        assert_eq!(accepted, Err(Refused::new("pair")));
-        return;
+    for serial in ["", "vol0123456789abcdef0"] {
+        let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
+        rig.serial = serial.to_owned();
+        let accepted = rig.admitted(&authority);
+        if !head {
+            assert_eq!(super::binding::authority_pair(&authority), Some(own));
+            assert_eq!(accepted, Err(Refused::new("pair")), "{serial:?}");
+            continue;
+        }
+        assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
+        assert_eq!(accepted, Ok(foreign), "{serial:?}");
+        rig.pair = own;
+        assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+        let (handed, refused) = handoff(&mut rig, accepted.unwrap());
+        assert_eq!(
+            handed,
+            Some(foreign),
+            "the binding's pair, against the foreign pair the admission accepted, serial {serial:?}"
+        );
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
     }
-    assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
-    assert_eq!(accepted, Ok(foreign));
-    rig.pair = own;
-    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
-    assert_eq!(
-        handed,
-        Some(foreign),
-        "the binding's pair, against the foreign pair the admission accepted"
-    );
-    assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
-    drop(rig);
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
 }
@@ -5364,6 +5369,53 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
 }
 
 #[test]
+fn a_rig_is_idle_with_no_registration_standing_and_no_stop_unproven_and_the_owner_s_stop_reads_it()
+{
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    assert!(rig.idle(), "a rig that started no driver");
+    rig.unstopped = true;
+    assert!(!rig.idle(), "behind an unproven stop");
+    rig.unstopped = false;
+    let registration = crate::native::registration_tests::registered(&env, &arena);
+    rig.registration = Some(registration);
+    assert!(!rig.idle(), "while a registration stands");
+    let recorder = std::sync::Arc::new(crate::native::registration_tests::Recorder::new());
+    let minute = std::time::Duration::from_secs(60);
+    let watchdog = crate::native::Watchdog::arm(minute, recorder).unwrap();
+    let registration = rig.registration.take().unwrap();
+    assert!(registration.unregister(&watchdog).is_ok());
+    assert!(rig.idle(), "behind the registration's undo");
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+
+    let commands = include_str!("commands.rs");
+    let body = &commands[commands.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let stop = concat!(
+        "    let idle = rig.idle();\n",
+        "    drop(rig);\n",
+        "    drop(guard);\n",
+        "    let stopped = tenure_stopped(idle, (env, arena));\n",
+    );
+    assert_eq!(body.matches(stop).count(), 1, "{body}");
+    for (call, count) in [("finish(", 0), ("tenure_stopped(", 1), ("forget(", 0)] {
+        assert_eq!(body.matches(call).count(), count, "{call}");
+    }
+    let finished = concat!(
+        "pub(crate) fn tenure_stopped(idle: bool, pair: Teardown) -> Stopped {\n",
+        "    tenure_stopped_by(idle, pair, |(env, arena)| finish(env, arena))\n",
+        "}\n",
+    );
+    assert_eq!(commands.matches(finished).count(), 1);
+}
+
+#[test]
 fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock()
  {
     use super::commands::{tenure_stopped_by, yielded};
@@ -5392,34 +5444,41 @@ fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_enviro
         assert!(rig.registration.is_none(), "{retained}");
         let idle = rig.idle();
         drop(rig);
-        let mut finished = Vec::new();
+        let ranges = log.mapped();
+        assert!(!ranges.is_empty(), "the arena's mappings");
+        let mut finished = 0;
         let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| {
-            let recorder = std::sync::Arc::new(crate::native::registration_tests::Recorder::new());
-            let (watchdog, _clock) = crate::native::watchdog_tests::scripted(recorder);
-            let ended = env.finish_with(&watchdog, |finalizer| {
-                finished.push(format!("{finalizer:?}"))
-            });
-            assert!(ended.is_ok(), "the stand-in's finish ends");
+            finished += 1;
+            drop(env);
             match arena.release() {
                 Ok(crate::storage::Released::Complete) => Ok(()),
                 _ => Err("the arena stayed held".to_owned()),
             }
         });
         let unmapped = log.calls(Op::Unmap);
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let spans: Vec<(usize, usize)> = (maps.lines())
+            .filter_map(|line| line.split(' ').next()?.split_once('-'))
+            .map(|(from, to)| {
+                let address = |text| usize::from_str_radix(text, 16).unwrap();
+                (address(from), address(to))
+            })
+            .collect();
+        let mapped = |&(base, len): &(usize, usize)| {
+            let within = |&(from, to): &(usize, usize)| from <= base && base + len <= to;
+            spans.iter().any(within)
+        };
         match retained {
             true => {
                 assert!(matches!(stopped, Stopped::Unproven(_)), "{stopped:?}");
                 assert!(unmapped.is_empty(), "the kept arena stays mapped");
-                assert!(finished.is_empty(), "the kept environment is not finished");
+                assert!(ranges.iter().all(mapped), "the kept arena's ranges stand");
+                assert_eq!(finished, 0, "the kept environment is not finished");
             }
             false => {
                 assert_eq!(stopped, Stopped::Clean, "the idle rig's stop finishes both");
                 assert!(!unmapped.is_empty(), "the released arena unmaps");
-                let order = ["Timers", "Environment"];
-                assert_eq!(
-                    finished, order,
-                    "the idle rig's environment is finished once"
-                );
+                assert_eq!(finished, 1, "the idle rig's pair is finished once");
             }
         }
         let custody = (0, Some(BOOT.to_owned()), false);

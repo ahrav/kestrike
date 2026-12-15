@@ -2882,6 +2882,55 @@ fn a_clean_stop_refused_at_the_owner_line_s_bound_keeps_the_earlier_owner_file()
 }
 
 #[test]
+fn a_clean_stop_publishes_an_owner_line_of_the_bound_s_length_and_refuses_one_byte_more() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    zero(&mut rig, dir, &shape()).unwrap();
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let rest = file.line().len() - rig.serial.len();
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    rig.serial = "a".repeat(state::OWNER_LIMIT - rest);
+    let whole = clean_stop(&mut rig, tenure).unwrap();
+    let line = whole.line();
+    assert_eq!(
+        line.len(),
+        state::OWNER_LIMIT,
+        "a line of the bound's length"
+    );
+    let (owner, scope, _) = kept(&rig, dir);
+    assert_eq!(owner.as_ref(), Some(&line), "the writer admits its bound");
+    let digest = super::tools::sha256_of(line.as_bytes());
+    let scope = scope.and_then(|scope| OwnerScope::parse(&scope));
+    assert_eq!(scope.map(|scope| scope.owner_sha256), Some(digest));
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    rig.serial.push('a');
+    let standing = kept(&rig, dir);
+    let cut = clean_stop(&mut rig, tenure).unwrap_err();
+    let past = format!("owner-file {} bytes", state::OWNER_LIMIT + 1);
+    assert_eq!(cut, Cut::new(past), "one byte past the bound");
+    assert!(
+        kept(&rig, dir) == standing,
+        "the refused stop writes nothing"
+    );
+    rig.serial.pop();
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert!(hits.iter().all(|&hit| hit == Outcome::Hit), "{hits:?}");
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
 fn the_arena_holds_a_sequence_block_of_the_largest_class_for_each_large_object() {
     let extent = crate::storage::EXTENT_PAYLOAD as usize;
     let five = |keys| Shape {
@@ -8663,6 +8712,7 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
     let past = format!("owner-scope {} bytes", state::SCOPE_LIMIT + 1);
     assert_eq!(cut, Cut::new(past), "the writer's bound");
+    assert!(!rig.attached());
     let standing = state::read(dir, state::OWNER).unwrap();
     assert_eq!(standing, owned, "the earlier owner file stands");
     assert_eq!(state::read(dir, state::SCOPE).unwrap(), scoped);
@@ -8826,6 +8876,19 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
             "{kind:?}"
         );
     }
+    let narrower = pools_with(
+        TestPlatform::heap(4096),
+        (read, BUFFER_BYTES),
+        (2 * read, BUFFER_BYTES),
+        BUFFER_BYTES / 2,
+        2,
+    );
+    let (made, shaped) = (PoolKind::Maintenance, PoolKind::Maintenance);
+    let (made, shaped) = (narrower.report(made), of_shape.report(shaped));
+    assert_eq!(
+        (made.count, 2 * made.buffer_len),
+        (shaped.count, shaped.buffer_len)
+    );
     let rows = [
         ("the shape's pools", &of_shape),
         ("one more", &one_more),
@@ -8841,22 +8904,20 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
     );
     assert_eq!(
         charges[2], charges[0],
-        "the attach charges no maintenance stride: {charges:?}"
+        "a stride past the device's transfer charges as the shape's: {charges:?}"
+    );
+    let (_, narrow) = attach_held(&narrower);
+    assert!(
+        narrow < charges[0],
+        "a stride below the device's transfer lowers the charge: {narrow} {charges:?}"
     );
 }
 
-fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
+fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
     let reference = Scratch::new();
     let mut rig = Sim::new(arena, broad().bytes);
     let file = filled(&mut rig, reference.path(), super::owner::ENGINE_BUDGET).unwrap();
     let charge = charge_of(&mut rig, &file).unwrap();
-    let window = u64::from(BUFFER_BYTES) / crate::storage::IO_UNIT as u64;
-    assert!(u64::from(file.captured.named.units) > window, "{file:?}");
-    let mut single = file.clone();
-    single.captured.named.units = 1;
-    let one = charge_of(&mut rig, &single).unwrap();
-    let dry = super::shape::charged(&broad()).unwrap();
-    assert!(one < charge && dry < charge, "{one} {dry} {charge}");
 
     let control = Scratch::new();
     let mut rig = Sim::new(arena, broad().bytes);
@@ -8877,6 +8938,19 @@ fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
         (record.open, record.reason_code.as_str(), record.fallback),
         (Opened::Warm, "Open", false)
     );
+    (file, charge)
+}
+
+fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
+    let (file, charge) = attach_held(arena);
+    let window = u64::from(BUFFER_BYTES) / crate::storage::IO_UNIT as u64;
+    assert!(u64::from(file.captured.named.units) > window, "{file:?}");
+    let mut single = file.clone();
+    single.captured.named.units = 1;
+    let mut rig = Sim::new(arena, broad().bytes);
+    let one = charge_of(&mut rig, &single).unwrap();
+    let dry = super::shape::charged(&broad()).unwrap();
+    assert!(one < charge && dry < charge, "{one} {dry} {charge}");
 
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -8924,7 +8998,7 @@ fn a_clean_stop_over_an_arena_on_node_one_charges_as_the_same_pools_on_node_zero
     .unwrap();
     let platform = TestPlatform::heap(4096);
     platform.fake_page_nodes(vec![1]);
-    let arena = super::shape::heap_arena(&validated, platform).unwrap();
+    let arena = super::shape::unbudgeted_arena(&validated, platform).unwrap();
     assert_eq!(arena.placement().nodes, one);
     let of_shape = broad().arena(TestPlatform::heap(4096));
     for kind in PoolKind::ALL {
@@ -8951,7 +9025,7 @@ fn the_planner_charges_an_arena_of_1_gib_pages_and_one_with_an_empty_pool_as_the
         }
         .validate()
         .unwrap();
-        super::shape::heap_arena(&validated, TestPlatform::heap(4096)).unwrap()
+        super::shape::unbudgeted_arena(&validated, TestPlatform::heap(4096)).unwrap()
     };
     let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
         .map(|kind| shaped.pool(kind))
@@ -9277,6 +9351,9 @@ fn the_stop_s_snapshot_of_a_table_that_reports_reservation_limits_plans_the_buil
         capacity: 1 << 26,
     };
     assert_eq!(facts.identity, identity);
+    let start = include_str!("binding.rs") == include_str!("binding_start.rs");
+    let shown = format!("{facts:?}");
+    assert!(start || shown.contains("block_write: Atomic"), "{shown}");
     let decoded = facts.identify.decoded().unwrap();
     assert_eq!(
         (decoded.sectors, decoded.sector_size, decoded.awupf),

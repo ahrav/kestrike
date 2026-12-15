@@ -348,7 +348,7 @@ pub(crate) fn planned(
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    let free = heap_arena(&fresh, TestPlatform::heap(PAGE))?;
+    let free = unbudgeted_arena(&fresh, TestPlatform::heap(PAGE))?;
     let authority = match disk.reservation_limits() {
         Some(limits) => ServingAuthority::fixture_limits_under(limits, session),
         None => ServingAuthority::fixture_under(session),
@@ -370,7 +370,7 @@ pub(crate) fn planned(
     Ok(charge)
 }
 
-pub(crate) fn heap_arena(
+pub(crate) fn unbudgeted_arena(
     config: &ValidatedBufferConfig,
     platform: TestPlatform,
 ) -> Result<BufferArena<TestPlatform>, String> {

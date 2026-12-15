@@ -246,8 +246,9 @@ measure build, its `cargo test -v --locked -p kestrike --lib --release --no-run`
 twice on an aarch64 host of 32 vCPUs (Neoverse V2) and 256 GiB, in 31 minutes and 47 seconds and in 31 minutes
 and 26 seconds, and `/usr/bin/time -v` read the peak resident size of its largest process as 27,759,384 KiB and
 27,760,652 KiB, about 26.5 GiB. A later block's measure build of this tree, under its manifest's one unit, read
-17,638,220 KiB in one run of 18 minutes on the same host. The first block's peak stands above 24 GiB, so that
-build does not finish on a host of 24 GiB.
+17,638,220 KiB in one run of 18 minutes on the same host. The entry of 2026-12-05 on the release profile in
+`docs/DECISIONS.md` records an earlier one-unit build of the library test target that passed 23 GiB and did not
+finish inside 24 GiB.
 
 ## Commands
 

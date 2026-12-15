@@ -1960,6 +1960,26 @@ fn the_gated_command_hands_its_owner_the_exercise_s_seed_and_key_count() {
     }
 }
 
+#[test]
+fn the_gated_tenure_finishes_the_environment_and_the_arena_behind_an_idle_rig_whose_stop_is_proven()
+{
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let stop = concat!(
+        "    let proven = matches!(tenured.stopped, Stopped::Clean | Stopped::Unfinished(_));\n",
+        "    let idle = rig.idle() && proven;\n",
+        "    drop(rig);\n",
+        "    drop(guard);\n",
+        "    let stopped = match released_when(idle, (env, arena)) {\n",
+        "        Some((env, arena)) => match finish(env, arena) {\n",
+    );
+    assert_eq!(body.matches(stop).count(), 1, "{body}");
+    for (call, count) in [("finish(", 1), ("released_when(", 1), ("forget(", 0)] {
+        assert_eq!(body.matches(call).count(), count, "{call}");
+    }
+}
+
 fn custody_calls(source: &str) -> Vec<(&'static str, String)> {
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];

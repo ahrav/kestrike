@@ -3227,9 +3227,10 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
             .map(|(why, standing)| (why, standing == Standing::None));
         let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
         let unsynced = (format!("mappings: {eio:?}"), true);
+        let driver = ("wc-manifest: Wc(Kernel)".to_owned(), true);
         match at_state {
             true => assert_eq!(why, Some(unsynced), "the state directory's sync fails"),
-            false => assert_ne!(why, Some(unsynced), "another directory's sync fails"),
+            false => assert_eq!(why, Some(driver), "the removal passes and the bind goes on"),
         }
     }
 }

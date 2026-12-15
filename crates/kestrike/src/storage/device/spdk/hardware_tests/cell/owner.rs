@@ -294,7 +294,7 @@ impl Shape {
         platform: TestPlatform,
     ) -> Result<BufferArena<TestPlatform>, String> {
         let validated = self.pools()?;
-        super::shape::heap_arena(&validated, platform)
+        super::shape::unbudgeted_arena(&validated, platform)
     }
 
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
@@ -1214,7 +1214,7 @@ pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), 
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
 }
 
-/// `open` goes directly to a cold open if the owner file is absent, is noncanonical, or names another serial. For a canonical owner file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves both the owner file and the scope line. If `placed` or `sourced` refuses the scoped file, `open` goes directly to a cold open. If all three checks accept the file, `open` attempts a warm load. If the load is refused with a code and the refused warm volume shuts, `open` attempts a cold open under the next session. A refused warm attach, a read-step failure, a terminal replay, a load that reaches no refusal code, or a failed shut of the warm volume ends `open` refused with the owner file and the scope line kept. Before attaching cold, `open` removes the owner file if present and syncs the directory even if the file was absent.
+/// `open` goes directly to a cold open if the owner file is absent, is noncanonical, or names another serial. For a canonical owner file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. If `placed` or `sourced` refuses the scoped file, `open` goes directly to a cold open. If all three checks accept the file, `open` attempts a warm load. If the load is refused with a code and the refused warm volume shuts, `open` attempts a cold open under the next session. `open` returns `Refused` and preserves the owner file and scope line on a refused warm attach, a terminal replay, a load that reaches no refusal code, or a failed warm-volume shutdown. A wait poll that reads `Some(failure)` from `rig.read_failure()` returns `Replayed::Terminal(failure)`. Before attaching cold, `open` removes the owner file if present and syncs the directory even if the file was absent.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
