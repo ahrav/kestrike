@@ -110,6 +110,8 @@ struct Index {
     /// The names of the macros whose parsed inputs enclose the visited
     /// node, outermost first.
     macro_names: Vec<String>,
+    /// Each set holds the constant names of one enclosing block's macro definitions.
+    macro_defined: Vec<BTreeSet<String>>,
 }
 
 pub(super) fn parse(path: &str, text: &str) -> File {
@@ -129,6 +131,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         history_ending: false,
         is_failure_impl: false,
         macro_names: Vec::new(),
+        macro_defined: Vec::new(),
     };
     match syn::parse_file(text) {
         Ok(file) if index.active(&file.attrs) => index.visit_file(&file),
@@ -615,7 +618,7 @@ impl<'ast> Visit<'ast> for Index {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) if self.active(&item.attrs) => {
-                    let value = if self.macro_names.is_empty() {
+                    let value = if self.macro_names.is_empty() && !self.macro_defines(&item.ident) {
                         literal(&item.expr).map_or(
                             Value::Unknown("unsupported local constant initializer"),
                             Value::Text,
@@ -632,13 +635,32 @@ impl<'ast> Visit<'ast> for Index {
                     self.bind(&item.sig.ident, Binding::Callable(id, Callee::Item));
                 }
                 Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
-                    defined.extend(macro_constants(&node.mac.tokens));
+                    defined.extend(self.macro_constants(&node.mac.tokens));
                 }
                 Stmt::Macro(node) if self.active(&node.attrs) => {
-                    declared.extend(macro_constants(&node.mac.tokens));
+                    let names = self.macro_constants(&node.mac.tokens);
+                    if token_names(&node.mac.tokens)
+                        .iter()
+                        .any(|name| name == "macro_rules")
+                    {
+                        defined.extend(names);
+                    } else {
+                        declared.extend(names);
+                    }
                 }
                 _ => {}
             }
+        }
+        let hidden: Vec<usize> = declared
+            .iter()
+            .chain(&defined)
+            .filter_map(|name| match self.lookup(name) {
+                Some(&Binding::Callable(id, _)) => Some(id),
+                Some(Binding::Rule(..)) | None => None,
+            })
+            .collect();
+        for id in hidden {
+            self.mark_reassigned(id);
         }
         let unknown = || Binding::item(Value::Unknown(MACRO_CONSTANT));
         if let Some(scope) = self.scopes.last_mut() {
@@ -647,13 +669,15 @@ impl<'ast> Visit<'ast> for Index {
                 scope.entry(constant).or_insert_with(unknown);
             }
             // A definition's body expands at each call site, nested blocks and functions included.
-            for constant in defined {
-                scope.insert(constant, unknown());
+            for constant in &defined {
+                scope.insert(constant.clone(), unknown());
             }
         }
+        self.macro_defined.push(defined);
         for stmt in &block.stmts {
             self.visit_stmt(stmt);
         }
+        self.macro_defined.pop();
         self.scopes.pop();
     }
 
@@ -942,6 +966,22 @@ impl Index {
         self.file.functions[id].changed = true;
     }
 
+    fn macro_defines(&self, ident: &Ident) -> bool {
+        let name = name(ident);
+        self.macro_defined.iter().any(|names| names.contains(&name))
+    }
+
+    fn macro_constants(&self, tokens: &TokenStream) -> Vec<String> {
+        let mut names: Vec<String> = token_names(tokens)
+            .into_iter()
+            .filter(|name| {
+                constant_shaped(name) || matches!(self.lookup(name), Some(Binding::Rule(_, true)))
+            })
+            .collect();
+        names.extend(const_names(tokens));
+        names
+    }
+
     fn mark_place(&mut self, expr: &Expr) {
         match expr {
             Expr::Assign(node) => self.mark_written(&node.left),
@@ -1059,13 +1099,6 @@ fn assigns(op: syn::BinOp) -> bool {
             | BinOp::ShlAssign(_)
             | BinOp::ShrAssign(_)
     )
-}
-
-fn macro_constants(tokens: &TokenStream) -> impl Iterator<Item = String> {
-    let names = token_names(tokens)
-        .into_iter()
-        .filter(|name| constant_shaped(name));
-    names.chain(const_names(tokens))
 }
 
 fn const_names(stream: &TokenStream) -> BTreeSet<String> {

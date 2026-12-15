@@ -324,6 +324,10 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
         ),
         ("wrap! { fn inner() {} }", Some("own")),
         ("show!(OTHER_TEXT);", Some("own")),
+        (
+            "#[cfg(any())] macro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }",
+            Some("own"),
+        ),
     ] {
         let source = format!(
             "const RULE_TEXT: &str = \"own\";\nfn caller() {{\n{block}\nFailure::Violation(0, RULE_TEXT);\n}}"
@@ -361,6 +365,22 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
         (
             "fn caller() {\nconst rule_text: &str = \"inner\";\n{\nwrap! { const rule_text: &str = \"hidden\"; }\nFailure::Violation(0, rule_text);\n}\n}",
             "fixture.rs:6:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst rule_text: &str = \"inner\";\n{\ndeclare!(rule_text);\nFailure::Violation(0, rule_text);\n}\n}",
+            "fixture.rs:6:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\nwrap! { macro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; } }\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "fixture.rs:7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n{\nconst RULE_TEXT: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
+            "fixture.rs:8:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nfn inner() {\nconst RULE_TEXT: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
+            "fixture.rs:8:1: a macro's input declares the rule constant",
         ),
     ] {
         let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
@@ -1011,6 +1031,14 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         (
             r#"macro_rules! rebind { ($p:ident) => { let $p = |_: &str| {}; }; }
                fn run() { let send = |rule| Violation { rule }; rebind!(send); send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; { wrap! { const send: u8 = 0; } send = other; } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let send = |rule| Violation { rule }; send("kept"); { wrap! { const send: u8 = 0; } send(unknown()); } }"#,
             "send can be reassigned",
         ),
         (
