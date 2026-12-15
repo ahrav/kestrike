@@ -230,6 +230,7 @@ pub struct RunValue {
     /// The job whose `steps` hold the value, or the empty name for a line the reader refuses to
     /// place.
     pub job: String,
+    pub step: String,
     /// The command text [`run_values`] reads from the value, or the text of a line it refuses to
     /// place.
     pub text: String,
@@ -355,6 +356,7 @@ pub fn run_values(text: &str) -> Vec<RunValue> {
     if let Err((text, refusal)) = workflow(&lines, &mut values) {
         values.push(RunValue {
             job: String::new(),
+            step: String::new(),
             text,
             refusal: Some(refusal),
         });
@@ -432,8 +434,11 @@ fn mapping_below<'a>(
 
 fn workflow(lines: &[&str], values: &mut Vec<RunValue>) -> Result<(), Unplaced> {
     let start = first(lines, 0, lines.len()).map_or(0, |(index, _)| {
-        let marker = lines[index].strip_prefix("---");
-        index + usize::from(marker.is_some_and(|tail| open(tail.trim_start_matches([' ', '\t']))))
+        let marker = lines[index].strip_prefix("---").filter(|tail| {
+            tail.is_empty()
+                || (tail.starts_with([' ', '\t']) && open(tail.trim_start_matches([' ', '\t'])))
+        });
+        index + usize::from(marker.is_some())
     });
     let (top, _) = entries(lines, start, 0, None)?;
     for jobs in top.iter().filter(|entry| entry.name == "jobs") {
@@ -521,18 +526,31 @@ fn step(
     if stop < end {
         return Err((split(lines[stop]).1.to_owned(), UNKEYED));
     }
+    let name = keys
+        .iter()
+        .find(|entry| entry.name == "name")
+        .map_or("", |entry| {
+            uncommented(entry.tail).trim_end_matches([' ', '\t'])
+        });
     for run in keys.iter().filter(|entry| entry.name == "run") {
         values.push(run_value(
             &lines[run.line + 1..run.end],
             column,
             run.tail,
+            name,
             job,
         )?);
     }
     Ok(())
 }
 
-fn run_value(range: &[&str], column: usize, value: &str, job: &str) -> Result<RunValue, Unplaced> {
+fn run_value(
+    range: &[&str],
+    column: usize,
+    value: &str,
+    step: &str,
+    job: &str,
+) -> Result<RunValue, Unplaced> {
     let shallow = |line: &str| spaces(line) <= column;
     let noted = |line: &str| shallow(line) && split(line).1.starts_with('#');
     let outside = |line: &str| line.chars().any(|c| !c.is_ascii() && is_python_space(c));
@@ -608,6 +626,7 @@ fn run_value(range: &[&str], column: usize, value: &str, job: &str) -> Result<Ru
     };
     Ok(RunValue {
         job: job.to_owned(),
+        step: step.to_owned(),
         text,
         refusal,
     })
@@ -632,33 +651,27 @@ pub(crate) fn receipt_credit(job: &str) -> String {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn credit(text: &str, job: &str) -> String {
-    const CREDIT: &str = "\n      - name: Obligation receipt and credit\n";
+    const CREDIT: &str = "Obligation receipt and credit";
     if let Some(character) = foreign(text) {
         panic!(
             "{WORKFLOW} holds U+{:04X}, which the run reader refuses",
             u32::from(character)
         );
     }
-    let jobs = workflow_jobs(text);
-    let mut steps = jobs.get(job).split(CREDIT).skip(1);
-    let body = steps
-        .next()
-        .unwrap_or_else(|| panic!("{job} has a credit step"));
-    assert!(steps.next().is_none(), "{job} has one credit step");
-    let step = body.split_once("\n      - ").map_or(body, |(step, _)| step);
-    let [value]: [RunValue; 1] = run_values(&format!("jobs:\n  {job}:\n    steps:{CREDIT}{step}"))
+    let values = run_values(text);
+    if let Some(unplaced) = values.iter().find(|value| value.job.is_empty()) {
+        panic!("{WORKFLOW}: {:?}: {}", unplaced.refusal, unplaced.text);
+    }
+    let [value]: [&RunValue; 1] = values
+        .iter()
+        .filter(|value| value.job == job && value.step == CREDIT)
+        .collect::<Vec<_>>()
         .try_into()
-        .unwrap_or_else(|_| panic!("{job}'s credit step has one run command"));
+        .unwrap_or_else(|_| panic!("{job} has one credit step with one run command"));
     let command = value
         .command()
-        .unwrap_or_else(|refusal| panic!("{job}'s credit step: {refusal}: {body}"));
-    assert!(!command.is_empty(), "{job}: {body}");
-    assert!(
-        run_values(text)
-            .iter()
-            .any(|step| step.job == job && step.command() == Ok(command)),
-        "{job}'s credit command is the run value of none of its steps: {command}"
-    );
+        .unwrap_or_else(|refusal| panic!("{job}'s credit step: {refusal}: {}", value.text));
+    assert!(!command.is_empty(), "{job}'s credit step runs no command");
     command.to_owned()
 }
 

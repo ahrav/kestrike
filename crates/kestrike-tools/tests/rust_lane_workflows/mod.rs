@@ -1872,8 +1872,9 @@ fn the_jobs_follow_python_s_line_rules_and_the_runs_stand_on_step_items_of_a_syn
         lane_commands(SYNTHETIC).err().as_deref(),
         Some("a run value calls the lane loom behind its first call")
     );
-    let value = |job: &str, text: &str, refusal| workflow::RunValue {
+    let value = |job: &str, step: &str, text: &str, refusal| workflow::RunValue {
         job: job.to_owned(),
+        step: step.to_owned(),
         text: text.to_owned(),
         refusal,
     };
@@ -1882,24 +1883,38 @@ fn the_jobs_follow_python_s_line_rules_and_the_runs_stand_on_step_items_of_a_syn
         [
             value(
                 "quint-shard",
+                "first",
                 "bash scripts/rust-lane.sh workspace first",
                 None
             ),
-            value("quint-shard", "bash scripts/rust-lane.sh miri", None),
-            value("miri", "bash scripts/rust-lane.sh summary miri", None),
+            value(
+                "quint-shard",
+                "lane",
+                "bash scripts/rust-lane.sh miri",
+                None
+            ),
+            value(
+                "miri",
+                "dropped",
+                "bash scripts/rust-lane.sh summary miri",
+                None
+            ),
             value(
                 "rc11",
+                "other words",
                 "bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom",
                 None,
             ),
-            value("rc11", "bash scripts/rust-lane.sh fuzz", None),
+            value("rc11", "", "bash scripts/rust-lane.sh fuzz", None),
             value(
                 "rc11",
+                "literal",
                 "bash scripts/rust-lane.sh loom",
                 Some("the run block is no `>-` block"),
             ),
             value(
                 "miri",
+                "folded",
                 "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
                 Some("a blank line stands inside the run block"),
             ),

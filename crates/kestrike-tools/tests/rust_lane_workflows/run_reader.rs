@@ -350,18 +350,28 @@ fn the_credit_step_keeps_each_character_of_its_line_until_the_run_reader_judges_
 #[cfg(target_os = "linux")]
 #[test]
 fn a_credit_step_in_a_job_s_block_scalar_supplies_no_command() {
-    let text = concat!(
+    let note = concat!(
         "name: x\njobs:\n  miri:\n    note: |\n",
         "      - name: Obligation receipt and credit\n        run: bash scripts/fake.sh\n",
-        "    steps:\n      - name: build\n        run: true\n",
+        "    steps:\n",
     );
-    let refusal = std::panic::catch_unwind(|| workflow::credit(text, "miri"))
-        .expect_err("the credit text in the block scalar is refused");
-    let message = refusal.downcast_ref::<String>().map_or("", String::as_str);
-    assert!(
-        message.contains("miri's credit command is the run value of none of its steps"),
-        "{message}"
+    for steps in [
+        "      - name: build\n        run: true\n",
+        "      - name: other\n        run: bash scripts/fake.sh\n",
+    ] {
+        let text = format!("{note}{steps}");
+        let refusal = std::panic::catch_unwind(|| workflow::credit(&text, "miri"))
+            .expect_err("the credit text in the block scalar is refused");
+        let message = refusal.downcast_ref::<String>().map_or("", String::as_str);
+        assert_eq!(
+            message, "miri has one credit step with one run command",
+            "{text}"
+        );
+    }
+    let real = format!(
+        "{note}      - name: Obligation receipt and credit\n        run: bash scripts/real.sh\n"
     );
+    assert_eq!(workflow::credit(&real, "miri"), "bash scripts/real.sh");
 }
 
 #[test]
@@ -378,6 +388,10 @@ fn a_document_start_line_opens_the_workflow() {
     assert_eq!(
         command(&format!("{text}---\n")),
         Err(format!("{UNKEYED}: ---"))
+    );
+    assert_eq!(
+        command(&format!("---#note\n{}", &text[4..])),
+        Err(format!("{UNKEYED}: ---#note"))
     );
 }
 
