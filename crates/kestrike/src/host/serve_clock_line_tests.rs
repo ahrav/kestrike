@@ -31,6 +31,7 @@ use crate::storage::warm_sim::storage;
 use crate::storage::{EngineBudget, LoadCause, LoadRefusal};
 
 const IN_CHILD: &str = "host::serve::clock_line_tests::a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_behind_the_child_s_exit";
+const RETURNED: &str = "the bring-up returned";
 const KEYS: [&str; 12] = [
     "line",
     "shard",
@@ -360,7 +361,7 @@ fn a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_be
         held_for_the_clock(&ended, reason);
         // The supervisor splits the capture at each line feed. The held line equals the parent's
         // expectation only where its own line feed separates it from this line.
-        eprintln!("the bring-up returned");
+        eprintln!("{RETURNED}");
         return;
     }
     let child = ExactChild::spawn(IN_CHILD, &[]).expect("the child starts");
@@ -370,15 +371,20 @@ fn a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_be
         exact_child::credited(IN_CHILD, &outcome),
         "the child ran the case: {outcome:?}"
     );
-    let lines: Vec<&str> = (stderr.iter().map(String::as_str))
-        .filter(|line| line.starts_with("line=held-load "))
-        .collect();
+    let returned = stderr.iter().position(|line| line == RETURNED);
+    let ahead = returned.map(|returned| {
+        (stderr.iter().take(returned).map(String::as_str))
+            .filter(|line| line.starts_with("line=held-load "))
+            .collect::<Vec<&str>>()
+    });
     let world = world(false);
     let ended = incarnation(&world, untrusted(Untrusted::Missing), run, &mut Vec::new());
     assert_eq!(
-        lines,
-        [line(ended.renewed, run, reason).trim_end_matches('\n')],
-        "{stderr:?}"
+        ahead,
+        Some(vec![
+            line(ended.renewed, run, reason).trim_end_matches('\n')
+        ]),
+        "one held line ahead of the child's closing line: {stderr:?}"
     );
 }
 
