@@ -1291,6 +1291,7 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
         (false, 0, false),
         (true, 1, false),
         (true, 2, true),
+        (true, 2, false),
         (false, 0, true),
     ];
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
