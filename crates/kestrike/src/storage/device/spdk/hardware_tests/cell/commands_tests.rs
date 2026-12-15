@@ -775,6 +775,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
     use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ, kernel_node};
     const END: u64 = 10_000_000;
     const WINDOW_END: u64 = 9_000_000;
+    const BEHIND_THE_READ: i32 = 5;
     const UNRETURNED: &str = "the volume's block node did not return by the end of its limit";
     const UNREAD: &str = "the block node is unread: the clock is unread behind the release";
     const UNTIMED: &str = "the clock is unread behind the block node's read";
@@ -849,7 +850,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             "no reading behind the read",
             Some(END),
             Some(WHOLE_READ),
-            Some(5),
+            Some(BEHIND_THE_READ),
             Some(UNTIMED),
             Some((1, 5)),
             None,
@@ -888,12 +889,10 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             let (base, binding) = parting_on(&bound);
             let state = bound.state.as_path();
             let (_, boot) = bound.mappings.pair();
-            let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
-            let readings = std::cell::Cell::new(0);
-            let moved = |at: u64| now.store(at, Ordering::SeqCst);
+            let (now, readings) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
             let behind_release = || {
                 if let Some(("release", at)) = moves {
-                    moved(at);
+                    now.set(at);
                 }
             };
             let seams = Seams {
@@ -904,9 +903,12 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
             let clock = || {
                 readings.set(readings.get() + 1);
+                if let (Some(("read", at)), BEHIND_THE_READ) = (moves, readings.get()) {
+                    now.set(at);
+                }
                 match Some(readings.get()) == unread_at {
                     true => None,
-                    false => Some(now.fetch_add(1_000_000, Ordering::SeqCst) + 1_000_000),
+                    false => stepped(&now),
                 }
             };
             let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
@@ -917,13 +919,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                     (SERIAL, &binding),
                     "{row}: the read's serial and record"
                 );
-                let (now, read_at) = (now.clone(), moves.filter(|(step, _)| *step == "read"));
-                let node: NodeRead = Box::new(move || {
-                    if let Some((_, at)) = read_at {
-                        now.store(at, Ordering::SeqCst);
-                    }
-                    answer.map(str::to_owned)
-                });
+                let node: NodeRead = Box::new(move || answer.map(str::to_owned));
                 answer.is_some().then_some(node)
             };
             let hand = Hand {
@@ -973,7 +969,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 let resolved = behind.iter().all(|step| *step == "resolved");
                 assert!(resolved, "{row}: {steps:?}");
                 assert!(
-                    now.load(Ordering::SeqCst) >= WINDOW_END,
+                    now.get() >= WINDOW_END,
                     "{row}: the polls ran to the end of the read's limit"
                 );
                 continue;
