@@ -25,11 +25,12 @@ const WORKFLOW: &str = "env:\n  STABLE: \"1.99.0\"\n";
 const STAND_IN: &str = r#"#!/bin/bash
 if [ "$1" = --version ]; then
   echo "${STAND_IN_PROBE:-cargo 1.99.0 (0123abcd 2026-01-01)}"
-  exit 0
+  exit "${STAND_IN_PROBE_EXIT:-0}"
 fi
 id="${@: -1}"
-printf '%s\n' "$PWD" "$CARGO_TARGET_DIR" "$RUSTUP_TOOLCHAIN" "$CARGO_PROFILE_DEV_OPT_LEVEL" \
-  "$CARGO_PROFILE_DEV_DEBUG" "$*" > "$STAND_IN_RECORD"
+printf '%s\n' "$PWD" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" "$RUSTUP_TOOLCHAIN" \
+  "$CARGO_PROFILE_DEV_OPT_LEVEL" "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_TERM_COLOR" \
+  "${RUSTFLAGS-unset}" "$*" > "$STAND_IN_RECORD"
 mkdir -p "$CARGO_TARGET_DIR/debug"
 echo "     Running tests/storage_unit.rs ($CARGO_TARGET_DIR/debug/deps/storage_unit-0123456789abcdef)" >&2
 if [ -n "${STAND_IN_HOLD:-}" ]; then
@@ -66,10 +67,10 @@ echo "error: test failed, to rerun pass \`-p kestrike --test storage_unit\`" >&2
 exit 101
 "#;
 
-fn row(id: &str, old: &str) -> String {
+fn row(id: &str, path: &str, old: &str) -> String {
     format!(
         r#"{{"id": "{id}", "statement": {{"path": "{STATEMENT}", "text": "fn the_limit_holds()"}},
-  "mutant": {{"path": "{TARGET}", "old": "{old}", "new": "LIMIT: u32 = 5;", "expect": "planted"}}}}"#
+  "mutant": {{"path": "{path}", "old": "{old}", "new": "LIMIT: u32 = 5;", "expect": "planted"}}}}"#
     )
 }
 
@@ -103,11 +104,21 @@ impl Scratch {
     fn new() -> Self {
         let root = scratch_root().canonicalize().expect("the root resolves");
         let scratch = Self(make_temp_dir("judge-row-", &root).expect("a scratch directory"));
+        let outside = scratch.0.join("out/outside.rs");
+        let rows = [
+            row("d-limit-holds", TARGET, "LIMIT: u32 = 4;"),
+            row("d-old-absent", TARGET, "LIMIT: u32 = 9;"),
+            row("d-old-twice", TARGET, "u32"),
+            row("d-path-parent", "../out/outside.rs", "LIMIT: u32 = 4;"),
+            row(
+                "d-path-absolute",
+                outside.to_str().expect("a text path"),
+                "LIMIT: u32 = 4;",
+            ),
+        ];
         let ledger = format!(
-            "{{\"schema\": 1, \"system\": \"kestrike\", \"rows\": [\n{},\n{},\n{}\n], \"excluded\": []}}\n",
-            row("d-limit-holds", "LIMIT: u32 = 4;"),
-            row("d-old-absent", "LIMIT: u32 = 9;"),
-            row("d-old-twice", "u32"),
+            "{{\"schema\": 1, \"system\": \"kestrike\", \"rows\": [\n{}\n], \"excluded\": []}}\n",
+            rows.join(",\n")
         );
         let files = [
             (".cargo/config.toml", "[build]\n"),
@@ -134,6 +145,7 @@ impl Scratch {
         let cargo = scratch.0.join("bin/cargo");
         fs::write(&cargo, STAND_IN).expect("the stand-in");
         fs::set_permissions(&cargo, Permissions::from_mode(0o755)).expect("its mode");
+        fs::write(&outside, "pub const LIMIT: u32 = 4;\n").expect("a file outside the tree");
         scratch.git(&["init", "--quiet"]);
         scratch.git(&["add", "--all"]);
         let identity = ["-c", "user.name=judge", "-c", "user.email=judge@localhost"];
@@ -145,8 +157,14 @@ impl Scratch {
         self.0.join("repo")
     }
 
+    /// Git on the scratch repository. A hook that runs the cases exports the variables that point
+    /// Git at its own repository, so each is removed and the command reaches `repo` alone.
     fn git(&self, args: &[&str]) -> String {
-        let git = Command::new("git")
+        let mut git = Command::new("git");
+        for name in kestrike_tools::git::REPOSITORY_VARIABLES {
+            git.env_remove(name);
+        }
+        let git = git
             .arg("-C")
             .arg(self.top())
             .args(args)
@@ -169,6 +187,11 @@ impl Scratch {
             .env("PATH", format!("{}:{path}", self.0.join("bin").display()))
             .env("TMPDIR", self.0.join("tmp"))
             .env("STAND_IN_RECORD", record)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("RUSTFLAGS", "-Copt-level=3")
+            .env("CARGO_BUILD_BUILD_DIR", self.0.join("out/elsewhere"))
+            .env("CARGO_TERM_COLOR", "always")
             .stdin(Stdio::null());
         tool
     }
@@ -190,8 +213,9 @@ impl Scratch {
         }
     }
 
-    /// One run of the row `id` in the grammar, with `extra` behind the receipt's words.
-    fn judge(&self, label: &str, id: &str, extra: &[&str], probe: Option<&str>) -> Judged {
+    /// One run of the row `id` in the grammar, with `extra` behind the receipt's words and `set`
+    /// in the tool's environment.
+    fn judge(&self, label: &str, id: &str, extra: &[&str], set: &[(&str, &str)]) -> Judged {
         let receipt = self.receipt(label);
         let receipt = receipt.to_str().expect("a text path");
         let grammar = [
@@ -205,9 +229,7 @@ impl Scratch {
         ];
         let words = [&grammar[..], &["--receipt", receipt], extra].concat();
         let mut tool = self.tool(&words, &self.0.join(format!("out/{label}.record")));
-        if let Some(probe) = probe {
-            tool.env("STAND_IN_PROBE", probe);
-        }
+        tool.envs(set.iter().copied());
         self.read(label, tool.output().expect("the tool starts"))
     }
 
@@ -260,7 +282,7 @@ fn ended(pid: i32) -> bool {
 #[test]
 fn a_live_run_exits_0_removes_its_copy_and_two_runs_give_equal_keys() {
     let scratch = Scratch::new();
-    let first = scratch.judge("first", "d-limit-holds", &[], None);
+    let first = scratch.judge("first", "d-limit-holds", &[], &[]);
     let line = format!("d-limit-holds: live: credited: 1 of 1 selected tests ok: {TEST}\n");
     assert_eq!(
         (first.code, first.stdout.as_str(), first.stderr.as_str()),
@@ -273,14 +295,17 @@ fn a_live_run_exits_0_removes_its_copy_and_two_runs_give_equal_keys() {
         .parent()
         .expect("the copy stands in the judge's directory");
     assert_eq!(made.parent(), Some(scratch.0.join("tmp").as_path()));
-    assert_eq!(build, made.join("target"), "the build directory");
+    assert_eq!(build, made.join("target"), "the target directory");
+    assert_eq!(Path::new(&record[2]), build, "the build directory");
     let command = format!("test --locked -p kestrike --test storage_unit -- --exact {TEST}");
-    assert_eq!(
-        record[2..],
-        ["1.99.0", "1", "line-tables-only", command.as_str()]
+    let values = ["1.99.0", "1", "line-tables-only", "never", "unset"];
+    assert_eq!(record[3..], [&values[..], &[command.as_str()]].concat());
+    assert!(
+        !scratch.0.join("out/elsewhere").exists(),
+        "a build outside the scratch directory"
     );
 
-    let second = scratch.judge("second", "d-limit-holds", &[], None);
+    let second = scratch.judge("second", "d-limit-holds", &[], &[]);
     assert_eq!(second.code, Some(0), "{}", second.stderr);
     let (one, two) = (
         first.receipt.expect("a receipt"),
@@ -331,8 +356,8 @@ fn a_live_run_exits_0_removes_its_copy_and_two_runs_give_equal_keys() {
 #[test]
 fn a_mutant_run_exits_1_with_the_planted_message_and_the_live_command_tool_and_inputs() {
     let scratch = Scratch::new();
-    let live = scratch.judge("live", "d-limit-holds", &[], None);
-    let mutant = scratch.judge("mutant", "d-limit-holds", &["--mutant"], None);
+    let live = scratch.judge("live", "d-limit-holds", &[], &[]);
+    let mutant = scratch.judge("mutant", "d-limit-holds", &["--mutant"], &[]);
     let detail = format!("{TEST}: failed: the planted limit is exceeded in {TARGET}");
     let line = format!("d-limit-holds: mutant: mismatch: {detail}\n");
     assert_eq!(
@@ -367,7 +392,8 @@ fn a_mutant_run_exits_1_with_the_planted_message_and_the_live_command_tool_and_i
 fn an_old_text_that_is_absent_or_stands_twice_exits_2_and_leaves_the_tree_unchanged() {
     let scratch = Scratch::new();
     for (id, count) in [("d-old-absent", 0), ("d-old-twice", 2)] {
-        let judged = scratch.judge(id, id, &["--mutant"], None);
+        fs::write(scratch.receipt(id), "an earlier run's receipt").expect("a standing file");
+        let judged = scratch.judge(id, id, &["--mutant"], &[]);
         let line = format!(
             "judge-row: the mutant's old text stands {count} times in {TARGET}, not once\n"
         );
@@ -375,9 +401,86 @@ fn an_old_text_that_is_absent_or_stands_twice_exits_2_and_leaves_the_tree_unchan
             (judged.code, judged.stdout.as_str(), judged.stderr.as_str()),
             (Some(2), "", line.as_str())
         );
-        assert!(judged.receipt.is_none(), "{id}: a receipt is written");
+        assert!(
+            judged.receipt.is_none(),
+            "{id}: a receipt stands behind the refusal"
+        );
         scratch.assert_untouched(id);
     }
+}
+
+/// A mutant's path that leaves the copy, by `..` or as an absolute path, is refused ahead of
+/// any write: the file it names outside the tree keeps its bytes.
+#[test]
+fn a_mutant_path_that_leaves_the_copy_exits_2_and_changes_no_file() {
+    let scratch = Scratch::new();
+    for id in ["d-path-parent", "d-path-absolute"] {
+        let judged = scratch.judge(id, id, &["--mutant"], &[]);
+        assert_eq!((judged.code, judged.stdout.as_str()), (Some(2), ""), "{id}");
+        let refused = judged.stderr.strip_prefix("judge-row: ");
+        assert!(
+            refused.is_some_and(|line| line.matches('\n').count() == 1),
+            "{id}: {}",
+            judged.stderr
+        );
+        assert!(judged.receipt.is_none(), "{id}: a receipt is written");
+        let outside = fs::read_to_string(scratch.0.join("out/outside.rs"));
+        assert_eq!(
+            outside.expect("the file outside"),
+            "pub const LIMIT: u32 = 4;\n",
+            "{id}"
+        );
+        scratch.assert_untouched(id);
+    }
+}
+
+/// The judge copies the commit, so an edit that no commit holds is neither judged nor lost: the
+/// stand-in reads the committed text in the copy, and the receipt holds the committed digest.
+#[test]
+fn a_run_judges_the_committed_tree_and_keeps_an_uncommitted_edit() {
+    let scratch = Scratch::new();
+    let target = scratch.top().join(TARGET);
+    let committed = fs::read(&target).expect("the mutant's target");
+    let edited = "pub const LIMIT: u32 = 5;\npub const DEPTH: u32 = 2;\n";
+    fs::write(&target, edited).expect("an uncommitted edit");
+    let judged = scratch.judge("edited", "d-limit-holds", &[], &[]);
+    assert_eq!(judged.code, Some(0), "{}{}", judged.stdout, judged.stderr);
+    let receipt = judged.receipt.expect("a receipt");
+    assert_eq!(
+        text(member(&receipt, &["key", "inputs", TARGET])),
+        kestrike_tools::python::hexdigest(&committed)
+    );
+    assert_eq!(fs::read_to_string(&target).expect("the target"), edited);
+    assert_eq!(
+        scratch.git(&["status", "--porcelain"]),
+        format!(" M {TARGET}\n")
+    );
+}
+
+/// The launcher builds the judge from the tree, so a tree whose judge or pin files differ from
+/// the commit's is refused, as is a temporary directory inside the tree.
+#[test]
+fn a_tree_that_differs_in_a_bound_file_and_a_scratch_place_inside_the_tree_exit_2() {
+    let scratch = Scratch::new();
+    let inside = scratch.top().join("crates");
+    let placed = [("TMPDIR", inside.to_str().expect("a text path"))];
+    let judged = scratch.judge("inside", "d-limit-holds", &[], &placed);
+    let line = "judge-row: no scratch directory: the temporary directory stands inside the tree\n";
+    assert_eq!((judged.code, judged.stderr.as_str()), (Some(2), line));
+    assert!(judged.receipt.is_none(), "a receipt is written");
+    scratch.assert_untouched("the run with its scratch place inside the tree");
+
+    let own = "crates/kestrike-tools/src/tools/judge_row/mod.rs";
+    fs::write(scratch.top().join(own), "// edited\n").expect("an uncommitted edit");
+    let judged = scratch.judge("differs", "d-limit-holds", &[], &[]);
+    let line = format!(
+        "judge-row: {own} of the tree differs from the one of HEAD, which a receipt binds\n"
+    );
+    assert_eq!(
+        (judged.code, judged.stderr.as_str()),
+        (Some(2), line.as_str())
+    );
+    assert!(judged.receipt.is_none(), "a receipt is written");
 }
 
 #[test]
@@ -451,7 +554,7 @@ fn a_command_line_outside_the_grammar_exits_2_with_one_line_and_writes_no_receip
 fn a_probe_of_another_release_exits_2_with_the_drift_in_its_receipt_and_starts_no_test() {
     let scratch = Scratch::new();
     let probe = "cargo 1.98.0 (0123abcd 2026-01-01)";
-    let judged = scratch.judge("drift", "d-limit-holds", &[], Some(probe));
+    let judged = scratch.judge("drift", "d-limit-holds", &[], &[("STAND_IN_PROBE", probe)]);
     let detail = format!("version drift: pinned 1.99.0, found {probe}");
     let line = format!("d-limit-holds: live: tool-failure: {detail}\n");
     assert_eq!(
@@ -466,6 +569,19 @@ fn a_probe_of_another_release_exits_2_with_the_drift_in_its_receipt_and_starts_n
         "a test started"
     );
     scratch.assert_untouched("the drifted run");
+
+    let failed = scratch.judge(
+        "failed",
+        "d-limit-holds",
+        &[],
+        &[("STAND_IN_PROBE_EXIT", "1")],
+    );
+    let line = "d-limit-holds: live: tool-failure: version drift: pinned 1.99.0, found nothing\n";
+    assert_eq!((failed.code, failed.stdout.as_str()), (Some(2), line));
+    assert!(
+        !scratch.0.join("out/failed.record").exists(),
+        "a test started"
+    );
 }
 
 #[test]

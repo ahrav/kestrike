@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::command::Selection;
-use super::copy::{Copy, WORKFLOW};
+use super::copy::{TreeCopy, WORKFLOW};
 use super::decide::{Capture, Ended, LIMIT, pinned};
 use crate::environ::{Environ, set};
 use crate::process::{self, GroupStop, GroupStopped, INTERRUPT, Leader, POLL};
@@ -22,6 +22,30 @@ use crate::test_run::start_leader;
 pub(super) const PROFILE: [(&str, &str); 2] = [
     ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
     ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
+];
+
+/// The variables of a caller that change what Cargo builds, where it builds or what a run
+/// prints, by the start of their names. `CARGO_BUILD_JOBS` stays: it changes a build's speed
+/// alone.
+const CLEARED_FAMILIES: [&str; 5] = [
+    "CARGO_BUILD_",
+    "CARGO_PROFILE_",
+    "CARGO_TARGET_",
+    "CARGO_TERM_",
+    "RUST_TEST_",
+];
+
+/// The variables of a caller that name the compiler, its flags or the toolchain.
+const CLEARED: [&str; 9] = [
+    "CARGO_ENCODED_RUSTDOCFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTC",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTC_WRAPPER",
+    "RUSTDOC",
+    "RUSTDOCFLAGS",
+    "RUSTFLAGS",
+    "RUSTUP_TOOLCHAIN",
 ];
 
 /// The limit of the toolchain's probe.
@@ -63,6 +87,11 @@ pub(super) fn pin(workflow: &str) -> Result<String, String> {
 /// output in the files `out` and `err`, waits for the leader up to `limit` or a signal recorded
 /// for the judge, stops the group the leader led and reaps the leader. A command that cannot
 /// start ends as status 127 with the reason in `err`.
+///
+/// The wait and the stop follow `timed` of `crate::test_run`, which that module exports without a
+/// limit alone. Two ends differ here: a signal recorded for the judge comes ahead of a failed
+/// read of the leader's state, and a leader that outlives the stop is an error whatever was
+/// recorded, since the copy cannot be removed under a command that still runs.
 ///
 /// # Errors
 ///
@@ -117,30 +146,52 @@ pub(super) fn ended(
     })
 }
 
+/// `lane_environ` is the environment of the probe and of the row's tests: the caller's without
+/// the variables of [`CLEARED_FAMILIES`] and [`CLEARED`], so the build's flags come from the
+/// copy's own files, and with the pinned toolchain, the two profile values, `build` as Cargo's
+/// target directory and build directory alike, and Cargo's color off, so a `Running` line reads
+/// as the decision takes it.
+pub(super) fn lane_environ(caller: &Environ, pin: &str, build: &Path) -> Environ {
+    let cleared = |name: &OsString| {
+        let name = name.to_string_lossy();
+        let kept = name == "CARGO_BUILD_JOBS";
+        !kept
+            && (CLEARED.contains(&&*name)
+                || CLEARED_FAMILIES
+                    .iter()
+                    .any(|family| name.starts_with(family)))
+    };
+    let mut environ: Environ = caller
+        .iter()
+        .filter(|(name, _)| !cleared(name))
+        .cloned()
+        .collect();
+    set(&mut environ, "RUSTUP_TOOLCHAIN", pin.into());
+    for (name, value) in PROFILE {
+        set(&mut environ, name, value.into());
+    }
+    for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+        set(&mut environ, name, build.into());
+    }
+    set(&mut environ, "CARGO_TERM_COLOR", "never".into());
+    environ
+}
+
 /// `captured` probes the toolchain with `cargo --version` and, where the probe prints the pin,
-/// runs `command`, both in the copy's tree under the pinned toolchain, the two profile values and
-/// a build directory in the scratch directory.
+/// runs `command`, both in the copy's tree under [`lane_environ`] with a build directory in the
+/// scratch directory.
 ///
 /// # Errors
 ///
 /// The refusal of [`ended`], or a stream's file that cannot be read.
 pub(super) fn captured(
-    copy: &Copy<'_>,
+    copy: &TreeCopy<'_>,
     environ: &Environ,
     pin: &str,
     command: &[String],
 ) -> Result<Capture, String> {
     let (scratch, tree) = (copy.scratch(), copy.tree());
-    let mut environ = environ.clone();
-    set(&mut environ, "RUSTUP_TOOLCHAIN", pin.into());
-    for (name, value) in PROFILE {
-        set(&mut environ, name, value.into());
-    }
-    set(
-        &mut environ,
-        "CARGO_TARGET_DIR",
-        scratch.join("target").into(),
-    );
+    let environ = lane_environ(environ, pin, &scratch.join("target"));
     let run = |words: &[String], name: &str, limit| {
         let argv: Vec<OsString> = words.iter().map(OsString::from).collect();
         let files = ["stdout", "stderr"].map(|stream| scratch.join(format!("{name}.{stream}")));

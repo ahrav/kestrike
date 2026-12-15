@@ -568,7 +568,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/scan_barriers/command.rs` | `scripts/rust-lane.sh` | The four calls of the lane `barriers` and what it reads of them: `limits` (its lines, into the step summary), `select --cargo-json FILE` (the one line it prints, the executable the lane runs and scans, and a nonzero exit as a failed lane), `identity --cargo-json FILE --target-features LIST --pins FILE --output FILE` (a nonzero exit as a failed lane) and `scan --executable PATH --output FILE --demangler CMD --identity FILE --extents FILE` (the exit, and the report's `credited`, `executable`, `sha256`, `reason`, each entry of `sites` with its `site`, `verdict`, `symbol`, `address`, `size`, `barriers`, `reason` and `calls`, and `identity` with `revision` and `ci`, which the lane's start of `lane-summary barriers` prints from the report: `barriers` of `crates/kestrike-tools/src/tools/lane_summary/scans.rs` reads those members). The cases of `crates/kestrike-tools/src/scan_barriers/command_tests.rs` hold the tool's side of the calls; no test holds the lane's words of them or joins the lane to the built tool. |
 | `crates/kestrike-tools/src/test_run/command.rs` | `crates/kestrike-tools/src/tools/lane_quarantine/rows.rs` | The quarantine lane's reading of a registry row's recipe, which `quarantine` of the lane script starts as `bash scripts/tool.sh lane-quarantine <evidence> <summary>`: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line (`recipe` and `key` of the second module, and `Run::row` of `lane.rs` beside it). The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units of a release run's children: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports for its loom lane and `release_units` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in the environment a release run is made over. The case `the_release_count_is_the_lane_scripts_count` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and fails where the two differ. |
-| `crates/kestrike-tools/src/tools/judge_row/lane.rs` | `scripts/rust-lane.sh` | The values a row's tests build under. `PROFILE` of the Rust module holds `CARGO_PROFILE_DEV_OPT_LEVEL=1` and `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, the pair that `workspace` of the lane script exports for its suite and that `AGENTS.md` gives for the test commands, and `captured` sets `RUSTUP_TOOLCHAIN` to the one `STABLE` pin of `.github/workflows/agent-checks.yml`, the release the lane script starts as `cargo +$STABLE` and the launcher builds with. `the_profile_values_are_the_lane_script_s_and_the_workflow_pins_one_toolchain` of `crates/kestrike-tools/src/tools/judge_row/lane_tests.rs` reads the lane script's line `export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only` and fails where the pair differs, and holds the workflow to one pin. `pin` of the Rust module reads the pin through `stables` of the tool `mutants-diff`, which takes a line `STABLE: "VALUE"` behind spaces or tabs as the launcher does and ends a line at a line feed alone, where the launcher also ends one at a carriage return. No case holds the lane's `cargo +$STABLE` to the judge's `RUSTUP_TOOLCHAIN`: the judge's probe refuses a `cargo` that prints another release than the pin. |
+| `crates/kestrike-tools/src/tools/judge_row/lane.rs` | `scripts/rust-lane.sh` | The values a row's tests build under. `PROFILE` of the Rust module holds `CARGO_PROFILE_DEV_OPT_LEVEL=1` and `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, the pair that `workspace` of the lane script exports for its suite and that `AGENTS.md` gives for the test commands, and `captured` sets `RUSTUP_TOOLCHAIN` to the one `STABLE` pin of `.github/workflows/agent-checks.yml`, the release the lane script starts as `cargo +$STABLE` and the launcher builds with. `the_profile_values_are_the_workspace_lane_s_and_the_workflow_pins_one_toolchain` of `crates/kestrike-tools/src/tools/judge_row/lane_tests.rs` reads the line `export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only` inside the lane script's `workspace` and fails where the pair differs, and holds the workflow to one pin. `pin` of the Rust module reads the pin through `stables` of the tool `mutants-diff`, which takes a line `STABLE: "VALUE"` behind spaces or tabs as the launcher does and ends a line at a line feed alone, where the launcher also ends one at a carriage return. No case holds the lane's `cargo +$STABLE` to the judge's `RUSTUP_TOOLCHAIN`: the judge's probe refuses a `cargo` that prints another release than the pin. |
 | `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>` and `check <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check passes them and each refuses a replaced listing. |
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason), `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it) and `unheld-kept FILE SHA256` (nothing, and a nonzero exit fails the lane with the lane's own sentence, behind the tool's line on standard error). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
@@ -2886,23 +2886,38 @@ and an unknown word. The tool has no replay mode and selects by no record id.
 
 A run, in order:
 
-1. reads the row's `statement.path` and `mutant` from the ledger of `HEAD`, the committed one;
-2. adds `HEAD` as a detached worktree in a new directory under the system's temporary directory, outside
-   the tree, and removes the worktree and the directory on every return;
-3. takes the SHA-256 of each input in the copy;
-4. under `--mutant`, replaces `mutant.old` by `mutant.new` in `mutant.path` of the copy, and refuses a
-   path that leaves the copy and an `old` that does not stand there exactly once;
-5. probes `cargo --version` under `RUSTUP_TOOLCHAIN=<pin>`, where the pin is the one `STABLE` line of
+1. removes a file that stands at the receipt's path, and refuses a path whose directory does not stand,
+   so a file at that path behind a run is that run's receipt and a refusal leaves none;
+2. reads the row's `statement.path` and `mutant` from the ledger of `HEAD`, the committed one;
+3. adds `HEAD` as a detached worktree in a new directory under the system's temporary directory, and
+   refuses a temporary directory inside the tree; the worktree and the directory are removed on every
+   return, and a removal that leaves the worktree listed is a refusal;
+4. takes the SHA-256 of each input in the copy, and refuses a tree whose pin files or whose files of the
+   judge's directory differ from the copy's: the launcher builds the judge that runs from the tree, so a
+   receipt would bind files that judge was not built from;
+5. under `--mutant`, replaces `mutant.old` by `mutant.new` in `mutant.path` of the copy, and refuses a
+   path that leaves the copy and an `old` that does not start there at exactly one place;
+6. probes `cargo --version` under `RUSTUP_TOOLCHAIN=<pin>`, where the pin is the one `STABLE` line of
    the copy's `.github/workflows/agent-checks.yml`;
-6. starts `cargo test --locked -p kestrike --lib -- --exact <ids>`, or `--test <target>` in the place of
+7. starts `cargo test --locked -p kestrike --lib -- --exact <ids>`, or `--test <target>` in the place of
    `--lib`, in the copy as the leader of a session of its own, under the pin, with
-   `CARGO_PROFILE_DEV_OPT_LEVEL=1`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and a build directory in
-   the scratch directory, so each run builds from nothing;
-7. decides, removes the copy, writes the receipt and prints `<row>: <mode>: <outcome>: <detail>`.
+   `CARGO_PROFILE_DEV_OPT_LEVEL=1`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, `CARGO_TERM_COLOR=never`
+   and one directory of the scratch directory as `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`, so each
+   run builds from nothing;
+8. decides, removes the copy, writes the receipt and prints `<row>: <mode>: <outcome>: <detail>`.
+
+The probe and the command get the caller's environment without the variables that change what Cargo
+builds, where it builds or what a run prints: each `CARGO_BUILD_*` but `CARGO_BUILD_JOBS`, each
+`CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_TERM_*` and `RUST_TEST_*`, and `RUSTFLAGS`,
+`CARGO_ENCODED_RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `RUSTC`, `RUSTDOC`,
+`RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and `RUSTUP_TOOLCHAIN`. The build's flags then come from the
+copy's own `.cargo/config.toml`, which the receipt binds. A Cargo configuration of `CARGO_HOME` or of a
+directory above the temporary directory still reaches the build, and no receipt binds it.
 
 One run's limit is 3,600 seconds, build included. It is a working value that the owner has not adopted.
 At the limit, and at a SIGINT, SIGTERM or SIGHUP to the tool, the tool stops the command's process group:
-SIGTERM, SIGKILL, a grace of 10 seconds behind each, and the reap.
+SIGTERM, SIGKILL, a grace of 10 seconds behind each, and the reap. A panic of the tool itself ends as a
+refusal, behind the removal of the copy.
 
 The decision is one function over the probe's line, the command's two streams and its status, and the
 first rule that holds decides:
@@ -2912,17 +2927,25 @@ first rule that holds decides:
 | 3 | `incomplete` | A signal stopped the tool | `stopped by signal <n>` |
 | 2 | `tool-failure` | The probe failed, or names another release than the pin | `version drift: pinned <pin>, found <line>` |
 | 3 | `incomplete` | The limit passed, or the command's status is 124, 130, 137 or 143 | `stopped at the limit of 3600 s`, `stopped with status <n>` |
+| 2 | `tool-failure` | The command did not start, or the row selects no test | `no test of the row ran` |
+| 2 | `tool-failure` | The streams hold a stop marker or a summary line of another form, as behind a killed test executable | `no complete run of <target>: ...` |
 | 2 | `tool-failure` | No summary line stands under the `Running` line of the target's executable, as behind a failed build | `no summary line for <target>` |
 | 1 | `mismatch` | A selected test has a `FAILED` line | `<id>: failed: <first line of its panic message>` |
 | 1 | `mismatch` | A selected test has no `ok` line, an ignored test included | `<id>: not run` |
 | 0 | `credited` | The status is 0 under one summary line | `<n> of <n> selected tests ok: <ids>` |
 | 2 | `tool-failure` | Any other capture | the counts it read |
 
+The summary rules read libtest's own lines alone: the lines between its two `failures:` lines, where a failed
+test's captured output stands, are no result line, summary line or stop marker of the run. The detail
+of a failed test keeps the first line of its panic message and nothing behind it, so a check that a
+row's mutant must fail states a message of its own: a bare `assert_eq!` reads
+`` assertion `left == right` failed `` for every check, and a row's `mutant.expect` then names no check.
+
 The receipt is one JSON object, `{"key": {"row", "mode", "command", "inputs", "tool", "outcome",
 "detail"}, "run": {"started", "seconds", "commit"}}`. Two runs of one row on one commit write equal
-`key` objects. `mode` is `live` or `mutant`. `command` is the command of step 6, one word an element, and
+`key` objects. `mode` is `live` or `mutant`. `command` is the command of step 7, one word an element, and
 holds neither `--mutant` nor a scratch path nor the receipt's path. `inputs` maps tree-relative paths to
-the digests of step 3, taken ahead of the mutant: the row's statement file and mutant target,
+the digests of step 4, taken ahead of the mutant: the row's statement file and mutant target,
 `Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, `scripts/tool.sh`
 and each file of `crates/kestrike-tools/src/tools/judge_row/`. A receipt binds those files and names the
 commit in `run`. It does not bind the rest of the crate under test: a digest of the whole crate would go
