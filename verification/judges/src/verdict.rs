@@ -7,21 +7,27 @@ use crate::{Outcome, Verdict, refuse};
 pub fn ended(name: &str, status: Status) -> Result<i32, Verdict> {
     let incomplete =
         |why: &str| Verdict::new(Outcome::Incomplete, format!("the {name} phase {why}"));
+    let unknown = || {
+        refuse(format!(
+            "the {name} phase recorded an end of no known form: {status:?}"
+        ))
+    };
     match status {
-        Status::Exited(code) => Ok(code),
+        Status::Exited(code @ 0..=255) => Ok(code),
         Status::Sent(124) => Err(incomplete("reached its deadline (124)")),
         Status::Sent(130) => Err(incomplete("was interrupted (130)")),
-        Status::Sent(code) => Err(incomplete(&format!("was terminated ({code})"))),
+        Status::Sent(143) => Err(incomplete("was terminated (143)")),
         Status::Signaled(libc::SIGKILL) => Err(incomplete(
             "ended by a SIGKILL the judge did not send (137)",
         )),
-        Status::Signaled(signal) => {
+        Status::Signaled(signal @ 1..=64) => {
             let code = 128 + signal;
             Err(refuse(format!(
                 "the {name} phase ended by signal {signal} the judge did not send ({code})"
             )))
         }
         Status::Unstarted => Err(refuse(format!("the {name} phase did not start"))),
+        Status::Exited(_) | Status::Sent(_) | Status::Signaled(_) => Err(unknown()),
     }
 }
 
@@ -199,9 +205,13 @@ fn names(command: &str, path: &str) -> bool {
     prefix && !before.contains(' ') && (after.is_empty() || after.starts_with(' '))
 }
 
+const REQUIRED: &str = "not run where KESTRIKE_REQUIRE_BODY requires the case's body";
+
 fn marker(line: &str) -> Option<&str> {
     let line = line.trim();
-    (line.starts_with("not run:") || line.starts_with("skipped:")).then_some(line)
+    let skip =
+        line.starts_with("not run:") || line.starts_with("skipped:") || line.starts_with(REQUIRED);
+    skip.then_some(line)
 }
 
 #[derive(Default)]

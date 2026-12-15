@@ -18,6 +18,7 @@ pub struct Target {
     receipt: PathBuf,
     evidence: PathBuf,
     reserved: RefCell<Option<File>>,
+    tried: std::cell::Cell<bool>,
 }
 
 impl Target {
@@ -111,6 +112,7 @@ pub fn target(root: &Path, file: &Path) -> Judged<Target> {
         receipt,
         evidence,
         reserved: RefCell::new(None),
+        tried: std::cell::Cell::new(false),
     })
 }
 
@@ -157,7 +159,26 @@ fn text(value: &Value) -> String {
 }
 
 pub fn record(dir: &Path, value: &Value) -> Judged<()> {
-    crate::phase::write(&dir.join("record.json"), &text(value))
+    let text = text(value);
+    let values = counted(value);
+    if text.len() as u64 > crate::ledger::DOCUMENT_LIMIT || values > crate::ledger::VALUE_LIMIT {
+        return Err(refuse(format!(
+            "the record of {} bytes and {values} values passes what a replay reads ({} bytes, {} \
+             values)",
+            text.len(),
+            crate::ledger::DOCUMENT_LIMIT,
+            crate::ledger::VALUE_LIMIT
+        )));
+    }
+    crate::phase::write(&dir.join("record.json"), &text)
+}
+
+fn counted(value: &Value) -> usize {
+    1 + match value {
+        Value::Array(items) => items.iter().map(counted).sum(),
+        Value::Object(map) => map.values().map(counted).sum(),
+        _ => 0,
+    }
 }
 
 /// Links the open, unnamed file `staged` as `name` of `dir`. `linkat` fails if an entry already
@@ -192,6 +213,12 @@ pub fn publish(target: &Target, value: &Value) -> Judged<()> {
 
 fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
     let path = &target.receipt;
+    if target.tried.replace(true) {
+        return Err(refuse(format!(
+            "the receipt {}: its target took a publish already",
+            path.display()
+        )));
+    }
     let fail = |step: &'static str| {
         move |error: io::Error| refuse(format!("the receipt {}: {step}: {error}", path.display()))
     };
@@ -227,25 +254,88 @@ fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
         return Ok(());
     };
     let ours = identity(&staged).ok();
-    let kept = match entry(&target.dir, &target.name) {
-        Err(gone) if gone.kind() == io::ErrorKind::NotFound => "another process removed it",
-        Ok(standing) if Some(standing) == ours => {
-            // SAFETY: `target.name` is a NUL-terminated name that outlives the `unlinkat` call.
-            let removed =
-                unsafe { libc::unlinkat(target.dir.as_raw_fd(), target.name.as_ptr(), 0) } == 0;
-            match (removed, removed && (syncs.dir)(&target.dir).is_ok()) {
-                (true, true) => "the judge removed it again",
-                (true, false) => "the judge removed it again, and that removal did not sync",
-                (false, _) => "it stands",
-            }
-        }
-        Ok(_) => "another file stands at its name, which the judge leaves",
-        Err(_) => "it stands",
-    };
+    let kept = rolled_back(target, ours, &syncs);
     Err(refuse(format!(
         "the receipt {}: its directory did not sync after the link ({error}), and {kept}",
         path.display()
     )))
+}
+
+/// `rolled_back` renames the entry at the receipt's name with `RENAME_NOREPLACE` into a fresh
+/// mode-0700 directory beside it before it reads the entry's identity. It removes the entry
+/// there only on a device and inode match with `ours`. Otherwise, `rolled_back` attempts to
+/// restore the entry with `RENAME_NOREPLACE`; if restoration fails, the entry stays in the
+/// rollback directory.
+fn rolled_back(target: &Target, ours: Option<(u64, u64)>, syncs: &Syncs) -> String {
+    let dir = target.dir.as_raw_fd();
+    let name = target.name.to_string_lossy();
+    let Ok(hold) = CString::new(format!(".{name}.rollback.{}", std::process::id())) else {
+        return "it stands".to_owned();
+    };
+    // SAFETY: `hold` is a NUL-terminated name that outlives the `mkdirat` call.
+    if unsafe { libc::mkdirat(dir, hold.as_ptr(), 0o700) } != 0 {
+        return "it stands".to_owned();
+    }
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `hold` is a NUL-terminated name that outlives the `openat` call.
+    let fd = unsafe { libc::openat(dir, hold.as_ptr(), flags) };
+    let removed = |kept: String| {
+        // SAFETY: `hold` is a NUL-terminated name that outlives the `unlinkat` call.
+        unsafe { libc::unlinkat(dir, hold.as_ptr(), libc::AT_REMOVEDIR) };
+        kept
+    };
+    if fd < 0 {
+        return removed("it stands".to_owned());
+    }
+    // SAFETY: `openat` returned a new descriptor, and this `File` is its only owner.
+    let held = unsafe { File::from_raw_fd(fd) };
+    let moved = c"receipt";
+    // SAFETY: both names are NUL-terminated and outlive the `renameat2` call.
+    let taken = unsafe {
+        libc::renameat2(
+            dir,
+            target.name.as_ptr(),
+            held.as_raw_fd(),
+            moved.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if taken != 0 {
+        let error = io::Error::last_os_error();
+        return removed(match error.kind() {
+            io::ErrorKind::NotFound => "another process removed it".to_owned(),
+            _ => "it stands".to_owned(),
+        });
+    }
+    if entry(&held, moved)
+        .ok()
+        .is_some_and(|standing| Some(standing) == ours)
+    {
+        // SAFETY: `moved` is a NUL-terminated name that outlives the `unlinkat` call.
+        unsafe { libc::unlinkat(held.as_raw_fd(), moved.as_ptr(), 0) };
+        let kept = match (syncs.dir)(&target.dir) {
+            Ok(()) => "the judge removed it again",
+            Err(_) => "the judge removed it again, and that removal did not sync",
+        };
+        return removed(kept.to_owned());
+    }
+    // SAFETY: both names are NUL-terminated and outlive the `renameat2` call.
+    let back = unsafe {
+        libc::renameat2(
+            held.as_raw_fd(),
+            moved.as_ptr(),
+            dir,
+            target.name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    match back {
+        0 => removed("another file stood at its name, which the judge put back".to_owned()),
+        _ => format!(
+            "another file stood at its name, which the judge holds in {}",
+            hold.to_string_lossy()
+        ),
+    }
 }
 
 #[cfg(test)]
