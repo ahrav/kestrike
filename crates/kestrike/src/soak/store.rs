@@ -171,6 +171,12 @@ impl LocalStore {
 #[derive(Debug)]
 struct LinkedRecord(String);
 
+impl LinkedRecord {
+    fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+}
+
 impl std::fmt::Display for LinkedRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "the record file {} has more than one hard link", self.0)
@@ -178,6 +184,17 @@ impl std::fmt::Display for LinkedRecord {
 }
 
 impl std::error::Error for LinkedRecord {}
+
+/// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
+/// and inode, and both metadata reads report one hard link.
+fn standing(path: &Path, file: &File) -> bool {
+    let (Ok(named), Ok(held)) = (std::fs::symlink_metadata(path), file.metadata()) else {
+        return false;
+    };
+    named.nlink() == 1
+        && held.nlink() == 1
+        && (named.dev(), named.ino()) == (held.dev(), held.ino())
+}
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
 /// slots sends a slot written by a process that exited before its own sync returned to the device before an
@@ -262,14 +279,18 @@ impl Store for LocalStore {
 
     /// A create writes the first slot through the crate's atomic writer. An exact-version write overwrites the
     /// alternate slot and syncs the file's data. A slot write changes the bytes under every hard link of the file,
-    /// so an exact-version write reads the open file's link count again before its slot write and returns
-    /// `Refusal::Rejected`, with nothing written, for a count other than one. Unless an earlier writeback of the
+    /// so an exact-version write checks the open file's link count before writing its slot. A hard-link count
+    /// other than one causes the operation to return `Refusal::Denied` before writing. Unless an earlier writeback of the
     /// record's slot failed, a crash leaves the alternate slot's previous, torn or new bytes beside the intact
     /// record, and the file loads the record before or after the write.
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         let path = self.path(key);
-        let Ok(file) = self.open(&path, true) else {
-            return Outcome::NotCommitted(Refusal::Rejected);
+        let file = match self.open(&path, true) {
+            Ok(file) => file,
+            Err(error) if LinkedRecord::of(&error) => {
+                return Outcome::NotCommitted(Refusal::Denied);
+            }
+            Err(_) => return Outcome::NotCommitted(Refusal::Rejected),
         };
         let Ok(held) = file.as_ref().map(current).transpose() else {
             return Outcome::NotCommitted(Refusal::Rejected);
@@ -291,19 +312,20 @@ impl Store for LocalStore {
                 let Some(version) = expect.next() else {
                     return Outcome::NotCommitted(Refusal::Rejected);
                 };
-                #[cfg(test)]
-                if let Some(change) = LOADED.take() {
-                    change();
-                }
-                if !file.metadata().is_ok_and(|meta| meta.nlink() == 1) {
-                    return Outcome::NotCommitted(Refusal::Rejected);
-                }
                 let target = if at == 0 { SECOND } else { 0 };
                 let item = Item {
                     version,
                     value: value.clone(),
                 };
-                file.write_all_at(&slot(target, &item), target)
+                let bytes = slot(target, &item);
+                #[cfg(test)]
+                if let Some(change) = LOADED.take() {
+                    change();
+                }
+                if !standing(&path, &file) {
+                    return Outcome::NotCommitted(Refusal::Denied);
+                }
+                file.write_all_at(&bytes, target)
                     .and_then(|()| file.sync_data())
                     .map(|()| version)
             }
@@ -592,9 +614,8 @@ impl Unopened {
 
     fn unread(what: &str, error: &io::Error) -> Self {
         let text = format!("{what}: {error}");
-        let linked = (error.get_ref()).is_some_and(|cause| cause.is::<LinkedRecord>());
         match error.kind() {
-            _ if linked => Self::Records(format!("{text}; {UNLINK_RECORD}")),
+            _ if LinkedRecord::of(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
             io::ErrorKind::InvalidData => Self::Records(text),
             _ => Self::Other(text),
         }
