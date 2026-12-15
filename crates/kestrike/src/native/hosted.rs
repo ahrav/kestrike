@@ -7,31 +7,38 @@
 //!
 //! - WORDS: every input is a word of the command line. The one variable the
 //!   program reads is the service manager's notify socket, which its `main`
-//!   hands to [`run_client`].
-//! - COUNTS: a start reads the free hugepages of each page size three
-//!   times: ahead of its first stage (first), with everything it acquired
-//!   still held (second: at ready for a start that came up, where the
-//!   release begins for one that failed), and behind the release (third).
+//!   hands to [`run_client`]. The state directory and the mappings file are
+//!   absolute paths, so the unit and the steps run beside it name the same
+//!   files.
+//! - COUNTS: a start reads the free hugepages of each page size ahead of
+//!   its first stage (first), with everything it acquired still held
+//!   (second: at ready for a start that came up, where the release begins
+//!   for one that failed behind the caller's attach), and behind the
+//!   release (third). A start refused ahead of the caller's attach holds no
+//!   device and asks for no second count.
 //! - STATUS: `serve` ends at 0 only where it reported ready, the release
 //!   ran to its end, the third count equals the first and the second is
 //!   lower. `start-fail` ends at 0 only where the start failed at the
 //!   stations stage with the same three facts of its release and counts.
-//!   `stop` ends at 0 only where its words ended at 0 and the end record
-//!   reads a `serve` that ended so. `check` prints `ok` true only where the
-//!   host's count equals the recorded first count and the end record reads
-//!   a complete release.
-//! - RECORDS: a start removes the state directory's `ready` and `end`
-//!   records ahead of its first count, so a record a later step reads is
-//!   that start's. A record is staged under another name and renamed into
-//!   place.
+//!   `stop` ends at 0 only where a served start was up, its words ended at
+//!   0 and the end record reads a `serve` that ended so. `check` prints
+//!   `ok` true only where the host's count equals the recorded first count
+//!   and the end record reads a release that ran to its end behind a start
+//!   that met its own rule with the host's count as its third.
+//! - RECORDS: a start that holds its mappings' lock removes the state
+//!   directory's `ready` and `end` records ahead of its first count, so a
+//!   record a later step reads is that start's; a start refused by a lock
+//!   another start holds leaves that start's records. A record is written
+//!   through the crate's record writer: staged, synced and renamed.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
-//!   first stage until its release ended, so the service manager's stop
+//!   first count until its release ended, so the service manager's stop
 //!   ends the body and the one release path runs.
 //!
-//! The start runs [`bringup::run`](super::bringup::run) over the native
-//! stages with a parking supervisor and builds no client: its body reports
-//! ready and waits. The cases run the same steps over scripted stages and a
-//! scripted count reader.
+//! The start runs the bring-up's coordinator over the native stages and
+//! builds no client: its body reports ready and waits. Asked to contain,
+//! its supervisor parks the asking thread with the process's memory held.
+//! The cases run the same steps over scripted stages and a scripted count
+//! reader.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -53,16 +60,16 @@ use super::bringup::{
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
-use crate::bind::{MAPPINGS_NAME, Mappings, OwnerLock};
+use crate::bind::{Mappings, OwnerLock};
 use crate::net::serving::Serving;
-use crate::storage::device::connect::Park;
+use crate::storage::device::connect::hold;
 use crate::storage::{
     BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, Platform,
     PoolKind, PoolSpec,
 };
 
 /// The usage line of every refused command line.
-pub const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <state dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>";
+pub const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <state dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       <dir> and the mappings file are absolute paths; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation";
 
 /// The kernel's directory of hugepage pools, one entry for each page size.
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
@@ -72,6 +79,10 @@ const READY: &str = "ready";
 const END: &str = "end";
 /// The record format both records open with.
 const FORMAT: &str = "1";
+/// The bytes a record holds at most.
+const RECORD_BYTES: u64 = 1 << 16;
+/// How long a served start waits between two reads of the stop request.
+const TURN: Duration = Duration::from_millis(50);
 
 /// The words a start takes.
 const START_WORDS: [&str; 14] = [
@@ -101,16 +112,43 @@ const KINDS: [(&str, PoolKind); 6] = [
     ("reservation", PoolKind::Reservation),
 ];
 
+/// Which start a step is, by its first word, which its end record holds too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Serve,
+    /// A start that names a peer with no recorded next hop.
+    StartFail,
+}
+
+impl Kind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Serve => "serve",
+            Self::StartFail => "start-fail",
+        }
+    }
+
+    fn of(word: &str) -> Option<Self> {
+        [Self::Serve, Self::StartFail]
+            .into_iter()
+            .find(|kind| kind.word() == word)
+    }
+}
+
 /// One step of the program, by its first word.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a process parses one step and moves it once"
+)]
 pub enum Step {
-    Serve(Start),
-    /// A start that names a peer with no recorded next hop.
-    StartFail(Start),
-    /// The service manager's stop of the unit, as `words`, for the client `state` addresses.
+    Start(Kind, Start),
+    /// The service manager's stop of the unit, as `program` with
+    /// `arguments`, for the client `state` addresses.
     Stop {
         state: PathBuf,
-        words: Vec<OsString>,
+        program: OsString,
+        arguments: Vec<OsString>,
     },
     Check {
         state: PathBuf,
@@ -186,10 +224,8 @@ impl Words {
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
             options.push((name, value));
         }
-        Ok(Self {
-            options,
-            rest: None,
-        })
+        let rest = None;
+        Ok(Self { options, rest })
     }
 
     fn all<'w>(&'w self, name: &'w str) -> impl Iterator<Item = &'w OsString> {
@@ -207,24 +243,34 @@ impl Words {
         }
     }
 
+    /// The one value of `name` as an absolute path.
+    fn path(&self, name: &str) -> Result<PathBuf, String> {
+        let path = PathBuf::from(self.one(name)?);
+        if !path.is_absolute() {
+            return Err(format!("{name} takes an absolute path, not {path:?}"));
+        }
+        Ok(path)
+    }
+
     /// The one value of `name`, read by `read`.
     fn parsed<T>(&self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<T, String> {
-        let refused = || format!("{name} takes another value");
-        read(self.one(name)?.to_str().ok_or_else(refused)?).ok_or_else(refused)
+        Self::value(name, self.one(name)?, read)
     }
 
     /// Every value of `name`, each read by `read`; at least one.
     fn each<T>(&self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
-        let refused = || format!("{name} takes another value");
-        let read = |value: &OsString| value.to_str().and_then(&read).ok_or_else(refused);
-        let values = self
-            .all(name)
-            .map(read)
-            .collect::<Result<Vec<T>, String>>()?;
+        let values = self.all(name).map(|value| Self::value(name, value, &read));
+        let values = values.collect::<Result<Vec<T>, String>>()?;
         if values.is_empty() {
             return Err(format!("{name} is required"));
         }
         Ok(values)
+    }
+
+    /// `value` of the word `name`, read by `read`, or the refusal that names both.
+    fn value<T>(name: &str, value: &OsStr, read: impl Fn(&str) -> Option<T>) -> Result<T, String> {
+        let read = value.to_str().and_then(read);
+        read.ok_or_else(|| format!("{name} does not take {value:?}"))
     }
 }
 
@@ -259,67 +305,65 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
-    let state = |words: &Words| words.one("--state").map(PathBuf::from);
-    match step.to_str() {
-        Some(name @ ("serve" | "start-fail")) => {
-            let words = Words::read(args, &START_WORDS)?;
-            if words.rest.is_some() {
-                return Err(format!("{name} takes no words behind --"));
-            }
-            let mappings = PathBuf::from(words.one("--mappings")?);
-            if mappings.file_name() != Some(OsStr::new(MAPPINGS_NAME)) {
-                return Err("--mappings names a state directory's `mappings` file".to_owned());
-            }
-            let millis = |text: &str| number(text).map(Duration::from_millis);
-            let start = Start {
-                state: state(&words)?,
-                mappings,
-                peers: words.each("--peer", peer)?,
-                pools: words.each("--pool", pool)?,
-                page: words.parsed("--page", |size| match size {
-                    "2M" => Some(HugepageSize::TwoMiB),
-                    "1G" => Some(HugepageSize::OneGiB),
+    let step = step.to_str().unwrap_or_default();
+    if let Some(kind) = Kind::of(step) {
+        let words = Words::read(args, &START_WORDS)?;
+        if words.rest.is_some() {
+            return Err(format!("{step} takes no words behind --"));
+        }
+        let mappings = words.path("--mappings")?;
+        if !crate::soak::names_mappings(&mappings) {
+            return Err("--mappings names a state directory's `mappings` file".to_owned());
+        }
+        let millis = |text: &str| number(text).map(Duration::from_millis);
+        let start = Start {
+            state: words.path("--state")?,
+            mappings,
+            peers: words.each("--peer", peer)?,
+            pools: words.each("--pool", pool)?,
+            page: words.parsed("--page", |size| match size {
+                "2M" => Some(HugepageSize::TwoMiB),
+                "1G" => Some(HugepageSize::OneGiB),
+                _ => None,
+            })?,
+            nodes: words.parsed("--node", |node| NodeMask::from_nodes(&[number(node)?]))?,
+            reserve: words.parsed("--reserve", number)?,
+            descriptors: words.parsed("--descriptors", number)?,
+            batch: words.parsed("--batch", number)?,
+            port: words.parsed("--port", number)?,
+            hugepage_dir: PathBuf::from(words.one("--hugepage-dir")?),
+            recovery: words.parsed("--recovery-ms", millis)?,
+            teardown: words.parsed("--teardown-ms", millis)?,
+            dma: words
+                .parsed("--no-iommu", |posture| match posture {
+                    "allowed" => Some(true),
+                    "refused" => Some(false),
                     _ => None,
-                })?,
-                nodes: words.parsed("--node", |node| NodeMask::from_nodes(&[number(node)?]))?,
-                reserve: words.parsed("--reserve", number)?,
-                descriptors: words.parsed("--descriptors", number)?,
-                batch: words.parsed("--batch", number)?,
-                port: words.parsed("--port", number)?,
-                hugepage_dir: PathBuf::from(words.one("--hugepage-dir")?),
-                recovery: words.parsed("--recovery-ms", millis)?,
-                teardown: words.parsed("--teardown-ms", millis)?,
-                dma: words
-                    .parsed("--no-iommu", |posture| match posture {
-                        "allowed" => Some(true),
-                        "refused" => Some(false),
-                        _ => None,
-                    })
-                    .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
-            };
-            Ok(if name == "serve" {
-                Step::Serve(start)
-            } else {
-                Step::StartFail(start)
+                })
+                .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
+        };
+        return Ok(Step::Start(kind, start));
+    }
+    if !matches!(step, "stop" | "check") {
+        return Err("the first word is serve, stop, start-fail or check".to_owned());
+    }
+    let words = Words::read(args, &["--state"])?;
+    let state = words.path("--state")?;
+    match (step, words.rest) {
+        ("stop", Some(rest)) => {
+            let mut rest = rest.into_iter();
+            let program = rest.next();
+            let program = program.ok_or("stop takes the service manager's stop behind --")?;
+            let arguments = rest.collect();
+            Ok(Step::Stop {
+                state,
+                program,
+                arguments,
             })
         }
-        Some("stop") => {
-            let words = Words::read(args, &["--state"])?;
-            let state = state(&words)?;
-            match words.rest {
-                Some(words) if !words.is_empty() => Ok(Step::Stop { state, words }),
-                _ => Err("stop takes the service manager's stop behind --".to_owned()),
-            }
-        }
-        Some("check") => {
-            let words = Words::read(args, &["--state"])?;
-            if words.rest.is_some() {
-                return Err("check takes no words behind --".to_owned());
-            }
-            let state = state(&words)?;
-            Ok(Step::Check { state })
-        }
-        _ => Err("the first word is serve, stop, start-fail or check".to_owned()),
+        ("stop", None) => Err("stop takes the service manager's stop behind --".to_owned()),
+        (_, None) => Ok(Step::Check { state }),
+        (_, Some(_)) => Err("check takes no words behind --".to_owned()),
     }
 }
 
@@ -394,21 +438,20 @@ impl Record {
         format!("{tag}{}", pairs.collect::<String>())
     }
 
-    /// Publishes the record as `state`'s entry `name`, staged beside it and renamed into place.
+    /// Publishes the record as `state`'s entry `name` through the crate's record writer.
     fn publish(&self, state: &Path, name: &str) -> std::io::Result<()> {
         let pairs = self.0.iter().map(|(key, value)| format!("{key}={value}\n"));
-        let staged = state.join(format!("{name}.staged"));
-        std::fs::write(&staged, pairs.collect::<String>())?;
-        std::fs::rename(staged, state.join(name))
+        Mappings::write_bytes(&state.join(name), pairs.collect::<String>().as_bytes())
     }
 
     /// The pairs of `state`'s record `name`; `None` for an absent or
     /// unreadable record and for one of another format.
     fn read(state: &Path, name: &str) -> Option<BTreeMap<String, String>> {
-        let text = std::fs::read_to_string(state.join(name)).ok()?;
+        let bytes = Mappings::read_bytes(&state.join(name), RECORD_BYTES, |_| true).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
         let pair = |line: &str| {
-            line.split_once('=')
-                .map(|(key, value)| (key.into(), value.into()))
+            let (key, value) = line.split_once('=')?;
+            Some((key.to_owned(), value.to_owned()))
         };
         let pairs: BTreeMap<String, String> = text.lines().map(pair).collect::<Option<_>>()?;
         (pairs.get("format").map(String::as_str) == Some(FORMAT)).then_some(pairs)
@@ -418,8 +461,7 @@ impl Record {
 /// How one start ended, as its end record holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct End {
-    /// The step's word: `serve` or `start-fail`.
-    word: String,
+    kind: Kind,
     /// Whether the start reached its body and reported ready.
     ready: bool,
     /// The acquisition stage that refused, `none` for a start that came up
@@ -428,14 +470,17 @@ pub(crate) struct End {
     /// The release stage that held, `none` for a release that ran to its end.
     held: String,
     first: Option<Free>,
-    second: Option<Free>,
+    /// `None` for a start that asked for no second count; `Some(None)` for
+    /// one whose second count was unreadable.
+    second: Option<Option<Free>>,
     third: Option<Free>,
 }
 
 impl End {
     /// Whether the release ran to its end, the third count equals the first and the second is lower.
     fn freed(&self) -> bool {
-        let (Some(first), Some(second), Some(third)) = (&self.first, &self.second, &self.third)
+        let (Some(first), Some(Some(second)), Some(third)) =
+            (&self.first, &self.second, &self.third)
         else {
             return false;
         };
@@ -443,23 +488,27 @@ impl End {
     }
 
     /// STATUS for the start's own word.
-    pub(crate) fn ok(&self) -> bool {
-        let reached = match self.word.as_str() {
-            "serve" => self.ready,
-            _ => self.failed == format!("{:?}", Stage::Stations),
+    fn ok(&self) -> bool {
+        let reached = match self.kind {
+            Kind::Serve => self.ready,
+            Kind::StartFail => self.failed == format!("{:?}", Stage::Stations),
         };
         reached && self.freed()
     }
 
     fn record(&self, times: &[(Stage, Duration)]) -> Record {
+        let second = match &self.second {
+            Some(second) => counted(second.as_ref()),
+            None => "unasked".to_owned(),
+        };
         Record::default()
             .with("format", FORMAT)
-            .with("word", &self.word)
+            .with("word", self.kind.word())
             .with("ready", self.ready)
             .with("failed", &self.failed)
             .with("held", &self.held)
             .with("first", counted(self.first.as_ref()))
-            .with("second", counted(self.second.as_ref()))
+            .with("second", second)
             .with("third", counted(self.third.as_ref()))
             .with("ok", self.ok())
             .timed(times)
@@ -468,15 +517,18 @@ impl End {
     /// The end record of `state`, where it is whole.
     fn read(state: &Path) -> Option<Self> {
         let pairs = Record::read(state, END)?;
-        let text = |key: &str| pairs.get(key).cloned();
+        let text = |key: &str| pairs.get(key).map(String::as_str);
         Some(Self {
-            word: text("word")?,
+            kind: Kind::of(text("word")?)?,
             ready: text("ready")?.parse().ok()?,
-            failed: text("failed")?,
-            held: text("held")?,
-            first: count_of(&text("first")?),
-            second: count_of(&text("second")?),
-            third: count_of(&text("third")?),
+            failed: text("failed")?.to_owned(),
+            held: text("held")?.to_owned(),
+            first: count_of(text("first")?),
+            second: match text("second")? {
+                "unasked" => None,
+                second => Some(count_of(second)),
+            },
+            third: count_of(text("third")?),
         })
     }
 }
@@ -488,7 +540,7 @@ struct Probe<'c> {
     clock: Instant,
     times: Vec<(Stage, Duration)>,
     counts: &'c mut dyn FnMut() -> Option<Free>,
-    /// The second count once read; an unreadable count reads `Some(None)`.
+    /// The second count once asked for; an unreadable count reads `Some(None)`.
     second: Option<Option<Free>>,
 }
 
@@ -523,10 +575,22 @@ impl<P: Platform> CallerStage<P> for Probe<'_> {
         Ok(())
     }
 
-    fn reached(&mut self, stage: Stage) {
+    fn completed(&mut self, stage: Stage) {
         let now = Instant::now();
         self.times.push((stage, now - self.clock));
         self.clock = now;
+    }
+}
+
+/// The start's supervisor. Asked to contain, by the port behind an unproven
+/// stop, by a recovery of the transport or by the teardown watchdog, it
+/// parks the asking thread for good: the process keeps its memory held and
+/// publishes no end record.
+struct Parked;
+
+impl Supervisor for Parked {
+    fn contain(&self) {
+        hold("a stop of the client's dataplane stayed unproven or passed its deadline");
     }
 }
 
@@ -550,7 +614,7 @@ fn failed(reason: impl Display) -> u8 {
     reason = "the bring-up's arguments, the count reader and the ready step"
 )]
 pub(crate) fn started<P: Platform, S: Stages<P>>(
-    serve: bool,
+    kind: Kind,
     words: &Start,
     mappings: &Mappings,
     stages: &mut S,
@@ -559,7 +623,6 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     counts: &mut dyn FnMut() -> Option<Free>,
     at_ready: impl FnOnce(&Record) -> bool,
 ) -> (Record, bool) {
-    let word = if serve { "serve" } else { "start-fail" };
     let first = counts();
     let began = Instant::now();
     let mut probe = Probe {
@@ -580,12 +643,12 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         |dataplane, probe| {
             let took = began.elapsed();
             let transport = Returned::Transport(dataplane.transport);
-            if !serve {
+            if kind != Kind::Serve {
                 return (transport, false);
             }
             let record = Record::default()
                 .with("format", FORMAT)
-                .with("word", word)
+                .with("word", kind.word())
                 .with("first", counted(first.as_ref()))
                 .with("second", counted(probe.held()))
                 .with("start_us", took.as_micros())
@@ -610,12 +673,12 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         complain(format_args!("the release held: {held:?}"));
     }
     let end = End {
-        word: word.to_owned(),
+        kind,
         ready: body.as_ref().is_ok_and(|ready| *ready),
         failed: body.as_ref().err().map_or("none".to_owned(), unstarted),
         held: release.map_or_else(|held| format!("{:?}", held.stage), |_| "none".to_owned()),
         first,
-        second: probe.second.flatten(),
+        second: probe.second,
         third,
     };
     let record = end.record(&probe.times);
@@ -626,11 +689,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     (record, published.is_ok() && end.ok())
 }
 
-/// How long a served start waits between two reads of the stop request.
-const TURN: Duration = Duration::from_millis(50);
-
 /// Tells the service manager's notify socket `socket` that the unit is ready.
-fn notified(socket: &OsStr) -> std::io::Result<()> {
+pub(crate) fn notified(socket: &OsStr) -> std::io::Result<()> {
     let datagram = UnixDatagram::unbound()?;
     match socket.as_bytes().split_first() {
         // A leading `@` names a socket of the abstract namespace.
@@ -653,7 +713,7 @@ fn notified(socket: &OsStr) -> std::io::Result<()> {
     reason = "the start's arguments, the notify socket and the output"
 )]
 pub(crate) fn guarded<P: Platform, S: Stages<P>>(
-    serve: bool,
+    kind: Kind,
     words: &Start,
     mappings: &Mappings,
     stages: &mut S,
@@ -681,23 +741,37 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         true
     };
     let (end, ok) = started(
-        serve, words, mappings, stages, platform, supervisor, counts, at_ready,
+        kind, words, mappings, stages, platform, supervisor, counts, at_ready,
     );
     drop(serving);
-    let printed = writeln!(out, "{}", end.line("END")).is_ok();
-    u8::from(!(ok && printed))
+    // The status is the rule's; the line repeats the record for the unit's journal.
+    let _ = writeln!(out, "{}", end.line("END"));
+    u8::from(!ok)
 }
 
-/// `serve` or `start-fail` over the process's native stages: RECORDS, the
-/// mappings under their directory's lock, then the guarded start with a
-/// parking supervisor.
+/// A start over the process's native stages: the state directory, the lock
+/// of the mappings' directory, RECORDS, the mappings, then the guarded
+/// start with the parking supervisor.
 fn native(
-    serve: bool,
+    kind: Kind,
     words: &Start,
     notify: Option<&OsStr>,
     counts: &mut dyn FnMut() -> Option<Free>,
     out: &mut dyn Write,
 ) -> u8 {
+    if !words.state.is_dir() {
+        return failed(format_args!(
+            "--state names no directory: {:?}",
+            words.state
+        ));
+    }
+    let directory = words.mappings.parent().unwrap_or(Path::new("/"));
+    let lock = OwnerLock::acquire(directory);
+    if let Err(held) = &lock
+        && held.kind() == std::io::ErrorKind::WouldBlock
+    {
+        return failed("another start holds the lock of the mappings' directory");
+    }
     for name in [READY, END] {
         match std::fs::remove_file(words.state.join(name)) {
             Ok(()) => {}
@@ -705,11 +779,7 @@ fn native(
             Err(error) => return failed(format_args!("the {name} record: {error}")),
         }
     }
-    let directory = match words.mappings.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let lock = match OwnerLock::acquire(directory) {
+    let lock = match lock {
         Ok(lock) => lock,
         Err(error) => return failed(format_args!("the mappings' directory: {error}")),
     };
@@ -717,9 +787,9 @@ fn native(
         Ok(mappings) => mappings,
         Err(error) => return failed(format_args!("the mappings: {error:?}")),
     };
-    let supervisor = Arc::new(Park);
-    guarded(
-        serve,
+    let supervisor = Arc::new(Parked);
+    let status = guarded(
+        kind,
         words,
         &mappings,
         &mut Native,
@@ -728,22 +798,29 @@ fn native(
         counts,
         notify,
         out,
-    )
+    );
+    // The lock stays with the process to its exit: behind a held release the port keeps its device.
+    std::mem::forget(lock);
+    status
 }
 
-/// `stop`: runs `words` as the service manager's stop of the unit, then
-/// reads the end record by STATUS.
-fn stop(state: &Path, words: &[OsString]) -> u8 {
-    let Some((program, arguments)) = words.split_first() else {
-        return failed("stop takes the service manager's stop behind --");
-    };
+/// `stop`: where a served start is up, with its ready record and no end
+/// record, runs `program` with `arguments` as the service manager's stop of
+/// the unit, then reads the end record by STATUS.
+fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
+    if Record::read(state, READY).is_none() {
+        return failed("the state directory holds no ready record: no served start is up");
+    }
+    if std::fs::symlink_metadata(state.join(END)).is_ok() {
+        return failed("an end record stands ahead of the stop: the served start has ended");
+    }
     match Command::new(program).args(arguments).status() {
         Ok(status) if status.success() => {}
         Ok(status) => return failed(format_args!("the stop's words ended at {status}")),
         Err(error) => return failed(format_args!("the stop's words did not run: {error}")),
     }
     match End::read(state) {
-        Some(end) if end.word == "serve" && end.ok() => 0,
+        Some(end) if end.kind == Kind::Serve && end.ok() => 0,
         Some(end) => failed(format_args!(
             "the end record reads no stop that freed: {end:?}"
         )),
@@ -753,18 +830,23 @@ fn stop(state: &Path, words: &[OsString]) -> u8 {
 
 /// `check`: one `RESULT` line from the host's count `host` and `state`'s
 /// end record. `ok` is true only where both were read, the host's count
-/// equals the recorded first count and the record reads a release that ran
-/// to its end; `reason_code` names the first of these that fails.
+/// equals the recorded first count, the record reads a release that ran to
+/// its end, and the start met its own rule with the host's count as its
+/// third; `reason_code` names the first of these that fails.
 pub(crate) fn check(state: &Path, host: Option<&Free>, out: &mut dyn Write) -> u8 {
     let end = End::read(state);
-    let reason = match (host, &end) {
+    let reason = match (host, end) {
         (None, _) => Some("check:count"),
         (_, None) => Some("check:record"),
         (Some(host), Some(end)) => match &end.first {
             None => Some("check:first"),
             Some(first) if first != host => Some("check:unequal"),
             Some(_) if end.held != "none" => Some("check:release"),
-            Some(_) => None,
+            Some(_) => {
+                let third = Some(host.clone());
+                let met = End { third, ..end }.ok();
+                (!met).then_some("check:start")
+            }
         },
     };
     let ok = reason.is_none();
@@ -780,7 +862,7 @@ pub(crate) fn check(state: &Path, host: Option<&Free>, out: &mut dyn Write) -> u
 
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
-/// ended otherwise, 2 for words the program refuses.
+/// could not run or ended otherwise, 2 for words the program refuses.
 pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsString>) -> u8 {
     let step = match parse(args) {
         Ok(step) => step,
@@ -792,9 +874,15 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let mut counts = || free_hugepages(Path::new(HUGEPAGES));
     let out = &mut std::io::stdout().lock();
     match step {
-        Step::Serve(words) => native(true, &words, notify.as_deref(), &mut counts, out),
-        Step::StartFail(words) => native(false, &words, None, &mut counts, out),
-        Step::Stop { state, words } => stop(&state, &words),
+        Step::Start(Kind::Serve, words) => {
+            native(Kind::Serve, &words, notify.as_deref(), &mut counts, out)
+        }
+        Step::Start(kind, words) => native(kind, &words, None, &mut counts, out),
+        Step::Stop {
+            state,
+            program,
+            arguments,
+        } => stop(&state, &program, &arguments),
         Step::Check { state } => check(&state, counts().as_ref(), out),
     }
 }

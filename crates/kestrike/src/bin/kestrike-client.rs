@@ -11,6 +11,12 @@
 //!     --peer <IPv4 with no recorded next hop>:<port> <size words>
 //! ```
 //!
+//! `<dir>` is an existing directory and, like the mappings file, an
+//! absolute path: a unit runs in another working directory than the steps
+//! beside it. The mappings file is the `mappings` entry of the state
+//! directory `kestrike-bind` wrote for the client's ENI, whose lock the
+//! start holds.
+//!
 //! The size words, each required, give every field of the dataplane's
 //! configuration:
 //!
@@ -30,19 +36,22 @@
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
 //! ```
 //!
-//! `serve` reads the free hugepages of each page size, brings the dataplane
-//! up from the mappings `kestrike-bind` wrote for the client's ENI, reads
-//! them again, publishes the state directory's `ready` record, prints its
-//! `READY` line and, where the variable `NOTIFY_SOCKET` names the service
-//! manager's socket, sends `READY=1` there. It then waits for SIGTERM,
-//! releases the dataplane in order, reads the free hugepages a third time,
-//! publishes the `end` record and prints its `END` line. It exits 0 only
-//! where it reported ready, the release ran to its end, the third count
-//! equals the first and the second is lower.
+//! The receive ring's bound is the count of the `packet-receive` pool.
+//!
+//! `serve` removes the state directory's `ready` and `end` records, reads
+//! the free hugepages of each page size, brings the dataplane up, reads
+//! them again, publishes the `ready` record with each stage's time, prints
+//! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
+//! service manager's socket, sends `READY=1` there. It then waits for
+//! SIGTERM, releases the dataplane in order, reads the free hugepages a
+//! third time, publishes the `end` record and prints its `END` line. It
+//! exits 0 only where it reported ready, the release ran to its end, the
+//! third count equals the first and the second is lower.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
-//! unit and exits 0 only where they ended at 0 and the `end` record reads a
-//! `serve` that ended as above.
+//! unit, and only where a served start is up: its `ready` record stands and
+//! no `end` record does. It exits 0 only where the words ended at 0 and the
+//! `end` record they left reads a `serve` that ended as above.
 //!
 //! `start-fail` is a start whose peer has no recorded next hop. It exits 0
 //! only where the start failed at the stations stage, behind the started
@@ -51,19 +60,29 @@
 //!
 //! `check` reads the host's free hugepages and the `end` record and prints
 //! one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
-//! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`,
-//! where `ok` is true only where it read both, the host's count equals the
-//! recorded first count and the record reads a release that ran to its end.
-//! It exits 0 once the line is printed.
+//! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`.
+//! `ok` is true only where it read both, the host's count equals the
+//! recorded first count, the record reads a release that ran to its end,
+//! and the start it records met its own rule with the host's count in the
+//! third's place. `reason_code` names the first that fails: `check:count`,
+//! `check:record`, `check:first`, `check:unequal`, `check:release`,
+//! `check:start`. It exits 0 once the line is printed.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
-//! effect, and 1 where it ended otherwise than its rule for 0 asks. Behind
-//! a stop the device does not prove, the supervisor parks the process with
-//! its memory held.
+//! effect. A start, a stop and a check exit 1 where the step could not run
+//! or ended otherwise than its rule for 0 asks, with the reason on the
+//! error stream; for a start that ran, the `END` line and the `end` record
+//! hold the facts, and their `ok` reads `true` only by the rule.
+//!
+//! Asked to contain, by the port behind a stop the device does not prove or
+//! by a watchdog whose deadline passed, the program parks with its memory
+//! held and publishes no `end` record. Under the unit that park ends at the
+//! service manager's stop timeout; a `start-fail`, which runs under no
+//! unit, parks until it is killed.
 //!
 //! The process runs as root on a host with the hugepages its words size
-//! reserved, and as a unit with unlimited locked memory and a stop timeout
-//! above `--teardown-ms`.
+//! reserved, and `serve` as a unit with unlimited locked memory and a stop
+//! timeout above `--teardown-ms`.
 
 use std::process::ExitCode;
 

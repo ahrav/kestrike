@@ -301,7 +301,7 @@ pub trait CallerStage<P: Platform> {
     /// Up, behind each acquisition stage that completed, the stage's own
     /// two included, in the start's order: a caller that records its start
     /// reads its clock here. The default records nothing.
-    fn reached(&mut self, _stage: Stage) {}
+    fn completed(&mut self, _stage: Stage) {}
 }
 
 /// No device beside the port: a client's stage.
@@ -696,7 +696,7 @@ impl<P: Platform> Stages<P> for Native {
 /// start in the process returns [`StartError::Second`] before any stage.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
-/// does a caller's attach or check that unwinds. A started port stops as
+/// does a caller's attach, check or `completed` that unwinds. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
 /// stays unproven, and no port is closed. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
@@ -777,7 +777,7 @@ where
     };
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => {
-            caller.reached(Stage::Arena);
+            caller.completed(Stage::Arena);
             arena
         }
         Err(failure) => {
@@ -811,7 +811,7 @@ where
     let (body, ended) = match start.stages.environment(&environment) {
         Err(error) => (Err(StartError::Environment(error)), Ok(())),
         Ok(env) => {
-            caller.reached(Stage::Environment);
+            caller.completed(Stage::Environment);
             let mut view = None;
             let (body, devices) = start.devices(budget, &env, &arena, &mut view, caller, body);
             let ended = devices.and_then(|watchdog| start.finish(env, view, watchdog));
@@ -855,13 +855,13 @@ struct Start<'s, P, S> {
 type Pools<'r> = [Option<PacketMempool<'r>>; 3];
 
 /// Unwraps a stage's result inside the labeled block `$up` and tells
-/// `$caller` that the stage is reached, or leaves the block with the stage's
+/// `$caller` that the stage completed, or leaves the block with the stage's
 /// error.
 macro_rules! stage {
     ($up:lifetime, $caller:ident, $stage:ident, $result:expr) => {
         match $result {
             Ok(acquired) => {
-                $caller.reached(Stage::$stage);
+                $caller.completed(Stage::$stage);
                 acquired
             }
             Err(error) => break $up Err(StartError::$stage(error)),
@@ -903,12 +903,12 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             Ok(registration) => registration,
             Err(error) => return (Err(StartError::Registration(error)), Ok(None)),
         };
-        caller.reached(Stage::Registration);
+        caller.completed(Stage::Registration);
         if let Err(error) = caller.attach(&mut registration) {
             let release = self.descend(caller, registration, false, None, [None, None, None]);
             return (Err(StartError::CallerAttach(error)), release.map(Some));
         }
-        caller.reached(Stage::CallerAttach);
+        caller.completed(Stage::CallerAttach);
         let supervisor = Arc::clone(&self.supervisor);
         let mappings = self.mappings;
         let mut port = match self.stages.attach_port(
@@ -924,7 +924,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
-        caller.reached(Stage::PortAttach);
+        caller.completed(Stage::PortAttach);
         let (mut header, mut payload, mut receive) = (None, None, None);
         let peers;
         let stages = &mut *self.stages;
@@ -966,7 +966,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 match stages.burst(port, wire, pools, &registration, watch, batch, budget) {
                     Err(BurstRefusal { error, port, .. }) => (Err(StartError::Burst(error)), port),
                     Ok(burst) => {
-                        caller.reached(Stage::Burst);
+                        caller.completed(Stage::Burst);
                         let dataplane = Dataplane {
                             transport: burst,
                             view,

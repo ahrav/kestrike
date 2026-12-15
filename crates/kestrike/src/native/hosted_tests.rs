@@ -1,30 +1,42 @@
 //! The program's steps over scripted stages and a scripted count reader:
-//! the words, the three counts with the status each step ends at, the two
-//! records, the check's line, and, in a process of its own, the service
-//! manager's ready and stop reaching a served start.
+//! the words, the three counts with the place each is read at and the
+//! status each step ends at, the two records, the check's line, and, each
+//! in a process of its own, the service manager's ready and stop reaching a
+//! served start.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::os::unix::net::UnixDatagram;
+use std::os::fd::AsRawFd;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use super::bringup::{ReleaseStage, Stage};
 use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
-use super::hosted::{Free, Start, Step, check, free_hugepages, guarded, parse, started};
+use super::hosted::{
+    Free, Kind, Start, Step, check, free_hugepages, guarded, notified, parse, started,
+};
 use crate::storage::test_platform::TestPlatform;
 
-/// The libtest ID of the case that takes SIGTERM, under which a child process runs its body.
+/// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
-/// The libtest ID of the case whose start cannot tell the service manager.
+const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A peer the fixture's inventory records a next hop for, and one it records none for.
 const ROUTED: &str = "10.0.2.7:9000";
 const UNROUTED: &str = "10.0.3.3:9000";
+
+/// The acquisition and release steps the scripted stages record for a
+/// start that came up and stopped; the program's own stage records none.
+const UPS: usize = 14;
+const DOWNS: usize = 10;
 
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&std::env::temp_dir(), &format!("hosted-{name}"), 0o700)
@@ -72,9 +84,9 @@ fn words(step: &str, state: &Path, peer: &str) -> Vec<OsString> {
     words.map(OsString::from).to_vec()
 }
 
-fn start_of(step: &str, state: &Path, peer: &str) -> Start {
+fn start_of(step: &str, state: &Path, peer: &str) -> (Kind, Start) {
     match parse(words(step, state, peer)) {
-        Ok(Step::Serve(start) | Step::StartFail(start)) => start,
+        Ok(Step::Start(kind, start)) => (kind, start),
         other => panic!("the words name a start: {other:?}"),
     }
 }
@@ -102,9 +114,18 @@ fn value(record: &[(String, String)], key: &str) -> String {
     )
 }
 
+/// What one scripted start showed.
+struct Shown {
+    /// Whether the start ended by its rule for 0.
+    ok: bool,
+    /// Whether its ready step ran.
+    reported: bool,
+    /// The acquisition and release steps the scripted stages had recorded at each count read, in order.
+    reads: Vec<(usize, usize)>,
+}
+
 /// One start of `step` over fresh scripted stages with `fail` and `plant`,
-/// reading `counts` in order: whether it ended by its rule for 0, and
-/// whether its ready step ran. `ready` is what that step answers.
+/// reading `counts` in order. `ready` is what its ready step answers.
 fn run_start(
     step: &str,
     state: &Path,
@@ -112,16 +133,22 @@ fn run_start(
     (fail, plant): (Option<Stage>, Option<Plant>),
     counts: &[Option<Free>],
     ready: bool,
-) -> (bool, bool) {
+) -> Shown {
     let mut process = Process::new();
     process.script.fail.set(fail);
     process.script.plant.set(plant);
+    let script = Rc::clone(&process.script);
     let mut counts = VecDeque::from(counts.to_vec());
-    let mut read = || counts.pop_front().expect("a count the case scripted");
+    let mut reads = Vec::new();
+    let mut read = || {
+        reads.push(script.steps());
+        counts.pop_front().expect("a count the case scripted")
+    };
     let mut reported = false;
+    let (kind, start) = start_of(step, state, peer);
     let (_, ok) = started(
-        step == "serve",
-        &start_of(step, state, peer),
+        kind,
+        &start,
         &mappings(false),
         &mut process.stages,
         TestPlatform::heap(4096),
@@ -133,19 +160,24 @@ fn run_start(
         },
     );
     assert!(counts.is_empty(), "the start read every scripted count");
-    (ok, reported)
+    Shown {
+        ok,
+        reported,
+        reads,
+    }
 }
 
 /// A start's words give every field of the bring-up cases' configuration,
-/// and each step refuses a missing, repeated, unknown or malformed word.
+/// and each step refuses a missing, repeated, unknown or malformed word and
+/// a state directory or mappings file that is no absolute path.
 #[test]
 fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let state = Path::new("/var/lib/kestrike/client/state");
-    let start = start_of("serve", state, ROUTED);
+    let (kind, start) = start_of("serve", state, ROUTED);
+    assert_eq!(kind, Kind::Serve);
     assert_eq!(start.config(), bringup_tests::config());
     assert_eq!(start.state, state);
-    let fail = parse(words("start-fail", state, UNROUTED));
-    assert!(matches!(fail, Ok(Step::StartFail(_))), "{fail:?}");
+    assert_eq!(start_of("start-fail", state, UNROUTED).0, Kind::StartFail);
 
     let good = words("serve", state, ROUTED);
     let name_of = |at: usize| good[at].to_str().unwrap().to_owned();
@@ -175,7 +207,11 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         parse(words)
     };
     for (name, value) in [
+        ("--state", "state"),
+        ("--state", ""),
+        ("--mappings", "mappings"),
         ("--mappings", "/var/lib/kestrike/client/other"),
+        ("--mappings", "/var/lib/kestrike/client/mappings/"),
         ("--peer", "10.0.2.7"),
         ("--peer", "10.0.2:9000"),
         ("--pool", "packets:8x16384"),
@@ -188,18 +224,24 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         ("--recovery-ms", "1s"),
         ("--no-iommu", "maybe"),
     ] {
-        assert!(with(name, value).is_err(), "{name} {value}");
+        let refused = with(name, value).expect_err("a word outside its grammar");
+        assert!(refused.starts_with(name), "{name} {value}: {refused}");
     }
+    let named = with("--pool", "packets:8x16384").unwrap_err();
+    assert_eq!(named, "--pool does not take \"packets:8x16384\"");
     let line = |words: &[&str]| parse(words.iter().map(OsString::from));
     for refused in [
         &[][..],
         &["run"],
+        &["run", "--state", "/s"],
         &["serve", "--state"],
         &["serve", "--verbose", "1"],
         &["stop", "--state", "/s"],
         &["stop", "--state", "/s", "--"],
+        &["stop", "--state", "s", "--", "true"],
         &["stop", "--", "true"],
         &["check"],
+        &["check", "--state", "s"],
         &["check", "--state", "/s", "--", "true"],
         &["check", "--state", "/s", "--state", "/t"],
     ] {
@@ -209,16 +251,21 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     behind.extend(["--", "true"].map(OsString::from));
     assert!(parse(behind).is_err(), "a start takes no words behind --");
     let stop = line(&["stop", "--state", "/s", "--", "systemctl", "stop", "unit"]);
-    let words = ["systemctl", "stop", "unit"].map(OsString::from).to_vec();
-    let state = PathBuf::from("/s");
-    assert_eq!(stop, Ok(Step::Stop { state, words }));
+    let stopped = Step::Stop {
+        state: PathBuf::from("/s"),
+        program: "systemctl".into(),
+        arguments: ["stop", "unit"].map(OsString::from).to_vec(),
+    };
+    assert_eq!(stop, Ok(stopped));
     let state = PathBuf::from("/s");
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
 }
 
-/// A `serve` that comes up and is stopped reads its three counts, publishes
-/// the ready record with each stage's time and the end record, and ends by
-/// its rule for 0: the second count lower, the third equal to the first.
+/// A `serve` that comes up and is stopped reads its first count ahead of
+/// its first stage, its second at ready with no release step run, and its
+/// third behind the release. It publishes the ready record with each
+/// stage's time and the end record, and ends by its rule for 0: the second
+/// count lower, the third equal to the first.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -227,8 +274,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
     let state = scratch("serve");
     let counts = [free(10), free(6), free(10)];
-    let (ok, reported) = run_start("serve", &state, ROUTED, (None, None), &counts, true);
-    assert!(ok && reported);
+    let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
+    assert!(shown.ok && shown.reported);
+    assert_eq!(shown.reads, [(0, 0), (UPS, 0), (UPS, DOWNS)]);
     let ready = record(&state, "ready");
     let keys: Vec<_> = ready.iter().map(|(key, _)| key.as_str()).collect();
     let stages: Vec<_> = bringup_tests::UP
@@ -267,9 +315,10 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
-/// A `serve` ends otherwise than at 0 where a count did not return or was
-/// unread, where the second count is no lower, where ready went unreported
-/// and where the release held; the end record says which.
+/// A `serve` ends otherwise than at 0 where a count did not return, rose
+/// or was unread, where the second count is no lower on every page size or
+/// names other sizes, where ready went unreported and where the release
+/// held; the end record says which.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -277,10 +326,26 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
 #[test]
 fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
     let held = Some(Plant::Refuse(ReleaseStage::HeaderPool));
+    let sizes = |sizes: &[(u64, u64)]| Some(sizes.iter().copied().collect::<Free>());
     let rows = [
         ([free(10), free(6), free(9)], None, true, "none"),
+        ([free(10), free(6), free(11)], None, true, "none"),
         ([free(10), free(10), free(10)], None, true, "none"),
         ([free(10), free(11), free(10)], None, true, "none"),
+        // One page size lower and the other higher.
+        (
+            [free(10), sizes(&[(2048, 6), (1_048_576, 1)]), free(10)],
+            None,
+            true,
+            "none",
+        ),
+        // A page size missing from the second count.
+        (
+            [free(10), sizes(&[(2048, 6)]), free(10)],
+            None,
+            true,
+            "none",
+        ),
         ([free(10), None, free(10)], None, true, "none"),
         ([None, free(6), free(10)], None, true, "none"),
         ([free(10), free(6), None], None, true, "none"),
@@ -289,20 +354,27 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
     ];
     for (counts, plant, ready, holds) in rows {
         let state = scratch("serve-refused");
-        let (ok, reported) = run_start("serve", &state, ROUTED, (None, plant), &counts, ready);
-        assert!(!ok && reported, "{counts:?} {plant:?}");
+        let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, ready);
+        assert!(!shown.ok && shown.reported, "{counts:?} {plant:?}");
         let end = record(&state, "end");
         let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
         assert_eq!(facts, [&ready.to_string(), holds, "false"], "{counts:?}");
         let _ = std::fs::remove_dir_all(&state);
     }
+    // A state directory that is absent takes no ready record: the start reports no ready and releases.
+    let absent = scratch("serve-absent").join("absent");
+    let counts = [free(10), free(6), free(10)];
+    let shown = run_start("serve", &absent, ROUTED, (None, None), &counts, true);
+    assert!(!shown.ok && !shown.reported);
+    assert_eq!(shown.reads, [(0, 0), (UPS, 0), (UPS, DOWNS)]);
 }
 
 /// A `start-fail`, a start whose peer has no recorded next hop, fails at
 /// the stations stage behind the started port, reads its second count
-/// where the release begins, publishes no ready record and ends by its rule
-/// for 0. A start that fails elsewhere, one that comes up and one whose
-/// counts do not return end otherwise.
+/// where the release begins, with no release step run, publishes no ready
+/// record and ends by its rule for 0. A start that fails elsewhere, one
+/// that comes up and one whose counts do not return end otherwise, and a
+/// start refused ahead of the caller's attach asks for no second count.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -311,8 +383,11 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
 fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     let state = scratch("start-fail");
     let counts = [free(10), free(6), free(10)];
-    let (ok, reported) = run_start("start-fail", &state, UNROUTED, (None, None), &counts, true);
-    assert!(ok && !reported);
+    let shown = run_start("start-fail", &state, UNROUTED, (None, None), &counts, true);
+    assert!(shown.ok && !shown.reported);
+    // Twelve acquisition steps through the stations' refusal; the burst
+    // never stood, so the release records one step fewer.
+    assert_eq!(shown.reads, [(0, 0), (12, 0), (12, DOWNS - 1)]);
     assert!(
         !state.join("ready").exists(),
         "a failed start reports no ready"
@@ -329,39 +404,56 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
         "true",
     ];
     assert_eq!(facts, expected);
-    let timed: Vec<_> = end
-        .iter()
-        .filter(|(key, _)| key.starts_with("us."))
-        .collect();
-    assert_eq!(timed.len(), 13, "the stages ahead of the stations: {end:?}");
+    let timed = end.iter().filter(|(key, _)| key.starts_with("us.")).count();
+    assert_eq!(timed, 13, "the stages ahead of the stations: {end:?}");
     let _ = std::fs::remove_dir_all(&state);
 
     let view = Some(Stage::View);
     let environment = Some(Stage::Environment);
+    let three = [free(10), free(6), free(10)];
     let rows = [
         // The start comes up: its body returns at once, and no stage failed.
-        (ROUTED, None, &[free(10), free(6), free(10)][..], "none"),
+        (ROUTED, None, &three[..], "none", "2048kB:6,1048576kB:0"),
         // The start fails at another stage behind the caller's attach.
-        (UNROUTED, view, &[free(10), free(6), free(10)], "View"),
-        // The start fails ahead of the caller's attach, so no second count is read.
-        (UNROUTED, environment, &[free(10), free(10)], "Environment"),
-        (UNROUTED, None, &[free(10), free(6), free(9)], "Stations"),
-        (UNROUTED, None, &[free(10), free(10), free(10)], "Stations"),
+        (UNROUTED, view, &three, "View", "2048kB:6,1048576kB:0"),
+        // The start fails ahead of the caller's attach.
+        (
+            UNROUTED,
+            environment,
+            &[free(10), free(10)],
+            "Environment",
+            "unasked",
+        ),
+        (
+            UNROUTED,
+            None,
+            &[free(10), free(6), free(9)],
+            "Stations",
+            "2048kB:6,1048576kB:0",
+        ),
+        (
+            UNROUTED,
+            None,
+            &[free(10), None, free(10)],
+            "Stations",
+            "unread",
+        ),
     ];
-    for (peer, fail, counts, failed) in rows {
+    for (peer, fail, counts, failed, second) in rows {
         let state = scratch("start-fail-refused");
-        let (ok, reported) = run_start("start-fail", &state, peer, (fail, None), counts, true);
-        assert!(!ok && !reported, "{peer} {fail:?} {counts:?}");
+        let shown = run_start("start-fail", &state, peer, (fail, None), counts, true);
+        assert!(!shown.ok && !shown.reported, "{peer} {fail:?} {counts:?}");
         let end = record(&state, "end");
-        let facts = ["failed", "ok"].map(|key| value(&end, key));
-        assert_eq!(facts, [failed, "false"], "{peer} {fail:?} {counts:?}");
+        let facts = ["failed", "second", "ok"].map(|key| value(&end, key));
+        assert_eq!(facts, [failed, second, "false"], "{peer} {fail:?}");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
 
 /// `check` prints one line whose `ok` is true only where it read the host's
 /// count and the end record, the host's count equals the recorded first
-/// count and the record reads a release that ran to its end; `reason_code`
+/// count, the record reads a release that ran to its end, and the start
+/// met its own rule with the host's count as its third; `reason_code`
 /// names the first of these that fails.
 #[cfg_attr(
     miri,
@@ -387,9 +479,13 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     assert_eq!(other, result(false, "\"check:record\""), "another format");
     let _ = std::fs::remove_dir_all(&empty);
 
-    let served = scratch("check-served");
-    let counts = [free(10), free(6), free(10)];
-    assert!(run_start("serve", &served, ROUTED, (None, None), &counts, true).0);
+    let three = [free(10), free(6), free(10)];
+    let start = |name: &str, step: &str, peer: &str, plant, counts: &[Option<Free>], ready| {
+        let state = scratch(name);
+        run_start(step, &state, peer, (None, plant), counts, ready);
+        state
+    };
+    let served = start("check-served", "serve", ROUTED, None, &three, true);
     assert_eq!(line(&served, free(10)), result(true, "null"));
     assert_eq!(line(&served, free(9)), result(false, "\"check:unequal\""));
     let sizes = Some(Free::from([(2048, 10)]));
@@ -397,17 +493,44 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     assert_eq!(line(&served, None), result(false, "\"check:count\""));
     let _ = std::fs::remove_dir_all(&served);
 
-    let held = scratch("check-held");
-    let plant = Some(Plant::Refuse(ReleaseStage::Undo));
-    assert!(!run_start("serve", &held, ROUTED, (None, plant), &counts, true).0);
+    // A start whose third count fell short inside the process, and the host's count equal to the first behind its exit.
+    let short = [free(10), free(6), free(9)];
+    let late = start("check-late", "serve", ROUTED, None, &short, true);
+    assert_eq!(line(&late, free(10)), result(true, "null"));
+    let _ = std::fs::remove_dir_all(&late);
+
+    let failed = start("check-failed", "start-fail", UNROUTED, None, &three, true);
+    assert_eq!(line(&failed, free(10)), result(true, "null"));
+    let _ = std::fs::remove_dir_all(&failed);
+
+    let refused = Some(Plant::Refuse(ReleaseStage::Undo));
+    let held = start("check-held", "serve", ROUTED, refused, &three, true);
     assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
+    let unequal = line(&held, free(9));
+    assert_eq!(
+        unequal,
+        result(false, "\"check:unequal\""),
+        "the count first"
+    );
     let _ = std::fs::remove_dir_all(&held);
 
-    let unread = scratch("check-unread");
-    let counts = [None, free(6), free(10)];
-    assert!(!run_start("serve", &unread, ROUTED, (None, None), &counts, true).0);
+    let unread = [None, free(6), free(10)];
+    let unread = start("check-unread", "serve", ROUTED, None, &unread, true);
     assert_eq!(line(&unread, free(10)), result(false, "\"check:first\""));
     let _ = std::fs::remove_dir_all(&unread);
+
+    // A release that ran to its end behind a start that did not meet its rule.
+    let flat = [free(10), free(10), free(10)];
+    for (step, peer, counts, ready) in [
+        ("serve", ROUTED, &three, false),
+        ("serve", ROUTED, &flat, true),
+        ("start-fail", ROUTED, &three, true),
+    ] {
+        let unmet = start("check-unmet", step, peer, None, counts, ready);
+        let line = line(&unmet, free(10));
+        assert_eq!(line, result(false, "\"check:start\""), "{step} {peer}");
+        let _ = std::fs::remove_dir_all(&unmet);
+    }
 }
 
 /// The free hugepages are read for each page size of the kernel's
@@ -437,12 +560,72 @@ fn the_free_hugepages_are_read_for_each_page_size() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The ready datagram reaches a notify socket named by a path and one
+/// named in the abstract namespace, by a leading `@`; a name nothing is
+/// bound to refuses it.
+#[test]
+fn the_ready_datagram_reaches_a_path_socket_and_an_abstract_one() {
+    let dir = scratch("notify");
+    // The socket is bound through the directory's descriptor, so its path fits a socket address whatever the scratch root's length.
+    let held = std::fs::File::open(&dir).unwrap();
+    let path = PathBuf::from(format!("/proc/self/fd/{}/notify", held.as_raw_fd()));
+    let by_path = UnixDatagram::bind(&path).unwrap();
+    let name = format!("kestrike-hosted-{}", dir.file_name().unwrap().display());
+    let address = SocketAddr::from_abstract_name(&name).unwrap();
+    let by_name = UnixDatagram::bind_addr(&address).unwrap();
+    notified(path.as_os_str()).unwrap();
+    notified(format!("@{name}").as_ref()).unwrap();
+    for socket in [by_path, by_name] {
+        socket.set_read_timeout(Some(DEADLINE)).unwrap();
+        let mut datagram = [0; 64];
+        let read = socket.recv(&mut datagram).unwrap();
+        assert_eq!(&datagram[..read], b"READY=1");
+    }
+    assert!(notified(dir.join("absent").as_os_str()).is_err());
+    assert!(notified(format!("@{name}-absent").as_ref()).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A served start under its guard over fresh scripted stages, with `read`
+/// as its count reader and `notify` as its notify socket: its status and
+/// the lines it printed.
+fn serve_guarded(
+    state: &Path,
+    read: &mut dyn FnMut() -> Option<Free>,
+    notify: Option<&str>,
+) -> (u8, Vec<String>) {
+    let mut process = Process::new();
+    let (kind, start) = start_of("serve", state, ROUTED);
+    let mut out = Vec::new();
+    let status = guarded(
+        kind,
+        &start,
+        &mappings(false),
+        &mut process.stages,
+        TestPlatform::heap(4096),
+        process.supervisor.clone(),
+        read,
+        notify.map(AsRef::as_ref),
+        &mut out,
+    );
+    assert_eq!(process.supervisor.requests(), 0);
+    let out = String::from_utf8(out).unwrap();
+    (status, out.lines().map(str::to_owned).collect())
+}
+
+/// Sends this process the SIGTERM the service manager's stop sends its unit.
+fn stop_the_unit() {
+    // SAFETY: `kill` takes this process's own id and a valid signal number, and reads no memory.
+    assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+}
+
 /// In a process of its own, a served start under its SIGTERM guard tells
 /// the service manager's notify socket `READY=1` once its ready line is
-/// printed, waits, and ends at 0 behind the SIGTERM the manager's stop
-/// sends, with its release run and its end line printed. The case binds the
-/// socket, waits for the datagram on a second thread and raises the signal
-/// there, as the manager does once the unit reported ready.
+/// printed, waits for the stop, and ends at 0 behind the SIGTERM the
+/// manager's stop sends, with its release run and its end line printed.
+/// The case binds the socket in the abstract namespace; a second thread
+/// waits for the datagram, sees that the start has read no third count
+/// while no stop was asked for, and sends the signal.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -451,57 +634,77 @@ fn the_free_hugepages_are_read_for_each_page_size() {
 fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
     crate::exact_child::run(SERVED, DEADLINE, || {
         let state = scratch("served");
-        let socket = state.join("notify");
-        let manager = UnixDatagram::bind(&socket).unwrap();
-        manager.set_read_timeout(Some(DEADLINE)).unwrap();
+        let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
+        let address = SocketAddr::from_abstract_name(&name).unwrap();
+        let manager = UnixDatagram::bind_addr(&address).unwrap();
+        manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
+        let (released, release) = mpsc::channel();
         let stop = std::thread::spawn(move || {
             let mut datagram = [0; 64];
             let read = manager.recv(&mut datagram).expect("the unit reports ready");
             assert_eq!(&datagram[..read], b"READY=1");
-            // SAFETY: raises SIGTERM in this process, whose action is the guard's handler, installed ahead of the start that sent the datagram.
-            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            let early = release.recv_timeout(Duration::from_millis(400));
+            assert!(early.is_err(), "the start waits for the stop");
+            stop_the_unit();
         });
-        let mut process = Process::new();
         let mut counts = VecDeque::from([free(10), free(6), free(10)]);
-        let mut read = || counts.pop_front().expect("a count the case scripted");
-        let mut out = Vec::new();
-        let status = guarded(
-            true,
-            &start_of("serve", &state, ROUTED),
-            &mappings(false),
-            &mut process.stages,
-            TestPlatform::heap(4096),
-            process.supervisor.clone(),
-            &mut read,
-            Some(socket.as_os_str()),
-            &mut out,
-        );
+        let mut read = || {
+            if counts.len() == 1 {
+                // The third read stands behind the release.
+                let _ = released.send(());
+            }
+            counts.pop_front().expect("a count the case scripted")
+        };
+        let (status, lines) = serve_guarded(&state, &mut read, Some(&format!("@{name}")));
         stop.join()
-            .expect("the manager's thread saw ready and sent the stop");
+            .expect("the manager's thread saw ready, the wait and sent the stop");
         assert_eq!(status, 0);
-        let out = String::from_utf8(out).unwrap();
-        let lines: Vec<_> = out.lines().collect();
-        assert_eq!(lines.len(), 2, "{out}");
-        assert!(
-            lines[0].starts_with("READY format=1 word=serve first="),
-            "{out}"
-        );
-        assert!(
-            lines[1].starts_with("END format=1 word=serve ready=true"),
-            "{out}"
-        );
-        assert!(
-            lines[1].contains(" held=none ") && lines[1].contains(" ok=true"),
-            "{out}"
-        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let ready = "READY format=1 word=serve first=";
+        assert!(lines[0].starts_with(ready), "{lines:?}");
+        let end = "END format=1 word=serve ready=true failed=none held=none";
+        assert!(lines[1].starts_with(end), "{lines:?}");
+        assert!(lines[1].contains(" ok=true"), "{lines:?}");
         assert_eq!(value(&record(&state, "end"), "ok"), "true");
-        assert_eq!(process.supervisor.requests(), 0);
         let _ = std::fs::remove_dir_all(&state);
     });
 }
 
-/// A served start whose notify socket takes no datagram reports no ready:
-/// it does not wait for a stop, releases, and ends otherwise than at 0.
+/// In a process of its own, a stop asked for ahead of ready, under the
+/// guard and ahead of the first stage, is kept: a served start with no
+/// notify socket prints its ready line, finds the stop asked for, releases
+/// and ends at 0.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
+    crate::exact_child::run(EARLY, DEADLINE, || {
+        let state = scratch("early");
+        let mut counts = VecDeque::from([free(10), free(6), free(10)]);
+        let mut read = || {
+            if counts.len() == 3 {
+                // The first read stands under the guard, ahead of the first stage.
+                stop_the_unit();
+            }
+            counts.pop_front().expect("a count the case scripted")
+        };
+        let (status, lines) = serve_guarded(&state, &mut read, None);
+        assert_eq!(status, 0);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("READY format=1 word=serve"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains(" ready=true ") && lines[1].contains(" ok=true"));
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// In a process of its own, a served start whose notify socket takes no
+/// datagram reports no ready: it does not wait for a stop, releases, and
+/// ends otherwise than at 0.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -510,23 +713,16 @@ fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
 fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one() {
     crate::exact_child::run(UNTOLD, DEADLINE, || {
         let state = scratch("untold");
-        let mut process = Process::new();
         let mut counts = VecDeque::from([free(10), free(6), free(10)]);
         let mut read = || counts.pop_front().expect("a count the case scripted");
-        let mut out = Vec::new();
         let absent = state.join("no-socket");
-        let status = guarded(
-            true,
-            &start_of("serve", &state, ROUTED),
-            &mappings(false),
-            &mut process.stages,
-            TestPlatform::heap(4096),
-            process.supervisor.clone(),
-            &mut read,
-            Some(absent.as_os_str()),
-            &mut out,
-        );
+        let (status, lines) = serve_guarded(&state, &mut read, absent.to_str());
         assert_eq!(status, 1);
+        assert_eq!(
+            lines.len(),
+            2,
+            "the ready line, then the end line: {lines:?}"
+        );
         let end = record(&state, "end");
         let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
         assert_eq!(facts, ["false", "none", "false"]);

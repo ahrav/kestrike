@@ -1,6 +1,7 @@
 //! `kestrike-client` refuses its words before any effect, answers `check`
-//! with one line, runs the stop's words and reads the end record, and ends
-//! a start whose mappings are absent ahead of any stage. These tests spawn
+//! with one line, runs the stop's words for a served start that is up and
+//! reads the end record behind them, and ends a start that cannot read its
+//! mappings ahead of any stage. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
 //! comes up needs a device, and runs in the host exercise.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -89,16 +90,16 @@ fn host_count() -> Option<String> {
     Some(pairs.collect::<Vec<_>>().join(","))
 }
 
-/// An end record of a `word` start with the three counts `counts`, in
-/// order, and `held` as the release's outcome.
-fn end_record(state: &Path, word: &str, counts: [&str; 3], held: &str) {
+/// Writes at `path` an end record of a `word` start with the three counts
+/// `counts`, in order, and `held` as the release's outcome.
+fn end_record(path: &Path, word: &str, counts: [&str; 3], held: &str) {
     let [first, second, third] = counts;
     let ready = word == "serve";
     let failed = if ready { "none" } else { "Stations" };
     let text = format!(
         "format=1\nword={word}\nready={ready}\nfailed={failed}\nheld={held}\nfirst={first}\nsecond={second}\nthird={third}\nok=true\n"
     );
-    fs::write(state.join("end"), text).unwrap();
+    fs::write(path, text).unwrap();
 }
 
 fn result(ok: bool, reason: &str) -> String {
@@ -120,7 +121,8 @@ fn entries(dir: &Path) -> Vec<String> {
 /// on standard output and leaves the state directory it names as it was: no
 /// first word, an unknown step, a start without one of its words, with an
 /// unknown word, with a word outside its grammar or with words behind `--`,
-/// a stop without its words, and a check with a word it does not take.
+/// a stop without its words, and a check with a word it does not take or
+/// with a state directory that is no absolute path.
 #[test]
 fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let dir = scratch("refused");
@@ -135,6 +137,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         vec!["stop".as_ref(), "--state".as_ref(), state, "--".as_ref()],
         vec!["stop".as_ref(), "--".as_ref(), "true".as_ref()],
         vec!["check".as_ref()],
+        vec!["check".as_ref(), "--state".as_ref(), "state".as_ref()],
         vec![
             "check".as_ref(),
             "--state".as_ref(),
@@ -169,15 +172,35 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `count` with one page fewer on its first page size that has one;
+/// `None` for a count with no free page.
+fn lowered(count: &str) -> Option<String> {
+    let mut lowered = None;
+    let pairs = count.split(',').map(|pair| {
+        let (size, pages) = pair.split_once("kB:").unwrap();
+        let pages: u64 = pages.parse().unwrap();
+        if pages > 0 && lowered.is_none() {
+            lowered = Some(());
+            return format!("{size}kB:{}", pages - 1);
+        }
+        pair.to_owned()
+    });
+    let pairs = pairs.collect::<Vec<_>>().join(",");
+    lowered.map(|()| pairs)
+}
+
 /// `check` exits 0 with one `RESULT` line. Over a state directory with no
-/// end record `ok` is false; over the record of a served start whose first
-/// count is the host's and whose release ran to its end it is true; a first
-/// count that differs from the host's and a held release each make it false
-/// with their reason. A host that shows no readable count answers every
-/// record with `check:count`.
+/// end record `ok` is false. Over the record of a served start whose first
+/// count is the host's, whose second is lower and whose release ran to its
+/// end it is true; where this host has no free hugepage, so that no second
+/// count can be lower, the same record reads a start that did not meet its
+/// rule. A first count that differs from the host's makes it false with
+/// its reason. A host that shows no readable count answers every record
+/// with `check:count`.
 #[test]
 fn check_prints_one_result_line_and_exits_zero() {
     let dir = scratch("check");
+    let end = dir.join("end");
     let check = || {
         let output = client(&["check".as_ref(), "--state".as_ref(), dir.as_os_str()]);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -190,36 +213,42 @@ fn check_prints_one_result_line_and_exits_zero() {
         return;
     };
     assert_eq!(check(), result(false, "\"check:record\""));
-    end_record(&dir, "serve", [&host, &host, &host], "Undo");
-    assert_eq!(check(), result(false, "\"check:release\""));
     let other = format!("{host},1kB:1");
-    end_record(&dir, "serve", [&other, &other, &other], "none");
+    end_record(&end, "serve", [&other, &other, &other], "none");
     assert_eq!(check(), result(false, "\"check:unequal\""));
     // Another process of the host can take or return a hugepage between the
     // two reads; the equal case holds on a turn the host's count stood still.
     let mut equal = None;
     for _ in 0..5 {
-        let before = host_count().unwrap();
-        end_record(&dir, "serve", [&before, &before, &before], "none");
+        let first = host_count().unwrap();
+        let (second, expected) = match lowered(&first) {
+            Some(second) => (second, result(true, "null")),
+            None => (first.clone(), result(false, "\"check:start\"")),
+        };
+        end_record(&end, "serve", [&first, &second, &first], "none");
         let line = check();
-        if host_count().as_deref() == Some(before.as_str()) {
-            equal = Some(line);
+        if host_count().as_deref() == Some(first.as_str()) {
+            equal = Some((line, expected));
             break;
         }
     }
-    assert_eq!(equal, Some(result(true, "null")));
+    let (line, expected) = equal.expect("the host's count stood still on one of five turns");
+    assert_eq!(line, expected);
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `stop` runs the words behind `--` and exits 0 only where they ended at 0
-/// and the end record reads a served start whose release ran to its end,
-/// whose third count equals the first and whose second is lower. Words that
-/// end otherwise or cannot run, an absent record, a failed start's record,
-/// a held release and counts that did not return each end it at 1.
+/// `stop` runs the words behind `--` only where a served start is up, with
+/// its ready record standing and no end record, and exits 0 only where the
+/// words ended at 0 and the end record they left reads a served start
+/// whose release ran to its end, whose third count equals the first and
+/// whose second is lower. No ready record, an end record that stands ahead
+/// of the words, words that end otherwise or cannot run, no end record
+/// behind them, a failed start's record, a start that reported no ready, a
+/// held release and counts that did not return each end it at 1.
 #[test]
-fn stop_runs_its_words_and_ends_at_zero_only_behind_a_served_start_that_freed() {
+fn stop_runs_its_words_for_a_served_start_and_reads_the_end_record_behind_them() {
     let dir = scratch("stop");
-    let marker = dir.join("stopped");
+    let (ready, end, planted) = (dir.join("ready"), dir.join("end"), dir.join("planted"));
     let stop = |words: &[&OsStr]| {
         let head = [
             "stop".as_ref(),
@@ -232,58 +261,111 @@ fn stop_runs_its_words_and_ends_at_zero_only_behind_a_served_start_that_freed() 
         assert!(output.stdout.is_empty());
         output.status.code()
     };
+    // The words a unit's stop stands for here: they leave the planted end record.
+    let ended: [&OsStr; 3] = ["cp".as_ref(), planted.as_os_str(), end.as_os_str()];
     let (ten, six, nine) = (
         "2048kB:10,1048576kB:0",
         "2048kB:6,1048576kB:0",
         "2048kB:9,1048576kB:0",
     );
-    assert_eq!(stop(&["true".as_ref()]), Some(1), "no end record");
-    end_record(&dir, "serve", [ten, six, ten], "none");
-    assert_eq!(stop(&["touch".as_ref(), marker.as_os_str()]), Some(0));
-    assert!(marker.exists(), "the words ran");
+    end_record(&planted, "serve", [ten, six, ten], "none");
+    assert_eq!(stop(&ended), Some(1), "no ready record: no start is up");
+    assert!(!end.exists(), "the words did not run");
+    fs::write(&ready, "format=1\nword=serve\n").unwrap();
+    assert_eq!(stop(&ended), Some(0));
+    assert!(end.exists(), "the words ran");
+    assert_eq!(
+        stop(&ended),
+        Some(1),
+        "an end record stands ahead of the words"
+    );
+    fs::remove_file(&end).unwrap();
     assert_eq!(stop(&["false".as_ref()]), Some(1), "the words ended at 1");
     let absent = dir.join("no-such-program");
     assert_eq!(stop(&[absent.as_os_str()]), Some(1), "the words cannot run");
+    assert_eq!(
+        stop(&["true".as_ref()]),
+        Some(1),
+        "no end record behind the words"
+    );
     for (word, counts, held) in [
         ("start-fail", [ten, six, ten], "none"),
         ("serve", [ten, six, ten], "PortStop"),
         ("serve", [ten, six, nine], "none"),
         ("serve", [ten, ten, ten], "none"),
         ("serve", ["unread", six, ten], "none"),
+        ("serve", [ten, "unasked", ten], "none"),
     ] {
-        end_record(&dir, word, counts, held);
-        assert_eq!(
-            stop(&["true".as_ref()]),
-            Some(1),
-            "{word} {counts:?} {held}"
-        );
+        end_record(&planted, word, counts, held);
+        assert_eq!(stop(&ended), Some(1), "{word} {counts:?} {held}");
+        fs::remove_file(&end).unwrap();
     }
+    end_record(&planted, "serve", [ten, six, ten], "none");
+    let unready = fs::read_to_string(&planted)
+        .unwrap()
+        .replace("ready=true", "ready=false");
+    fs::write(&planted, unready).unwrap();
+    assert_eq!(stop(&ended), Some(1), "a start that reported no ready");
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A start whose mappings cannot be read ends at 1 ahead of any stage: it
-/// removes the records an earlier start left, publishes none and prints
-/// nothing on standard output, whether the mappings' directory is absent or
-/// holds no `mappings` file, for `serve` and for `start-fail` alike.
+/// A start that cannot run ends at 1 ahead of any stage and prints nothing
+/// on standard output, for `serve` and for `start-fail` alike. One whose
+/// mappings' directory is absent or holds no `mappings` file removes the
+/// records an earlier start left and publishes none, with or without such
+/// records. One whose state directory is absent says so. One refused by
+/// the lock another start holds leaves that start's records as they are.
 #[test]
-fn a_start_whose_mappings_are_absent_removes_the_old_records_and_ends_at_one() {
+fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     let dir = scratch("unbound");
     let bound = dir.join("bound");
     fs::create_dir(&bound).unwrap();
     let state = dir.join("state");
     fs::create_dir(&state).unwrap();
     let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
+    let plant = || {
+        end_record(&state.join("end"), "serve", counts, "none");
+        fs::write(state.join("ready"), "format=1\nword=serve\n").unwrap();
+    };
+    let refused = |step: &str, state: &Path, mappings: &Path, reason: &str| {
+        let output = client(&start(step, state, mappings));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
+        assert!(stderr.contains(reason), "{step}: {stderr}");
+        assert!(output.stdout.is_empty(), "{step}");
+    };
     for step in ["serve", "start-fail"] {
-        for mappings in [bound.join("mappings"), dir.join("absent/mappings")] {
-            end_record(&state, "serve", counts, "none");
-            fs::write(state.join("ready"), "format=1\nword=serve\n").unwrap();
-            let output = client(&start(step, &state, &mappings));
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
-            assert!(stderr.contains("the mappings"), "{step}: {stderr}");
-            assert!(output.stdout.is_empty(), "{step}");
-            assert_eq!(entries(&state), Vec::<String>::new(), "{step}");
+        for (mappings, reason) in [
+            (bound.join("mappings"), "the mappings: "),
+            (dir.join("absent/mappings"), "the mappings' directory: "),
+        ] {
+            for planted in [true, false] {
+                if planted {
+                    plant();
+                }
+                refused(step, &state, &mappings, reason);
+                assert_eq!(entries(&state), Vec::<String>::new(), "{step}");
+            }
         }
+        let absent = dir.join("no-state");
+        refused(
+            step,
+            &absent,
+            &bound.join("mappings"),
+            "--state names no directory",
+        );
+        assert!(!absent.exists(), "{step}");
+        // Another start, here this process, holds the lock of the mappings' directory.
+        let held = kestrike::bind::OwnerLock::acquire(&bound).unwrap();
+        plant();
+        refused(
+            step,
+            &state,
+            &bound.join("mappings"),
+            "another start holds the lock",
+        );
+        assert_eq!(entries(&state), ["end", "ready"], "{step}");
+        drop(held);
     }
     let _ = fs::remove_dir_all(&dir);
 }

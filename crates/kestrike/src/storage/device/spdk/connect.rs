@@ -401,7 +401,7 @@ pub fn stop_table<N: Native>(
 
 /// The teardown watchdog's supervisor: on a missed deadline it parks the watchdog's thread, so the owner thread that
 /// drops the watchdog waits on it for good.
-pub(crate) struct Park;
+struct Park;
 
 impl Supervisor for Park {
     fn contain(&self) {

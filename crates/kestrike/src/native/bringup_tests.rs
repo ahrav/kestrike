@@ -162,6 +162,12 @@ impl Script {
     fn plants(&self, plant: Plant) -> bool {
         self.plant.get() == Some(plant)
     }
+
+    /// How many acquisition and release steps the script has recorded so far.
+    pub(super) fn steps(&self) -> (usize, usize) {
+        let log = self.log.borrow();
+        (ups(&log).len(), downs(&log).len())
+    }
 }
 
 /// The scripted stages of one process.
@@ -627,7 +633,7 @@ impl CallerStage<TestPlatform> for Caller {
         Ok(())
     }
 
-    fn reached(&mut self, stage: Stage) {
+    fn completed(&mut self, stage: Stage) {
         self.script.reached.borrow_mut().push(stage);
     }
 }
