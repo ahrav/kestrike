@@ -1790,11 +1790,17 @@ kani() {
 # Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
+  local -a stale
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
   # The lane unlinks stale evidence names before opening its outputs, so a leftover symlink, hard link or FIFO
   # cannot redirect a write.
-  rm -f "$EVIDENCE"/compare-* "$EVIDENCE"/compare.{json,txt} "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" \
-    "$EVIDENCE"/{provision,judged}.txt
+  stale=("$EVIDENCE/compare.json" "$EVIDENCE/compare.txt" "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt"
+    "$EVIDENCE/provision.txt" "$EVIDENCE/judged.txt")
+  for arm in without with; do
+    stale+=("$EVIDENCE/compare-$arm.argv" "$EVIDENCE/compare-$arm.txt" "$EVIDENCE/compare-$arm.exit"
+      "$EVIDENCE/compare-$arm.json")
+  done
+  rm -f -- "${stale[@]}"
   # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
   set -o noclobber
   kani_setup 2
