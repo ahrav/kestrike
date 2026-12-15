@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -22,6 +24,21 @@ use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{INIT, git, git_env};
 
 pub(super) const HANG: Duration = Duration::from_secs(120);
+
+/// `ignoring` sets `signal` to `SIG_IGN` in `command`'s child. The child runs its `pre_exec`
+/// closures in the order of their registration.
+pub(super) fn ignoring(command: &mut Command, signal: libc::c_int) {
+    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::signal`. On
+    // `SIG_ERR`, `io::Error::last_os_error()` captures `errno` without allocating.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::signal(signal, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
 
 struct Harness {
     covers: u64,
@@ -196,10 +213,22 @@ impl BatchLane {
     }
 
     pub(super) fn command(&self, profile: &str, overrides: &[(&str, &str)]) -> Command {
+        self.command_from(profile, overrides, &[])
+    }
+
+    pub(super) fn command_from(
+        &self,
+        profile: &str,
+        overrides: &[(&str, &str)],
+        ignored: &[libc::c_int],
+    ) -> Command {
         let mut command =
             self.lane
                 .lane(&self.top, std::path::Path::new(SCRIPT), &["kani", profile]);
         git_env(&mut command);
+        for &signal in ignored {
+            ignoring(&mut command, signal);
+        }
         // Bash and lane-supervise keep an inherited ignored SIGHUP, and the batch case's SIGHUP row
         // ends its batch by the stand-in's own SIGHUP.
         defaulted(&mut command, &[libc::SIGHUP]);
@@ -218,9 +247,20 @@ impl BatchLane {
     }
 
     pub(super) fn run(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
+        self.run_from(profile, overrides, &[])
+    }
+
+    pub(super) fn run_from(
+        &self,
+        profile: &str,
+        overrides: &[(&str, &str)],
+        ignored: &[libc::c_int],
+    ) -> Run {
         cleared(&self.lane.path("kani-runs.txt"));
-        self.lane
-            .run_within(self.command(profile, overrides), Duration::from_secs(300))
+        self.lane.run_within(
+            self.command_from(profile, overrides, ignored),
+            Duration::from_secs(300),
+        )
     }
 
     /// `PWD` lets Bash keep `start` as its logical working directory where `start` is a link.

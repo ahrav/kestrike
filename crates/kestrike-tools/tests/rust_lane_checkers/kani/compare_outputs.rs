@@ -6,13 +6,17 @@ use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::super::{
     BINARY, absent, borrowed, checkout, items, made, member, names, parsed, private_top, quoted,
     read_file, run_file, string, written,
 };
-use super::{kani_lane, kani_toolchain, tools_in};
-use crate::pre_push_checks::push::Run;
+use super::fixture::HANG;
+use super::{KANI, LIMIT, kani_command, kani_toolchain, tools_in};
+use crate::chaos_receipt_replay::defaulted;
+use crate::pre_push_checks::push::{Run, signal};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
 
@@ -36,6 +40,10 @@ const WRITTEN: [&str; 12] = [
 const EXPORTS: [&str; 2] = ["compare-with.json", "compare-without.json"];
 
 const KEPT: &str = "token-of-the-link-s-target";
+
+const SUMMARY: &str = "summary.md";
+
+const USAGE: &str = "usage: rust-lane.sh kani-compare HARNESS...\n";
 
 const UNJUDGED: &str = "the lane could not create compare.json and compare.txt in the evidence as \
                         files of its own";
@@ -75,6 +83,24 @@ impl Comparison {
     }
 
     fn run_on(&self, harnesses: &[&str], printed: &str, overrides: &[(&str, &OsStr)]) -> Run {
+        self.lane
+            .run_within(self.command(&[], harnesses, printed, overrides), LIMIT)
+    }
+
+    fn run_unnamed(&self, harnesses: &[&str], printed: &str, overrides: &[(&str, &OsStr)]) -> Run {
+        let mut command = self.command(&[], harnesses, printed, overrides);
+        command.env_remove("GITHUB_STEP_SUMMARY");
+        self.lane.run_within(command, LIMIT)
+    }
+
+    /// `options` precede the script in Bash's arguments.
+    fn command(
+        &self,
+        options: &[&str],
+        harnesses: &[&str],
+        printed: &str,
+        overrides: &[(&str, &OsStr)],
+    ) -> Command {
         let run = run_file(&self.lane, printed);
         let mut env = borrowed(&self.env);
         env.extend([
@@ -84,7 +110,7 @@ impl Comparison {
         env.extend(overrides.iter().copied());
         let mut words = vec!["kani-compare"];
         words.extend(harnesses);
-        kani_lane(&self.lane, &self.top, &words, &env)
+        kani_command(&self.lane, &self.top, options, &words, &env)
     }
 
     /// The judge's missing-export refusal exits 2 and names `compare-without.json`.
@@ -137,6 +163,51 @@ enum Left {
     Symbolic,
     Hard,
     Dangling,
+    Fifo,
+}
+
+impl Left {
+    fn plant(self, kept: &Path, planted: &Path, text: &str) {
+        match self {
+            Left::Symbolic | Left::Hard => written(kept, text),
+            Left::Dangling | Left::Fifo => {}
+        }
+        match self {
+            Left::Hard => fs::hard_link(kept, planted),
+            Left::Symbolic | Left::Dangling => symlink(kept, planted),
+            Left::Fifo => {
+                fifo(planted);
+                Ok(())
+            }
+        }
+        .unwrap_or_else(|error| panic!("{}: {error}", planted.display()));
+    }
+
+    fn intact(self, kept: &Path, text: &str) -> bool {
+        match self {
+            Left::Symbolic | Left::Hard => read_file(kept) == text,
+            Left::Dangling | Left::Fifo => absent(kept),
+        }
+    }
+}
+
+fn fifo(path: &Path) {
+    let planted = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo starts");
+    assert!(planted.success(), "{}: {planted}", path.display());
+}
+
+#[track_caller]
+fn assert_own_file(path: &Path, row: &str) {
+    let entry = fs::symlink_metadata(path)
+        .unwrap_or_else(|error| panic!("{row}: {}: {error}", path.display()));
+    assert!(
+        entry.file_type().is_file() && entry.nlink() == 1,
+        "{row}: {} is no file of the lane's own",
+        path.display()
+    );
 }
 
 #[test]
@@ -148,28 +219,18 @@ fn a_link_left_at_an_output_name_of_the_comparison_lane_keeps_its_target_s_bytes
         made(&fixture.evidence);
         made(&outside);
         for name in WRITTEN.iter().chain(&EXPORTS) {
-            let (kept, planted) = (outside.join(name), fixture.evidence.join(name));
-            match kind {
-                Left::Symbolic | Left::Hard => written(&kept, format!("kept {name}\n")),
-                Left::Dangling => {}
-            }
-            match kind {
-                Left::Hard => fs::hard_link(&kept, &planted),
-                Left::Symbolic | Left::Dangling => symlink(&kept, &planted),
-            }
-            .unwrap_or_else(|error| panic!("{}: {error}", planted.display()));
+            kind.plant(
+                &outside.join(name),
+                &fixture.evidence.join(name),
+                &format!("kept {name}\n"),
+            );
         }
         let step = fixture.run("compared\n", &[]);
         let reached: Vec<&str> = WRITTEN
             .iter()
             .chain(&EXPORTS)
             .copied()
-            .filter(|name| match kind {
-                Left::Symbolic | Left::Hard => {
-                    read_file(&outside.join(name)) != format!("kept {name}\n")
-                }
-                Left::Dangling => !absent(&outside.join(name)),
-            })
+            .filter(|name| !kind.intact(&outside.join(name), &format!("kept {name}\n")))
             .collect();
         assert_eq!(
             reached,
@@ -189,11 +250,7 @@ fn a_fifo_left_at_an_output_name_of_the_comparison_lane_is_replaced_by_a_file() 
     let fixture = Comparison::new();
     made(&fixture.evidence);
     for name in WRITTEN.iter().chain(&EXPORTS) {
-        let planted = Command::new("mkfifo")
-            .arg(fixture.evidence.join(name))
-            .status()
-            .expect("mkfifo starts");
-        assert!(planted.success(), "{name}: {planted}");
+        fifo(&fixture.evidence.join(name));
     }
     let step = fixture.run("compared\n", &[]);
     assert_eq!(step.code, Some(1), "{step:?}");
@@ -370,10 +427,7 @@ fn a_comparison_leaves_no_file_of_an_earlier_comparison_in_its_evidence_director
     }
     let step = fixture.run_on(&[], "unused\n", &[]);
     assert_eq!(step.code, Some(1), "{step:?}");
-    assert_eq!(
-        read_file(&fixture.evidence.join("failure.txt")),
-        "usage: rust-lane.sh kani-compare HARNESS...\n"
-    );
+    assert_eq!(read_file(&fixture.evidence.join("failure.txt")), USAGE);
     for arm in ["without", "with"] {
         assert_eq!(
             read_file(&fixture.evidence.join(format!("compare-{arm}.txt"))),
@@ -403,4 +457,300 @@ fn a_comparison_leaves_no_file_of_an_earlier_comparison_in_its_evidence_director
         Vec::<String>::new(),
         "files of the second comparison stand beside the third's refusal"
     );
+}
+
+fn assert_summary_replaced(kind: Left, harnessed: bool) {
+    let row = format!("{kind:?}, a harness given: {harnessed}");
+    let fixture = Comparison::new();
+    let (kept, summary) = (
+        fixture.lane.path("outside.md"),
+        fixture.evidence.join(SUMMARY),
+    );
+    made(&fixture.evidence);
+    kind.plant(&kept, &summary, "- an earlier line\n");
+    let harnesses: &[&str] = if harnessed {
+        &[fixture.harness.as_str()]
+    } else {
+        &[]
+    };
+    let step = fixture.run_unnamed(harnesses, "compared\n", &[]);
+    assert!(
+        kind.intact(&kept, "- an earlier line\n"),
+        "{row}: the lane wrote through the entry left at {SUMMARY}: {step:?}"
+    );
+    assert_eq!(step.code, Some(1), "{row}: {step:?}");
+    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    if harnessed {
+        fixture.assert_judged("compared\n", &row);
+    } else {
+        assert_eq!(failure, USAGE, "{row}");
+    }
+    assert_own_file(&summary, &row);
+    assert_eq!(read_file(&summary), format!("- red: {failure}"), "{row}");
+    assert!(
+        absent(&fixture.lane.path(SUMMARY)),
+        "{row}: the lane wrote a summary outside its evidence directory"
+    );
+}
+
+#[test]
+fn a_link_left_at_the_evidence_s_own_summary_keeps_its_target_s_bytes() {
+    for kind in [Left::Symbolic, Left::Hard, Left::Dangling] {
+        for harnessed in [true, false] {
+            assert_summary_replaced(kind, harnessed);
+        }
+    }
+}
+
+/// Opening the summary FIFO for append blocks until a reader opens it.
+#[test]
+fn a_fifo_left_at_the_evidence_s_own_summary_is_replaced_by_a_file() {
+    for harnessed in [true, false] {
+        assert_summary_replaced(Left::Fifo, harnessed);
+    }
+}
+
+#[test]
+fn a_comparison_that_passes_leaves_no_summary_of_an_earlier_refusal() {
+    let fixture = Comparison::new();
+    let (kept, summary) = (
+        fixture.lane.path("outside.md"),
+        fixture.evidence.join(SUMMARY),
+    );
+    made(&fixture.evidence);
+    Left::Symbolic.plant(&kept, &summary, "- an earlier line\n");
+    executable(
+        &fixture.top.join("scripts/tool.sh"),
+        &format!(
+            "#!/usr/bin/env bash\n\
+             [ \"$1 ${{2:-}}\" != 'judge-kani compare' ] || exit 0\n\
+             exec {} {} \"$@\"\n",
+            quoted(Path::new(BINARY)),
+            quoted(&fixture.top)
+        ),
+    );
+    let step = fixture.run_unnamed(&[fixture.harness.as_str()], "compared\n", &[]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert_eq!(read_file(&fixture.evidence.join("exit.txt")), "0\n");
+    assert_eq!(read_file(&kept), "- an earlier line\n");
+    for name in [SUMMARY, "failure.txt"] {
+        assert!(
+            absent(&fixture.evidence.join(name)),
+            "{name} stands beside a comparison that passed: {step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_summary_that_the_caller_names_keeps_its_lines_and_takes_the_refusal_by_append() {
+    let fixture = Comparison::new();
+    let named = fixture.lane.path(SUMMARY);
+    written(&named, "- an earlier line\n");
+    let step = fixture.run("compared\n", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    fixture.assert_judged("compared\n", "a named summary");
+    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    assert_eq!(
+        read_file(&named),
+        format!("- an earlier line\n- red: {failure}")
+    );
+    assert!(
+        absent(&fixture.evidence.join(SUMMARY)),
+        "the lane wrote a summary of its own beside the one the caller named"
+    );
+}
+
+#[test]
+fn a_provision_that_fails_writes_through_no_link_made_at_the_evidence_s_own_summary() {
+    let fixture = Comparison::new();
+    let complete = fixture
+        .lane
+        .path(&format!("home/.cache/kestrike-kani/{KANI}/home/complete"));
+    fs::remove_file(&complete).unwrap_or_else(|error| panic!("{}: {error}", complete.display()));
+    planting(&fixture.lane);
+    let (kept, done, summary) = (
+        fixture.lane.path("outside.md"),
+        fixture.lane.path("planted"),
+        fixture.evidence.join(SUMMARY),
+    );
+    written(&kept, "- an earlier line\n");
+    let mut command = fixture.command(
+        &[],
+        &[fixture.harness.as_str()],
+        "unused\n",
+        &[
+            ("STUB_EXIT", OsStr::new("7")),
+            ("STUB_LINK", summary.as_os_str()),
+            ("STUB_KEPT", kept.as_os_str()),
+            ("STUB_DONE", done.as_os_str()),
+        ],
+    );
+    command
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .env_remove("STUB_RUN");
+    let step = fixture.lane.run_within(command, LIMIT);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(!absent(&done), "the stand-in planted nothing: {step:?}");
+    let provision = read_file(&fixture.evidence.join("provision.txt"));
+    assert!(
+        provision.contains("::error::rust-lane.sh failed at line "),
+        "the provisioning child printed no refusal of its own: {provision}"
+    );
+    assert_eq!(
+        read_file(&kept),
+        "- an earlier line\n",
+        "a refusal went through the link made at {SUMMARY}: {step:?}"
+    );
+    assert_own_file(&summary, "a failed provision");
+    assert_eq!(
+        read_file(&summary),
+        "- red: provision failed; see provision.txt in the evidence\n"
+    );
+    assert!(
+        absent(&fixture.lane.path(SUMMARY)),
+        "the lane wrote a summary outside its evidence directory"
+    );
+}
+
+/// The stand-in holds the first lock digest until the test sends `SIGTERM`, or exits 96 if
+/// polling expires.
+const HELD_DIGEST: &str = r#"#!/usr/bin/env bash
+if [ ! -e "$STUB_REACHED" ]; then
+  : > "$STUB_REACHED"
+  for ((look = 0; look < 6000; look++)); do
+    [ ! -e "$STUB_SENT" ] || break
+    sleep 0.01
+  done
+  [ -e "$STUB_SENT" ] || exit 96
+fi
+PATH=${PATH#*:} exec sha256sum "$@"
+"#;
+
+#[test]
+fn a_stop_ahead_of_the_comparison_s_setup_writes_143_through_no_entry_left_at_exit_txt() {
+    for kind in [Left::Symbolic, Left::Hard, Left::Dangling, Left::Fifo] {
+        let row = format!("{kind:?}");
+        let fixture = Comparison::new();
+        let (kept, exit) = (
+            fixture.lane.path("outside.txt"),
+            fixture.evidence.join("exit.txt"),
+        );
+        made(&fixture.evidence);
+        kind.plant(&kept, &exit, "0\n");
+        executable(&fixture.lane.bin().join("sha256sum"), HELD_DIGEST);
+        let (reached, sent) = (
+            fixture.lane.path("digest-reached"),
+            fixture.lane.path("stop-sent"),
+        );
+        let mut command = fixture.command(
+            &[],
+            &[fixture.harness.as_str()],
+            "compared\n",
+            &[
+                ("STUB_REACHED", reached.as_os_str()),
+                ("STUB_SENT", sent.as_os_str()),
+            ],
+        );
+        defaulted(&mut command, &[libc::SIGTERM]);
+        let child = fixture.lane.start(command);
+        let begun = Instant::now();
+        while absent(&reached) {
+            assert!(
+                !child.ended(),
+                "{row}: the lane ended ahead of its lock digest"
+            );
+            assert!(
+                begun.elapsed() < HANG,
+                "{row}: the lane never read its lock file"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        signal(child.pid(), libc::SIGTERM);
+        written(&sent, "");
+        let (status, stdout, stderr) = child.wait(HANG);
+        assert_eq!(status.code(), Some(143), "{row}: {stdout}{stderr}");
+        assert!(
+            kind.intact(&kept, "0\n"),
+            "{row}: the stop wrote through the entry left at exit.txt"
+        );
+        assert_own_file(&exit, &row);
+        assert_eq!(read_file(&exit), "143\n", "{row}");
+        assert!(
+            absent(&fixture.evidence.join("provision.txt")),
+            "{row}: the stop arrived behind the lane's setup"
+        );
+    }
+}
+
+/// The `cargo` wrapper writes `exported` to the path behind `--export-json` through any link there.
+fn exporting(lane: &Lane) {
+    let cargo = lane.bin().join("cargo");
+    let kept = lane.path("exporting-cargo");
+    fs::rename(&cargo, &kept).unwrap_or_else(|error| panic!("{}: {error}", cargo.display()));
+    executable(
+        &cargo,
+        &format!(
+            "#!/usr/bin/env bash\n\
+             for ((at = 1; at < $#; at++)); do\n\
+             \x20 next=$((at + 1))\n\
+             \x20 [ \"${{!at}}\" != --export-json ] || echo exported > \"${{!next}}\" || exit 95\n\
+             done\n\
+             exec {} \"$@\"\n",
+            quoted(&kept)
+        ),
+    );
+}
+
+#[test]
+fn a_comparison_reuses_its_evidence_directory_with_pathname_expansion_off() {
+    assert_reused_under("noglob", &[], &[("SHELLOPTS", OsStr::new("noglob"))]);
+}
+
+#[test]
+fn a_comparison_reuses_its_evidence_directory_with_brace_expansion_off() {
+    assert_reused_under("+B", &["+B"], &[]);
+}
+
+fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &OsStr)]) {
+    let fixture = Comparison::new();
+    exporting(&fixture.lane);
+    let outside = fixture.lane.path("outside");
+    made(&outside);
+    for printed in ["first\n", "second\n"] {
+        let row = format!("{option}, the {} comparison", printed.trim_end());
+        let step = fixture.lane.run_within(
+            fixture.command(options, &[fixture.harness.as_str()], printed, set),
+            LIMIT,
+        );
+        let failure = read_file(&fixture.evidence.join("failure.txt"));
+        assert!(
+            failure.starts_with("the comparison refused: "),
+            "{row}: the lane ended ahead of the judgment: {failure}{step:?}"
+        );
+        assert_eq!(step.code, Some(1), "{row}: {step:?}");
+        for arm in ["without", "with"] {
+            assert_eq!(
+                (
+                    read_file(&fixture.evidence.join(format!("compare-{arm}.txt"))),
+                    read_file(&fixture.evidence.join(format!("compare-{arm}.exit")))
+                ),
+                (printed.to_owned(), "0\n".to_owned()),
+                "{row}: the {arm} arm"
+            );
+            let name = format!("compare-{arm}.json");
+            let (kept, export) = (outside.join(&name), fixture.evidence.join(&name));
+            assert_own_file(&export, &row);
+            assert_eq!(read_file(&export), "exported\n", "{row}: {name}");
+            if printed == "first\n" {
+                fs::remove_file(&export).unwrap_or_else(|error| panic!("{name}: {error}"));
+                Left::Symbolic.plant(&kept, &export, &format!("{KEPT}\n"));
+            } else {
+                assert_eq!(
+                    read_file(&kept),
+                    format!("{KEPT}\n"),
+                    "{row}: the arm's export went through the link left at {name}"
+                );
+            }
+        }
+    }
 }

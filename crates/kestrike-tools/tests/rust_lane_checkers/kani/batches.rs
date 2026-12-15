@@ -3,7 +3,6 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, symlink};
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +16,7 @@ use super::super::{
     refuse_evidence_aliases, string, text, written,
 };
 use super::KANI;
-use super::fixture::{BatchLane, HANG};
+use super::fixture::{BatchLane, HANG, ignoring};
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
 use crate::pre_push_checks::push::{signal, which};
@@ -592,7 +591,10 @@ fn assert_first_batch_ends_the_run(code: &str, signal: Option<&str>, refusal: (u
         Some(signal) => [("STUB_KILLED", first), ("STUB_SIGNAL", signal)],
         None => [("STUB_EXITED", first), ("STUB_EXIT_CODE", code)],
     };
-    let step = fixture.run("scheduled", &stop);
+    let step = match signal {
+        Some("HUP") => fixture.run_from("scheduled", &stop, &[libc::SIGHUP]),
+        _ => fixture.run("scheduled", &stop),
+    };
     assert_eq!(fixture.ran(), planned[..1], "{code}: {step:?}");
     no_survivors(&fixture);
     let stopped = format!("kani-1 exited {code}; the run stops at this batch");
@@ -706,7 +708,7 @@ fn run_record_at_a_stop(ignored: bool) {
     let planned = &fixture.scheduled;
     let mut command = fixture.command("scheduled", &[("STUB_HANG", &planned[1][0])]);
     if ignored {
-        ignoring_term(&mut command);
+        ignoring(&mut command, libc::SIGTERM);
     }
     defaulted(&mut command, &[libc::SIGTERM]);
     let child = fixture.lane.start(command);
@@ -752,25 +754,12 @@ fn a_stop_during_a_drain_leaves_no_process_where_the_test_inherits_sigterm_ignor
     }
 }
 
-fn ignoring_term(command: &mut Command) {
-    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::signal`. On
-    // `SIG_ERR`, `io::Error::last_os_error()` captures `errno` without allocating.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::signal(libc::SIGTERM, libc::SIG_IGN) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 fn stop_during_drain(stop: libc::c_int, ignored: bool) {
     const SIGINT_GRACE: Duration = Duration::from_millis(7500);
     let fixture = BatchLane::new();
     let mut command = fixture.command("scheduled", &[("STUB_LINGER", &fixture.scheduled[0][0])]);
     if ignored {
-        ignoring_term(&mut command);
+        ignoring(&mut command, libc::SIGTERM);
     }
     defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM]);
     let child = fixture.lane.start(command);

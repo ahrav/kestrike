@@ -93,6 +93,17 @@ case ${1:-} in
     fi
     ;;
 esac
+# The `kani-compare` lane owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
+# explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
+OWN_SUMMARY=
+if [ "${1:-}" = kani-compare ]; then
+  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+  set -o noclobber
+  if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+    OWN_SUMMARY=$EVIDENCE/summary.md
+    export GITHUB_STEP_SUMMARY=/dev/null
+  fi
+fi
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -271,7 +282,14 @@ fail() {
   else
     echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
   fi
-  printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  if [ -z "${OWN_SUMMARY-}" ]; then
+    printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  elif unwritten=$(command -p rm -f -- "$OWN_SUMMARY" 2>&1); then
+    unwritten=$({ set -o noclobber; printf -- '- red: %s\n' "$1" > "$OWN_SUMMARY"; } 2>&1) \
+      || echo "rust-lane.sh: the lane could not create summary.md in the evidence for its refusal: $unwritten" >&2
+  else
+    echo "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no line there: $unwritten" >&2
+  fi
   exit 1
 }
 
@@ -1796,13 +1814,12 @@ kani_compare() {
   # cannot redirect a write.
   stale=("$EVIDENCE/compare.json" "$EVIDENCE/compare.txt" "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt"
     "$EVIDENCE/provision.txt" "$EVIDENCE/judged.txt")
+  [ -z "$OWN_SUMMARY" ] || stale+=("$OWN_SUMMARY")
   for arm in without with; do
     stale+=("$EVIDENCE/compare-$arm.argv" "$EVIDENCE/compare-$arm.txt" "$EVIDENCE/compare-$arm.exit"
       "$EVIDENCE/compare-$arm.json")
   done
   rm -f -- "${stale[@]}"
-  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-  set -o noclobber
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
   judged cbmc bash scripts/tool.sh judge-kani arguments

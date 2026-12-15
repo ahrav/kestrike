@@ -80,15 +80,30 @@ fn kani_toolchain(lane: &Lane) -> Vec<(&'static str, OsString)> {
     ]
 }
 
-fn kani_lane(lane: &Lane, cwd: &Path, words: &[&str], env: &[(&str, &OsStr)]) -> Run {
-    let mut command = lane.lane(cwd, Path::new(SCRIPT), words);
+fn kani_command(
+    lane: &Lane,
+    cwd: &Path,
+    options: &[&str],
+    words: &[&str],
+    env: &[(&str, &OsStr)],
+) -> Command {
+    let mut command = lane.command("bash");
+    command
+        .args(options)
+        .arg(SCRIPT)
+        .args(words)
+        .current_dir(cwd);
     for name in ["CARGO_BUILD_JOBS", "KANI_JOBS", "KANI_TOTAL"] {
         command.env_remove(name);
     }
     command
         .env("GIT_CEILING_DIRECTORIES", lane.dir())
         .envs(env.iter().copied());
-    lane.run_within(command, LIMIT)
+    command
+}
+
+fn kani_lane(lane: &Lane, cwd: &Path, words: &[&str], env: &[(&str, &OsStr)]) -> Run {
+    lane.run_within(kani_command(lane, cwd, &[], words, env), LIMIT)
 }
 
 #[test]
@@ -568,6 +583,12 @@ fn a_comparison_arm_that_exits_1_or_124_goes_on_to_the_second_arm() {
 }
 
 fn compared_at(code: &str) -> (Lane, PathBuf, Run) {
+    compared(&[("STUB_RUN_EXIT", OsStr::new(code))], true)
+}
+
+/// With `printing`, each arm's stand-in prints `compared` and exits; without it, the stand-in
+/// runs until `lane-supervise` stops it.
+fn compared(overrides: &[(&str, &OsStr)], printing: bool) -> (Lane, PathBuf, Run) {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
     let run = run_file(&lane, "compared\n");
@@ -575,15 +596,42 @@ fn compared_at(code: &str) -> (Lane, PathBuf, Run) {
     let harness = string(&items(member(&declared, "compared"))[0]);
     let evidence = lane.path("evidence");
     let mut env = borrowed(&toolchain);
-    env.extend([
-        ("RUNNER_TEMP", lane.dir().as_os_str()),
-        ("STUB_RUN", run.as_os_str()),
-        ("STUB_RUN_EXIT", OsStr::new(code)),
-    ]);
+    env.push(("RUNNER_TEMP", lane.dir().as_os_str()));
+    if printing {
+        env.push(("STUB_RUN", run.as_os_str()));
+    }
+    env.extend(overrides.iter().copied());
     let root = tools_in(private_top(&lane));
     let words = ["kani-compare", harness.as_str()];
     let step = kani_lane(&lane, &root, &words, &env);
     (lane, evidence, step)
+}
+
+/// With `KANI_TOTAL=1`, `lane-supervise` stops each arm's stand-in after its one-second deadline
+/// expires and exits 124.
+#[test]
+fn a_comparison_arm_runs_under_the_kani_total() {
+    let (lane, evidence, step) = compared(&[("KANI_TOTAL", OsStr::new("1"))], false);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    for arm in ["without", "with"] {
+        let log = read_file(&evidence.join(format!("compare-{arm}.txt")));
+        assert!(
+            log.lines()
+                .any(|line| line == "deadline: cargo passed 1; stopping it"),
+            "the {arm} arm's log names no limit of 1: {log}"
+        );
+        assert_eq!(
+            read_file(&evidence.join(format!("compare-{arm}.exit"))),
+            "124\n",
+            "the {arm} arm"
+        );
+    }
+    assert_eq!(
+        lane.read("pids").lines().count(),
+        2,
+        "each arm starts one stand-in that runs to its limit"
+    );
+    assert_refused_by_the_first_arm(&evidence, "124");
 }
 
 fn assert_refused_by_the_first_arm(evidence: &Path, code: &str) {
