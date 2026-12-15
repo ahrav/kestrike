@@ -1,5 +1,6 @@
 //! The install's static pkg-config link metadata and release header, read
-//! into the final link's plan or refused.
+//! into the final link's plan or refused, and the answers of the build's
+//! `pkg-config` queries, read into the values the build uses.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -17,6 +18,93 @@ use std::vec::Vec;
 /// The SPDK release the checked-in bindings were generated from, as the
 /// major, minor and patch fields of `spdk/version.h`.
 pub const SPDK_VERSION: [&str; 3] = ["25", "5", "1"];
+
+/// The two SPDK modules whose archives the build links, in the order
+/// [`Answers::module_dirs`] holds their library search paths.
+pub const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
+/// SPDK's record of the system libraries its archives call.
+const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
+const DPDK_MODULE: &str = "libdpdk";
+
+/// The queries the build asks `pkg-config` of the install, in the order
+/// [`answers`] takes what each printed.
+pub const QUERIES: [&[&str]; 8] = [
+    &["--variable=libdir", DPDK_MODULE],
+    &["--variable=includedir", DPDK_MODULE],
+    &["--variable=prefix", DPDK_MODULE],
+    &["--cflags", DPDK_MODULE, SPDK_MODULES[0], SPDK_MODULES[1]],
+    &[
+        "--static",
+        "--libs",
+        SPDK_MODULES[0],
+        SPDK_MODULES[1],
+        SPDK_SYSTEM_MODULE,
+    ],
+    &["--static", "--libs", DPDK_MODULE],
+    &["--libs-only-L", SPDK_MODULES[0]],
+    &["--libs-only-L", SPDK_MODULES[1]],
+];
+
+/// What the build uses of the answers to [`QUERIES`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answers {
+    pub libdir: String,
+    /// The include root as printed, without its final line feeds: the value
+    /// `native/install.sh record` compares with the install's flags and with
+    /// its prefix.
+    pub includedir: String,
+    /// The bytes the `prefix` query printed, which `select::digest_words`
+    /// reads.
+    pub prefix: Vec<u8>,
+    /// The install's compile flags, word by word.
+    pub cflags: Vec<String>,
+    pub spdk_libs: String,
+    pub dpdk_libs: String,
+    /// The library search paths of each of [`SPDK_MODULES`].
+    pub module_dirs: [String; 2],
+}
+
+/// The values the build uses of what the eight [`QUERIES`] gave, each as the
+/// bytes its process printed or as the failure of that process. The include
+/// root and the prefix are the two values the prefix rule compares, so they
+/// are kept as printed, the include root without its final line feeds and
+/// the prefix as bytes; a list of flags or libraries is read by its words,
+/// and the libdir without the white space around it.
+///
+/// # Errors
+///
+/// The failure of the first query, in the order of [`QUERIES`], that failed.
+pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String> {
+    let [
+        libdir,
+        includedir,
+        prefix,
+        cflags,
+        spdk_libs,
+        dpdk_libs,
+        nvme_dirs,
+        env_dirs,
+    ] = printed;
+    let trimmed = |printed: Vec<u8>| String::from_utf8_lossy(&printed).trim().to_string();
+    let libdir = trimmed(libdir?);
+    let includedir = String::from_utf8_lossy(&includedir?)
+        .trim_end_matches('\n')
+        .to_string();
+    let prefix = prefix?;
+    let cflags = String::from_utf8_lossy(&cflags?)
+        .split_whitespace()
+        .map(ToString::to_string)
+        .collect();
+    Ok(Answers {
+        libdir,
+        includedir,
+        prefix,
+        cflags,
+        spdk_libs: trimmed(spdk_libs?),
+        dpdk_libs: trimmed(dpdk_libs?),
+        module_dirs: [trimmed(nvme_dirs?), trimmed(env_dirs?)],
+    })
+}
 
 /// The archives and system libraries of the final link, in reported order.
 #[derive(Debug, PartialEq, Eq)]

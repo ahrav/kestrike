@@ -1,12 +1,14 @@
 //! Tests of the link plan and the release check over written metadata and
-//! fixture libdirs of empty archive files.
+//! fixture libdirs of empty archive files, and of the build's reading of
+//! the answers `pkg-config` gives its queries.
 //!
 //! A plan test gives [`link_plan`] the static link metadata as text and a
 //! libdir it made, and a release test gives [`check_spdk_version`] a header
-//! as text; each compares the plan or the refusal. The last tests check the
+//! as text; each compares the plan or the refusal. Two tests check the
 //! fixture itself: how it names a new libdir and what it refuses to write
-//! into. The native link itself runs in the crate's build, from the same
-//! module.
+//! into. The case of the answers gives [`answers`] what each query printed,
+//! or its failure, and compares what the build keeps. The native link itself
+//! runs in the crate's build, from the same module.
 
 use std::fs;
 use std::io;
@@ -16,7 +18,10 @@ use std::string::{String, ToString};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
-use crate::metadata::{LinkPlan, SPDK_VERSION, check_spdk_version, link_plan};
+use crate::metadata::{
+    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_spdk_version, link_plan,
+};
+use crate::select::{digest_words, include_root};
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
 /// then the same libraries offered dynamically and the system libraries.
@@ -537,4 +542,101 @@ fn an_spdk_or_dpdk_archive_named_by_path_links_whole_or_is_refused() {
     assert_eq!(plan.archives, archives);
     assert_eq!(plan.bundled, names(&["isal"]));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// What the eight queries print for an install under `/opt/spdk` whose
+/// include root and prefix queries print `includedir` and `prefix`. The
+/// libdir, the flags and the last answer carry white space that a reader of
+/// words drops.
+fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
+    [
+        " /opt/spdk/lib \n",
+        includedir,
+        prefix,
+        "-I/opt/spdk/include -include rte_config.h  -mcpu=neoverse-v2 \n",
+        "-L/opt/spdk/lib -lspdk_nvme\n",
+        "-L/opt/spdk/lib -l:librte_eal.a\n",
+        "-L/opt/spdk/lib\n",
+        "-L/opt/spdk/lib \n",
+    ]
+    .map(|text| Ok(text.as_bytes().to_vec()))
+}
+
+/// The build keeps of each answer of `pkg-config` what `native/install.sh
+/// record` keeps of it, and reports the failure of the first query that
+/// failed. [`QUERIES`] are the eight queries in their order, the prefix's the
+/// third. Of plain answers the build keeps the include root and the prefix
+/// without their final line feeds and reads the flags by their words, and
+/// the digest script's words name both prefixes. A prefix printed with a
+/// space behind it stays as printed, so the words ask for the raw digest, as
+/// `record` does for that install. An include root printed with a space
+/// behind it stays as printed, so the flags, which name the root without the
+/// space, are refused, as `record` refuses them. Where two queries fail, the
+/// failure of the earlier one in the order is returned, for each pair.
+#[test]
+fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_that_failed() {
+    let queries: [&[&str]; 8] = [
+        &["--variable=libdir", "libdpdk"],
+        &["--variable=includedir", "libdpdk"],
+        &["--variable=prefix", "libdpdk"],
+        &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"],
+        &[
+            "--static",
+            "--libs",
+            "spdk_nvme",
+            "spdk_env_dpdk",
+            "spdk_syslibs",
+        ],
+        &["--static", "--libs", "libdpdk"],
+        &["--libs-only-L", "spdk_nvme"],
+        &["--libs-only-L", "spdk_env_dpdk"],
+    ];
+    assert_eq!(QUERIES, queries);
+    let record = "Target: x. Flags: -I/usr/local/include -mcpu=neoverse-v2 -Inative";
+    let root = "/opt/spdk/include";
+    let relocated = ["--prefixes", "/opt/spdk", "/usr/local", root];
+    let plain = answers(printed("/opt/spdk/include\n", "/opt/spdk\n")).unwrap();
+    let flags = ["-I/opt/spdk/include", "-include", "rte_config.h"];
+    let cflags: Vec<String> = flags
+        .iter()
+        .chain(&["-mcpu=neoverse-v2"])
+        .map(ToString::to_string)
+        .collect();
+    let kept = Answers {
+        libdir: "/opt/spdk/lib".to_string(),
+        includedir: root.to_string(),
+        prefix: b"/opt/spdk\n".to_vec(),
+        cflags,
+        spdk_libs: "-L/opt/spdk/lib -lspdk_nvme".to_string(),
+        dpdk_libs: "-L/opt/spdk/lib -l:librte_eal.a".to_string(),
+        module_dirs: ["-L/opt/spdk/lib", "-L/opt/spdk/lib"].map(ToString::to_string),
+    };
+    assert_eq!(plain, kept);
+    assert_eq!(include_root(&plain.cflags, &plain.includedir), Ok(()));
+    assert_eq!(
+        digest_words(&plain.prefix, &plain.includedir, record),
+        relocated
+    );
+    let padded = answers(printed("/opt/spdk/include\n", "/opt/spdk \n")).unwrap();
+    assert_eq!(padded.prefix, b"/opt/spdk \n");
+    assert_eq!(include_root(&padded.cflags, &padded.includedir), Ok(()));
+    assert_eq!(
+        digest_words(&padded.prefix, &padded.includedir, record),
+        [root]
+    );
+    let padded = answers(printed("/opt/spdk/include \n", "/opt/spdk\n")).unwrap();
+    assert_eq!(padded.includedir, "/opt/spdk/include ");
+    let refusal = include_root(&padded.cflags, &padded.includedir).unwrap_err();
+    assert!(
+        refusal.contains("name its include root -I/opt/spdk/include  0 times"),
+        "{refusal}"
+    );
+    for first in 0..8 {
+        for second in first + 1..8 {
+            let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
+            given[first] = Err(std::format!("query {first} failed"));
+            given[second] = Err(std::format!("query {second} failed"));
+            assert_eq!(answers(given), Err(std::format!("query {first} failed")));
+        }
+    }
 }

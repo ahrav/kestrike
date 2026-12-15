@@ -41,6 +41,7 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -55,10 +56,6 @@ const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
      static archives (with the Kestrike native patch applied), headers and pkg-config metadata \
      (see crates/spdk-sys/src/lib.rs)";
-const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
-/// SPDK's record of the system libraries its archives call.
-const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
-const DPDK_MODULE: &str = "libdpdk";
 /// The install records and generated outputs, relative to the crate.
 const GENERATED: &str = "src/generated";
 
@@ -77,38 +74,19 @@ fn main() {
     println!("cargo::rerun-if-changed={pc_path}");
     let pc = PkgConfig { path: pc_path };
 
-    let [nvme, env_dpdk] = SPDK_MODULES;
-    let [
+    // `metadata::answers` holds which bytes of each answer the build keeps
+    // and which failure it reports; this function starts the processes.
+    let metadata::Answers {
         libdir,
         includedir,
         prefix,
         cflags,
         spdk_libs,
         dpdk_libs,
-        nvme_dirs,
-        env_dirs,
-    ] = pc.outputs([
-        &["--variable=libdir", DPDK_MODULE],
-        &["--variable=includedir", DPDK_MODULE],
-        &["--variable=prefix", DPDK_MODULE],
-        &["--cflags", DPDK_MODULE, nvme, env_dpdk],
-        &["--static", "--libs", nvme, env_dpdk, SPDK_SYSTEM_MODULE],
-        &["--static", "--libs", DPDK_MODULE],
-        &["--libs-only-L", nvme],
-        &["--libs-only-L", env_dpdk],
-    ]);
-    // The include root and the prefix are the two values the prefix rule
-    // compares, so the build reads them as `native/install.sh record` does:
-    // as printed, without the final line feeds. `select::digest_words` reads
-    // the prefix so, and a flag list is read by its words.
-    let includedir = String::from_utf8_lossy(&includedir)
-        .trim_end_matches('\n')
-        .to_owned();
-    let [libdir, cflags, spdk_libs, dpdk_libs, nvme_dirs, env_dirs] =
-        [libdir, cflags, spdk_libs, dpdk_libs, nvme_dirs, env_dirs]
-            .map(|printed| String::from_utf8_lossy(&printed).trim().to_owned());
+        module_dirs,
+    } = metadata::answers(pc.answers(metadata::QUERIES)).unwrap_or_else(|reason| fail(&reason));
     let libdir = PathBuf::from(libdir);
-    for (module, dirs) in SPDK_MODULES.iter().zip([nvme_dirs, env_dirs]) {
+    for (module, dirs) in metadata::SPDK_MODULES.iter().zip(module_dirs) {
         if !dirs
             .split_whitespace()
             .any(|dir| dir.strip_prefix("-L").map(Path::new) == Some(libdir.as_path()))
@@ -119,7 +97,6 @@ fn main() {
             ));
         }
     }
-    let cflags: Vec<String> = cflags.split_whitespace().map(str::to_owned).collect();
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));
@@ -595,16 +572,15 @@ struct PkgConfig {
 }
 
 impl PkgConfig {
-    /// Runs independent queries concurrently and returns the bytes each
-    /// printed, in query order, failing on the first query, in that order,
-    /// that fails.
-    fn outputs<const N: usize>(&self, queries: [&[&str]; N]) -> [Vec<u8>; N] {
+    /// Starts the queries side by side and returns what each gave, in query
+    /// order: the bytes it printed, or its failure.
+    fn answers<const N: usize>(&self, queries: [&[&str]; N]) -> [Result<Vec<u8>, String>; N] {
         queries
             .map(|args| (args, self.spawn(args)))
-            .map(|(args, child)| self.finish(args, child))
+            .map(|(args, child)| self.answer(args, child))
     }
 
-    fn spawn(&self, args: &[&str]) -> Child {
+    fn spawn(&self, args: &[&str]) -> io::Result<Child> {
         Command::new("pkg-config")
             .args(args)
             .env("PKG_CONFIG_PATH", &self.path)
@@ -612,22 +588,21 @@ impl PkgConfig {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")))
     }
 
-    fn finish(&self, args: &[&str], child: Child) -> Vec<u8> {
+    fn answer(&self, args: &[&str], child: io::Result<Child>) -> Result<Vec<u8>, String> {
         let out = child
-            .wait_with_output()
-            .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")));
+            .and_then(Child::wait_with_output)
+            .map_err(|e| format!("running pkg-config: {e}"))?;
         if !out.status.success() {
-            fail(&format!(
+            return Err(format!(
                 "no usable pkg-config metadata in {} (pkg-config {}: {})",
                 self.path,
                 args.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        out.stdout
+        Ok(out.stdout)
     }
 }
 
