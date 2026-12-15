@@ -131,7 +131,7 @@ unsafe fn nodes_of(base: NonNull<u8>, page: usize) -> [Result<usize, OsCode>; PA
 ///
 /// `base..base + len` is a live mapping.
 unsafe fn prefer_strictly(base: NonNull<u8>, len: usize, mask: &NodeMask) -> Result<(), OsCode> {
-    // SAFETY: the caller guarantees a live mapping at `base..base + len`; the kernel reads `MAX_NODES` bits of the mask, one fewer than the `maxnode` passed, and every argument is passed at register width.
+    // SAFETY: the caller guarantees a live mapping at `base..base + len`; `mask.words()` spans every mask word the kernel reads for the `maxnode` passed, and every argument is passed at register width.
     let result = unsafe {
         libc::syscall(
             libc::SYS_mbind,

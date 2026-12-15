@@ -30,14 +30,11 @@ replace then exits 1.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
-end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of
-the stop request while it serves. Behind its release the owner reads the returned block node until that end
-and exits 1 where the read gives no answer by that end, returns fewer than 4096 bytes or fails. A stop
-requested before or behind the owner's serve, and a clock that cannot be read where that end is counted,
-leave that read no time. A read with no answer by that end stays in the kernel on a thread of its own: the
-owner writes its end record, and its process, and so the unit, lasts until the kernel returns that read,
-which can be past the unit's stop timeout. An owner that fails ahead of its serve
+starts once the driver has stopped, whatever that timeout leaves. Behind its release the owner reads the
+returned block node inside one whole limit from its first clock reading behind the release, and exits 1 where
+that reading cannot be made or the read gives no answer inside that limit, returns fewer than 4096 bytes or
+fails. Behind a stop request that limit outlasts the unit's stop timeout: where the read has given no answer
+by that timeout, the service manager ends the owner and the owner writes no end record. An owner that fails ahead of its serve
 hands the device back by the same release. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:

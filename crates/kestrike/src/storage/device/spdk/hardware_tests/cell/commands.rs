@@ -1054,12 +1054,13 @@ impl Hand<'_> {
         parted
     }
 
-    /// The block-node read uses the record returned by `release_within`. The read deadline is `until` for
-    /// every binder. A release that `waits_behind_its_bind` also takes `until` as its end, and it starts only
-    /// on a clock reading before `until`. When `waits_behind_its_bind()` returns `false`, `released` calls
-    /// `release_within` regardless of the clock reading. The read starts only on a clock reading before
-    /// `until` behind the release. The call returns `Ok` only where the read returns `WHOLE_READ` before
-    /// `until`.
+    /// The block-node read uses the record that `release_within` returns. `until` is the parting's end, and `None`
+    /// counts as an end that has passed. A binder that `waits_behind_its_bind` takes `until` as its release's end:
+    /// `released` starts that release only on a clock reading before `until`, and the read's window ends at
+    /// `until`. Every other binder's release runs whatever the clock reads, and its read's window is one whole limit
+    /// from the first clock reading behind the release. The call returns `Ok` only where the read answers
+    /// `WHOLE_READ` and the clock reading behind that answer is inside the window. Block-node verification can
+    /// fail after `release_within` returns `Ok`.
     pub(crate) fn released(
         &self,
         lock: OwnerLock,
@@ -1068,26 +1069,38 @@ impl Hand<'_> {
     ) -> Result<(), String> {
         let until_us = until.unwrap_or(0);
         let unended = || inside((self.clock)(), until_us);
-        let ahead = |why: &str| unended().then_some(()).ok_or_else(|| why.to_owned());
+        let waits = self.binder.waits_behind_its_bind();
         let passed = "the parting's end has passed or is unread";
-        if self.binder.waits_behind_its_bind() {
-            ahead(passed).map_err(|passed| format!("no device step: {passed}"))?;
+        if waits && !unended() {
+            return Err(format!("no device step: {passed}"));
         }
         let left = || left_of((self.clock)(), until_us);
         let admitted =
             (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended)?;
-        ahead(passed).map_err(|passed| format!("the block node is unread: {passed}"))?;
-        let to_end = || super::tools::until((self.clock)(), until_us);
+        let unread = |why: &str| format!("the block node is unread: {why}");
+        let (end_us, bound) = match waits {
+            true if unended() => (until_us, "the parting's end"),
+            true => return Err(unread(passed)),
+            false => match window(&mut || (self.clock)(), self.base.limit_s) {
+                Some(end_us) => (end_us, "the end of its limit"),
+                None => return Err(unread("the clock is unread behind the release")),
+            },
+        };
+        let to_end = || super::tools::until((self.clock)(), end_us);
         let read = || {
             let node = (self.read)(self.binder, self.serial, &admitted)?;
             read_within(node, &to_end).transpose()
         };
         let pause = || (self.pause)(NODE_POLL.min(to_end()));
-        let label = super::measure::awaited(read, &mut || (self.clock)(), until_us, pause)
-            .ok_or("the volume's block node did not return inside the limit")??;
-        match label == WHOLE_READ {
-            true => ahead("the block node's read returned at or past the parting's end"),
-            false => Err(format!("the block node's read answered {label}")),
+        let label = super::measure::awaited(read, &mut || (self.clock)(), end_us, pause)
+            .ok_or_else(|| format!("the volume's block node did not return by {bound}"))??;
+        if label != WHOLE_READ {
+            return Err(format!("the block node's read answered {label}"));
+        }
+        match (self.clock)() {
+            Some(now) if now < end_us => Ok(()),
+            Some(_) => Err(format!("the block node's read returned at or past {bound}")),
+            None => Err("the clock is unread behind the block node's read".to_owned()),
         }
     }
 }

@@ -38,6 +38,12 @@ fn tool(name: &str) -> String {
 /// alive until the timer appends to `STUB_LIMITS`. The lane's shell takes its first clock reading
 /// after this function writes `timer`.
 fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
+    let tlc = tlc_run(identity, run, judgment);
+    assert_eq!(tlc.step.code, Some(0), "{}", tlc.step.stderr);
+    tlc
+}
+
+fn tlc_run(identity: u32, run: &str, judgment: u32) -> Tlc {
     let lane = Lane::new();
     let declared = parsed(&checkout("verification/tlc/expected.json"));
     let short = |tool: &str| {
@@ -75,7 +81,6 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
     let started = Instant::now();
     let step = lane_run(&lane, top(), &["tlc", "pr"], &env, Duration::from_secs(60));
     let elapsed = started.elapsed();
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
     let limits = read_file(&limits)
         .split_whitespace()
         .map(str::to_owned)
@@ -300,4 +305,44 @@ fn the_tlc_allowance_holds_twice_the_longest_scheduled_run_of_the_class_its_job_
         "the allowance holds twice the measure"
     );
     assert_names_the_class_of("tlc", &said);
+}
+
+/// An exit of 125 signals an unread model-check exit status or an incomplete stop, and an exit of
+/// 129 or 137 a stop by SIGHUP or SIGKILL. At each code the lane fails before the judgment emits
+/// its `tlc-lane` line.
+#[test]
+fn a_model_check_that_exits_125_129_or_137_fails_the_lane_ahead_of_its_judgment() {
+    let unread = "the exit of the model check was not read, or its stop did not complete (125)";
+    let stopped = "a stop by SIGHUP (129) or SIGKILL (137)";
+    for (code, said) in [
+        (125, unread.to_owned()),
+        (129, format!("the model check ended with 129, {stopped}")),
+        (137, format!("the model check ended with 137, {stopped}")),
+    ] {
+        let tlc = tlc_run(0, &format!("exit {code}"), 0);
+        assert_eq!(tlc.step.code, Some(1), "{code}: {}", tlc.step.stderr);
+        assert_eq!(tlc.lane.read("evidence/tlc.exit"), format!("{code}\n"));
+        assert_eq!(tlc.lane.read("evidence/exit.txt"), format!("{code}\n"));
+        assert_eq!(
+            tlc.lane.read("evidence/failure.txt"),
+            format!("{said}; the lane judges no run behind it; see tlc.txt\n")
+        );
+        let names: Vec<&str> = took_lines(&tlc.step)
+            .iter()
+            .map(|line| line.split(' ').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            names,
+            ["tlctools", "identity", "tlc"],
+            "{code}: {}",
+            tlc.step.stdout
+        );
+    }
+}
+
+#[test]
+fn a_model_check_that_exits_130_reaches_its_judgment() {
+    let tlc = tlc_lane(0, "exit 130", 0);
+    assert_eq!(tlc.lane.read("evidence/tlc.exit"), "130\n");
+    tlc_seconds(&tlc.step);
 }

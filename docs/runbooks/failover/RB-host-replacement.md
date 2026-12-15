@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -240,7 +240,8 @@ document whose `holds.warm_up` reads false: the hold is the zone's, and while it
 step at all, a reservation and a designation included (`plan` in `failover/zone_loop/plan.rs`), so no role is
 proven under it for any candidate, with a live attach or without one. Wait for it to clear by the
 `warm-up-unended` row of the control-plane guide ([RB-route-control-plane](RB-route-control-plane.md)). Read the
-list again right before the edit, on the latest document and under the directory lock: the loop keeps enrolling
+list again right before the edit, on the latest document of the running reconciler, which item 9 of the list
+tells from an earlier run's, and under the directory lock: the loop keeps enrolling
 while the proof is read, and a reservation it gives a named host since then is charged like the others. Between
 that last read and the edit, nothing on this tree holds that capacity for the retiring host's shards; a
 reservation that lands in that gap leaves the shard `NoCandidate` after the retirement, and
@@ -387,7 +388,9 @@ For the shard of each role, the named host:
    records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
    shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
    generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Count one
-   debt against the host where that record's first event is an attach that names the host. The loop starts the
+   debt against the host where that record's first event is an attach that names the host. Where that record
+   holds no event, count one debt against each host this proof covers: a write of that event by the loop that
+   returned an error starts the debt on the host the loop chose, and no record names that host. The loop starts the
    debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event
    alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
    of two reports of the host from one boot, the second of a later sequence, each with a known
@@ -398,7 +401,13 @@ For the shard of each role, the named host:
    volume's attachments, starts that pair again, and so does an attach request of that step that the control
    plane does not refuse, whether it accepts it, answers it as already listed or leaves its outcome unknown; a
    failed listing counts as no listing. The loop keeps its
-   debts in memory and no record or status field shows one. For a shard that every survey of the last
+   debts in memory and no record or status field shows one. For `debt_max_us` from its first survey a new loop
+   also makes the restart read of ATTACH-DEBT, and while that read is owed it charges every host every
+   attachment slot, which no status field shows: read this item on a document whose
+   `observed_us - started_us` reads at least `debt_max_us` and whose `started_us` is the running
+   reconciler's own start. A document from before a restart keeps the earlier run's `started_us` and stays
+   in place until the new loop's first tick, so take a document only where a later one repeats its
+   `started_us` with a higher `tick`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
    the directory omits, or one that a survey of that time left unread, the loop holds a debt up to

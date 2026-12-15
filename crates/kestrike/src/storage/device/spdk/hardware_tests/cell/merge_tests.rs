@@ -1842,9 +1842,8 @@ fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_runni
         .args(["--exact", CASE, "--test-threads=1"])
         .env(DIGEST, expected)
         .stderr(std::fs::File::create_new(scratch.path().join("stderr")).unwrap());
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + 120_000_000;
-    let ran = super::units::ran("the copy", command, true, (&mut clock, limit));
+    let limit = std::time::Duration::from_secs(120);
+    let ran = super::units_tests::ran_within("the copy", command, true, limit);
     drop(image);
     let said = std::fs::read_to_string(scratch.path().join("stderr")).unwrap();
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
@@ -1935,9 +1934,8 @@ fn merge_started(
             }
         })
     };
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + 120_000_000;
-    let ran = super::units::ran("the merge", command, false, (&mut clock, limit));
+    let limit = std::time::Duration::from_secs(120);
+    let ran = super::units_tests::ran_within("the merge", command, false, limit);
     drop(out);
     let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     (status.code(), std::fs::read_to_string(said).unwrap())
@@ -3289,10 +3287,9 @@ fn affinity_read_ends() -> (Option<libc::c_int>, String) {
     command
         .args(["-c", "echo r >&2; exec taskset -p $$ >&2"])
         .stderr(says);
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + 60_000_000;
     let name = "the affinity read";
-    let ran = super::units::ran(name, command, false, (&mut clock, limit));
+    let limit = std::time::Duration::from_secs(60);
+    let ran = super::units_tests::ran_within(name, command, false, limit);
     let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     let mut written = String::new();
     said.read_to_string(&mut written).unwrap();

@@ -465,6 +465,12 @@ fn admitted_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
     (base, admitted.unwrap())
 }
 
+fn parting_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
+    let (mut base, admitted) = admitted_on(bound);
+    base.limit_s = 8;
+    (base, admitted)
+}
+
 fn stepped(now: &std::cell::Cell<u64>) -> Option<u64> {
     now.set(now.get() + 1_000_000);
     Some(now.get())
@@ -583,7 +589,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
     }
 
     let bound = Bound::on("nvme");
-    let (base, binding) = admitted_on(&bound);
+    let (base, binding) = parting_on(&bound);
     let (binder, state) = (bound.binder(), bound.state.as_path());
     let (_, boot) = bound.mappings.pair();
     let now = std::cell::Cell::new(0);
@@ -772,39 +778,90 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
 fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_block_node() {
     use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ, kernel_node};
     const END: u64 = 10_000_000;
-    const UNRETURNED: &str = "the volume's block node did not return inside the limit";
-    const UNREAD: &str = "the block node is unread: the parting's end has passed or is unread";
+    const WINDOW_END: u64 = 9_000_000;
+    const UNRETURNED: &str = "the volume's block node did not return by the end of its limit";
+    const UNREAD: &str = "the block node is unread: the clock is unread behind the release";
+    const UNTIMED: &str = "the clock is unread behind the block node's read";
+    const SHORT: &str = "the block node's read answered Short 512";
     let _quiet = super::binding::spawn_quiet();
     let rows = [
-        ("an answer", Some(END), Some(WHOLE_READ), None, Some((1, 5))),
-        ("no node", Some(END), None, Some(UNRETURNED), Some((4, 10))),
+        (
+            "an answer",
+            Some(END),
+            Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "no node",
+            Some(END),
+            None,
+            None,
+            Some(UNRETURNED),
+            Some((4, 10)),
+        ),
         (
             "a short read",
             Some(END),
             Some("Short 512"),
-            Some("the block node's read answered Short 512"),
+            None,
+            Some(SHORT),
             Some((1, 4)),
         ),
         (
             "an unread end",
             None,
             Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "a zero end",
+            Some(0),
+            Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "an end the release passes",
+            Some(1_000_000),
+            Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "no reading behind the release",
+            Some(END),
+            Some(WHOLE_READ),
+            Some(1),
             Some(UNREAD),
             Some((0, 1)),
         ),
         (
-            "a passed end",
-            Some(0),
+            "no reading behind the read",
+            Some(END),
             Some(WHOLE_READ),
-            Some(UNREAD),
-            Some((0, 1)),
+            Some(5),
+            Some(UNTIMED),
+            Some((1, 5)),
         ),
-        ("the owner's read", Some(END), None, Some(UNRETURNED), None),
+        (
+            "the owner's read",
+            Some(END),
+            None,
+            None,
+            Some(UNRETURNED),
+            None,
+        ),
     ];
-    for (row, until, answer, said, figures) in rows {
+    for (row, until, answer, unread_at, said, figures) in rows {
         for through_parted in [true, false] {
             let bound = Bound::on("nvme");
-            let (base, binding) = admitted_on(&bound);
+            let (base, binding) = parting_on(&bound);
             let state = bound.state.as_path();
             let (_, boot) = bound.mappings.pair();
             let binder = Told(
@@ -814,7 +871,14 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 Seams::default(),
             );
             assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
-            let now = std::cell::Cell::new(0);
+            let (now, readings) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let clock = || {
+                readings.set(readings.get() + 1);
+                match Some(readings.get()) == unread_at {
+                    true => None,
+                    false => stepped(&now),
+                }
+            };
             let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
                 binder.2.borrow_mut().push("read");
                 let read = (serial, whole);
@@ -832,7 +896,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 serial: SERIAL,
                 binder: &binder,
                 early: false,
-                clock: &|| stepped(&now),
+                clock: &clock,
                 read: match row {
                     "the owner's read" => &kernel_node,
                     _ => &planted,
@@ -868,13 +932,13 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             let steps = binder.2.take();
             let (release, behind) = steps.split_first().expect("the parting's steps");
             assert_eq!(*release, "release_under whole", "{row}: {steps:?}");
-            let Some((reads, seconds)) = figures else {
+            let Some((reads, counted)) = figures else {
                 assert!(!behind.is_empty(), "{row}: {steps:?}");
                 let resolved = behind.iter().all(|step| *step == "resolved");
                 assert!(resolved, "{row}: {steps:?}");
                 assert!(
-                    now.get() >= END,
-                    "{row}: the polls ran to the parting's end"
+                    now.get() >= WINDOW_END,
+                    "{row}: the polls ran to the end of the read's limit"
                 );
                 continue;
             };
@@ -883,13 +947,15 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 behind.iter().all(|step| *step == "read"),
                 "{row}: {steps:?}"
             );
-            assert_eq!(
-                now.get(),
-                seconds * 1_000_000,
-                "{row}: the clock's readings"
-            );
+            assert_eq!(readings.get(), counted, "{row}: the clock's readings");
         }
     }
+    let source = include_str!("commands.rs");
+    let released = &source[source.find("    pub(crate) fn released(").unwrap()..];
+    let released = &released[..released.find("\n    }\n").unwrap()];
+    let read = "let node = (self.read)(self.binder, self.serial, &admitted)?;";
+    assert_eq!(released.matches(read).count(), 1, "{released}");
+    assert_eq!(released.matches("(self.read)(").count(), 1, "{released}");
 }
 
 /// `held_last` publishes `Opened::Refused` with reason `superseded` for a later start or `history` for an unreadable
@@ -6132,6 +6198,17 @@ pub(crate) fn full_device() -> std::fs::File {
 
 pub(crate) const CHILD_LIMIT_S: u64 = 60;
 
+/// `ran_as_a_child` runs `child` under `CHILD_LIMIT_S` seconds, which `ran_since_the_spawn` measures from the first `base` reading after the child spawns.
+pub(super) fn ran_as_a_child(
+    name: &str,
+    child: std::process::Command,
+    listing: bool,
+    base: impl FnMut() -> Option<u64>,
+) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
+    let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
+    super::units_tests::ran_since_the_spawn(name, child, listing, (base, limit))
+}
+
 pub(crate) fn child_of(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
@@ -6147,10 +6224,110 @@ fn child_read(
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
-    let ran = super::units::ran(case, child, listing, (&mut clock, limit));
+    let ran = ran_as_a_child(case, child, listing, super::measure::clock_us);
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
+}
+
+/// `launched_behind_a_held_guard` runs `launch` on a second thread and returns what `launch` returns. The calling thread acquires the spawn guard before starting `launch`, so the caller must hold no spawn guard and no fixture membership. `launch` must read the supplied clock once before waiting for the guard and take its second reading after acquiring the guard. The clock captures the first value before signaling the calling thread. The calling thread then advances the offset by `CHILD_LIMIT_S + 1` seconds before releasing the guard, so the readings span the child limit even when the guard wait is short.
+///
+/// # Panics
+///
+/// `launched_behind_a_held_guard` releases the guard before panicking if the first-reading signal times out after `CHILD_LIMIT_S` seconds or `launch` ends before its first reading. The helper also panics if `launch` panics or returns after fewer than two readings. The gap check requires both of the first two readings to be `Some` and the second value to exceed the first by more than `CHILD_LIMIT_S` seconds.
+pub(crate) fn launched_behind_a_held_guard<T: Send + std::fmt::Debug>(
+    launch: impl FnOnce(&mut dyn FnMut() -> Option<u64>) -> T + Send,
+) -> T {
+    use std::sync::atomic::AtomicU64;
+    use std::time::Duration;
+    let ahead = &AtomicU64::new(0);
+    let (announce, announced) = std::sync::mpsc::channel();
+    let guard = super::binding::spawn_quiet();
+    let (ended, total, read) = std::thread::scope(|scope| {
+        let launched = scope.spawn(move || {
+            let (mut total, mut read) = (0_u64, Vec::new());
+            let ended = launch(&mut || {
+                let offset = |now: u64| now.checked_add(ahead.load(Ordering::SeqCst));
+                let value = super::measure::clock_us().and_then(offset);
+                if read.len() < 2 {
+                    read.push(value);
+                }
+                total += 1;
+                if total == 1 {
+                    let _ = announce.send(());
+                }
+                value
+            });
+            (ended, total, read)
+        });
+        let announced = announced.recv_timeout(Duration::from_secs(CHILD_LIMIT_S));
+        if announced.is_ok() {
+            ahead.store((CHILD_LIMIT_S + 1) * 1_000_000, Ordering::SeqCst);
+        }
+        drop(guard);
+        assert!(
+            announced.is_ok(),
+            "the launch read no clock ahead of the guard: {announced:?}"
+        );
+        launched.join().unwrap()
+    });
+    assert!(
+        total >= 2,
+        "no reading followed the guard's release: {total} in total, and the launch returned {ended:?}"
+    );
+    let limit = CHILD_LIMIT_S * 1_000_000;
+    let gap = match read[..] {
+        [Some(first), Some(second)] => second.checked_sub(first),
+        _ => None,
+    };
+    assert!(
+        gap.is_some_and(|gap| gap > limit),
+        "the second reading stands more than {limit} microseconds past the first: {read:?}"
+    );
+    ended
+}
+
+#[test]
+fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let mut child = std::process::Command::new("/bin/sh");
+    child.args(["-c", "exit 0"]);
+    let ended = launched_behind_a_held_guard(|base| ran_as_a_child("sh", child, false, base));
+    let (status, _) = ended.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_child_is_ended_60_000_000_microseconds_behind_its_start_and_not_a_microsecond_below() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let mut sleeper = std::process::Command::new("/bin/sh");
+    sleeper.args(["-c", "exec sleep 30"]);
+    let script = [7, 7, 7 + 59_999_999, 7 + 60_000_000];
+    let mut readings = 0;
+    let ended = ran_as_a_child("sh", sleeper, false, || {
+        readings += 1;
+        script.get(readings - 1).copied()
+    });
+    let unfinished = super::units::Ran::Unknown("sh: unfinished at the limit".to_owned());
+    assert_eq!((ended, readings), (Err(unfinished), script.len()));
+
+    let scratch = Scratch::new();
+    let freed = scratch.path().join("freed");
+    let held = format!(
+        "n=0; while [ ! -e '{}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done; exit 3",
+        freed.display()
+    );
+    let mut waiter = std::process::Command::new("/bin/sh");
+    waiter.args(["-c", &held]);
+    let mut readings = 0;
+    let ended = ran_as_a_child("sh", waiter, false, || {
+        readings += 1;
+        if readings == 3 {
+            std::fs::write(&freed, "").ok()?;
+        }
+        Some(if readings < 3 { 7 } else { 7 + 59_999_999 })
+    });
+    let code = ended.map(|(status, _)| status.code());
+    assert_eq!(code, Ok(Some(3)), "{readings}");
+    assert!(readings > 3, "the exit showed ahead of the fourth reading");
 }
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -6591,9 +6768,7 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
                     command.env_remove(name);
                 }
             }
-            let mut clock = super::measure::clock_us;
-            let limit = clock().unwrap() + 60_000_000;
-            let ran = super::units::ran(case, command, false, (&mut clock, limit));
+            let ran = ran_as_a_child(case, command, false, super::measure::clock_us);
             let (ended, _) = ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)));
             assert_eq!(
                 ended.code(),
@@ -9602,7 +9777,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         super::owner_tests::private(&owner);
         let _quiet = super::binding::spawn_quiet();
         let bound = Bound::on("nvme");
-        let (base, binding) = admitted_on(&bound);
+        let (base, binding) = parting_on(&bound);
         let (binder, state) = (bound.binder(), bound.state.as_path());
         let (_, boot) = bound.mappings.pair();
         let now = std::cell::Cell::new(0);
@@ -9701,7 +9876,7 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
     if let Some(root) = stalled_child_root(ROOT) {
         let _quiet = super::binding::spawn_quiet();
         let bound = Bound::on("nvme");
-        let (base, binding) = admitted_on(&bound);
+        let (base, binding) = parting_on(&bound);
         let (binder, state) = (bound.binder(), bound.state.as_path());
         let (_, boot) = bound.mappings.pair();
         let now = std::cell::Cell::new(0);
@@ -14368,7 +14543,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         super::owner_tests::private(&owner);
         let _quiet = super::binding::spawn_quiet();
         let bound = Bound::on("nvme");
-        let (base, binding) = admitted_on(&bound);
+        let (base, binding) = parting_on(&bound);
         let (binder, state) = (bound.binder(), bound.state.as_path());
         let (_, boot) = bound.mappings.pair();
         let now = std::cell::Cell::new(0);

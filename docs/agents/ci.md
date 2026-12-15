@@ -779,18 +779,27 @@ when the step's test selection or the nightly pin changes.
   the runner; these runs had no swap.
   With the stamp predicate's four harnesses and the single-reach
   generation proof together, the profile holds 52 harnesses. The budget of
-  39 cuts five batches of 17, 4, 2, 13 and 16: the 48-harness cut with the
-  four stamp harnesses in its last batch, where the ownership round-trip
-  proof stays alone of its weight. At each budget from 42 to 56 one batch
+  39 cuts five batches of 13, 8, 2, 13 and 16. The first batch holds two
+  proofs of weight 14, the tenure writers' proof
+  (`every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e`)
+  beside the ancestry codec proof
+  (`ancestry_codec_admits_exactly_ordered_bounded_chains`), and the last
+  holds the four stamp harnesses, where the ownership round-trip
+  proof stays alone of its weight. At each budget from 42 to 56 a batch
   holds three proofs of weight 14, and at 40 and 41 the fourth of five
   batches holds the ownership proof beside the inverted-role control.
+  With the tenure writers' proof at weight 1, the 52 harnesses cut five
+  batches of 17, 4, 2, 13 and 16 at that budget: the 48-harness cut with
+  the four stamp harnesses in its last batch.
   Under the same limits, on a 32-processor aarch64 host whose other
-  processors ran Cargo builds and tests of the workspace, one run of the
-  52-harness cut verified the five batches and peaked at 9.24 GiB in
+  processors ran Cargo builds and tests of the workspace, one run of
+  that cut of 17, 4, 2, 13 and 16 verified the five batches and peaked
+  at 9.24 GiB in
   1,108.4 seconds with no memory-high event, inside the 30-minute deadline
   at 1,028.8 seconds on the lane's clock; it built the crate inside its
   memory scope. It ran on a tree with uncommitted changes, so the judge
-  credited no record of it.
+  credited no record of it. No `pr` run has measured the cut of 13, 8, 2,
+  13 and 16 under the runner's limits.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
@@ -2879,7 +2888,13 @@ it classifies as foreign, and one whose mode, or the mode of a
 directory its path is reached through, from the root down and through links,
 gives its group or every user write access without the sticky bit: such a
 user could swap a worktree or a directory on the way between the
-steps that name them. A directory in which the path looks up only `..` is
+steps that name them. The scratch check reads owner, mode, link and mount,
+and no access control list on any system: a scratch directory, or a
+directory above it, that a list opens to another user passes it. On macOS
+a worktree made below such a directory inherits each entry of the list that
+is marked for inheritance, whatever mode the tool gives the worktree; the
+Cargo row's read of a list, stated under that row, covers the directories
+that row trusts. A directory in which the path looks up only `..` is
 not judged by its mode: `..` resolves to that directory's parent whatever
 its entries are, and moving the directory takes write access to that
 parent, which is judged. So `TMPDIR=BASE/shared/../private` passes where
@@ -3752,7 +3767,25 @@ require:
   where STATE is `is a link`, `is no directory`, `is owned by another user`
   or `is writable by its group or by other users`. Before `cargo`
   starts, and with the lock held, the row judges the directories it trusts
-  by owner, group and mode; it reads no access list of a directory, so a
+  by owner, group and mode. On macOS it also reads the access control list
+  of each directory and each Cargo or rustup entry that passes that
+  judgment, and of each directory on the way to a linked entry's target,
+  by the path's own name and by the file that name resolves to. A list
+  whose entries are all deny entries passes, as does the list
+  `group:everyone deny delete` that a stock home directory carries, since
+  a deny entry only takes access away. An allow entry or an entry of any
+  other tag fails the row with
+  `an access control list on PATHS, or on a directory on the way to the target of a link among them, holds an entry that is no deny entry, and such an entry can give another user access beyond the owner, group and mode; remove each such entry with chmod -a, or the whole list with chmod -N, or push from a checkout below directories that carry no such entry`;
+  an allow entry that names the pushing user fails it too. A list that
+  cannot be read fails the row with
+  `the access control list of PATHS, or of a directory on the way to the target of a link among them, cannot be read, so the row cannot tell whether an entry of it gives another user access beyond the owner, group and mode; push from a checkout whose directories and whose Cargo and rustup entries let you read their lists`.
+  The read's
+  answer for a file without a list is also its answer for a name that
+  resolves to no file, and both read as no entry; the read follows the
+  status of its path, as a second snapshot. The macOS read ran on no
+  host: it is built for `aarch64-apple-darwin`, and cases hold the
+  decision over scripted entry tags on Linux. On every other system the
+  row reads no access list of a directory, so a
   directory that an ACL opens to another user passes. The row reads each
   status once, as a snapshot: it protects against no later change and no
   descriptor that is already open. The directories are the worktree's
@@ -4999,7 +5032,11 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
-  `action` `none` with a `reason`. A disagreement holds two distinct
+  `action` `none` with a `reason`. A contract change's `id` names the record
+  it changes after `contract-change-`, with an ordinal or a few words behind
+  the name where that record has an earlier row; a row that changes several
+  records names what the change does. The `id` holds no tracker number.
+  A disagreement holds two distinct
   `sources`, and once the owner answers, `holds` (the owner's answer) with
   `corrected`, which reads `true` once the other text is corrected. An open
   disagreement holds neither.

@@ -869,6 +869,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.lost = true;
             self.halt_metadata();
         }
+        if !matches!(submitted, Err(Unsent::Deferred)) {
+            self.observe_driver_loss();
+        }
         submitted.ok()
     }
 
@@ -1569,7 +1572,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             #[cfg(test)]
             reclaim_plant::submitted(preempt.ended());
             let submitted = self.submit_ordered(|_| ReservationCommand::PreemptEnded(preempt));
-            self.authority.preempt = self.sent(submitted);
+            self.authority.preempt = submitted.as_ref().ok().copied();
+            let armed = self.armed.replace(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let _ = self.sent(submitted);
+            withdrawal.returned();
+            self.armed.set(armed);
             if self.lost {
                 return Vec::new();
             }

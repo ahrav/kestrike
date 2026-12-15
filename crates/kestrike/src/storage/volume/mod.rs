@@ -194,6 +194,8 @@ mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
 #[cfg(test)]
+pub(crate) use sealed_sim_tests::wide_root;
+#[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
 mod suffix_remove_tests;

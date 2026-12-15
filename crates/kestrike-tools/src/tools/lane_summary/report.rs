@@ -32,7 +32,8 @@ pub struct Ran {
 
 /// The surroundings of a summary.
 pub struct Host<'h> {
-    /// The directory the summary's relative paths start from and its commands run in.
+    /// The directory the summary's relative paths start from; the empty path is the working
+    /// directory.
     pub top: &'h Path,
     pub env: &'h dyn Fn(&str) -> Option<OsString>,
     /// Starts the command of the given words and waits for it.
@@ -101,6 +102,19 @@ pub(super) struct Summary<'h> {
 
 pub(super) fn refused(path: &Path, error: &io::Error) -> Stop {
     Stop::refused(format!("{}: {error}", path.display()))
+}
+
+/// When [`crate::paths::pure_bytes`] returns `.`, `spelled` returns an empty base so joining a
+/// relative name preserves the name's spelling.
+pub(super) fn spelled(path: &Path) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let pure = crate::paths::pure_bytes(path.as_os_str().as_bytes());
+    if pure == b"." {
+        PathBuf::new()
+    } else {
+        PathBuf::from(OsString::from_vec(pure))
+    }
 }
 
 impl Summary<'_> {
@@ -265,7 +279,7 @@ pub fn report(
     evidence: &OsStr,
     module: &Text,
 ) -> Result<String, Stop> {
-    let evidence = host.top.join(evidence);
+    let evidence = host.top.join(spelled(Path::new(evidence)));
     let mut summary = Summary {
         host,
         lane: lane.clone(),
