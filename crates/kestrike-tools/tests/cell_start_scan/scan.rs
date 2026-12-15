@@ -31,6 +31,7 @@ const ENTRY: &str = "run";
 const BINDINGS: &str = "mod as type struct enum union";
 /// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
 /// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
+/// The skip applies while [`Scan::globbed`] is clear.
 const MARK: &str = "libc : : SYS_close_range , 3_i64 , 0xffff_ffff_i64 , \
     libc : : CLOSE_RANGE_CLOEXEC as : : core : : primitive : : i64 , 0_i64 , 0_i64 , 0_i64";
 
@@ -82,16 +83,20 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
 }
 
 /// Each record pairs a guard's name with the flag that lets the guard credit a start, and a record
-/// with an empty name is a nameless hold; a body is held while it has a record.
+/// with an empty name is a nameless hold; a body is held while it has a record or its own hold.
+/// The body's own hold stands apart from its records and lasts to the body's end. A call whose path
+/// ends in [`HELPER`] sets it for the innermost body, and a `let` that [`held`] accepts restores it.
 ///
 /// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
 /// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`. A `let` of the guard's own
 /// block whose pattern binds its name again replaces the record with a nameless hold that lasts to
 /// the scope's end, apart from a move into a binding of the same name (`let g = g;`), which keeps
-/// the record. A `let` that may bind the name, under a `cfg` or `cfg_attr` attribute or in a macro
-/// pattern, keeps the record and adds the nameless hold, and so does a macro statement of that
-/// block whose tokens name the guard, since its expansion may bind the name. A `let` that takes a
-/// guard in a form [`guard`] rejects adds a record whose flag is `false`, unless a record of its
+/// the record. Any other `let` that may bind the name keeps the record and adds the nameless hold:
+/// one whose attributes [`gated`] accepts (`cfg` or `cfg_attr`), and one whose pattern holds the
+/// name only in fields under such attributes or in macro or verbatim pattern parts. So does a
+/// macro statement of that block whose tokens name the guard, since its expansion may bind the
+/// name. A `let` that [`held`] accepts and [`guard`] rejects adds a record
+/// whose flag is `false`, unless a record of its
 /// own block holds its name. The tail of a block is its last statement and each statement before
 /// it that only [`removable`] statements follow. Where a tail that is an expression or a macro with
 /// no semicolon names a guard recorded in that block, the scan reads
@@ -439,8 +444,9 @@ struct Scan {
     blocks: usize,
     value: bool,
     strict: bool,
-    /// A glob among the file's tokens, a `*` after `::` or among the members of a brace group after
-    /// `::`, withholds the `syscall` exemptions for an unlisted number and for the [`MARK`] call.
+    /// A glob among the file's tokens withholds the `syscall` exemptions for an unlisted number and
+    /// for the [`MARK`] call: a `*` after `::`, or first or after a comma in a brace group that
+    /// follows `::` or stands first or after a comma in another such group.
     globbed: bool,
     /// The opening position of each [`attributed`] group.
     attributed: Vec<LineColumn>,

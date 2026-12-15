@@ -2819,7 +2819,7 @@ A drop call with an outer attribute on the call or on its argument, as
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
 guard's name hides the guard from that block's tail, apart from a move into a
 binding of the same name (`let g = g;`), which keeps the guard's record and
-its hold; one under a `cfg` or
+its hold with or without an attribute on that `let`; any other such `let` under a `cfg` or
 `cfg_attr` attribute, one that binds the name in a field under such an
 attribute, or one with a macro pattern that holds the name, keeps the guard
 held to the block's end, and so does a statement macro of the block whose
