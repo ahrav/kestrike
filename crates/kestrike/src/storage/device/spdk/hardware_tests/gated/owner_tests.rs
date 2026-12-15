@@ -801,9 +801,9 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         let text = &source[source.find(from).unwrap()..];
         tokens(&text[..text.find(end).unwrap()]).concat()
     }
-    fn calls_driver(source: &str) -> bool {
+    fn calls(source: &str, name: &str) -> bool {
         let tokens = tokens(source);
-        tokens.windows(3).any(|call| call == [".", "driver", "("])
+        tokens.windows(2).any(|call| call == [name, "("])
     }
     let owner = include_str!("owner.rs");
     let device = include_str!("../cell/device.rs");
@@ -820,8 +820,14 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(whole.matches(fenced).count(), 1);
     assert_eq!(whole.matches("Fencer::new(").count(), 1);
 
-    assert!(calls_driver("match rig.borrow_mut().driver() {"));
-    assert!(!calls_driver("match volume.release_driver() {"));
+    assert!(calls("match rig.borrow_mut().driver() {", "driver"));
+    assert!(calls("CellRig::driver(rig)", "driver"));
+    assert!(!calls("match volume.release_driver() {", "driver"));
+    assert!(calls(
+        "disk.canary(&registration, canary, deadline)",
+        "canary"
+    ));
+    assert!(!calls("let canary = (arena.acquire(kind))", "canary"));
     let gated =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/gated");
     let mut tree = Vec::new();
@@ -835,7 +841,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let mut starts = 0;
     for (path, source) in &tree {
-        assert!(!calls_driver(source), "{path}");
+        assert!(!calls(source, "driver"), "{path}");
+        assert!(!calls(source, "canary"), "{path}");
         starts += tokens(source).concat().matches("fngated(").count();
     }
     assert_eq!(starts, 2, "the trait's method and the device adapter's");
