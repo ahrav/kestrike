@@ -8,8 +8,10 @@ The TLC lane checks one `Safety` conjunct of one TLA+ model on a scratch copy.
 selector once, in any order; an invocation repeats the row's judge words in the row's order,
 as the crate's README states. NAME must be a conjunct that `verification/tlc/expected.json`
 lists under `models` for `<Model>.tla`, and a TLA+ identifier (letters, digits and `_`, with
-at least one letter) other than a section keyword of the configuration, `TRUE` and `FALSE`.
-A model and a configuration of two models, a NAME outside that list (`TypeOK` or another
+at least one letter, not opening with `WF_` or `SF_`) other than a section keyword of the
+configuration, `TRUE` and `FALSE`; `TypeOK` and `Safety` are refused even where the
+declaration lists them, since the judge checks `TypeOK` beside NAME and `Safety` is the
+conjunction. A model and a configuration of two models, a NAME outside that list (another
 model's operator among them), an unknown word and a missing selector are refused with exit 2.
 
 ## The copy and its configuration
