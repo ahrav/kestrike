@@ -1325,7 +1325,7 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory() {
+fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_reruns_the_checks() {
     use std::time::{Duration, SystemTime};
     let tree = Tree::new("warm-archives");
     let root = &tree.0;
@@ -1379,10 +1379,11 @@ fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory
             std::fs::write(&rewritten, text.replace(from, to)).unwrap();
         }
     }
-    let build = |digest: &str| {
+    let started = |words: &[&str], digest: &str| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let output = Command::new(cargo)
-            .args(["build", "--locked", "--offline", "-p", "spdk-sys"])
+            .args(words)
+            .args(["--locked", "--offline", "-p", "spdk-sys"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("CARGO_TARGET_DIR", root.join("target"))
             .env("SPDK_PKG_CONFIG_PATH", &modules)
@@ -1393,6 +1394,7 @@ fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.success(), stderr)
     };
+    let build = |digest: &str| started(&["build"], digest);
     let (passed, stderr) = build("measured");
     assert!(passed, "the install's copy builds:\n{stderr}");
     let source = root.join("init.c");
@@ -1433,6 +1435,11 @@ fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory
     assert!(
         !reran,
         "the older archive reran the build script:\n{stderr}"
+    );
+    let (linked, stderr) = started(&["test", "--lib", "--no-run"], "measured");
+    assert!(
+        linked,
+        "a link behind the restored archive reads it:\n{stderr}"
     );
     let (passed, stderr) = build("measured-again");
     assert!(

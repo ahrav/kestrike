@@ -136,13 +136,19 @@ fn main() {
 
     let plan = metadata::link_plan(&spdk_libs, &dpdk_libs, &libdir, sanitizer)
         .unwrap_or_else(|reason| fail(&reason));
-    let nvme_archive = libdir.join("libspdk_nvme.a");
-    check_nvme_listener(&nvme_archive).unwrap_or_else(|reason| fail(&reason));
-    let env_archive = libdir.join("libspdk_env_dpdk.a");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
+    let linked = linked_archives(&libdir, &plan, &out);
+    let installed = |reason: String| {
+        let (copy, install) = (linked.display().to_string(), libdir.display().to_string());
+        reason.replace(&copy, &install)
+    };
+    let nvme_archive = linked.join("libspdk_nvme.a");
+    check_nvme_listener(&nvme_archive).unwrap_or_else(|reason| fail(&installed(reason)));
+    let env_archive = linked.join("libspdk_env_dpdk.a");
     archive_symbols(&env_archive)
         .and_then(|symbols| metadata::check_env_init_log(&env_archive, &symbols))
-        .unwrap_or_else(|reason| fail(&reason));
-    println!("cargo::rustc-link-search=native={}", libdir.display());
+        .unwrap_or_else(|reason| fail(&installed(reason)));
+    println!("cargo::rustc-link-search=native={}", linked.display());
     let mut recorded = String::new();
     for archive in &plan.archives {
         println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={archive}");
@@ -166,24 +172,41 @@ fn main() {
             install.record.display()
         );
     }
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
     fs::write(out.join("link-plan.txt"), recorded)
         .unwrap_or_else(|e| fail(&format!("writing the link plan: {e}")));
 
-    let compiled = compile_shim(&out, &generated, &cflags, &libdir, sanitizer);
+    let compiled = compile_shim(&out, &generated, &cflags, &linked, sanitizer);
     // A header mismatch can also break the shim compile, so the
     // generation-input check reports before the compile error, naming the
     // installed headers' digest and the record it differs from, or the
     // generator digest and the bindings file it differs from.
     check_generation_inputs(headers, generator, &target, &install, &generated);
     if let Err(e) = compiled {
-        fail(&format!("compiling the native shim: {e}"));
+        fail(&format!("compiling the native shim: {}", installed(e)));
     }
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
     // The registry tests link their probes with the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
+}
+
+/// The NVMe and env checks read the same archive copies the linker uses, even if the installed archives change after validation.
+fn linked_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> PathBuf {
+    let linked = out.join("archives");
+    match fs::remove_dir_all(&linked) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            fail(&format!("emptying {}: {e}", linked.display()))
+        }
+        _ => {}
+    }
+    fs::create_dir(&linked).unwrap_or_else(|e| fail(&format!("making {}: {e}", linked.display())));
+    for archive in plan.archives.iter().chain(&plan.bundled) {
+        let name = format!("lib{archive}.a");
+        fs::copy(libdir.join(&name), linked.join(&name))
+            .unwrap_or_else(|e| fail(&format!("copying {name} from {}: {e}", libdir.display())));
+    }
+    linked
 }
 
 /// Emits the bindings of the install record `name` and no native build. The
