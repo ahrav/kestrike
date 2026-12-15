@@ -306,6 +306,30 @@ fn a_configuration_without_one_whole_invariants_line_is_refused() {
 }
 
 #[test]
+fn a_configuration_past_its_token_or_line_bound_is_refused() {
+    let head = "INVARIANTS TypeOK Safety\n";
+    let punctuation = format!("{head}{}\n", "}".repeat(TOKENS));
+    let refused = configuration(&punctuation, "Safety").expect_err("too many tokens");
+    let tokens = format!("the configuration holds more than {TOKENS} tokens");
+    assert_eq!(refused, refuse(tokens));
+    let at_bound = format!("{head}{}\n", "}".repeat(TOKENS - 3));
+    let at_bound = configuration(&at_bound, "Safety").expect_err("a stray line");
+    assert_eq!(
+        at_bound,
+        refuse("the configuration's INVARIANTS section on line 1 continues past its line")
+    );
+    let blank = format!("{head}{}", "\n".repeat(LINES));
+    let refused = configuration(&blank, "Safety").expect_err("too many lines");
+    assert_eq!(
+        refused,
+        refuse(format!("the configuration holds more than {LINES} lines"))
+    );
+    let full = format!("{head}{}", "\n".repeat(LINES - 1));
+    let kept = configuration(&full, "Safety").expect("a configuration at its line bound");
+    assert!(kept.starts_with(head));
+}
+
+#[test]
 fn a_configuration_that_prunes_the_search_or_binds_a_checked_operator_is_refused() {
     let pruning = [
         "CONSTRAINT Bound",

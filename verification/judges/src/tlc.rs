@@ -217,6 +217,10 @@ struct Token<'a> {
     text: &'a str,
 }
 
+pub const LINES: usize = 1 << 16;
+
+pub const TOKENS: usize = 1 << 16;
+
 fn tokens<'a>(lines: &[&'a str]) -> Judged<Vec<Token<'a>>> {
     let mut found = Vec::new();
     for (line, text) in lines.iter().enumerate() {
@@ -254,6 +258,11 @@ fn tokens<'a>(lines: &[&'a str]) -> Judged<Vec<Token<'a>>> {
             } else {
                 at += text[at..].chars().next().map_or(1, char::len_utf8);
             }
+            if found.len() == TOKENS {
+                return Err(refuse(format!(
+                    "the configuration holds more than {TOKENS} tokens"
+                )));
+            }
             found.push(Token {
                 line,
                 column: start,
@@ -279,7 +288,12 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
             "the configuration holds a carriage return outside a CRLF line end",
         ));
     }
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = text.lines().take(LINES + 1).collect();
+    if lines.len() > LINES {
+        return Err(refuse(format!(
+            "the configuration holds more than {LINES} lines"
+        )));
+    }
     let tokens = tokens(&lines)?;
     let mut heads: Vec<Option<&str>> = vec![None; lines.len()];
     let mut valued = vec![false; lines.len()];
