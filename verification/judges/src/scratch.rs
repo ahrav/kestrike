@@ -15,7 +15,9 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("the scratch directory {} stands: {error}", self.0.display());
+        }
     }
 }
 
