@@ -462,7 +462,9 @@ impl Arenas {
 
 /// What one scene borrows from the scope that outlives it: its [`Arenas`], the packet pools over them and its clients' release sets.
 struct Pools<'m> {
+    /// The arenas the pools view, which also hold the owner's buffers and the clients' sources.
     arenas: &'m Arenas,
+    /// The owner's receive pool.
     receive: PacketPool<'m>,
     /// The pools of client 0, client 1 and the spare, in that order.
     clients: [PacketPool<'m>; 3],
@@ -484,7 +486,7 @@ impl<'m> Pools<'m> {
     }
 }
 
-/// One scene over `storage` and its own `pools`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0 when the owner is live, and the spare joins client 0's link. The settings are those the pools and their arenas were sized from.
+/// One scene over `storage` and its own `pools`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0 when the owner is live, and the spare joins client 0's link. `storage`, `config`, `first` and the two source-slot counts are those `pools` and its arenas were made from.
 fn built<'s, 'm>(
     storage: &'s Storage<TestPlatform>,
     pools: &'m Pools<'m>,
