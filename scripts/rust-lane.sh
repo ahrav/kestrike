@@ -2116,6 +2116,7 @@ quint_judge() {
   local verdict=0
   bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
+  [ "$verdict" -eq 0 ] || [ -f "$EVIDENCE/report.json" ] || fail "the Quint judge exited $verdict and wrote no report"
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
@@ -2126,46 +2127,73 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
-  local -a argv identity=() artifact=() sources=() inputs=() built old=() own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local kind=run lead word found
+  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt
     cargo-config.json config.txt)
+  # The join removes the first seven `joined` entries from EVIDENCE before invoking the judge. The lane writes
+  # `failure.txt` and `exit.txt`, and the judge writes the last four.
+  local -a joined=(failure.txt cargo-config.json config.txt credit.json exit.txt report.json receipt.json
+    quint-shards.json pins.txt)
   export GIT_NO_REPLACE_OBJECTS=1
-  if [ "$shard" = join ]; then
-    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
-    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
-    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
-    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
-    rm -f "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/config.txt"
-    quint_judge
-    return
-  fi
-  if [[ $EVIDENCE == *$'\n'* ]]; then
+  [ "$shard" != join ] || kind=join
+  lead="a Quint $kind removes the earlier records under EVIDENCE"
+  # These checks preserve EVIDENCE on refusal. A join's refusal of a linked EVIDENCE writes `failure.txt` through
+  # the link, so it runs after these checks accept the link's target.
+  if [ "$kind" = run ] && [[ $EVIDENCE == *$'\n'* ]]; then
     refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
-  elif [ -L "$EVIDENCE" ]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  elif [ "$kind" = run ] && [ -L "$EVIDENCE" ]; then
+    refusal="$lead, and $EVIDENCE is a symbolic link"
   elif [[ /$EVIDENCE/ == */../* ]]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+    refusal="$lead, and $EVIDENCE holds a .. step"
   elif [ "$EVIDENCE" -ef . ]; then
-    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
+    refusal="$lead, and $EVIDENCE is the checkout's top"
   elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
-    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint $kind removes"
   else
     resolved=${resolved%$'\nx'}
+    # A run removes entries anywhere under EVIDENCE. A join removes and writes only the `joined` entries.
+    paths=("$resolved")
+    [ "$kind" = run ] || paths=("${joined[@]/#/$resolved/}")
+    [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
     above=$resolved
     while [ -z "$refusal" ]; do
-      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
-        if ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "$resolved"); then
-          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+      # Git finds a repository from a directory that holds `.git` and from a Git directory, which holds `HEAD`
+      # beside `objects` or `commondir`. A linked work tree shares the common directory of its repository.
+      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ] \
+        || { [ -e "${above:-/}/HEAD" ] && { [ -e "${above:-/}/objects" ] || [ -e "${above:-/}/commondir" ]; }; }; then
+        for word in --git-dir --git-common-dir; do
+          if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
+            || ! found=$(cd -P -- "${found%$'\nx'}" && pwd -P && printf x); then
+            refusal="git rev-parse $word could not name a directory at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+          found=${found%$'\nx'}
+          if [[ $resolved/ == "${found%/}"/* ]]; then
+            refusal="$lead, and $EVIDENCE stands in the Git directory $found"
+            [ "$word" = --git-dir ] || refusal="$lead, and $EVIDENCE stands in the common directory $found"
+            break
+          fi
+        done
+        if [ -n "$refusal" ]; then
+          break
+        elif ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "${paths[@]}"); then
+          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
         elif [ -n "$tracked" ]; then
-          refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+          refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
         fi
       fi
       [ -n "$above" ] || break
       above=${above%/*}
     done
-    if [ -z "$refusal" ]; then
+    if [ -n "$refusal" ]; then
+      :
+    elif [ "$kind" = join ]; then
+      [ ! -e "$resolved/.git" ] && [ ! -L "$resolved/.git" ] \
+        || refusal="$lead, and $EVIDENCE holds a Git work tree at $resolved"
+    else
       if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
         [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
         fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
@@ -2173,13 +2201,13 @@ quint() {
       if ! nested=$(find "$resolved" -name .git -print -quit); then
         refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
       elif [ -n "$nested" ]; then
-        refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+        refusal="$lead, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
       fi
     fi
-    if [ -z "$refusal" ]; then
+    if [ -z "$refusal" ] && [ "$kind" = run ]; then
       for name in "${records[@]}"; do
         [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
-          || refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE/$name is a directory"
+          || refusal="$lead, and $EVIDENCE/$name is a directory"
       done
     fi
   fi
@@ -2192,6 +2220,16 @@ quint() {
     held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
     [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
     exit 1
+  fi
+  if [ "$kind" = join ]; then
+    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
+    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
+    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
+    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    for name in "${joined[@]:0:7}"; do old+=("$EVIDENCE/$name"); done
+    rm -f -- "${old[@]}"
+    quint_judge
+    return
   fi
   # `rm` continues with the remaining records after an unlink fails.
   for name in "${records[@]}"; do old+=("$resolved/$name"); done

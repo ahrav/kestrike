@@ -522,8 +522,9 @@ fn heading(
         ceiling: ceiling.as_deref(),
     });
     let at = ["-C".as_ref(), source.as_os_str()];
-    let head = [&at[..], &["rev-parse".as_ref(), "HEAD".as_ref()]].concat();
-    let revision = probe(setting, err, git, &head, pinned)?;
+    // `show-ref --verify` reads the ref `HEAD` by its exact name and fails for an unborn HEAD.
+    let exact = ["show-ref", "--verify", "--hash", "HEAD"].map(OsStr::new);
+    let revision = probe(setting, err, git, &[&at[..], &exact].concat(), pinned)?;
     let flags = ["status", "--porcelain", "--untracked-files=no"].map(OsStr::new);
     let dirty = probe(setting, err, git, &[&at[..], &flags].concat(), pinned)?;
     let lines = Text::from(dirty).splitlines();

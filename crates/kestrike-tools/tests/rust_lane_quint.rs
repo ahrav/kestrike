@@ -48,6 +48,20 @@ const EARLIER: [&str; 10] = [
 /// A run and a join each remove these two files of [`EARLIER`] from the evidence directory.
 const WITHDRAWN: [&str; 2] = ["cargo-config.json", "config.txt"];
 
+const JOIN_REMOVES: [&str; 7] = [
+    "failure.txt",
+    "cargo-config.json",
+    "config.txt",
+    "credit.json",
+    "exit.txt",
+    "report.json",
+    "receipt.json",
+];
+
+const JUDGE_WRITES: [&str; 2] = ["quint-shards.json", "pins.txt"];
+
+const JUDGED: [&str; 4] = ["credit.json", "exit.txt", "report.json", "receipt.json"];
+
 const BASH: &str = r#"#!/bin/bash
 case "$1 $2" in
   *"/scripts/tool.sh lane-supervise") shift; exec @SUPERVISOR@ . "$@" ;;
@@ -61,7 +75,10 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-quint shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
   "scripts/tool.sh judge-quint identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
   "scripts/tool.sh judge-quint sources") exec "$STUB_TOOLS" "$PWD" "${@:2}" ;;
-  "scripts/tool.sh judge-quint judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh judge-quint judge")
+    echo judge >> "$STUB_CALLS"
+    [ -z "${STUB_JUDGED:-}" ] || printf '%s\n' "${@:4}" > "$STUB_JUDGED"
+    exit "${STUB_JUDGE:-0}" ;;
 esac
 case "$1 $2" in
   "scripts/tool.sh --fresh-build")
@@ -1087,6 +1104,9 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
     for name in WITHDRAWN {
         written(&evidence.join(name), "earlier\n");
     }
+    for name in JUDGED {
+        written(&evidence.join(name), "a single run's\n");
+    }
     let step = lane.run(quint(&lane, &root, &["quint", "join"]));
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(calls(&lane), "");
@@ -1099,6 +1119,9 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
     );
     for name in WITHDRAWN {
         assert_eq!(read(&evidence.join(name)), "earlier\n", "{name}");
+    }
+    for name in JUDGED {
+        assert_eq!(read(&evidence.join(name)), "a single run's\n", "{name}");
     }
     directory(&evidence.join("shards"), 0o700);
     written(&evidence.join("failure.txt"), "earlier\n");
@@ -1130,11 +1153,14 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
     assert!(failure.contains("rm -f"), "{failure}");
     assert_eq!(read(&held.join("kept")), "kept\n");
     assert!(absent(&evidence.join(WITHDRAWN[1])));
+    for name in JUDGED {
+        assert!(absent(&evidence.join(name)), "{name}");
+    }
     fs::remove_dir_all(&held).expect("the directory is removed");
     let link = lane.path("link");
     symlink(&evidence, &link).expect("the link is made");
     for ending in ["/", "/."] {
-        for name in WITHDRAWN {
+        for name in WITHDRAWN.iter().chain(&JUDGED) {
             written(&evidence.join(name), "earlier\n");
         }
         let mut command = quint(&lane, &root, &["quint", "join"]);
@@ -1142,7 +1168,7 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
         let step = lane.run(command);
         assert_eq!(step.code, Some(1), "{ending}: {}", shown(&step));
         assert_eq!(calls(&lane), "judge\n", "{ending}");
-        for name in WITHDRAWN {
+        for name in WITHDRAWN.iter().chain(&JUDGED) {
             assert_eq!(read(&evidence.join(name)), "earlier\n", "{ending}: {name}");
         }
         assert_eq!(
@@ -1153,6 +1179,340 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
             ),
             "{ending}"
         );
+    }
+}
+
+fn commit(lane: &Lane, root: &Path, name: &str) -> String {
+    let mut command = scratch_git(lane, lane.command(which("git")));
+    command
+        .args(["rev-parse", "--verify", name])
+        .current_dir(root);
+    let read = lane.run(command);
+    assert_eq!(read.code, Some(0), "{name}: {}", read.stderr);
+    read.stdout.trim().to_owned()
+}
+
+fn utf8(path: &Path) -> &str {
+    path.to_str().expect("a UTF-8 scratch path")
+}
+
+/// Under `.git/refs/heads` each record's name is a branch's loose ref and `quint` holds the
+/// branches below that name. The branch `shards/one` gives the join its `shards` directory.
+#[test]
+fn a_run_and_a_join_end_at_an_evidence_directory_inside_a_git_directory() {
+    let branches = [
+        "cargo-config.json",
+        "config.txt",
+        "results.json",
+        "report.json",
+        "receipt.json",
+        "exit.txt",
+        "failure.txt",
+        "quint/one",
+        "shards/one",
+    ];
+    for (arm, words) in [
+        ("heads", &["quint"][..]),
+        ("heads", &["quint", "1"]),
+        ("heads", &["quint", "join"]),
+        ("linked", &["quint", "join"]),
+        ("separate", &["quint"]),
+        ("separate", &["quint", "join"]),
+        ("tree", &["quint", "1"]),
+        ("tree", &["quint", "join"]),
+        ("inside", &["quint"]),
+        ("inside", &["quint", "join"]),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let at = head(&lane, &root);
+        let kind = if words.ends_with(&["join"]) {
+            "join"
+        } else {
+            "run"
+        };
+        let lead = format!("a Quint {kind} removes the earlier records under EVIDENCE, and");
+        let (held, named, reason) = match arm {
+            "heads" | "linked" => {
+                let held = root.join(".git/refs/heads");
+                for branch in branches {
+                    let name = format!("refs/heads/{branch}");
+                    git(&lane, &root, &["update-ref", &name, &at]);
+                }
+                let named = if arm == "linked" {
+                    let link = lane.path("link");
+                    symlink(&held, &link).expect("the link is made");
+                    link
+                } else {
+                    held.clone()
+                };
+                let reason = format!(
+                    "{lead} {} stands in a directory named .git\n",
+                    named.display()
+                );
+                (held, named, reason)
+            }
+            "separate" => {
+                let (meta, work) = (lane.path("meta"), lane.path("work"));
+                directory(&work, 0o700);
+                let init = ["init", "--quiet", "--template=", "--separate-git-dir"];
+                git(&lane, &work, &[&init[..], &[utf8(&meta)]].concat());
+                let held = meta.join("refs/heads");
+                earlier(&held);
+                directory(&held.join("shards"), 0o700);
+                let meta = fs::canonicalize(&meta).expect("the Git directory resolves");
+                let reason = format!(
+                    "{lead} {} stands in the Git directory {}\n",
+                    held.display(),
+                    meta.display()
+                );
+                (held.clone(), held, reason)
+            }
+            _ => {
+                let bare = lane.path("bare");
+                let clone = ["clone", "--quiet", "--bare", "--template=", "."];
+                git(&lane, &root, &[&clone[..], &[utf8(&bare)]].concat());
+                let tree = match arm {
+                    "inside" => bare.join("inside"),
+                    _ => lane.path("tree"),
+                };
+                git(&lane, &bare, &["worktree", "add", "--quiet", utf8(&tree)]);
+                let (held, stands) = match arm {
+                    "inside" => (tree.join("held"), "common directory"),
+                    _ => (bare.join("worktrees/tree"), "Git directory"),
+                };
+                earlier(&held);
+                directory(&held.join("shards"), 0o700);
+                let inside = match arm {
+                    "inside" => fs::canonicalize(&bare),
+                    _ => fs::canonicalize(&held),
+                };
+                let reason = format!(
+                    "{lead} {} stands in the {stands} {}\n",
+                    held.display(),
+                    inside.expect("the Git directory resolves").display()
+                );
+                (held.clone(), held, reason)
+            }
+        };
+        let before = entries(&held);
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &named);
+        let step = lane.run(command);
+        let row = format!("{arm} {words:?}");
+        assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{row}");
+        assert_eq!(
+            (step.stdout.as_str(), step.stderr.as_str()),
+            ("", format!("::error::{reason}").as_str()),
+            "{row}"
+        );
+        assert_eq!(lane.read("summary.md"), format!("- red: {reason}"), "{row}");
+        assert_eq!(entries(&held), before, "{row}");
+        if matches!(arm, "heads" | "linked") {
+            for branch in branches {
+                let name = format!("refs/heads/{branch}");
+                assert_eq!(commit(&lane, &root, &name), at, "{row}: {branch}");
+            }
+        } else {
+            assert_eq!(read(&held.join("failure.txt")), "earlier\n", "{row}");
+            kept(&held, &row);
+        }
+    }
+}
+
+/// Each arm supplies the `shards` directory that `join` requires.
+#[test]
+fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
+    let lead = "a Quint join removes the earlier records under EVIDENCE, and";
+    let mut arms = vec![
+        ("step", ""),
+        ("top", ""),
+        ("tree", ""),
+        ("other", "config.txt"),
+        ("linked", "config.txt"),
+        ("summary", "config.txt"),
+    ];
+    arms.extend(
+        JOIN_REMOVES
+            .iter()
+            .chain(&JUDGE_WRITES)
+            .map(|name| ("tracked", *name)),
+    );
+    for (arm, name) in arms {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let held = match arm {
+            "step" => lane.path("held"),
+            "top" => root.clone(),
+            "tree" => lane.path("other"),
+            "other" => lane.path("other/held"),
+            _ => root.join("held"),
+        };
+        directory(&held.join("shards"), 0o700);
+        for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
+            written(&held.join(kept), "earlier\n");
+        }
+        let (named, reason) = match arm {
+            "step" => {
+                let spelled = lane.path("evidence/../held");
+                let reason = format!("{lead} {} holds a .. step\n", spelled.display());
+                (spelled, reason)
+            }
+            "top" => (
+                held.clone(),
+                format!("{lead} {} is the checkout's top\n", held.display()),
+            ),
+            "tree" => {
+                git(&lane, &held, &["init", "--quiet", "--template="]);
+                let inside = fs::canonicalize(&held).expect("the work tree resolves");
+                let reason = format!(
+                    "{lead} {} holds a Git work tree at {}\n",
+                    held.display(),
+                    inside.display()
+                );
+                (held.clone(), reason)
+            }
+            "other" => {
+                let other = lane.path("other");
+                git(&lane, &other, &["init", "--quiet", "--template="]);
+                git(&lane, &other, &["add", "held/config.txt"]);
+                let reason = format!(
+                    "{lead} Git tracks held/config.txt under {}\n",
+                    held.display()
+                );
+                (held.clone(), reason)
+            }
+            "linked" => {
+                git(&lane, &root, &["add", "held/config.txt"]);
+                let link = lane.path("link");
+                symlink(&held, &link).expect("the link is made");
+                let reason = format!(
+                    "{lead} Git tracks held/config.txt under {}\n",
+                    link.display()
+                );
+                (link, reason)
+            }
+            _ => {
+                git(&lane, &root, &["add", &format!("held/{name}")]);
+                written(&held.join(name), "edited\n");
+                let reason = format!("{lead} Git tracks held/{name} under {}\n", held.display());
+                (held.clone(), reason)
+            }
+        };
+        let before = entries(&held);
+        let mut command = quint(&lane, &root, &["quint", "join"]);
+        command.env("EVIDENCE", &named);
+        if arm == "summary" {
+            command.env("GITHUB_STEP_SUMMARY", held.join("summary.md"));
+        }
+        let step = lane.run(command);
+        let row = format!("{arm} {name}");
+        assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{row}");
+        assert_eq!(
+            (step.stdout.as_str(), step.stderr.as_str()),
+            ("", format!("::error::{reason}").as_str()),
+            "{row}"
+        );
+        if arm == "summary" {
+            assert!(absent(&lane.path("summary.md")), "{row}");
+        } else {
+            assert_eq!(lane.read("summary.md"), format!("- red: {reason}"), "{row}");
+        }
+        assert_eq!(entries(&held), before, "{row}");
+        for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
+            let bytes = if matches!(arm, "tracked" | "summary") && *kept == name {
+                "edited\n"
+            } else {
+                "earlier\n"
+            };
+            assert_eq!(read(&held.join(kept)), bytes, "{row}: {kept}");
+        }
+    }
+}
+
+#[test]
+fn a_join_writes_under_a_linked_ancestor_and_beside_tracked_files_it_leaves() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let real = lane.path("real/join");
+    directory(&real.join("shards"), 0o700);
+    symlink("real", lane.path("alias")).expect("the link is made");
+    let spelled = lane.path("alias/join");
+    let mut command = quint(&lane, &root, &["quint", "join"]);
+    command
+        .env("EVIDENCE", &spelled)
+        .env("STUB_JUDGED", lane.path("judged"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), "judge\n");
+    assert_eq!(
+        lane.read("judged"),
+        format!("--evidence\n{}\n", spelled.display())
+    );
+    assert_eq!(read(&real.join("exit.txt")), "0\n");
+    let held = root.join("held");
+    let tracked = [
+        "held/notes.txt",
+        "held/shards/quint-shard-1-42-1/results.json",
+    ];
+    for path in tracked {
+        written(&root.join(path), "tracked\n");
+        git(&lane, &root, &["add", path]);
+    }
+    let mut command = quint(&lane, &root, &["quint", "join"]);
+    command.env("EVIDENCE", &held);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), "judge\njudge\n");
+    assert_eq!(read(&held.join("exit.txt")), "0\n");
+    for path in tracked {
+        assert_eq!(read(&root.join(path)), "tracked\n", "{path}");
+    }
+}
+
+#[test]
+fn a_join_that_ends_ahead_of_its_report_leaves_no_record_of_an_earlier_join() {
+    for arm in ["unlink", "judge"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        directory(&evidence.join("shards"), 0o700);
+        for name in JUDGED {
+            written(&evidence.join(name), "an earlier join's\n");
+        }
+        for name in JUDGE_WRITES {
+            written(&evidence.join(name), "an earlier join's\n");
+        }
+        let mut command = quint(&lane, &root, &["quint", "join"]);
+        if arm == "unlink" {
+            written(&evidence.join(WITHDRAWN[0]).join("kept"), "kept\n");
+        } else {
+            command.env("STUB_JUDGE", "2");
+        }
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{arm}: {}", shown(&step));
+        let failure = lane.read("evidence/failure.txt");
+        if arm == "unlink" {
+            assert_eq!(calls(&lane), "", "{arm}");
+            assert!(
+                failure.starts_with("rust-lane.sh failed at line ") && failure.contains("rm -f"),
+                "{failure}"
+            );
+            assert!(absent(&evidence.join("exit.txt")), "{arm}");
+        } else {
+            assert_eq!(calls(&lane), "judge\n", "{arm}");
+            assert_eq!(failure, "the Quint judge exited 2 and wrote no report\n");
+            assert_eq!(lane.read("evidence/exit.txt"), "2\n", "{arm}");
+        }
+        for name in ["credit.json", "report.json", "receipt.json"] {
+            assert!(absent(&evidence.join(name)), "{arm}: {name}");
+        }
+        for name in JUDGE_WRITES {
+            let kept = read(&evidence.join(name));
+            assert_eq!(kept, "an earlier join's\n", "{arm}: {name}");
+        }
     }
 }
 

@@ -508,7 +508,7 @@ no clean filter and no stat cache: a link's target text, and a regular file's by
 `report.json` and `receipt.json`, and for a join `quint-shards.json` and `pins.txt`, in the evidence directory,
 prints the report as one line and exits with the report's code, 0 to 3; `pins --evidence DIR [--revision SHA]`
 prints the `cases` entries of a run it credits with the registry's `cases` map unread, or its refusal with the
-report's code. On every word an error of class `Refusal`, `Os` or `Key` is one line on standard error and exit
+report's code. With no `--revision`, or an empty one, `judge` and `pins` read the commit as `sources` reads HEAD, through `git show-ref --verify --hash HEAD` at the top, whatever repository the environment's Git variables name: an unborn HEAD is no revision, also beside a tag or a branch named `HEAD`, and every other failed read ends the word with `git show-ref could not read the checkout's commit: <reason>` at exit 2 and no report. On every word an error of class `Refusal`, `Os` or `Key` is one line on standard error and exit
 2, and an error of class `Type`, `Value`, `Runtime`, `Index` or `Loop` is one line and exit 1 with no report or
 document written, so `judge`'s exit 1 is the report's code only where `report.json` stands. Five words print one
 document on standard output and write no file:

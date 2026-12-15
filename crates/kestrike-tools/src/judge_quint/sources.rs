@@ -91,16 +91,8 @@ pub(super) fn sources_within(
                 Text::from_os(revision).repr()
             ))
         })?;
-    let mut own = without_pathspec_modes(environ.clone());
-    for name in REPOSITORY_VARIABLES {
-        environ::remove(&mut own, name);
-    }
-    let git = Git {
-        top,
-        environ: &own,
-        ceiling: ceiling(top, &own).map_err(tool_failure)?,
-        limit,
-    };
+    let own = own(environ);
+    let git = Git::at(top, &own, limit)?;
     git.unmoved(read)?;
     match std::fs::symlink_metadata(top.join(UNBOUND_CONFIG)) {
         Ok(_) => {
@@ -149,6 +141,20 @@ pub(super) fn sources_within(
         )));
     }
     git.unmoved(read)
+}
+
+/// `head` returns the commit ID named by `HEAD` at `top`, or an empty string for an unborn `HEAD`.
+pub(super) fn head(top: &Path, environ: &Environ) -> Result<String, Error> {
+    Git::at(top, &own(environ), GIT_LIMIT)?.head()
+}
+
+/// A Git child that starts in `own(environ)` reads the repository it finds from its `-C` directory.
+fn own(environ: &Environ) -> Environ {
+    let mut own = without_pathspec_modes(environ.clone());
+    for name in REPOSITORY_VARIABLES {
+        environ::remove(&mut own, name);
+    }
+    own
 }
 
 fn missing(error: &io::Error) -> bool {
@@ -322,7 +328,16 @@ struct Git<'a> {
     limit: Duration,
 }
 
-impl Git<'_> {
+impl<'a> Git<'a> {
+    fn at(top: &'a Path, environ: &'a Environ, limit: Duration) -> Result<Self, Error> {
+        Ok(Self {
+            top,
+            environ,
+            ceiling: ceiling(top, environ).map_err(tool_failure)?,
+            limit,
+        })
+    }
+
     fn unmoved(&self, read: &str) -> Result<(), Error> {
         let found = self.head()?;
         if found == read {

@@ -42,6 +42,21 @@ impl Drop for Scratch {
     }
 }
 
+const HEAD_READ: &str = concat!(
+    "[ \"$#\" -ne 6 ] || [ \"$3 $4 $5 $6\" != \"show-ref --verify --hash HEAD\" ] ",
+    "|| set -- \"$1\" \"$2\" rev-parse HEAD",
+);
+
+/// The recorded script read the commit with `git -C <source> rev-parse HEAD`, and each recorded Git
+/// stand-in answers those words. `head_read` gives a stand-in a first command that turns the words
+/// of the tool's read, `show-ref --verify --hash HEAD`, into them.
+pub(super) fn head_read(standin: &str) -> String {
+    let body = standin
+        .strip_prefix("#!/bin/sh\n")
+        .expect("a stand-in is a script of /bin/sh");
+    format!("#!/bin/sh\n{HEAD_READ}\n{body}")
+}
+
 /// `scratch` makes a directory that holds `quint` with the text `quint`, and `bin/java`, which prints
 /// `stub`, each at mode 0755.
 pub(super) fn scratch(quint: &str) -> Scratch {
@@ -255,7 +270,7 @@ fn run_typecheck(
     let dir = scratch(quint);
     executable(
         &dir.0.join("bin/git"),
-        "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf '%s\\n' 1111111111111111111111111111111111111111;;\nstatus) printf '%s\\n' ' M quint/model.qnt';;\n*) exit 9;;\nesac\n",
+        "#!/bin/sh\ncase \"$3\" in\nshow-ref) printf '%s\\n' 1111111111111111111111111111111111111111;;\nstatus) printf '%s\\n' ' M quint/model.qnt';;\n*) exit 9;;\nesac\n",
     );
     if top.is_relative() {
         std::os::unix::fs::symlink(tree(), dir.0.join(top)).expect("the link is made");

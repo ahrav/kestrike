@@ -159,6 +159,21 @@ fn made_run<'r>(
     }
 }
 
+/// The recorded script read the commit with `git -C <source> rev-parse HEAD`, and each Git stand-in
+/// of a row answers those words. `head_read` gives a stand-in a first command that turns the words
+/// of the tool's read, `show-ref --verify --hash HEAD`, into them.
+fn head_read(standin: &str) -> String {
+    let body = standin
+        .strip_prefix("#!/bin/sh\n")
+        .expect("a stand-in is a script of /bin/sh");
+    format!("#!/bin/sh\n{HEAD_READ}\n{body}")
+}
+
+const HEAD_READ: &str = concat!(
+    "[ \"$#\" -ne 6 ] || [ \"$3 $4 $5 $6\" != \"show-ref --verify --hash HEAD\" ] ",
+    "|| set -- \"$1\" \"$2\" rev-parse HEAD",
+);
+
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
@@ -169,7 +184,10 @@ fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
     private_dir(&scratch.0.join("bin"));
     for (path, standin) in object(member(row, "standins")).iter() {
         let standin = text(standin).replace("{scratch}", &shell_word(&scratch.0));
-        script(&scratch.0.join(path.to_str().unwrap()), &standin);
+        script(
+            &scratch.0.join(path.to_str().unwrap()),
+            &head_read(&standin),
+        );
     }
     for (path, entry) in object(member(row, "entries")).iter() {
         let path = scratch.0.join(path.to_str().unwrap());
@@ -323,7 +341,8 @@ fn line(name: &str) -> &'static str {
         }
         "java-exits-1" => "java -version returned exit status 1",
         "no-git-on-the-path" => {
-            "git -C {source} rev-parse HEAD did not start: No such file or directory (os error 2)"
+            "git -C {source} show-ref --verify --hash HEAD did not start: No such file or directory \
+             (os error 2)"
         }
         "quint-version-that-is-no-utf-8" => {
             "the output of {scratch}/quint --version is no UTF-8: invalid utf-8 sequence of 1 bytes \
@@ -886,7 +905,7 @@ fn a_top_that_the_core_worktree_of_the_repository_above_names_ends_with_exit_1_a
     );
     let source = paths::resolve(&top.join("quint")).unwrap();
     let refusal = format!(
-        "git -C {} rev-parse HEAD returned exit status 128",
+        "git -C {} show-ref --verify --hash HEAD returned exit status 128",
         source.display()
     );
     refused_with(hosted.ran(row, &top), &refusal);
@@ -920,6 +939,31 @@ fn the_record_reads_the_top_s_repository_under_the_repository_variables_of_anoth
 }
 
 const FAILING_GIT: &[&str] = &["a-failing-git"];
+
+/// Git's revision lookup resolves `HEAD` to `refs/tags/HEAD` while HEAD is unborn.
+#[test]
+fn an_unborn_head_ends_with_exit_1_and_no_record_beside_a_tag_named_head() {
+    let row = row("git-reads-the-source");
+    for tagged in [false, true] {
+        let hosted = Hosted::new(row);
+        let top = hosted.top.0.clone();
+        let head = hosted.committed();
+        if tagged {
+            hosted.git(&top, &["update-ref", "refs/tags/HEAD", &head]);
+        }
+        hosted.git(&top, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+        if tagged {
+            let looked_up = hosted.git(&top, &["rev-parse", "--verify", "HEAD"]);
+            assert_eq!(looked_up.trim_end(), head);
+        }
+        let source = paths::resolve(&top.join("quint")).unwrap();
+        let refusal = format!(
+            "git -C {} show-ref --verify --hash HEAD returned exit status 128",
+            source.display()
+        );
+        refused_with(hosted.ran(row, &top), &refusal);
+    }
+}
 
 #[test]
 fn a_failing_git_ends_with_exit_1_and_no_record_where_the_script_left_the_revision_empty() {

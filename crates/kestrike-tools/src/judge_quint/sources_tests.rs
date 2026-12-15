@@ -64,9 +64,9 @@ const FILES: [&str; 17] = [
     "quint/session.qnt",
 ];
 
-struct Checkout {
-    top: PathBuf,
-    environ: Environ,
+pub(super) struct Checkout {
+    pub(super) top: PathBuf,
+    pub(super) environ: Environ,
     scratch: Scratch,
 }
 
@@ -89,7 +89,7 @@ fn ran(top: &Path, environ: &Environ, lead: &[&str], words: &[&str]) -> std::pro
 }
 
 impl Checkout {
-    fn git(&self, words: &[&str]) -> String {
+    pub(super) fn git(&self, words: &[&str]) -> String {
         let output = ran(&self.top, &self.environ, &COMMITTER, words);
         assert!(
             output.status.success(),
@@ -109,7 +109,7 @@ impl Checkout {
         fs::write(&path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     }
 
-    fn head(&self) -> String {
+    pub(super) fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"])
     }
 
@@ -129,7 +129,7 @@ fn host_git() -> PathBuf {
         .expect("the host's PATH holds git")
 }
 
-fn unborn() -> Checkout {
+pub(super) fn unborn() -> Checkout {
     initialized(&[])
 }
 
@@ -158,7 +158,7 @@ fn initialized(options: &[&str]) -> Checkout {
     checkout
 }
 
-fn committed() -> Checkout {
+pub(super) fn committed() -> Checkout {
     committed_in(unborn())
 }
 
@@ -172,7 +172,7 @@ fn committed_in(checkout: Checkout) -> Checkout {
 }
 
 impl Checkout {
-    fn stand_in(&mut self, word: &str, body: &str) {
+    pub(super) fn stand_in(&mut self, word: &str, body: &str) {
         let bin = self.scratch.0.join("bin");
         DirBuilder::new()
             .mode(0o700)
