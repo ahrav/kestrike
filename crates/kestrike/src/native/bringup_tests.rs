@@ -122,6 +122,12 @@ enum Plant {
     RetainedRegistration,
     /// The port's attach returns a port that holds no lease.
     Unleased,
+    /// The port's stop stage refuses, as a stop repeated behind a proven one
+    /// does where its write to the function fails.
+    NoRepeat,
+    /// The burst's hand-back stops the port, as a burst that settles a
+    /// quarantined chain does.
+    SettledBack,
 }
 
 /// The calling thread's core under the script.
@@ -462,12 +468,19 @@ impl Stages<TestPlatform> for Scripted {
 
     fn port_back<'e>(&mut self, burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e> {
         self.script.down(ReleaseStage::PortBack);
-        burst.into_port()
+        let mut port = burst.into_port();
+        if self.script.plants(Plant::SettledBack) {
+            port.stop().expect("the scripted function proves its stop");
+        }
+        port
     }
 
     fn stop_port(&mut self, port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
         // A planted refusal stands in the port's driver, so the port's own stop meets it.
         self.script.down(ReleaseStage::PortStop);
+        if self.script.plants(Plant::NoRepeat) {
+            return Err(Unproven);
+        }
         stop_port(port)
     }
 
@@ -1311,15 +1324,37 @@ fn a_body_that_unwinds_runs_no_release_stage() {
 /// The port's stop is callable apart from the release: a body that takes
 /// the port back and stops it keeps the lease, the pools and the
 /// registration as they were, and the release then takes the stopped port's
-/// proof and runs every later stage.
+/// proof as it stands and runs every later stage: the stage's stop, which
+/// the script refuses as a failed repeat of the stop would, is not called,
+/// so a proven stop is not lost to its repeat. A port that the burst's
+/// hand-back stopped, as a burst that settles a quarantined chain stops it,
+/// releases nothing on that stop: the pools and the undo stand behind the
+/// caller's stop and the port's proof, in the one order.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_port_the_body_stopped_releases_from_its_own_proof() {
+    let stop = ReleaseStage::PortStop;
+    let unstopped = |stage: &ReleaseStage| *stage != stop;
+
     let mut process = Process::new();
-    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+    let (ended, log) = process.served(None, Some(Plant::SettledBack));
+    ended.body.expect("the start reached its body");
+    let down = DOWN.map(|(stage, _)| stage);
+    let called: Vec<_> = down.iter().copied().filter(unstopped).collect();
+    assert_eq!(
+        downs(&log),
+        called,
+        "no pool and no undo is released ahead of the caller's stop and the port's proof"
+    );
+    assert_eq!(released(ended.release), down);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    let mut process = Process::new();
+    let repeat = Some(Plant::NoRepeat);
+    let (ended, log) = process.start(None, repeat, &config(), |dataplane, _| {
         let mut port = dataplane.transport.into_port();
         port.stop().expect("the scripted function proves its stop");
         assert!(port.device_lease().is_some(), "the stop keeps the lease");
@@ -1330,7 +1365,9 @@ fn a_port_the_body_stopped_releases_from_its_own_proof() {
     ended.body.expect("the start reached its body");
     let down = &DOWN.map(|(stage, _)| stage)[1..];
     assert_eq!(released(ended.release), down, "no burst gave the port back");
-    assert_eq!(downs(&log), down);
+    let called: Vec<_> = down.iter().copied().filter(unstopped).collect();
+    assert_eq!(downs(&log), called, "the stopped port is not stopped again");
+    assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// The stop proof of a port the body hands back stays the port's: a body
