@@ -129,7 +129,7 @@ pub fn recredit(
     }
     let checker = job.to_str().and_then(Checker::of);
     if checker.is_none()
-        && !declared_lanes(expected.inventory, false)?.contains(&&job)
+        && !declared_lanes(expected.inventory, false)?.contains(&job)
         && selection_args(expected.inventory, &job, module)?.is_none()
     {
         let reason = text!(

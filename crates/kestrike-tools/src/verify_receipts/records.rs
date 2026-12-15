@@ -4,19 +4,14 @@
 //! refusal through [`malformed`], so each names the record and words the rule the same way.
 
 use super::fault::Fault;
-#[cfg(any(test, target_os = "linux"))]
 use super::report::Refusal;
-#[cfg(any(test, target_os = "linux"))]
 use super::shapes::check_shape;
 use super::values::members;
 
-use crate::json::Value;
-#[cfg(any(test, target_os = "linux"))]
-use crate::json::{Integer, Text};
+use crate::json::{Integer, Text, Value};
 use crate::python;
 
 /// The code of the refusal of a record that [`check_shape`] fails.
-#[cfg(any(test, target_os = "linux"))]
 const MALFORMED: &str = "malformed-record";
 
 /// `records_of` returns the items of the `records` array of `catalog`, borrowed from it. A catalog
@@ -43,7 +38,6 @@ pub(super) fn records_of(catalog: &Value) -> Result<&[Value], Fault> {
 /// [`check_shape`] fails it under the lanes of `fuzz`: the code [`MALFORMED`], the sentence of the
 /// failed rule as the reason, and as the record its `id`, null for an object without one, or
 /// `index` for an item that is no object. It returns `None` for a record the rule admits.
-#[cfg(any(test, target_os = "linux"))]
 pub(super) fn malformed(index: usize, record: &Value, fuzz: &[Text]) -> Option<Refusal> {
     let problem = check_shape(record, fuzz)?;
     let named = match record {
@@ -59,8 +53,7 @@ pub(super) fn malformed(index: usize, record: &Value, fuzz: &[Text]) -> Option<R
 
 /// `unlisted` is the count of items iteration over a `records` object or text yields: the
 /// object's keys or the text's code points. It is 0 for every other catalog.
-#[cfg(any(test, target_os = "linux"))]
-pub(super) fn unlisted(catalog: &Value) -> usize {
+pub fn unlisted(catalog: &Value) -> usize {
     match catalog {
         Value::Object(catalog) => match catalog.get("records") {
             Some(Value::Object(records)) => records.len(),
@@ -73,7 +66,6 @@ pub(super) fn unlisted(catalog: &Value) -> usize {
 
 /// `keyed` yields the refusals of the items [`unlisted`] counts, in index order. Each item is a
 /// text, so the refusal names it by its index.
-#[cfg(any(test, target_os = "linux"))]
 pub(super) fn keyed(catalog: &Value, fuzz: &[Text]) -> impl Iterator<Item = Refusal> {
     let item = Value::String(Text::default());
     (0..unlisted(catalog)).filter_map(move |index| malformed(index, &item, fuzz))

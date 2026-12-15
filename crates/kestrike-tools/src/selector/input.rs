@@ -57,7 +57,7 @@ pub fn read(path: &Path) -> Result<Text, Error> {
 }
 
 /// `read_within` applies `bound` where [`read`] applies [`READ_BYTES`].
-fn read_within(path: &Path, bound: u64) -> Result<Text, Error> {
+pub(crate) fn read_within(path: &Path, bound: u64) -> Result<Text, Error> {
     let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
     read_through(path, bound, true, reading, close)
 }

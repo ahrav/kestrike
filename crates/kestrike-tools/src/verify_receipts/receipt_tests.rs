@@ -12,7 +12,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::{COMMITTED, FuzzLogs, Held, LaneRun, build_receipt, ci_of, selection_args};
+use super::{
+    COMMITTED, FuzzLogs, Held, LaneRun, build_receipt, ci_of, declared_lanes, selection_args,
+};
 use crate::json::{self, Text, Value};
 use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
@@ -806,4 +808,38 @@ fn a_run_that_is_no_utf_8_is_a_tool_failure_that_binds_the_digest_of_its_bytes()
     assert_eq!(line(&receipt, &["executed"]), "[]");
     let held = python::hexdigest(&run);
     assert_eq!(line(&receipt, &["inputs", "run.txt"]), format!("{held:?}"));
+}
+
+#[test]
+fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_entry() {
+    let inventory = r#"{"qualified": {"zeta": {"target": "unit"}, "omega": {}, "mid": {"target": null}, "alpha": {"rows": []}}}"#;
+    let inventory = json::parse(inventory).unwrap();
+    let names = |targeted: bool| -> Vec<String> {
+        let lanes = declared_lanes(&inventory, targeted).unwrap();
+        lanes.iter().map(|lane| lane.to_string()).collect()
+    };
+    let listed = |lanes: &[Text]| -> Vec<String> { lanes.iter().map(Text::to_string).collect() };
+    let lanes = crate::selector::qualified_lanes(&inventory);
+    assert_eq!(names(true), ["zeta", "mid"]);
+    assert_eq!(names(false), ["omega", "alpha"]);
+    assert_eq!(names(true), listed(&lanes.tests));
+    assert_eq!(names(false), listed(&lanes.fuzz));
+    for (inventory, fault) in [
+        ("[]", "TypeError: a list holds no member 'qualified'"),
+        ("{}", "KeyError: 'qualified'"),
+        (
+            r#"{"qualified": []}"#,
+            "AttributeError: the inventory's qualified lanes are no object",
+        ),
+        (
+            r#"{"qualified": {"a": {}, "b": 1, "c": 2}}"#,
+            "TypeError: the qualified lane 'b' is no object",
+        ),
+    ] {
+        let inventory = json::parse(inventory).unwrap();
+        for targeted in [true, false] {
+            let refused = declared_lanes(&inventory, targeted).map(|_| ());
+            assert_eq!(refused.unwrap_err().to_string(), fault, "{targeted}");
+        }
+    }
 }
