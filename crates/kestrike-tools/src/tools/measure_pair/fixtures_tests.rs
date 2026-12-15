@@ -157,8 +157,8 @@ pub(crate) fn gate() -> Vec<String> {
     gate_of(&workload(), SEED)
 }
 
-/// The lines of a samples file in the hit gate's form for `workload`, whose sizes and weights
-/// are [`WORKLOAD`]'s, and `seed`: the header with its members in the cell's order, then one
+/// The lines of a samples file in the hit gate's form for `workload` and `seed`: the header,
+/// with the workload's sizes and weights and its members in the cell's order, then one
 /// GET a request, intended on the fixed-interval schedule of the workload's rate, 8 of them
 /// misses, 16 refusals and 24 errors where the rate is [`WORKLOAD`]'s and the others hits. A
 /// GET is first tried up to 2 microseconds behind its intended send, admitted into the one of
@@ -168,10 +168,17 @@ pub(crate) fn gate() -> Vec<String> {
 pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
     let rate = workload.requests_per_second();
     let requests = rate * workload.steady_s();
+    let sizes = workload.object_bytes().iter();
+    let records: Vec<String> = sizes
+        .zip(workload.metadata_bytes())
+        .map(|(body, metadata)| format!("[{body},{metadata}]"))
+        .collect();
+    let weights: Vec<String> = workload.weights().iter().map(u64::to_string).collect();
+    let (records, weights) = (records.join(","), weights.join(","));
     let mut lines = vec![format!(
-        "{{\"previous\":\"none\",\"rate\":{rate},\"records\":[[8192,48],[15743,48],[241011,48],\
-         [8076,0]],\"requests\":{requests},\"seed\":{seed},\"slots\":2,\"source\":0,\
-         \"started_unix_ms\":1700000000000,\"weights\":[1,1,1,1],\"workload\":\"request-weighted\"}}"
+        "{{\"previous\":\"none\",\"rate\":{rate},\"records\":[{records}],\
+         \"requests\":{requests},\"seed\":{seed},\"slots\":2,\"source\":0,\
+         \"started_unix_ms\":1700000000000,\"weights\":[{weights}],\"workload\":\"request-weighted\"}}"
     )];
     let mut free = [0u64; 2];
     for i in 0..requests {

@@ -1,8 +1,10 @@
 //! The same-schedule property for the hit gate's form: each point the workload file and the
 //! header's seed fix, changed alone in the fixture, refuses the file.
 
+use std::fs;
+
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, flying, gate, gate_of, member, text, with, workload,
+    Desk, SEED, WORKLOAD, flying, gate, gate_of, member, number, text, with, workload,
 };
 use crate::hit_gate::{self, HEADER_KEYS};
 use crate::measure::workload::Workload;
@@ -10,7 +12,9 @@ use crate::measure::workload::Workload;
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
 /// source, length, text or order of times, the last line's line feed, and one line's admission
-/// where both of the header's slots hold a GET. The command prints
+/// where both of the header's slots hold a GET; and each point of a line's form has one: a
+/// line of eight members and of six, a stratum of no name, a record past the workload's
+/// classes, and a time that is no whole number or below 0. The command prints
 /// no line for it and exits 1 with the point's refusal. A line past the header's plan is
 /// counted and not read: the file that holds one, whatever its text, is refused by its count.
 /// The fixture's GETs wait for a slot: no more than the header's two stand between admission
@@ -154,6 +158,34 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             headed("\"slots\":2", "\"slots\":1"),
             "the file holds 2 requests in flight, above the 1 slots its header states",
         ),
+        (
+            headed(
+                "\"started_unix_ms\":1700000000000",
+                "\"started_unix_ms\":\"x\"",
+            ),
+            "the header's started_unix_ms is no whole number",
+        ),
+        (
+            headed("\"rate\":400", "\"rate\":400.0"),
+            "the header's rate is no whole number",
+        ),
+        (
+            headed("\"requests\":3200", "\"requests\":\"3200\""),
+            "the header's requests is no whole number",
+        ),
+        (
+            headed("\"seed\":1", "\"seed\":-1"),
+            "the header's seed is no whole number",
+        ),
+        (texted(4, &base[4].replace(",0]", ",0,0]")), unordered),
+        (texted(4, &base[4].replace(",0]", "]")), unordered),
+        (
+            texted(4, &base[4].replace("\"hit\"", "\"lost\"")),
+            unordered,
+        ),
+        (lined(4, 4, 4), unordered),
+        (texted(4, &with(&base[4], 0, "5007500.5")), unordered),
+        (texted(4, &with(&base[4], 3, "-1")), unordered),
     ];
     let desk = Desk::new();
     for (lines, reason) in cases {
@@ -196,9 +228,14 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
 /// does not divide a second: at 3 a second the fixture's lines stand 0, 333,333, 666,666 and
 /// 1,000,000 microseconds behind the first and the file is taken, and the same file with
 /// sample 3 one microsecond early, where three steps of 333,333 would place it, is refused.
+/// The header's requests are the rate times `steady_s`, 8 seconds here, and not times
+/// `restart_span_s`, 4 seconds: the file of 24 lines is taken, and its first 12 under a header
+/// of 12 requests are refused.
 #[test]
 fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
-    let slow = WORKLOAD.replace("\"requests_per_second\": 400", "\"requests_per_second\": 3");
+    let slow = WORKLOAD
+        .replace("\"requests_per_second\": 400", "\"requests_per_second\": 3")
+        .replace("\"restart_span_s\": 8", "\"restart_span_s\": 4");
     let desk = Desk::new();
     desk.put("workload.json", &slow);
     let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
@@ -208,12 +245,79 @@ fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
     assert_eq!(offsets, [0, 333_333, 666_666, 1_000_000]);
     let ended = desk.lines(&lines, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(
+        lines.len(),
+        1 + 24,
+        "3 a second for the 8 seconds of steady_s"
+    );
+    let mut spanned = lines[..1 + 12].to_vec();
+    spanned[0] = spanned[0].replace("\"requests\":24", "\"requests\":12");
+    let ended = desk.lines(&spanned, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""));
+    let reason = "the header's requests are not its rate times the workload file's steady_s";
+    assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
 
     let mut early = lines.clone();
     early[4] = with(&early[4], 0, sent(4) - 1);
     let ended = desk.lines(&early, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""));
     let reason = "sample 3: is intended off the fixed-interval schedule";
+    assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+}
+
+/// The reader draws with the workload file's weights, the large row follows its
+/// `large_object_bytes`, and the record's table its sizes: under weights of 0, 1, 0 and 0 with
+/// the 15,743-byte object as the large one, every line's record is 1 and the file is taken;
+/// the large row's line holds the figures of `hit-latency-p99`; the record's 3,152 hits of that
+/// size stand at the nearest ranks, p99.9 at rank 3,149 and below the largest; and a line that
+/// names a record of weight 0 is refused by the draw.
+#[test]
+fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
+    let narrow = WORKLOAD
+        .replace("\"weights\": [1, 1, 1, 1]", "\"weights\": [0, 1, 0, 0]")
+        .replace(
+            "\"large_object_bytes\": 241011",
+            "\"large_object_bytes\": 15743",
+        );
+    let desk = Desk::new();
+    desk.put("workload.json", &narrow);
+    let narrow = Workload::read(narrow.as_bytes()).expect("the narrower workload reads");
+    let lines = gate_of(&narrow, SEED);
+    assert!(lines[0].contains("\"weights\":[0,1,0,0]"), "{}", lines[0]);
+    let drawn = lines[1..].iter().all(|line| member(line, 4) == "1");
+    assert!(drawn, "every request draws the one record of weight");
+    let path = desk.path("narrow.json");
+    let ended = desk.lines(&lines, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let figures = |row: &str| {
+        let head = format!("MEASURE {{\"target\": \"io2.{row}\", ");
+        let line = ended.out.lines().find_map(|line| line.strip_prefix(&head));
+        line.expect("the row's line").to_owned()
+    };
+    assert_eq!(figures("hit-latency-large-p99"), figures("hit-latency-p99"));
+
+    let hits = lines[1..].iter().filter(|line| line.contains("\"hit\""));
+    let mut sorted: Vec<u64> = hits.map(|line| number(line, 3) - number(line, 0)).collect();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let ranked = |a: usize, b: usize| sorted[(n * a).div_ceil(b) - 1];
+    let (p99, p999) = (ranked(99, 100), ranked(999, 1000));
+    assert_eq!((n, (n * 999).div_ceil(1000)), (3_152, 3_149));
+    assert!(p999 < sorted[n - 1], "p99.9 stands below the largest");
+    let record = fs::read_to_string(&path).expect("the record stands");
+    let table = format!(
+        "\"15743\": {{\"hits\": {{\"count\": {n}, \"p50_us\": {}, \"p90_us\": {}, \
+         \"p99_us\": {p99}, \"p999_us\": {p999}}}, ",
+        ranked(1, 2),
+        ranked(9, 10),
+    );
+    assert!(record.contains(&table), "{table}\n{record}");
+
+    let mut other = lines.clone();
+    other[3] = with(&other[3], 4, 0);
+    let ended = desk.lines(&other, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""));
+    let reason = "sample 2: names another record than the seeded draw";
     assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
 }
 
