@@ -17,14 +17,18 @@
 //! `clone3` result from its report pipe before it claims the descriptor,
 //! both to confirm the child of a launch that succeeds and to clean up
 //! the child of a launch that fails. [`confirmed`] claims the descriptor
-//! to kill the child when [`filled`] returns [`Filled::Late`]
+//! to kill the child when [`filled`] returns [`Filled::Late`] or
+//! [`Filled::Untimed`]
 //! with a whole thread ID equal to the `clone3` result, and when
-//! [`filled`] returns an error and [`retold`] then returns that thread
+//! [`filled`] returns an error, or [`Filled::Untimed`] without that
+//! thread ID, and [`retold`] then returns that thread
 //! ID. The module's list retains the child if the kernel refuses
 //! `SIGKILL` with an error other than `ESRCH`, or if `reaped_by` or
 //! `released` returns `false`.
-//! When [`filled`] returns an error and [`retold`] returns another
-//! result, the launch leaves descriptor ownership unchanged. The launch
+//! When [`filled`] returns an error, or [`Filled::Untimed`] without that
+//! thread ID, and [`retold`] returns no thread ID or a thread ID that
+//! differs from the `clone3` result, the launch leaves descriptor
+//! ownership unchanged. The launch
 //! also leaves it unchanged when [`named`] returns an error, or a
 //! process ID or thread-group ID that differs from the `clone3` result.
 //! The launch preserves descriptor ownership if the second [`waits`]
@@ -32,6 +36,15 @@
 //! The
 //! report check accepts any writer's thread ID if it matches the
 //! `clone3` result.
+//!
+//! The launch reads `CLOCK_MONOTONIC` through [`Moment::now`] alone,
+//! which returns the error of a `clock_gettime` call that fails. A read
+//! that fails ahead of the creation ends the launch with the read's
+//! error and no child. After child creation, a failed clock read ends
+//! the report read or the wait that requested the clock value. The
+//! launch then returns an error and kills the child whose descriptor it
+//! owns or claims, and the module's list retains a child that the waits
+//! after the kill leave unreaped.
 //!
 //! The module builds for x86-64 and for AArch64 with
 //! 64-bit pointers alone. [`Signals`] and [`Action`] encode the kernel's
@@ -70,6 +83,8 @@ const SETUP: Duration = Duration::from_secs(60);
 
 /// [`Launched::ended_by`] caps its sleep between two waits at `PACE`
 /// once a poll has reported the child's descriptor.
+/// [`creating`] and [`Launched::reaped_by`] sleep at most `PACE` between
+/// two tries.
 const PACE: Duration = Duration::from_millis(10);
 
 /// The directories a search for a slashless program name tries when the
@@ -756,7 +771,18 @@ impl Launch {
     ///
     /// The launch samples `Moment::now()` at entry to set its setup
     /// deadline. If that read fails, the launch returns the read's error
-    /// before it makes a pipe or a child.
+    /// before it makes a pipe or a child. Each later deadline check calls
+    /// `Moment::now()`. If a clock read fails before `clone3` creates the
+    /// child, `spawn` returns the clock error. If a clock read fails
+    /// while `filled` reads the thread ID, `confirmed` handles a whole
+    /// thread ID equal to the `clone3` result as it handles
+    /// `Filled::Late`, with the clock error's kind in place of
+    /// `TimedOut`, and handles every other count as it handles a
+    /// `filled` error of the clock error's kind. If a clock read fails
+    /// while `filled` reads the setup report, `spawn` kills the child
+    /// through `Launched::abandoned` and returns the clock error. If a
+    /// clock read fails while `spawn` waits for a child that reported a
+    /// setup error, `spawn` kills the child and returns the setup error.
     pub fn spawn(&mut self) -> io::Result<Launched> {
         self.spawn_within(SETUP)
     }
@@ -849,7 +875,8 @@ impl Launched {
     /// `ended_by` waits up to `until` to reap the child. After a poll
     /// that reported the descriptor, `ended_by` sleeps between waits for
     /// the lesser of [`PACE`] and the time left. When `try_wait` returns
-    /// `Ok(None)` and the deadline has arrived, `ended_by` calls
+    /// `Ok(None)` and the deadline has arrived or the clock read fails,
+    /// `ended_by` calls
     /// [`Self::killed`] with `awaited` set; when a sleep between two waits
     /// fails, it calls [`Self::killed`] with `awaited` clear.
     fn ended_by(mut self, until: Moment) {
@@ -881,11 +908,11 @@ impl Launched {
     }
 
     /// `killed` sends the child `SIGKILL`. After a signal the kernel
-    /// accepted, `killed` calls [`Self::reaped_by`] with a bound of
+    /// accepted, `killed` calls [`Self::reaped_within`] with a bound of
     /// [`GRACE`](super::GRACE) when `awaited` is true and calls
     /// [`Self::released`] otherwise. On `ESRCH`, `killed`
     /// calls [`Self::released`]. The module's list retains the child
-    /// when [`Self::reaped_by`] or [`Self::released`] returns
+    /// when [`Self::reaped_within`] or [`Self::released`] returns
     /// `false`. After any other refusal, the module's list retains the
     /// child because the child may still run.
     fn killed(mut self, awaited: bool) {
@@ -932,9 +959,10 @@ impl Launched {
         }
     }
 
-    /// `reaped_within` can establish a deadline only if the initial clock
-    /// read succeeds. If that read fails, `reaped_within` returns the
-    /// result of [`Self::released`].
+    /// `reaped_within` reads the clock and calls [`Self::reaped_by`] with
+    /// the deadline `bound` past that reading. If the clock read fails,
+    /// `reaped_within` returns the result of a single [`Self::released`]
+    /// call.
     pub(super) fn reaped_within(&mut self, bound: Duration) -> bool {
         match Moment::now() {
             Ok(now) => self.reaped_by(now.after(bound)),
@@ -1058,6 +1086,9 @@ pub(super) fn piped(standard: &mut Vec<(OwnedFd, OwnedFd)>) -> io::Result<(Owned
 /// or if the clock check after acquisition finds that `until` has been
 /// reached. In that case, `creating` releases the guard before returning
 /// `TimedOut`.
+///
+/// If [`Moment::left`] fails, `creating` releases the attempt's guard and
+/// returns the clock error.
 fn creating(until: Moment, bound: Duration) -> io::Result<MutexGuard<'static, ()>> {
     loop {
         let taken = match CREATING.try_lock() {
@@ -1108,6 +1139,10 @@ enum Filled {
 /// a poll when `left` is zero, and before a read when the ready poll
 /// returns and `filled` then observes `now >= until`.
 ///
+/// If a clock read fails before a poll or after a successful poll or
+/// read, `filled` returns [`Filled::Untimed`] with the clock error and
+/// the total bytes read.
+///
 /// # Errors
 ///
 /// Before `until`, `filled` propagates poll errors and read errors other
@@ -1116,7 +1151,9 @@ enum Filled {
 /// with `InvalidData`. If `filled` observes `now >= until` after a poll
 /// error or a read error, `Interrupted` and `InvalidData` included, it
 /// returns `failed_past("poll", &error)` for a poll error or
-/// `failed_past("read", &error)` for a read error.
+/// `failed_past("read", &error)` for a read error. If the clock read
+/// following a poll or read error fails, `filled` returns the original
+/// error, including `Interrupted`.
 fn filled(report: &mut File, words: &mut [u8], until: Moment, queued: bool) -> io::Result<Filled> {
     let mut count = 0;
     while count < words.len() {
@@ -1340,6 +1377,12 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// every other [`retold`] result `confirmed` returns a new error with the
 /// read error's kind, and `descriptor` remains open with unchanged
 /// ownership.
+///
+/// If [`filled`] returns [`Filled::Untimed`] with a whole thread ID equal
+/// to `pid`, `confirmed` handles the result as a late match, using the
+/// clock error's kind in place of `TimedOut`. `confirmed` handles every
+/// other [`Filled::Untimed`] as a [`filled`] error, using the clock error
+/// as the read error.
 fn confirmed(
     report: &mut File,
     pid: u32,
@@ -1470,8 +1513,9 @@ fn confirmed(
 ///
 /// `retold` returns `None` when a read returns 0, more bytes than the
 /// room the read was offered, or an error other than `WouldBlock` and
-/// `Interrupted`. `retold` returns `None` if `until` has arrived when
-/// `retold` checks the clock after `WouldBlock` or `Interrupted`, if the
+/// `Interrupted`. `retold` returns `None` if the clock check after
+/// `WouldBlock` or `Interrupted` fails or shows that `until` has arrived,
+/// if the
 /// sleep fails, if `F_SETFL` fails or returns a nonzero value, and if
 /// `F_GETFL` fails or returns flags with `O_NONBLOCK` clear. With
 /// `O_NONBLOCK` clear, a read can block past `until` if the child keeps
@@ -1780,7 +1824,8 @@ unsafe fn called(number: libc::c_long, words: [Word; 6]) -> Result<libc::c_long,
     decoded(unsafe { raw(number, words) })
 }
 
-/// `result` is the C library's return value for the kernel call.
+/// `result` follows the `syscall` and `clock_gettime` convention: -1
+/// signals failure, and `errno` identifies the error.
 fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int> {
     if result >= 0 {
         return Ok(result);

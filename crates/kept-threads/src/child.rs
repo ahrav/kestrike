@@ -285,7 +285,8 @@ pub enum Outcome {
     /// The child was still running at the deadline, and behind the
     /// supervisor's `SIGKILL`, accepted or refused, no wait reaped it
     /// before [`GRACE`] ended, `try_wait` returned an error other than
-    /// `ECHILD`, or `paused` returned false. The module keeps the
+    /// `ECHILD`, `paused` returned false, or a clock read of the wait
+    /// failed. The module keeps the
     /// child and reaps it at a later start, once it has exited. `stdout`
     /// and `stderr` hold the lines collected before `finish` returned, at
     /// most [`KEPT_BYTES`] of each pipe with each line counted with its
@@ -574,7 +575,9 @@ impl ExactChild {
     }
 
     /// Returns `false` when the child is still unreaped behind its kill,
-    /// accepted or refused, at the [`GRACE`] deadline, or a wait failed,
+    /// accepted or refused, at the [`GRACE`] deadline, or `try_wait`
+    /// returned an error other than `ECHILD`, `paused` returned false, or
+    /// a clock read failed,
     /// and the child moved to [`UNREAPED`].
     fn kill_and_reap(&mut self) -> bool {
         if self.settled {
