@@ -3964,6 +3964,94 @@ fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
     assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
 }
 
+fn restored_behind_overlapping_restores(overlapping: u32, again: bool) -> (History, OpId) {
+    let first = 900;
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let open: Vec<_> = (0..overlapping)
+        .map(|nth| s.open(OpId(first + nth), ActionKind::Restore, K, Some(A)))
+        .collect();
+    for restore in open {
+        s.close(restore, None);
+    }
+    s.expire(K, A, 1);
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    if again {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op.0 >= first) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+#[test]
+fn a_restore_that_holds_with_no_search_stands_beside_a_restore_whose_search_is_spent() {
+    let behind = |overlapping: u32, again: bool| {
+        let (served, hit) = restored_behind_overlapping_restores(overlapping, again);
+        let rows = served.rows();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let (open, instant) = restores.split_at(overlapping as usize);
+        assert_eq!(instant.len(), 1 + usize::from(again));
+        let expiries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Expire)
+            .collect();
+        let [earlier, around] = expiries[..] else {
+            panic!("two expiries in the capturing tenure: {expiries:?}");
+        };
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        for restore in open {
+            assert!(open.iter().all(|other| other.invoked < restore.responded));
+            assert!(restore.responded < earlier.responded);
+        }
+        assert!(earlier.responded < around.invoked);
+        assert!(around.invoked < instant[0].responded && instant[0].responded < around.responded);
+        if let Some(last) = instant.get(1) {
+            assert!(around.responded < last.responded && last.responded < capture.responded);
+        }
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        (served, hit)
+    };
+    let spent = Inconclusive::SearchBound {
+        limit: super::bounds::SEARCH_BOUND,
+    };
+    let mut unexpected = Vec::new();
+    for overlapping in [2, 13] {
+        let held = check(&behind(overlapping, true).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{overlapping} and a later restore: {held:?}"));
+        }
+    }
+    let (ended, hit) = behind(2, false);
+    if !revived_at(&ended, hit) {
+        unexpected.push(format!("2: {:?}", check(&ended)));
+    }
+    let unknown = check(&behind(13, false).0);
+    if !matches!(unknown, Verdict::Inconclusive(reason) if reason == spent) {
+        unexpected.push(format!("13: {unknown:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filled {
     AheadOfTheEviction,

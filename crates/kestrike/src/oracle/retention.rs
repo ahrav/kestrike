@@ -670,8 +670,23 @@ struct Member<'r> {
     dropped: Ordinal,
     hit: &'r Row,
     serving: Tenure,
-    carried: std::cell::RefCell<std::collections::BTreeMap<usize, bool>>,
-    bound: &'r std::cell::Cell<Option<Inconclusive>>,
+    carried: std::cell::RefCell<std::collections::BTreeMap<usize, Result<bool, Inconclusive>>>,
+}
+
+/// `Ok(true)` when an alternative is `Ok(true)`, else the first `Err`, else
+/// `Ok(false)`.
+fn any_held(
+    alternatives: impl Iterator<Item = Result<bool, Inconclusive>>,
+) -> Result<bool, Inconclusive> {
+    let mut unknown = None;
+    for alternative in alternatives {
+        match alternative {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(reason) => unknown = unknown.or(Some(reason)),
+        }
+    }
+    unknown.map_or(Ok(false), Err)
 }
 
 impl Member<'_> {
@@ -684,8 +699,8 @@ impl Member<'_> {
     }
 
     /// [`Member::held_while`] with every publication and restore counted.
-    fn held(&self, activation: &Activation, bound: &Row) -> bool {
-        self.held_while(activation, bound, &|_| true)
+    fn held(&self, activation: &Activation, bound: &Row) -> Result<bool, Inconclusive> {
+        self.held_while(activation, bound, &|_| Ok(true))
     }
 
     fn used(&self, row: &Row) -> bool {
@@ -1005,50 +1020,67 @@ impl Member<'_> {
     /// before `bound`. A restore holds the member when it responds before
     /// `bound` and its cut captured the member before the drop or carries
     /// it ([`Member::carried`]).
+    ///
+    /// # Errors
+    ///
+    /// `held_while` returns `SearchBound` when deciding whether the member
+    /// is held requires an order search beyond its limit.
     fn held_while(
         &self,
         activation: &Activation,
         bound: &Row,
-        kept: &dyn Fn(&Row) -> bool,
-    ) -> bool {
+        kept: &dyn Fn(&Row) -> Result<bool, Inconclusive>,
+    ) -> Result<bool, Inconclusive> {
         let tenure = activation.tenure;
         let until = bound.interval().1;
         let later = |held: &Row| precedes(self.live, bound, held, tenure, self.log);
-        let published = self.live.iter().any(|publication| {
+        let publications = self.live.iter().filter(|publication| {
             matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
                 && self.names(publication)
                 && self.agrees(publication, tenure)
                 && !later(publication)
-                && kept(publication)
                 && self.placed(publication, tenure)
         });
-        let Some(cut) = activation.cut else {
+        let published = any_held(publications.map(|publication| kept(publication)));
+        let (Some(cut), false) = (activation.cut, published == Ok(true)) else {
             return published;
         };
         let from_cut = |row: &&&Row, kind: ActionKind| {
             row.kind == kind && row.records_event() && row.cut == Some(cut) && self.names(row)
         };
-        let restored = self.rows.iter().any(|restore| {
-            from_cut(&restore, ActionKind::Restore)
+        let restores = self.rows.iter().rev().filter(|restore| {
+            from_cut(restore, ActionKind::Restore)
                 && self.log.tag(restore) == tenure
                 && restore.interval().1 < until
                 && !later(restore)
-                && kept(restore)
         });
-        let captured = || {
-            self.rows.iter().any(|capture| {
-                from_cut(&capture, ActionKind::Captured)
-                    && capture.responded < Some(activation.at)
-                    && (capture.responded < Some(self.dropped) || self.carried(capture))
-            })
+        let captures = self.rows.iter().filter(|capture| {
+            from_cut(capture, ActionKind::Captured) && capture.responded < Some(activation.at)
+        });
+        let carried = |capture: &Row| {
+            if capture.responded < Some(self.dropped) {
+                Ok(true)
+            } else {
+                self.carried(capture)
+            }
         };
-        published || restored && captured()
+        let restored = any_held(restores.map(|restore| kept(restore)));
+        let captured = match restored {
+            Ok(false) => Ok(false),
+            _ => any_held(captures.map(|capture| carried(capture))),
+        };
+        let both = match (restored, captured) {
+            (Ok(false), _) | (_, Ok(false)) => Ok(false),
+            (Err(reason), _) | (_, Err(reason)) => Err(reason),
+            (Ok(true), Ok(true)) => Ok(true),
+        };
+        any_held([published, both].into_iter())
     }
 
     /// Whether `capture` was recorded in a tenure activated behind the drop
     /// that held the member before `capture` responded. Real time orders
     /// each publication against the capture's response.
-    fn carried(&self, capture: &Row) -> bool {
+    fn carried(&self, capture: &Row) -> Result<bool, Inconclusive> {
         let row = std::ptr::from_ref(capture) as usize;
         if let Some(&known) = self.carried.borrow().get(&row) {
             return known;
@@ -1059,32 +1091,27 @@ impl Member<'_> {
         carried
     }
 
-    fn carries(&self, capture: &Row) -> bool {
+    fn carries(&self, capture: &Row) -> Result<bool, Inconclusive> {
         let tenure = self.log.tag(capture);
         let until = capture.interval().1;
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
         let removals: Vec<&Row> = (self.live.iter().copied())
             .filter(|removal| self.removes(removal, tenure) && ordered(removal, capture))
             .collect();
-        let searched = |hold: &Row| {
-            (self.supplied_ahead(hold, capture, &removals)).unwrap_or_else(|reason| {
-                self.bound.set(Some(reason));
-                true
-            })
-        };
-        let kept = |hold: &Row| match hold.kind {
-            ActionKind::Restore => {
-                !removals.iter().any(|removal| ordered(hold, removal))
-                    && (removals.iter().all(|removal| ordered(removal, hold)) || searched(hold))
+        let kept = |hold: &Row| {
+            let follows = removals.iter().all(|removal| ordered(removal, hold));
+            if hold.kind != ActionKind::Restore || follows {
+                return Ok(follows);
             }
-            _ => removals.iter().all(|removal| ordered(removal, hold)),
+            if removals.iter().any(|removal| ordered(hold, removal)) {
+                return Ok(false);
+            }
+            self.supplied_ahead(hold, capture, &removals)
         };
-        self.log.activations().iter().any(|recorder| {
-            recorder.tenure == tenure
-                && recorder.at > self.dropped
-                && recorder.at.0 < until
-                && self.held_while(recorder, capture, &kept)
-        })
+        let recorders = self.log.activations().iter().filter(|recorder| {
+            recorder.tenure == tenure && recorder.at > self.dropped && recorder.at.0 < until
+        });
+        any_held(recorders.map(|recorder| self.held_while(recorder, capture, &kept)))
     }
 
     /// Whether some legal order of the member's restores and removals in
@@ -1273,9 +1300,12 @@ fn revived(
                     hit,
                     serving: tenure,
                     carried: Default::default(),
-                    bound,
                 };
-                member.names_hit(hit) && !member.held(activation, hit)
+                member.names_hit(hit)
+                    && !member.held(activation, hit).unwrap_or_else(|reason| {
+                        bound.set(Some(reason));
+                        true
+                    })
             })
     })?;
     Some(fail(hit.op, EXCLUSION_REVIVED))
