@@ -28,6 +28,7 @@ mod system_tests;
 mod tree_tests;
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -53,7 +54,7 @@ serial names another volume, or while the state root's file system holds under 9
 the measure as KESTRIKE_CELL_COMMIT the commit CAMPAIGN_PERF_BASE_COMMIT names, or else the Git tree
 id of the checkout's files, and names it with its source on its first line and in check-commit of
 the run directory. It exits 0 for a verified run, 101 by an assertion for a refused result, and 128
-where it compared no byte.";
+where it compared no byte or could not write one of its lines to standard output.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {
@@ -103,6 +104,6 @@ pub(crate) fn parsed(arguments: Vec<OsString>) -> Result<Parsed, String> {
 }
 
 fn usage(reason: &str) -> ExitCode {
-    eprintln!("check: {reason}\n{USAGE}");
+    let _ = writeln!(std::io::stderr().lock(), "check: {reason}\n{USAGE}");
     ExitCode::from(measuring::UNKNOWN)
 }

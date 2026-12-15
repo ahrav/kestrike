@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead as _, BufReader, BufWriter};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use crate::custody_tests::{Scratch, repository, script, stranger};
 use crate::measuring::{
     BASE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, SHAPE, UNSTOPPED,
     WORKLOAD, admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
-    private_dir, recorded, room, verified,
+    private_dir, recorded, room, status, verified,
 };
 use crate::samples::Saturation;
 use crate::tree::tree_id;
@@ -760,6 +761,9 @@ printf '%s\n' "$@" > "$state/arguments"
 env | grep -E '^KESTRIKE_(CELL_|ALLOW_NO_IOMMU=)' | LC_ALL=C sort > "$state/environment"
 readlink "/proc/$$/fd/0" > "$state/input"
 if [ -e "$plan/samples" ]; then cp "$plan/samples" "$state/cell-samples"; fi
+if [ -e "$plan/hold" ]; then
+  n=0; while [ ! -e "$plan/go" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+fi
 if [ -e "$plan/linger" ]; then
   exec 3<&0
   ( n=0; while [ ! -e "$plan/release" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done ) > /dev/null 2>&1 &
@@ -847,7 +851,19 @@ impl Cell {
     }
 
     fn run(&self) -> Result<Saturation, String> {
-        verified(&self.top, &OPTIONS, &self.host)
+        verified(&self.top, &OPTIONS, &self.host, &mut std::io::sink())
+    }
+
+    fn status(&self, out: &mut impl std::io::Write, err: &mut impl std::io::Write) -> u8 {
+        status(&self.top, &OPTIONS, &self.host, out, err)
+    }
+
+    fn first_line(&self, state: &Path) -> String {
+        let name = state.file_name().and_then(|name| name.to_str());
+        format!(
+            "verify: run {}: KESTRIKE_CELL_COMMIT {COMMIT} is the base commit {BASE} names\n",
+            name.expect("UTF-8")
+        )
     }
 
     fn runs(&self) -> Vec<PathBuf> {
@@ -866,6 +882,107 @@ impl Cell {
 
 fn text(path: PathBuf) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// Writes to the returned pipe fail with `ErrorKind::BrokenPipe`.
+fn closed() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    writer
+}
+
+fn shown(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("UTF-8")
+}
+
+#[test]
+fn verify_writes_its_two_lines_and_exits_0_and_an_unknown_outcome_exits_128_with_its_reason() {
+    let cell = Cell::new("lines");
+    cell.plan(0, Some(CLEAN));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 0);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let first = cell.first_line(state);
+    let last = first.replace(
+        &format!("KESTRIKE_CELL_COMMIT {COMMIT} is the base commit {BASE} names"),
+        "the saturation's 1 get rows hold 1 hits and no error row",
+    );
+    assert_eq!(shown(out), format!("{first}{last}"));
+    assert_eq!(shown(err), "");
+    fs::remove_dir_all(state).expect("removed");
+    cell.plan(0, None);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 128);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    assert_eq!(shown(out), cell.first_line(state));
+    let reason = shown(err);
+    assert!(
+        reason.starts_with("check verify: the measure run "),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("No such file or directory (os error 2)\n"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_standard_output_whose_reader_has_ended_exits_128_before_any_measure_and_never_101() {
+    let cell = Cell::new("closed-output");
+    cell.plan(0, Some(CLEAN));
+    let mut err = Vec::new();
+    assert_eq!(cell.status(&mut closed(), &mut err), 128);
+    let reason = shown(err);
+    let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
+    assert_eq!(reason, wanted);
+    let mut buffered = BufWriter::new(closed());
+    assert_eq!(cell.status(&mut buffered, &mut closed()), 128);
+    let runs = cell.runs();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for state in runs {
+        assert!(state.join(RECORD).is_file(), "{}", state.display());
+        let started = state.join("arguments");
+        assert!(
+            !started.exists(),
+            "a measure started: {}",
+            started.display()
+        );
+    }
+}
+
+#[test]
+fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_never_101() {
+    let cell = Cell::new("closed-behind");
+    cell.plan(0, Some(CLEAN));
+    fs::write(cell.top.join("plan/hold"), b"").expect("written");
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let go = cell.top.join("plan/go");
+    let read = std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = BufReader::new(reader).read_line(&mut line);
+        fs::write(go, b"").expect("written");
+        read.map(|_| line)
+    });
+    let mut err = Vec::new();
+    let status = cell.status(&mut writer, &mut err);
+    let first = read.join().expect("the reader's thread ends");
+    assert_eq!(status, 128);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    assert_eq!(first.expect("the first line reads"), cell.first_line(state));
+    assert!(state.join("arguments").is_file(), "the measure ran");
+    assert_eq!(text(state.join("cell-samples")), CLEAN);
+    let reason = shown(err);
+    let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
+    assert_eq!(reason, wanted);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufReader, Read as _, Write as _};
+use std::io::{BufReader, Read as _, Write};
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
@@ -15,8 +15,8 @@ use crate::custody::{self, Lock};
 use crate::samples::{self, Saturation};
 use crate::{system, tree};
 
-/// `verify` returns `UNKNOWN` when preparation, command execution, or sample processing returns an
-/// error.
+/// `verify` exits `UNKNOWN` when preparation, command execution, sample processing, or a write of
+/// one of its lines to standard output returns an error.
 pub(crate) const UNKNOWN: u8 = 128;
 
 const MEASURE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
@@ -106,14 +106,46 @@ impl Options {
     }
 }
 
+/// `verify` exits 0 when [`verified`] returns a count and [`UNKNOWN`] when [`Host::read`] or
+/// [`verified`] returns an error. An assertion failure in [`judged`] propagates as a panic. A failed
+/// write to standard output makes [`verified`] return an error, and a failed write to standard error
+/// is ignored.
 pub(crate) fn verify(top: &Path, options: &Options) -> ExitCode {
-    match Host::read().and_then(|host| verified(top, options, &host)) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(reason) => {
-            eprintln!("check verify: {reason}");
-            ExitCode::from(UNKNOWN)
-        }
+    let mut out = std::io::stdout().lock();
+    let mut err = std::io::stderr();
+    ExitCode::from(match Host::read() {
+        Ok(host) => status(top, options, &host, &mut out, &mut err),
+        Err(reason) => unknown(&reason, &mut err),
+    })
+}
+
+/// `status` returns the exit status of `verify` for `host`: 0 when [`verified`] returns a count and
+/// [`UNKNOWN`] when it returns an error. On success, `out` receives both lines. On error, `status`
+/// attempts to write the reason to `err`.
+pub(crate) fn status(
+    top: &Path,
+    options: &Options,
+    host: &Host,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
+    match verified(top, options, host, out) {
+        Ok(_) => 0,
+        Err(reason) => unknown(&reason, err),
     }
+}
+
+/// A diagnostic write failure leaves the exit status at [`UNKNOWN`].
+fn unknown(reason: &str, err: &mut impl Write) -> u8 {
+    let _ = writeln!(err, "check verify: {reason}");
+    UNKNOWN
+}
+
+/// Flushing after the line returns a buffered writer's error from this call.
+fn said(out: &mut impl Write, line: std::fmt::Arguments<'_>) -> Result<(), String> {
+    writeln!(out, "{line}")
+        .and_then(|()| out.flush())
+        .map_err(|error| format!("standard output cannot be written: {error}"))
 }
 
 /// `verify` uses one `Host` for both run preparation and command construction.
@@ -162,22 +194,35 @@ impl Host {
 }
 
 /// `verified` returns an error if preparation, command construction, or measurement startup fails,
-/// or if [`judged`] returns one. It panics where [`judged`] panics.
-pub(crate) fn verified(top: &Path, options: &Options, host: &Host) -> Result<Saturation, String> {
+/// if [`judged`] returns one, or if a write of one of its two lines to `out` fails. It writes the
+/// first line before it starts the measure and the last after [`judged`] returns. It panics where
+/// [`judged`] panics.
+pub(crate) fn verified(
+    top: &Path,
+    options: &Options,
+    host: &Host,
+    out: &mut impl Write,
+) -> Result<Saturation, String> {
     let run = Run::prepare(top, options, host)?;
-    println!(
-        "verify: run {}: KESTRIKE_CELL_COMMIT {} is {}",
-        run.name,
-        run.named.id(),
-        run.named.said()
-    );
+    said(
+        out,
+        format_args!(
+            "verify: run {}: KESTRIKE_CELL_COMMIT {} is {}",
+            run.name,
+            run.named.id(),
+            run.named.said()
+        ),
+    )?;
     let status = (run.command(host)?.status())
         .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))?;
     let counted = judged(&run.name, &run.state, status)?;
-    println!(
-        "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
-        run.name, counted.gets, counted.hits
-    );
+    said(
+        out,
+        format_args!(
+            "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
+            run.name, counted.gets, counted.hits
+        ),
+    )?;
     Ok(counted)
 }
 

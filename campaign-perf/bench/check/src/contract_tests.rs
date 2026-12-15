@@ -287,6 +287,29 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
     ]);
     assert_eq!(code, unknown, "{said}");
     assert!(said.contains("CAMPAIGN_PERF_DEVICE is unset"), "{said}");
+    let unread = |arguments: &[&str]| {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let ran = Command::new(&check)
+            .args(arguments)
+            .current_dir(&copy)
+            .env_clear()
+            .stderr(writer)
+            .output()
+            .expect("the check starts");
+        ran.status.code()
+    };
+    let refused = [
+        "verify",
+        "--bytes",
+        "4096",
+        "--seed",
+        "1",
+        "--limit-s",
+        "60",
+    ];
+    assert_eq!(unread(&refused), unknown);
+    assert_eq!(unread(&["verify"]), unknown);
     for usage in [
         &[][..],
         &["verify"],

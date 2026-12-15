@@ -67,8 +67,12 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   the check's own. It makes one measure run that fails by an assertion (status
   101) where the measure exits non-zero, where a get row of the saturation phase reads
   `error`, or where that phase holds no hit; it exits 128, an unknown outcome that the
-  campaign's judge reads as no assertion, where it starts no measure or where the run's
-  samples file cannot be read whole in the writer's five phases. The measure compares
+  campaign's judge reads as no assertion, where it starts no measure, where the run's
+  samples file cannot be read whole in the writer's five phases, or where it cannot write
+  one of its two lines to standard output, as where the reader of that output has gone:
+  it writes each line through a locked standard output and ends at 128 on the first line
+  before any measure starts, or on the last behind a verified run. Status 101 means a
+  refused result alone, one of the three assertions above. The measure compares
   each hit chunk with its key's pattern and writes a mismatch as `error`; a device error
   writes `error` too, so a candidate can be refused for a device fault and is never kept
   on a wrong byte of a saturation get.
