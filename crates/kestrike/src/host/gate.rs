@@ -1,6 +1,7 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`. A build under the lab cfg can call `HostGate::lab`
-//! with a `LabQualification`, which names the instance and the volume of an assignment the host key verified. No
+//! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
+//! `failover::assignment::verify` accepted under the key its caller passed. No
 //! manifest, Cargo configuration, workflow or unit file sets that cfg, so a default build compiles neither
 //! constructor, and naming the lab constructor there fails to compile:
 //!
@@ -11,10 +12,12 @@
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
 
-/// A lab host's qualification for the host gate and the standby gate: the instance and the volume that an
-/// assignment verified under the host key names. The type compiles under the lab cfg alone and
-/// [`LabQualification::new`] is its one construction site, so a lab build constructs a gate only for a host whose
-/// assignment verified. The value licenses no device command and no store write: each sequence behind a gate
+/// A lab build's qualification for the host gate and the standby gate: the instance and the volume named by an
+/// assignment whose tag `failover::assignment::verify` accepted under the key its caller passed. The type
+/// compiles under the lab cfg alone and [`LabQualification::new`] is its one construction site, so a lab build
+/// constructs a gate only from such an assignment. Neither the type nor a lab constructor shows that the key is
+/// this host's own, or that the assignment names the running instance and the volume a sequence serves: the
+/// caller owes both. The value licenses no device command and no store write: each sequence behind a gate
 /// reads its own records.
 #[cfg(kestrike_lab)]
 #[derive(Debug, Clone, PartialEq, Eq)]

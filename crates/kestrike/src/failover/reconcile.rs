@@ -250,8 +250,10 @@
 //! [`Reconciler::create_shard`] under the shard-provisioning principal, which creates the empty pages.
 //!
 //! STANDBY-GATE: crate tests construct a [`StandbyGate`] or an [`OperatorRelease`], and a build under the lab cfg
-//! constructs a `StandbyGate` through `StandbyGate::lab`, from the qualification of a host whose assignment
-//! verified (`host::gate`). The operator's release has no lab constructor. A default build compiles no constructor
+//! constructs a `StandbyGate` through `StandbyGate::lab`, from a qualification, which names the instance and the
+//! volume of an assignment that verified under the key its caller passed (`host::gate`); that the key is the
+//! host's own and the names are the running host's is the caller's to show. The operator's release has no lab
+//! constructor. A default build compiles no constructor
 //! of either type, and naming the lab constructor there fails to compile:
 //!
 //! ```compile_fail,E0599
