@@ -575,7 +575,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit as `reach-measure hold` writes it on its status line: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps keep for the same signals; behind a signal to the script, the script ends with that signal's code where the status line holds another code than 125, and with 125 where it holds 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
-| `crates/kestrike-tools/src/tools/reach_measure/hold.rs` | `verification/reach/measure.sh` | The protocol of `reach-measure hold`: the stop end on descriptor 3 and the status end on descriptor 4, which the coprocess of the script's `held` gives the tool as `3<&0 4>&1`, each a pipe end of its side; `--group` for the batch pool alone; a stop at the close of the stop end or a byte on it; one status line of decimal digits behind the reap of the tool's child, which the script reads with `builtin read` and takes as 125 with `measure.sh: reach-measure hold gave no status` where the line is missing or holds no number from 0 to 255; the tool's exit at the close of the stop end behind its status line. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read these through each start's outcome; they run in no lane. |
+| `crates/kestrike-tools/src/tools/reach_measure/hold.rs` | `verification/reach/measure.sh` | The protocol of `reach-measure hold`: the stop end on descriptor 3 and the status end on descriptor 4, which the coprocess of the script's `held` gives the tool as `3<&0 4>&1`, each a pipe end of its side; `--group` for the batch pool alone; a stop at the close of the stop end or a byte on it; one status line of decimal digits behind the reap of the tool's child, which the script reads with `builtin read` in reads of at most 0.1 seconds and takes as 125 with `measure.sh: reach-measure hold gave no status` where the line is missing, ends in no line feed or holds no number from 0 to 255 in decimal digits alone; the tool's exit at the close of the stop end behind its status line, with 125 where the status write failed. The cases of `crates/kestrike-tools/tests/reach_measure_hold.rs` start the built tool on two pipes of their own and hold the launch, the stop signal and SIGCONT, the SIGKILL 60 seconds behind them, the status write and the wait for the close. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read these through each start's outcome; they run in no lane. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/run.rs` | `scripts/tool.sh` | The files the launcher builds the tool from, which a run's `HEAD` check holds against `HEAD`: `JUDGING` in the Rust module lists `crates/kestrike-tools`, the root `Cargo.toml`, `.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, and the root `Cargo.lock`, from which the launcher's `cargo build --locked` resolves the tool's dependencies. |
@@ -2392,7 +2392,8 @@ twelve admission rows of the workflow's earlier self-test among them.
 measures. Each start is the command of [the tool lane-supervise](#the-tool-lane-supervise) with `--drain`
 and the bound `TOOL_SECONDS`, a positive integer, 1800 by default:
 `"$bash" scripts/tool.sh lane-supervise --drain "$tool_seconds" "$bash" scripts/tool.sh reach-measure ...`,
-with both launchers by the checkout's path. One Bash runs the supervisor's launcher and is the
+with both launchers by the checkout's path. `reach-measure hold`, which runs each start and the batch
+pool, and its launcher's build run under no bound. One Bash runs the supervisor's launcher and is the
 supervisor's command: `bash`, the first `bash` that Bash's own search of `PATH` finds, by its
 absolute pathname. The search is `builtin type -P bash` in a subshell with hashing off
 (`builtin set +h`), so a location Bash remembers for `bash` and a function named `type` or `set`
@@ -2421,24 +2422,43 @@ member, so a member that outlasts SIGTERM ends ahead of the script's exit. The s
 supervisor, and the batch pool, as the command of `reach-measure hold` in a coprocess, through its
 function `held`: the coprocess gives the tool the read end of a stop pipe as descriptor 3 and the
 write end of a status pipe as descriptor 4, the script moves its own two ends to descriptors of its
-own, and it reads one status line from the status end with `builtin read`. The tool checks that both
-descriptors are pipe ends of the right side, marks them close-on-exec, starts its command as its child
-with the tool's standard streams and holds the child by a process descriptor from its start to its
-reap. At the first of these it sends the child one stop signal: the close of the stop end, a byte on
-it, or a SIGHUP, SIGINT or SIGTERM to the tool. The stop signal is the first of SIGTERM, SIGHUP and
-SIGINT that the tool did not inherit as ignored. With `--group`, which the pool's start passes, the
-command leads a process group of its own, which takes the stop signal, and the group takes the stop
-signal again at the command's end, ahead of the reap; `timeout --foreground` leaves each batch worker
-in that group. Behind the reap the tool writes the command's status and a line feed to the status end,
-128 plus the signal's number for a command that a signal ended and 125 for an end it did not read,
-waits for the close of the stop end and exits with that status. A stop that comes ahead of the
-command's start starts no command. The script's `HUP`, `INT` and `TERM` traps call `signalled`.
-While a start runs, `signalled` keeps the code of the first signal, 129, 130 or 143, and closes the
-stop end. Outside POSIX mode Bash runs a trap inside `read` and resumes the read behind it, so the
-script turns POSIX mode off at its entry (`set +o posix`) and ends with 2 where it stays on. Behind the
+own, and it reads one status line from the status end with `builtin read`, in reads of at most 0.1
+seconds with `IFS` empty, so an inherited `TMOUT` or `IFS` changes neither the wait nor the line. The
+tool checks that both descriptors are pipe ends of the right side, refuses an `O_PATH` descriptor and
+the two ends of one pipe with exit 2, marks them close-on-exec, starts its command as its child with
+the tool's standard streams on a thread of its own and holds the child by a process descriptor from
+the start's return to its reap. The tool keeps SIGHUP, SIGINT and SIGTERM blocked outside its waits,
+and each wait is a `ppoll` that admits them and watches the stop end at once. A stop is the close of
+the stop end, a byte on it, or a SIGHUP, SIGINT or SIGTERM to the tool. A stop that the tool reads
+ahead of the start starts no command. A stop during the start sends SIGKILL, through a process
+descriptor, to the child that reported its process ID from its last hook ahead of `execve`, and the
+tool writes 128 plus the stop signal's number once the start has returned that child and the tool
+has reaped it, or 125 where the start does not return within 10 seconds. At the first stop behind
+the start the tool sends the child one stop signal and SIGCONT, so a child that job control stopped
+takes the stop signal, and sends it SIGKILL through its descriptor where it runs 60 seconds behind
+them; a child that stays unreaped 10 seconds behind that SIGKILL gets 125 and no reap. The stop
+signal is the first of SIGTERM, SIGHUP and SIGINT that the tool did not inherit as ignored. With `--group`, which the pool's start passes, the
+command leads a process group of its own, which takes the stop signal and SIGCONT, and the group
+takes both again at the command's end, ahead of the reap; `timeout --foreground` leaves each batch worker
+in that group. Behind the reap the tool writes the command's status and a line feed to the status end in one
+write that does not block, 128 plus the signal's number for a command that a signal ended and 125
+for an end it did not read, and closes the status end. It then waits for the close of the stop end,
+reading and dropping each byte that comes ahead of it, and exits with that status, or with 125 where
+the write did not take the whole line. The tool writes each line of standard error from a thread of
+its own and waits for that write up to one second, so a standard error that takes no byte holds
+neither the stop nor the status line. The script's `HUP`, `INT` and `TERM` traps call `signalled`.
+Each trap first keeps its code, 129, 130 or 143, in `caught` where no
+code stands there, so a second signal that runs its trap inside the first keeps the first one's
+code. While a start runs, `signalled` closes the stop end. Outside POSIX mode Bash runs a trap inside
+`read` and resumes the read behind it, so the script turns POSIX mode off at its entry
+(`set +o posix`) and ends with 2 where it stays on. Bash runs a trap that it queued ahead of a
+read's `read(2)` when that read ends, so such a signal closes the stop end within 0.1 seconds. The
+script removes a function named `exec` at its entry (`unset -f exec`), so each move and close of a
+descriptor is the builtin's. Behind the
 status line the script ends with 125 where the start ended with 125, with the kept code where a signal
 came, and with the start's status where that is other than 0. Outside a start `signalled` calls `leave`, which
-sets the three signals to ignored and exits with the signal's code, or with 125 behind a start's 125.
+sets the three signals to ignored and exits with 125 behind a start's 125, else with the kept code of
+the first signal, else with its own code.
 The script itself signals no process and waits for no process ID: the stop goes to the supervisor
 through the tool's process descriptor, and the read of the status ends at the tool's status line or
 at the end of the status pipe, which the script reads as 125 with
@@ -2460,9 +2480,9 @@ descriptor, and where it arrives ahead of the launcher's `exec` of the tool it e
 launcher's shell alone: the build check it started runs on to its end and no command starts, as in
 a lane; a SIGTERM to the script's group reaches that build check as well. A signal that the script inherited as ignored reaches no trap, so that signal to the script
 alone stops no start; where the tool inherited all three as ignored, its stop signal is SIGTERM,
-which its command ignores too, and the script ends behind the start's end or its bound. The read of
-the status has no clock of its own: the supervisor's end bounds it, and a supervisor that hangs
-holds the script. The fourth limit is Bash's own: while Bash 5.2 waits for a foreground command or
+which its command ignores too, and the script ends behind the start's end or its bound. The tool
+bounds the read of the status: the supervisor's end, or the tool's SIGKILL 60 seconds behind its stop
+signal and its 125 10 seconds later. The fourth limit is Bash's own: while Bash 5.2 waits for a foreground command or
 for a command substitution it keeps a SIGINT in a flag of that wait, and a SIGINT that arrives behind
 its last read of the flag queues no trap, so the script goes on as if that signal had not come. The
 capture of `mktemp`'s answer is such a wait under the traps of the first start; the script builds

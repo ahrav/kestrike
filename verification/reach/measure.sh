@@ -3,9 +3,11 @@
 #
 # docs/agents/simulation.md, "Measure the typed-outcome register", states
 # where to run it and what STATE and SCRATCH hold. Each batch of five roots
-# runs under a bound of BATCH_SECONDS (3600 by default). Each start of the
-# tool `reach-measure`, the launcher's build of the tools included, runs
-# under a bound of TOOL_SECONDS (1800 by default).
+# runs under a bound of BATCH_SECONDS (3600 by default). Each start of
+# `reach-measure campaign-executable` and `reach-measure batches`, the
+# launcher's build of the tools included, runs under a bound of
+# TOOL_SECONDS (1800 by default). `reach-measure hold` and its launcher's
+# build run under no bound.
 # In POSIX mode, a trapped signal interrupts Bash's `read` builtin.
 set +o posix
 if shopt -qo posix; then
@@ -21,6 +23,8 @@ set -euo pipefail
 # process in the script's process group.
 export -n SHELLOPTS BASHOPTS
 set +m
+# The script's descriptor moves and closes need the `exec` builtin itself.
+unset -f exec
 
 family=$1
 state=$2
@@ -123,8 +127,10 @@ messages=$(cargo build --locked --release -p campaign-supervisor --message-forma
 # status end on descriptor 4. While `running` is set, `signalled` saves the
 # first trapped signal's exit status in `caught` and closes the stop end if
 # `stop` is set. If the signal arrives before `held` assigns `stop`, `held`
-# closes the stop end after assignment. `leave` ignores HUP, INT and TERM
-# ahead of its `exit`, so the exit trap runs whole.
+# closes the stop end after assignment. `held` uses status-line reads of at
+# most 0.1 seconds, so Bash runs a trap that it queued before a read's
+# `read(2)` when that read ends. `leave` ignores HUP, INT and TERM before its
+# `exit`, so the exit trap runs whole.
 answer=
 kept=
 running=
@@ -132,7 +138,7 @@ caught=
 stop=
 leave() {
   trap "" HUP INT TERM
-  exit "${kept:-$1}"
+  exit "${kept:-${caught:-$1}}"
 }
 release() {
   local end=$stop
@@ -145,7 +151,7 @@ signalled() {
   release
 }
 held() {
-  local group=() in out line=
+  local group=() in out line= part= got=0
   if [[ $1 == --group ]]; then
     group=(--group)
     shift
@@ -159,7 +165,13 @@ held() {
   }
   exec {stop}>&"${holder[1]}"- {report}<&"${holder[0]}"- {in}<&- {out}>&-
   if [[ -n $caught ]]; then release; fi
-  if ! builtin read -r -u "$report" line; then line=; fi
+  while :; do
+    got=0
+    IFS= builtin read -r -t 0.1 -u "$report" part || got=$?
+    line+=$part
+    ((got > 128)) || break
+  done
+  if ((got != 0)); then line=; fi
   exec {report}<&-
   release
   if [[ ! $line =~ ^(0|[1-9][0-9]{0,2})$ ]] || ((line > 255)); then
@@ -171,9 +183,9 @@ held() {
   if [[ -n $caught ]]; then leave "$caught"; fi
   if ((line != 0)); then leave "$line"; fi
 }
-trap 'signalled 129' HUP
-trap 'signalled 130' INT
-trap 'signalled 143' TERM
+trap 'caught=${caught:-129}; signalled 129' HUP
+trap 'caught=${caught:-130}; signalled 130' INT
+trap 'caught=${caught:-143}; signalled 143' TERM
 trap 'trap : HUP INT TERM
 [[ -z "$answer" ]] || rm -rf -- "$answer" || :' EXIT
 # `mktemp` runs with HUP, INT and TERM ignored, so a signal to the script's
@@ -258,9 +270,9 @@ done > "$scratch/batches.list"
 # each worker in that group, so a signal sent to the group reaches every
 # batch. A worker that outlasts SIGTERM gets SIGKILL from its `timeout` 60
 # seconds later.
-trap 'signalled 129' HUP
-trap 'signalled 130' INT
-trap 'signalled 143' TERM
+trap 'caught=${caught:-129}; signalled 129' HUP
+trap 'caught=${caught:-130}; signalled 130' INT
+trap 'caught=${caught:-143}; signalled 143' TERM
 held --group "$xargs" -a "$scratch/batches.list" -P "$workers" -n 2 sh -c 'seq "$2" $(($2 + width - 1)) |
   LD_LIBRARY_PATH="$archive/lib" LLVM_PROFILE_FILE="$scratch/prof/$1-$2-%p.profraw" \
   timeout --foreground --kill-after=60 "$batch_seconds" \

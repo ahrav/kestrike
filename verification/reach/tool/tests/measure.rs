@@ -379,8 +379,10 @@ impl Drop for Host {
             // The script is an unwaited child, so its ID names it until the wait below. A signal
             // through a process descriptor uses a separate syscall from the `kill` calls that a
             // case's listener holds.
-            if let Some(process) = Process::open(script.id()) {
-                let _ = process.send(libc::SIGKILL);
+            let sent =
+                Process::open(script.id()).is_some_and(|process| process.send(libc::SIGKILL));
+            if !sent {
+                let _ = script.kill();
             }
             let _ = script.wait();
         }
@@ -604,8 +606,36 @@ impl Terminal {
 
 /// The IDs the kernel lists as children under each thread of `parent`.
 fn children(parent: u32) -> Vec<u32> {
+    children_in(Path::new("/proc"), parent)
+}
+
+/// When `root/self/status` lists only the caller's PID in `NStgid:`, `own_view` returns `Ok`, and
+/// the process IDs under `root` are those of the caller's PID namespace.
+fn own_view(root: &Path) -> Result<(), String> {
+    let status = std::fs::read_to_string(root.join("self/status"))
+        .map_err(|error| format!("{}/self/status: {error}", root.display()))?;
+    let ids: Vec<&str> = status
+        .lines()
+        .filter_map(|line| line.strip_prefix("NStgid:"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let own = std::process::id().to_string();
+    if ids == [own.as_str()] {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} numbers the processes of another PID namespace: NStgid {ids:?}",
+            root.display()
+        ))
+    }
+}
+
+fn children_in(root: &Path, parent: u32) -> Vec<u32> {
+    if let Err(refusal) = own_view(root) {
+        panic!("premise: {refusal}");
+    }
     let mut children = Vec::new();
-    let threads = std::fs::read_dir(format!("/proc/{parent}/task")).expect("the threads");
+    let threads = std::fs::read_dir(root.join(format!("{parent}/task"))).expect("the threads");
     for thread in threads {
         let listed = std::fs::read_to_string(thread.expect("a thread").path().join("children"))
             .expect("the kernel lists a thread's children");
@@ -1012,7 +1042,7 @@ fn answers_fail() -> libc::c_long {
         k,
     };
     let call = u32::try_from(libc::SYS_ioctl).expect("a system call number");
-    let request = u32::try_from(libc::SECCOMP_IOCTL_NOTIF_SEND).expect("a request of 32 bits");
+    let request = libc::SECCOMP_IOCTL_NOTIF_SEND as u32;
     let slot = std::mem::offset_of!(libc::seccomp_data, args) + size_of::<u64>();
     let low = if cfg!(target_endian = "big") { 4 } else { 0 };
     let slot = u32::try_from(slot + low).expect("an offset");
@@ -2463,7 +2493,7 @@ fn a_stop_that_the_supervisor_did_not_complete_ends_the_script_with_125() {
 /// repeat of the start's wait for its supervisor.
 const AT_THE_TRAP: &str = "set -T\n\
     reach_last=\n\
-    trap 'if [[ ! -e $REACH_FIXTURE/sent && $BASH_COMMAND == \"$reach_last\" ]] && [[ $BASH_COMMAND == \"wait \\\"\\$!\\\"\" || $BASH_COMMAND == \"builtin read -r -u\"* ]]; then\n  \
+    trap 'if [[ ! -e $REACH_FIXTURE/sent && $BASH_COMMAND == \"$reach_last\" ]] && [[ $BASH_COMMAND == *\"builtin read -r \"* ]]; then\n  \
     : > \"$REACH_FIXTURE/sent\"\n  \
     kill -s INT $$\n\
     fi\n\
@@ -2605,10 +2635,9 @@ fn a_function_named_kill_leaves_the_stop_of_a_start_whole() {
 }
 
 /// `set -T` makes Bash functions inherit the `DEBUG` trap. The trap waits up to 60 seconds for
-/// two held batch workers and sends SIGTERM before `pool=$!` or before the first `exec {stop}`
-/// of a start of `xargs`.
+/// two held batch workers and sends SIGTERM before the first `exec {stop}` during `xargs` startup.
 const AT_THE_POOL: &str = "set -T\n\
-    trap 'if [[ ! -e $REACH_FIXTURE/sent ]] && [[ $BASH_COMMAND == \"pool=\\$!\" || ( $BASH_COMMAND == \"exec {stop}\"* && ${1-} == */xargs ) ]]; then\n  \
+    trap 'if [[ ! -e $REACH_FIXTURE/sent && $BASH_COMMAND == \"exec {stop}\"* && ${1-} == */xargs ]]; then\n  \
     reach_until=$((SECONDS + 60))\n  \
     until [[ $(ls \"$REACH_FIXTURE/held\" | wc -l) -ge 2 || $SECONDS -ge $reach_until ]]; do sleep 0.05; done\n  \
     : > \"$REACH_FIXTURE/sent\"\n  \
@@ -2777,4 +2806,285 @@ fn a_signal_to_the_script_s_group_at_the_answer_s_directory_leaves_no_directory(
     assert_eq!(ended(&mut host, 60), Some(143));
     assert_eq!(host.temporary(), [] as [&str; 0], "the answer's directory");
     assert!(!host.root.join("state").exists());
+}
+
+/// On the calling thread, `seeks` installs a filter that reports each `lseek(fd, 0, SEEK_CUR)` of
+/// a descriptor of 10 or more to a listener, with `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`. After
+/// the listener receives a notification, the kernel defers nonfatal signals to the caller until
+/// the listener replies. The listener's thread sends SIGTERM to the process `script` names at its
+/// first such call on a pipe, records the call in `sent` and lets each call continue.
+fn seeks(
+    script: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    assert!(
+        kernel_at_least(5, 19),
+        "premise: SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV, from Linux 5.19"
+    );
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf,
+        k,
+    };
+    let slot = |argument: usize, high: bool| {
+        let at = std::mem::offset_of!(libc::seccomp_data, args) + argument * size_of::<u64>();
+        let half = usize::from(high == cfg!(target_endian = "little")) * 4;
+        u32::try_from(at + half).expect("an offset")
+    };
+    let call = u32::try_from(libc::SYS_lseek).expect("a system call number");
+    let current = u32::try_from(libc::SEEK_CUR).expect("a whence");
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let above = libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K;
+    let mut filter = [
+        statement(load, 0, 0, 0),
+        statement(equal, 0, 8, call),
+        statement(load, 0, 0, slot(1, false)),
+        statement(equal, 0, 6, 0),
+        statement(load, 0, 0, slot(1, true)),
+        statement(equal, 0, 4, 0),
+        statement(load, 0, 0, slot(2, false)),
+        statement(equal, 0, 2, current),
+        statement(load, 0, 0, slot(0, false)),
+        statement(above, 1, 0, 10),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    let flags =
+        libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+    let flags = libc::c_long::try_from(flags).expect("a flag word");
+    let (handed, taken) = std::sync::mpsc::channel::<OwnedFd>();
+    let proceed = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).expect("a flag");
+    std::thread::spawn(move || {
+        let Ok(listener) = taken.recv() else {
+            return;
+        };
+        listened(&listener, &script, &sent, proceed);
+    });
+    let listener = i32::try_from(installed(&mut filter, flags))
+        .ok()
+        .filter(|&fd| fd > 2);
+    let listener = listener.unwrap_or_else(|| {
+        let error = std::io::Error::last_os_error();
+        panic!("premise: the installation returns a listener: {error}")
+    });
+    // SAFETY: `seccomp` returned `listener` for `SECCOMP_FILTER_FLAG_NEW_LISTENER`, a new
+    // descriptor that this value alone owns.
+    let listener = unsafe { OwnedFd::from_raw_fd(listener) };
+    handed.send(listener).expect("the listener's thread waits");
+}
+
+fn listened(
+    listener: &OwnedFd,
+    script: &std::sync::atomic::AtomicU32,
+    sent: &std::sync::atomic::AtomicBool,
+    proceed: u32,
+) {
+    use std::sync::atomic::Ordering;
+    {
+        loop {
+            // SAFETY: every field of `seccomp_notif` admits an all-zero bit pattern.
+            let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            // SAFETY: the `ioctl` writes `notice`, storage for one `seccomp_notif`.
+            let received = unsafe {
+                libc::ioctl(
+                    listener.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_RECV,
+                    &raw mut notice,
+                )
+            };
+            if received != 0 {
+                let error = std::io::Error::last_os_error();
+                if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::EINTR)) {
+                    continue;
+                }
+                return;
+            }
+            let fd = notice.data.args[0] & 0xffff_ffff;
+            let link = |pid: u32, fd: u64| std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok();
+            let pipe = link(notice.pid, fd)
+                .filter(|link| link.as_os_str().as_bytes().starts_with(b"pipe:"));
+            let holders =
+                std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", notice.pid));
+            let holders = holders.unwrap_or_default();
+            let status = pipe.is_some_and(|pipe| {
+                holders
+                    .split_whitespace()
+                    .filter_map(|holder| holder.parse().ok())
+                    .any(|holder| {
+                        let piped = |end| {
+                            link(holder, end).is_some_and(|link| {
+                                link.as_os_str().as_bytes().starts_with(b"pipe:")
+                            })
+                        };
+                        let status = [1, 4]
+                            .iter()
+                            .any(|&end| link(holder, end).as_ref() == Some(&pipe));
+                        status && (piped(0) || piped(3))
+                    })
+            });
+            if status
+                && notice.pid == script.load(Ordering::SeqCst)
+                && !sent.load(Ordering::SeqCst)
+                && let Some(process) = Process::open(notice.pid)
+            {
+                sent.store(process.send(libc::SIGTERM), Ordering::SeqCst);
+            }
+            let mut response = libc::seccomp_notif_resp {
+                id: notice.id,
+                val: 0,
+                error: 0,
+                flags: proceed,
+            };
+            // SAFETY: the `ioctl` reads `response`, which lives through the call.
+            unsafe {
+                libc::ioctl(
+                    listener.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_SEND,
+                    &raw mut response,
+                )
+            };
+        }
+    }
+}
+
+#[test]
+fn a_signal_that_the_script_takes_before_its_status_read_blocks_stops_the_start() {
+    use std::sync::atomic::Ordering;
+    const ID: &str = "a_signal_that_the_script_takes_before_its_status_read_blocks_stops_the_start";
+    if !alone(ID) {
+        return;
+    }
+    let mut host = Host::new("before-read");
+    host.ahead_of("campaign-executable", HELD_120);
+    let script = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    seeks(std::sync::Arc::clone(&script), std::sync::Arc::clone(&sent));
+    let mut command = host.measure("count", None);
+    let started = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create_new(host.root.join("stderr")).expect("a new log"))
+        .spawn()
+        .expect("the script starts");
+    script.store(started.id(), Ordering::SeqCst);
+    host.script = Some(started);
+    let code = ended(&mut host, 60);
+    let log = std::fs::read_to_string(host.root.join("stderr")).unwrap_or_default();
+    assert!(
+        sent.load(Ordering::SeqCst),
+        "premise: the SIGTERM went to the script at its seek of the status pipe: {log}"
+    );
+    assert_eq!(code, Some(143), "{log}");
+    let held = host.held();
+    let running: Vec<&String> = held.iter().filter(|pid| unended(pid).is_some()).collect();
+    assert_eq!(
+        running,
+        [] as [&String; 0],
+        "the start's child outlives the script"
+    );
+}
+
+#[test]
+fn an_inherited_tmout_leaves_the_status_read_whole() {
+    let mut host = Host::new("tmout");
+    host.ahead_of("campaign-executable", "  sleep 2");
+    let mut command = host.measure("count", None);
+    command.env("TMOUT", "1");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
+}
+
+#[test]
+fn a_status_line_of_another_form_ends_the_script_with_125() {
+    for (leg, lines) in [
+        ("no line", "  exec 4>&-"),
+        ("a leading space", "  printf ' 0\\n' >&4"),
+        ("a trailing space", "  printf '0 \\n' >&4"),
+        ("256", "  printf '256\\n' >&4"),
+        ("no line feed", "  printf '0' >&4"),
+    ] {
+        let mut host = Host::new("form");
+        let stand_in = format!("{lines}\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0");
+        host.ahead_where("\"$1 $2 $3\" = 'reach-measure hold 3'", &stand_in);
+        let mut command = host.measure("count", None);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        assert!(
+            stderr.contains("measure.sh: reach-measure hold gave no status"),
+            "{leg}: {stderr}"
+        );
+        assert_eq!(code, Some(125), "{leg}: {stderr}");
+        assert!(!host.root.join("state").exists(), "{leg}");
+    }
+}
+
+/// `set -T` makes Bash functions inherit the `DEBUG` trap.
+const BEHIND_RUNNING: &str = "set -T\n\
+    trap 'if [[ ! -e $REACH_FIXTURE/sent && -z ${running-} && -n ${caught-} && $BASH_COMMAND == \"[[ -n \\$caught ]]\" ]]; then\n  \
+    : > \"$REACH_FIXTURE/sent\"\n  \
+    kill -s INT $$\n\
+    fi' DEBUG";
+
+/// `set -T` makes Bash functions inherit the `DEBUG` trap.
+const AT_SIGNALLED: &str = "set -T\n\
+    trap 'if [[ ! -e $REACH_FIXTURE/sent && ${FUNCNAME[0]-} == signalled ]]; then\n  \
+    : > \"$REACH_FIXTURE/sent\"\n  \
+    kill -s INT $$\n\
+    fi' DEBUG";
+
+#[test]
+fn a_second_signal_keeps_the_code_of_the_first() {
+    for (label, lines) in [
+        ("behind-running", BEHIND_RUNNING),
+        ("at-signalled", AT_SIGNALLED),
+    ] {
+        let mut host = Host::new(label);
+        host.ahead_of("campaign-executable", HELD_120);
+        let mut command = host.measure_behind(lines);
+        let held = started(&mut host, &mut command, label);
+        let pid = host.script.as_ref().expect("the script").id();
+        assert!(
+            send_to_child(libc::SIGTERM, std::process::id(), pid),
+            "{label}"
+        );
+        let code = ended(&mut host, 60);
+        assert!(
+            host.root.join("sent").exists(),
+            "premise: {label}: the second signal went to the script"
+        );
+        assert_eq!(code, Some(143), "{label}");
+        assert_eq!(
+            unended(&held),
+            None,
+            "{label}: the start's child outlives the script"
+        );
+    }
+}
+
+#[test]
+fn a_function_named_exec_leaves_the_stop_of_a_start_whole() {
+    stopped_behind("exec() { builtin exec \"$@\"; }", "exec-function");
+}
+
+#[test]
+fn the_pool_cases_list_children_only_under_a_proc_of_their_own_pid_namespace() {
+    let host = Host::new("procfs");
+    let own = std::process::id();
+    let lists = |name: &str, ids: &str| {
+        let root = host.root.join(name);
+        std::fs::create_dir_all(root.join("self")).expect("a stand-in self");
+        std::fs::create_dir_all(root.join("77/task/77")).expect("a stand-in thread");
+        std::fs::write(
+            root.join("self/status"),
+            format!("Name:\tcase\nNStgid:\t{ids}\n"),
+        )
+        .expect("a stand-in status");
+        std::fs::write(root.join("77/task/77/children"), "999 ").expect("a stand-in listing");
+        std::panic::catch_unwind(|| children_in(&root, 77)).ok()
+    };
+    assert_eq!(lists("own", &own.to_string()), Some(vec![999]));
+    assert_eq!(lists("nested", &format!("4242\t{own}")), None);
+    assert_eq!(lists("other", "4242"), None);
 }
