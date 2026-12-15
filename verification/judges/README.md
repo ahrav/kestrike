@@ -270,7 +270,10 @@ stands at that name. A target takes one publish. A directory sync that
 fails after the link is refused: the judge renames the entry at the receipt's
 name into a private directory of its own beside it, removes it there only
 where it is the judge's staged receipt and renames any other file back, and
-the refusal's detail says which. A record of more bytes or values than a
+the refusal's detail says which. The judge's stated limit here: the
+receipt's directory and the evidence directory have one writer, the judge,
+and a process of the judge's own user, which could write the receipt itself,
+stands outside what the rollback defends. A record of more bytes or values than a
 replay reads is refused before `record.json` is written, and a receipt or a
 record longer than the soft file-size limit (`RLIMIT_FSIZE`) is refused
 before its write; the judge binaries ignore SIGXFSZ, so a write past the
