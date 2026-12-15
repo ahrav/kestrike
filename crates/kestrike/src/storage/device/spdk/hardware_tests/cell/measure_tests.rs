@@ -1502,7 +1502,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         ended((&inputs, "made"), Ok(&ran), released(), judge, provenance())
     };
     let end = judged_by(&format!("echo '{line}'; printf 'MEASURE \\377\\n'"));
-    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!((end.exit, &end.measures), (1, &Vec::new()));
     assert_eq!(end.record["judge"], "cell-measures: not UTF-8");
     let usage = USAGE.replace('\n', " ");
     let named = format!("(past {MEASURES_BYTES} bytes, not UTF-8, or a line it refuses)");
@@ -1514,14 +1514,16 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         let name = "a".repeat(bytes - framing);
         let text = format!("{}\n", line.replacen("origin-load", &name, 1));
         assert_eq!(text.len(), bytes);
-        std::fs::write(&output, text).unwrap();
+        std::fs::write(&output, &text).unwrap();
         let end = judged_by(&format!("cat {}", quoted(&output)));
         let over = format!("cell-measures: printed more than {MEASURES_BYTES} bytes");
+        let open = text.strip_suffix("}\n").unwrap();
+        let relayed = format!("{open}, \"members\": {{\"warm_install_run\": 1048576}}}}");
         let (exit, measures, judge) = match bytes == bound {
-            true => (0, 1, serde_json::Value::Null),
-            false => (1, 0, over.into()),
+            true => (0, vec![relayed], serde_json::Value::Null),
+            false => (1, Vec::new(), over.into()),
         };
-        assert_eq!((end.exit, end.measures.len()), (exit, measures), "{bytes}");
+        assert_eq!((end.exit, &end.measures), (exit, &measures), "{bytes}");
         assert_eq!(end.record["judge"], judge, "{bytes}");
     }
 }
