@@ -2144,6 +2144,131 @@ fn a_use_behind_the_hit_that_the_retrys_deadline_contradicts_leaves_the_hit_unex
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restored {
+    BehindTheEviction,
+    AheadOfTheEviction,
+    InsideTheEviction,
+    BehindTheEnd,
+    AheadOfASecondEviction,
+}
+
+fn evicted_ahead_of_an_expiry_end(restored: Restored) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let second = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    match restored {
+        Restored::BehindTheEviction | Restored::AheadOfASecondEviction => {
+            s.evict(K, A);
+            s.restore(K, A, OTHER_CUT);
+            if restored == Restored::AheadOfASecondEviction {
+                s.evict(K, A);
+            }
+        }
+        Restored::AheadOfTheEviction => {
+            s.restore(K, A, OTHER_CUT);
+            s.evict(K, A);
+        }
+        Restored::InsideTheEviction => {
+            let eviction = s.begin_evict(K, A);
+            s.restore(K, A, OTHER_CUT);
+            s.close(eviction, None);
+        }
+        Restored::BehindTheEnd => s.evict(K, A),
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    if restored == Restored::BehindTheEnd {
+        s.restore(K, A, OTHER_CUT);
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_behind_the_removal_leaves_an_expiry_end_ahead_of_the_deadline_unexcused() {
+    let restored = |restored: Restored| {
+        let (served, hit) = evicted_ahead_of_an_expiry_end(restored);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the warm tenure's retry");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let evictions: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Evict)
+            .collect();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [restore] = restores[..] else {
+            panic!("one restore in the retry's tenure: {restores:?}");
+        };
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let eviction = evictions[0];
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(retry.pending_effect() && retry.custody_end < lookup.invoked);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((restore.cut, ended.sample()), (Some(OTHER_CUT), None));
+        for row in [retry, lookup, eviction, restore, ended] {
+            assert_eq!(log.tag(row), T1_SECOND, "{restored:?}");
+            assert!(!row.evidence.is_recovery(), "{restored:?}");
+        }
+        assert!(lookup.responded < restore.responded && lookup.responded < eviction.responded);
+        assert!(eviction.responded < ended.responded, "{restored:?}");
+        assert_eq!(
+            evictions.len(),
+            1 + usize::from(restored == Restored::AheadOfASecondEviction),
+            "{restored:?}"
+        );
+        assert_eq!(
+            eviction.responded < restore.responded && restore.responded < ended.responded,
+            matches!(
+                restored,
+                Restored::BehindTheEviction | Restored::AheadOfASecondEviction
+            ),
+            "{restored:?}"
+        );
+        if restored == Restored::InsideTheEviction {
+            assert!(eviction.invoked.is_some() && eviction.invoked < restore.responded);
+        }
+        if let [_, again] = evictions[..] {
+            assert!(restore.responded < again.responded && again.responded < ended.responded);
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    let (served, hit) = restored(Restored::BehindTheEviction);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("BehindTheEviction: {:?}", check(&served)));
+    }
+    for legal in [
+        Restored::AheadOfTheEviction,
+        Restored::InsideTheEviction,
+        Restored::BehindTheEnd,
+        Restored::AheadOfASecondEviction,
+    ] {
+        let reached = check(&restored(legal).0);
+        if !matches!(reached, Verdict::Pass(_)) {
+            unexpected.push(format!("{legal:?}: {reached:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Later {
     Uncovered,
     Covered(u64),

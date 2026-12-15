@@ -823,7 +823,11 @@ impl Member<'_> {
     /// expiry of the member recorded in `tenure`; a visibility end of the
     /// member recorded in `tenure` and
     /// caused by eviction, collision collateral or grace end; or an
-    /// invalidation that can cover the publication. An invalidation that
+    /// invalidation that can cover the publication. A restore of the member
+    /// in `tenure` that [`precedes`] orders after such a removal and before
+    /// `ended` makes the label resident again, so the removal counts only
+    /// for an end that some legal order places ahead of that restore. An
+    /// invalidation that
     /// names the publication's version covers it when it may take effect in
     /// `tenure` or below. An unversioned invalidation covers it when it may
     /// take effect in `tenure` and some legal order places the publication
@@ -835,12 +839,23 @@ impl Member<'_> {
             Place::In(placed) => placed == tenure,
             Place::AtLeast(floor) => floor <= tenure && tenure <= self.log.latest(row),
         };
+        let restored = |removal: &Row| {
+            self.live.iter().any(|restore| {
+                restore.kind == ActionKind::Restore
+                    && restore.records_event()
+                    && self.names(restore)
+                    && self.log.tag(restore) == tenure
+                    && precedes(self.live, removal, restore, tenure, self.log)
+                    && precedes(self.live, restore, ended, tenure, self.log)
+            })
+        };
         !self.live.iter().any(|row| {
             let sampled =
                 row.samples_clock() && admits(row) && expired(publication.deadline, row.clock);
             let removed = self.removes(row, tenure)
                 && !(row.kind == ActionKind::VisibilityEnded
-                    && row.cause == Some(VisibilityCause::Expiry));
+                    && row.cause == Some(VisibilityCause::Expiry))
+                && !restored(row);
             let covering = row.kind == ActionKind::Invalidate
                 && row.key() == publication.key()
                 && match row.covers {
