@@ -236,12 +236,16 @@ and approvals.
   absolute expiry that the owner's machine checks at receipt. On this tree neither holds:
   `TBD - BLOCKS EXECUTION`. A request's deadline counts from its receipt on the owner's clock
   (`failover/planned/request.rs`), `RequestSink::deliver` answers only `Delivered` or `Unknown`
-  (`failover/zone_loop/sources.rs`), and no production sink exists. The bound is what ends the hold of the
-  emergency stop procedure `RB-emergency-stop`, step 4, for an abandoned action that shows no proof: an `Abandon`
+  (`failover/zone_loop/sources.rs`), and no production sink exists. The bound ends one wait of the emergency
+  stop procedure `RB-emergency-stop`, step 4: the wait for a copy of an abandoned action's request that reached
+  no owner, which leaves no mark on a report. It ends no hold for an action whose owner's report shows the
+  request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited` or `restarting-*`), and it shows
+  nothing of a transfer write an owner already submitted: there that step's three proofs, and for a transfer
+  its read of the write, stand past the bound. An `Abandon`
   cancels no request, so without the bound that step keeps a zone's deploy dispatch stopped, a rollback included,
   until an escalation decides.
-- **Expected invariant:** a stated time after which no copy of an abandoned action's request can start its
-  owner's exit.
+- **Expected invariant:** a stated time after which no copy of an abandoned action's request that has reached
+  no owner can start its owner's exit.
 - **Timeout:** none.
 - **Deviation:** neither holds: the gate stays closed.
 - **Retry or reconcile:** none.
