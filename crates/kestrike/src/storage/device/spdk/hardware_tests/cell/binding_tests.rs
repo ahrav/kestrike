@@ -4902,10 +4902,16 @@ fn a_relative_temporary_directory_gives_a_bash_row_s_scratch_paths_one_meaning_i
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", &case, "--test-threads=1"]);
     child.current_dir(outer).env("TMPDIR", "relative");
-    let output = output_quiet(&mut child).expect("the test executable starts");
-    let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    let ran = super::commands_tests::ran_as_a_child(&case, child, true, super::measure::clock_us);
+    let (status, text) = ran.unwrap_or_else(|ran| {
+        panic!(
+            "the row under TMPDIR=relative ends within its limit of {} seconds: {}",
+            super::commands_tests::CHILD_LIMIT_S,
+            String::from(ran)
+        )
+    });
     assert!(
-        output.status.success() && text.contains("test result: ok. 1 passed;"),
+        status.success() && text.contains("test result: ok. 1 passed;"),
         "the row under TMPDIR=relative reaches its check and passes: {text}"
     );
     let left = std::fs::read_dir(outer.join("relative")).unwrap().count();
