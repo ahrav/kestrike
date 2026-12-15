@@ -5,6 +5,7 @@
 use super::super::driven;
 use super::super::fixtures::{Desk, WORKLOAD, counted, driver, member, rows, text, with, workload};
 use super::super::rows::lines;
+use super::super::run::in_flight;
 use super::{OFF_TIME, SHORT, UNANSWERED, held};
 use crate::heap;
 use crate::measure::workload::Workload;
@@ -34,14 +35,23 @@ fn edited(lines: &[String], edit: impl FnOnce(&mut Vec<String>)) -> Vec<String> 
     lines
 }
 
+/// `lines` with the row `at` intended, first tried, started and ended at `stamp`.
+fn instant(lines: &[String], at: usize, stamp: u64) -> Vec<String> {
+    let stamped = [0, 1, 2, 8].into_iter();
+    let row = stamped.fold(lines[at].clone(), |row, place| with(&row, place, stamp));
+    edited(lines, |lines| lines[at] = row)
+}
+
 /// Each refusal of the driver's form has a file that differs from the fixture in that one point
 /// alone: the header's kind, digest and seed; the order and the count of the load rows; a steady
 /// GET's key, its intended send and the count of the steady GETs, one short and one over; a
 /// fill's place behind its miss, its key, its intended send and its first attempt against that
 /// miss's end; the order of the saturation rows in the section's second pass; a row's bytes in
 /// each phase; the requests in flight in each closed loop; the saturation phase's span; a hit's
-/// compared bytes; each count of the closing line; and the closing line itself. The command
-/// prints no line for it and exits 1 with the point's refusal, a row's with its line number.
+/// compared bytes; each count of the closing line; and the closing line itself. A closed loop is
+/// also refused for a request that starts and ends at one stamp while `concurrency` others span
+/// that stamp. The command prints no line for it and exits 1 with the point's refusal, a row's
+/// with its line number.
 #[test]
 fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let base = driver();
@@ -72,6 +82,9 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         )
     };
     let digest = workload().sha256().to_owned();
+    let spanned: u64 = member(&base[saturation.start + 5], 1)
+        .parse()
+        .expect("a start");
     let mut cases = vec![
         (
             headed("\"kind\":\"io2\"", "\"kind\":\"io9\""),
@@ -137,6 +150,11 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             raised(&base, saturation.start + 5, 2, 2_500),
             flown("saturation"),
         ),
+        (instant(&base, load.start + 6, 55), flown("load")),
+        (
+            instant(&base, saturation.start + 6, spanned + 100),
+            flown("saturation"),
+        ),
         (
             edited(&base, |lines| {
                 lines[saturation.end] = counted(&base[saturation.end], "end_us", |end| end - 1)
@@ -169,6 +187,21 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(&reason), "{reason}: {:?}", ended.err);
     }
+}
+
+/// A request that starts and ends at one stamp holds a slot at that stamp beside the requests
+/// that span it. One that starts where another ends takes that one's place, and requests of no
+/// length at one stamp count as one, since their stamps leave open that they ran one behind
+/// another.
+#[test]
+fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
+    let most = |spans: &[(u64, u64)]| in_flight(spans.iter().copied());
+    assert_eq!(most(&[]), 0);
+    assert_eq!(most(&[(0, 50), (50, 100)]), 1);
+    assert_eq!(most(&[(0, 100), (50, 50)]), 2);
+    assert_eq!(most(&[(0, 50), (50, 50), (50, 100)]), 1);
+    assert_eq!(most(&[(0, 100), (50, 50), (50, 50)]), 2);
+    assert_eq!(most(&[(10, 10), (10, 10)]), 1);
 }
 
 /// A count that the workload file alone fixes is refused ahead of the tape's build. Against a
