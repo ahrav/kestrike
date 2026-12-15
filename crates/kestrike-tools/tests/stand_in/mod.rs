@@ -83,7 +83,6 @@ pub(crate) fn install_with(
     let input = stage.read("input")?;
     let log = stage.create("diagnostic")?;
     let diagnostic = stage.read("diagnostic")?;
-    let cutoff = Instant::now() + limit;
     let mut command = Command::new("/bin/sh");
     command
         .args(["-c", script])
@@ -99,6 +98,8 @@ pub(crate) fn install_with(
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
     started(child.running())?;
+    // The limit bounds the wait that follows the writer's start and the callback's return.
+    let cutoff = Instant::now() + limit;
     let status = child.finish(cutoff, limit)?;
     if !status.success() {
         let mut bytes = Vec::new();

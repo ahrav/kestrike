@@ -134,3 +134,26 @@ fn a_slow_writer_times_out_without_replacing_the_leaf() {
     assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
 }
+
+/// The limit bounds the wait that follows the writer's start and the callback's return. The
+/// writer's shell runs in the staging directory and waits for a file beside it, which the callback
+/// makes once it has run for longer than the limit, so the writer still runs at the first look for
+/// its exit and then has the whole limit to copy.
+#[test]
+fn a_callback_that_outlasts_the_limit_leaves_the_writer_its_whole_limit() {
+    let scratch = Scratch::new();
+    let leaf = scratch.0.join("executable");
+    let limit = Duration::from_secs(1);
+    let waits = "while [ ! -e ../release ]; do /bin/sleep 0.01; done; \
+                 set -C; umask 077; exec /bin/cat > executable";
+    let began = Instant::now();
+    install_with(&leaf, SCRIPT.as_bytes(), 0o711, waits, limit, |_| {
+        std::thread::sleep(limit + Duration::from_millis(200));
+        File::create_new(scratch.0.join("release")).map(drop)
+    })
+    .expect("the writer ends within its limit behind the callback");
+    assert!(began.elapsed() > limit);
+    assert_eq!(fs::metadata(&leaf).unwrap().mode() & 0o7777, 0o711);
+    assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
