@@ -26,8 +26,14 @@ if [ "${1:-}" = --prefixes ]; then
 fi
 includedir=$1
 shift
-list=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' | grep "^$includedir/" | sort -u)
-mapfile -t headers <<<"$list"
+# The install's headers are the files cc lists whose path opens with the include root and a slash. The root is
+# compared as the bytes it holds, so a `.` or a `[` in it stands for itself, and a listing with no such file fails.
+listed=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' | sort -u)
+headers=()
+while IFS= read -r path; do
+  if [[ $path == "$includedir"/* ]]; then headers+=("$path"); fi
+done <<<"$listed"
+[ ${#headers[@]} -gt 0 ] || { echo "header-digest.sh: cc lists no header under $includedir" >&2; exit 1; }
 names=$(mktemp -d)
 trap 'rm -rf "$names"' EXIT
 # The paths of the headers that hold the install's lead, each between two line feeds. One grep finds them, so
