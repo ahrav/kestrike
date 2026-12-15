@@ -650,7 +650,9 @@ fn unbacked(
 /// # Errors
 ///
 /// Recovery returns `InvalidData` and keeps every directory and the
-/// record when the observed directories differ from the recorded ones.
+/// record when the observed directories differ from the recorded ones,
+/// and when the record is `Merged` or `Earlier` and a directory stands
+/// at `corpus.new`.
 /// Recovery propagates errors from restoring `corpus.old` to `corpus/`.
 fn recovered(root: &Path) -> io::Result<()> {
     let held = crate::store::HeldDir::open(root)?;
@@ -692,6 +694,8 @@ fn recovered(root: &Path) -> io::Result<()> {
             _ => "the corpus directories are other directories than the recorded ones",
         }));
     }
+    // The names check confirms that `corpus` names the recorded merged
+    // directory.
     if let Some(Swap::Merged(_) | Swap::Earlier(_)) = recorded
         && spare.is_some()
     {
@@ -774,7 +778,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         }
     };
     let merged_alone = Swap::Merged(merged.identity().1);
-    let recorded = |refused: io::Error| match unrecorded(&refused) {
+    let with_record = |refused: io::Error| match unrecorded(&refused) {
         Ok(true) => beside(refused, written(&held, merged_alone)),
         Ok(false) => refused,
         Err(unread) => unread,
@@ -782,7 +786,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     if named(&candidate)? != install {
         let refused = foreign("corpus.new");
         return Err(match named(&current) {
-            Ok(found) if found == install => recorded(refused),
+            Ok(found) if found == install => with_record(refused),
             Ok(_) => refused,
             Err(unread) => {
                 let reason = format!("{refused}; the read of corpus failed as well: {unread}");
@@ -793,7 +797,10 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let original = held.directory(&current)?;
     if original.as_ref().map(|dir| dir.identity()) == install {
         let reason = "corpus gives the directory the run made for its merge";
-        return Err(recorded(io::Error::new(io::ErrorKind::InvalidData, reason)));
+        return Err(with_record(io::Error::new(
+            io::ErrorKind::InvalidData,
+            reason,
+        )));
     }
     let Some(original) = original else {
         let reason = "the root holds no corpus for the swap to replace";

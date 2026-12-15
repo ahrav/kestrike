@@ -1342,9 +1342,10 @@ A run goes through these steps:
    syncs the root again; where the read or the write failed,
    it removes no record. A swap renames nothing and has written no
    record at three exits: where its first read of `corpus.new/` gives
-   another directory than the merged one or none, and where its first
-   read of `corpus/` behind that gives the merged directory itself or
-   finds no directory there. At the first exit it reads `corpus/`: where
+   another directory than the merged one or none; and, where that read
+   gives the merged directory, where its read of `corpus/` behind it
+   gives the merged directory itself or finds no directory there. At
+   the first exit it reads `corpus/`: where
    that read gives another directory or none, it ends with no record
    written; where the read fails, it ends with that read's error named
    beside its own and no record written; where the read gives the
@@ -1359,10 +1360,16 @@ A run goes through these steps:
    directory stands at `corpus.old/` or at `corpus.new/`, or where
    `corpus/` gives another directory or none. A write that
    fails behind its publication, at the root's sync, leaves the record
-   standing; one that fails ahead of it, at the staged file's sync,
-   leaves none, at each of the three exits, and the next start is one
-   with no record: a limit, since that start removes an original that
-   another party's renames left at `corpus.old/` or `corpus.new/`. A
+   standing until a power loss, which can take the record's rename
+   back. One that fails ahead of it, at the staged file's create,
+   write or sync or at its rename, leaves none, at each of the three
+   exits, and so does a kill ahead of that rename; the next start is
+   then one with no record. The same holds behind the first exit's
+   failed read of `corpus/` or of `corpus.swap`, and behind a first
+   read of `corpus.new/` that fails, which ends the swap with that
+   read's error. These are limits: a start with no record removes an
+   original that another party's renames left at `corpus.old/` or
+   `corpus.new/`. A
    symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4
