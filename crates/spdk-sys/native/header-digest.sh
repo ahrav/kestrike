@@ -30,15 +30,16 @@ fi
 includedir=$1
 shift
 # cc writes its listing as a Make rule: names between spaces, a backslash at the end of each line but the last,
-# and a backslash ahead of a space or a `#` that a name holds. Split at its spaces, a name with such a backslash,
-# or with a backslash of its own, falls into parts, and a file that stands at a part's name would be hashed in
-# the header's place. So a line that holds a backslash anywhere but at its end is refused by the name that holds
-# it. Of every other line, the install's headers are the names that open with the include root and a slash. awk
-# compares the two as strings of bytes, in the C locale this script sets, so no byte of the root is read as
-# syntax: a `.` or a `[` in the root stands for itself. A listing with no such file fails.
+# a backslash ahead of a space or a `#` that a name holds, and two dollar signs for one. Split at its spaces, a
+# name with such a backslash, or with a backslash of its own, falls into parts, and a name with a dollar sign
+# reads as another name; a file that stands at a part's name or at the doubled name would be hashed in the
+# header's place. So a line that holds a dollar sign, or a backslash anywhere but at its end, is refused by the
+# name that holds it. Of every other line, the install's headers are the names that open with the include root
+# and a slash. awk compares the two as strings of bytes, in the C locale this script sets, so no byte of the root
+# is read as syntax: a `.` or a `[` in the root stands for itself. A listing with no such file fails.
 list=$(cc "$@" -I. -M -MT x bindings.h | ROOT="$includedir/" awk -F'[ ]' '
-  match($0, /([^ \\]|\\.)*\\.([^ \\]|\\.)*/) {
-    print "header-digest.sh: cc lists a file whose name holds a space or a backslash, which the digest does not read: " \
+  match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/) {
+    print "header-digest.sh: cc lists a file whose name holds a space, a backslash or a dollar sign, which the digest does not read: " \
       substr($0, RSTART, RLENGTH) >"/dev/stderr"
     exit 1
   }
