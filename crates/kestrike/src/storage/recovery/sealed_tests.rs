@@ -704,6 +704,11 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
         matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
         "the second of two pieces of 8,192 bytes ends the fold: {fed:?}"
     );
+    let fed = begun().feed(crc, &sealed, &[0; 8192]);
+    assert!(
+        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+        "a second piece of 8,192 bytes fed under the 4,096-byte area ends the fold: {fed:?}"
+    );
     for len in [4096, 8191, 8193, 16_384] {
         let case = format!("a continuation of {len} bytes");
         let message = panic_message(&case, || begun().feed(crc, &sealed, &vec![0; len]));
@@ -828,7 +833,7 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
         (&wider, 2, &first[..]),
     ];
     assert!(
-        (1u64 << 20) * 4096 > u64::from(u32::MAX),
+        (1u64 << 20) * u64::from(sealed.layout().unit) > u64::from(u32::MAX),
         "premise: block 2^20 of the 4,096-byte area lies past 32 bits"
     );
     for (under, block, other) in rows {
@@ -838,7 +843,10 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
             other.len()
         );
         let message = panic_message(&case, || Wide::candidate(block).feed(crc, under, other));
-        let expected = format!("a first block is one area unit: candidate block {block}");
+        let expected = format!(
+            "a first block is one area unit: candidate block {block}\\n  left: {}\\n right: {unit}",
+            other.len()
+        );
         assert!(
             message.contains("recovery/root.rs:") && message.contains(&expected),
             "{case} panicked with {message:?}"
