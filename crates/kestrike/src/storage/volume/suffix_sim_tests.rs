@@ -1364,7 +1364,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     let inserts = |lsns: std::ops::Range<u64>| -> Vec<_> {
         (lsns.flat_map(|lsn| block_records(&dev.control, lsn)))
             .map(|record| match record {
-                Record::Insert(entry) => Some(entry.key),
+                Record::Insert(insert) => Some(insert.key),
                 _ => None,
             })
             .collect()
@@ -1533,7 +1533,8 @@ fn judge_first_tenure(seen: &ClosedReturn) {
     );
     assert!(
         seen.held
-            && (seen.position >> 32, seen.tail) == (seen.lsn, seen.position + 1)
+            && seen.position >> 32 == seen.lsn
+            && seen.position.checked_add(1) == Some(seen.tail)
             && seen.prefix == seen.lsn
             && seen.absent,
         "premise: the write of the REMOVE's block is the one command the device holds at the crash, the slot's \
