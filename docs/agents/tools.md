@@ -2737,6 +2737,8 @@ state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skip
 makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
 behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
 
+Each wait reads the clock ahead of each reading of its state and ends at its bound behind a reading
+that began with the bound spent, so a line that names a bound follows a reading taken at or behind it.
 Between two readings of a wait the tool pauses by one `clock_nanosleep` call on the monotonic clock
 (`paused` and `polled` of `crates/kestrike-tools/src/tools/lane_supervise/poll.rs`): 0.5 milliseconds
 at first, doubling up to 20 milliseconds, and up to 100 milliseconds in the waits of a stop. A pause

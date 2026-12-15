@@ -1,9 +1,9 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{paused, polled};
+use super::{FIRST_PAUSE, paused, polled, polled_on};
 
 const HANG: Duration = Duration::from_secs(60);
 
@@ -56,6 +56,52 @@ fn a_wait_whose_pauses_return_at_once_ends_at_its_limit_and_at_its_caller_s_end(
         Ok(None::<()>)
     });
     assert_eq!((waited.expect("no step fails"), steps.get()), (None, 3));
+}
+
+/// The wait uses the pre-step clock reading to size the pause, then runs its final step at the
+/// deadline.
+#[test]
+fn a_wait_whose_limit_passes_during_a_step_takes_one_more_step_behind_the_limit() {
+    let limit = FIRST_PAUSE / 2;
+    let began = Instant::now();
+    let clock = Cell::new(began);
+    let (steps, pauses) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let pause = |time: Duration| {
+        pauses.borrow_mut().push(time);
+        Ok(())
+    };
+    let waited = polled_on(&|| clock.get(), limit, HANG, &|| false, &pause, || {
+        steps.borrow_mut().push(clock.get() - began);
+        clock.set(began + limit);
+        Ok(None::<()>)
+    });
+    assert_eq!(waited.expect("no step fails"), None);
+    assert_eq!(steps.into_inner(), [Duration::ZERO, limit]);
+    assert_eq!(pauses.into_inner(), [limit]);
+}
+
+/// The wait caps each pause at the time remaining when the preceding step began: 200
+/// microseconds for the last pause, though only 100 remain when the pause begins.
+#[test]
+fn a_wait_s_pauses_double_to_its_cap_and_are_cut_to_the_time_left_ahead_of_a_step() {
+    let micros = Duration::from_micros;
+    let began = Instant::now();
+    let clock = Cell::new(began);
+    let (steps, pauses) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let pause = |time: Duration| {
+        pauses.borrow_mut().push(time);
+        clock.set(clock.get() + time);
+        Ok(())
+    };
+    let (limit, cap) = (micros(4000), micros(2000));
+    let waited = polled_on(&|| clock.get(), limit, cap, &|| false, &pause, || {
+        steps.borrow_mut().push(clock.get() - began);
+        clock.set(clock.get() + micros(100));
+        Ok(None::<()>)
+    });
+    assert_eq!(waited.expect("no step fails"), None);
+    assert_eq!(pauses.into_inner(), [500, 1000, 2000, 200].map(micros));
+    assert_eq!(steps.into_inner(), [0, 600, 1700, 3800, 4100].map(micros));
 }
 
 /// A step's value ends the wait ahead of any pause, and a failed pause ends it with the words
