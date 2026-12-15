@@ -1320,6 +1320,10 @@ macro_rules! head_form {
 }
 pub(crate) use head_form;
 
+pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
+    (crate::net::serving::Serving::start(Duration::MAX), None)
+}
+
 pub(crate) enum HeldLog {}
 
 impl HeldLog {
@@ -1330,4 +1334,6 @@ impl HeldLog {
     pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {
         None
     }
+
+    pub(crate) fn aside() {}
 }
