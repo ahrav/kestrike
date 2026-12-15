@@ -9,11 +9,13 @@
 //! class, and its `weights` the workload file's; its `rate` is `requests_per_second`; its
 //! `requests` is `rate * steady_s` and at most [`MAX_REQUESTS`], the most one run of the cell
 //! plans; its `seed` is one of the workload's; its `slots`, `source`
-//! and `started_unix_ms` are whole numbers and its `previous` is `none` or a SHA-256, as the
-//! judge holds them; the file holds one line
+//! and `started_unix_ms` are whole numbers, as the judge holds them; its `previous` is the
+//! text `none` or a SHA-256 in lowercase hexadecimal, where the judge takes the text form of
+//! any value; the file holds one line
 //! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0;
 //! line `i`'s record is the judge's seeded draw for `i`; each line's `source` is the
-//! header's, the label of the run's one routed owner, which the cell writes on every line; and
+//! header's, the label of the run's one routed owner, which the cell writes on every line,
+//! where the judge takes a line of another source and pools the header's alone; and
 //! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
