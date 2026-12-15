@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -34,7 +34,8 @@ use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, captured_within};
 use crate::python::hexdigest;
-use crate::restart::Holder;
+use crate::restart::{Holder, install_beside};
+use crate::stand_in::{assert_written, install};
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("replay_recorded.json"))
@@ -273,21 +274,40 @@ fn overlay(tree: &mut Tree, edits: &Object, places: &Places) {
     }
 }
 
-/// `place` is [`place_beside`] with a step that does nothing.
+/// A `Writer` writes a new file with an execute bit: it takes the file's path, bytes and mode.
+type Writer<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> io::Result<()>;
+
+/// `place` is [`place_with`] with the stand-in writer as its writer.
 fn place(root: &Path, tree: &Tree) {
-    place_beside(root, tree, &mut || {});
+    place_with(root, tree, &mut |path, bytes, mode| {
+        install(path, bytes, mode, |_| {})
+    });
 }
 
-/// `place_beside` creates entries under `root`. It creates files exclusively with mode `0o644`
-/// subject to the umask, then applies any recorded mode after writing. For each file whose recorded
-/// mode holds an execute bit it calls `beside` once, behind the file's bytes and while the file is
-/// open for writing.
+/// `place_beside` is [`place_with`] with a writer that calls `beside` once for each file it
+/// writes, while the stand-in writer's child stands stopped with the staged file open for writing.
+fn place_beside(root: &Path, tree: &Tree, beside: &mut dyn FnMut()) {
+    place_with(root, tree, &mut |path, bytes, mode| {
+        install_beside(path, bytes, mode, &mut *beside)
+    });
+}
+
+/// `place_with` creates entries under `root`. It hands each file whose recorded mode holds an
+/// execute bit to `writer`, which leaves the file with that mode. It writes every other file
+/// itself: it creates the file exclusively with mode `0o644` subject to the umask, then applies any
+/// recorded mode after writing.
+///
+/// A row starts the executable it places. A child that another thread of this process forks keeps
+/// each descriptor this process holds until the child's own `exec`, and the kernel refuses the
+/// start of a file that is open for writing with `ETXTBSY`. The stand-in writer's child holds the
+/// only descriptor for writing the file it stages, so this process holds none at any fork.
 ///
 /// # Panics
 ///
-/// `place_beside` panics if `Path::components()` yields a component other than
-/// `Component::Normal` for a name.
-fn place_beside(root: &Path, tree: &Tree, beside: &mut dyn FnMut()) {
+/// `place_with` panics if `Path::components()` yields a component other than
+/// `Component::Normal` for a name, if an entry stands at the path of a file with an execute bit, or
+/// if `writer` returns an error.
+fn place_with(root: &Path, tree: &Tree, writer: Writer<'_>) {
     for (name, (entry, mode)) in tree {
         let inside = Path::new(name)
             .components()
@@ -303,20 +323,29 @@ fn place_beside(root: &Path, tree: &Tree, beside: &mut dyn FnMut()) {
             .mode(0o700)
             .create(directory)
             .expect("the directories are made");
-        if let Entry::File(bytes) = entry {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o644)
-                .open(&path)
-                .expect("the file is created");
-            file.write_all(bytes).expect("the file is written");
-            if mode.is_some_and(|mode| mode & 0o111 != 0) {
-                beside();
+        let Entry::File(bytes) = entry else { continue };
+        match mode {
+            Some(mode) if mode & 0o111 != 0 => {
+                let found = fs::symlink_metadata(&path).map_err(|error| error.kind());
+                assert_eq!(
+                    found.err(),
+                    Some(ErrorKind::NotFound),
+                    "the recorded name {name} is new under its root"
+                );
+                assert_written(&path, writer(&path, bytes, *mode));
             }
-            if let Some(mode) = mode {
-                let mode = fs::Permissions::from_mode(*mode);
-                file.set_permissions(mode).expect("the mode is set");
+            _ => {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o644)
+                    .open(&path)
+                    .expect("the file is created");
+                file.write_all(bytes).expect("the file is written");
+                if let Some(mode) = mode {
+                    let mode = fs::Permissions::from_mode(*mode);
+                    file.set_permissions(mode).expect("the mode is set");
+                }
             }
         }
     }
