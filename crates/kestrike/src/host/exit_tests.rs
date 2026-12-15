@@ -337,17 +337,23 @@ fn a_fault_text_wrapped_across_lines_reads_as_its_rendered_span() {
             "wrapped at {at}"
         );
     }
-    let changed = misbound.replace("another", "some");
-    let text = format!(
-        "See `{}` and `{misbound}` and `{foreign}`.\n",
-        wrapped(&changed, 7)
-    );
-    assert_eq!(
-        judged(&one(&text), &FAULT_TEXTS, &[]),
-        Err(format!(
-            "RB-control.md: `{changed}` is no fault text of the code"
-        ))
-    );
+    let changed = format!("{misbound} still");
+    for at in [
+        changed.find(' ').expect("a space"),
+        changed.rfind(' ').expect("a space"),
+    ] {
+        let text = format!(
+            "See `{}` and `{misbound}` and `{foreign}`.\n",
+            wrapped(&changed, at)
+        );
+        assert_eq!(
+            judged(&one(&text), &FAULT_TEXTS, &[]),
+            Err(format!(
+                "RB-control.md: `{changed}` is no fault text of the code"
+            )),
+            "wrapped at {at}"
+        );
+    }
     let spaced = misbound.replacen(' ', "  ", 2);
     let text = format!("`{spaced}` and `{misbound}` and `{foreign}`\n");
     assert_eq!(

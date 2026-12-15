@@ -496,8 +496,38 @@ fn negative_control_a_failed_read_held_to_the_own_sample_with_no_expiry_keeps_a_
     );
 }
 
+#[test]
+fn a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_and_becomes_the_own_sample()
+ {
+    use crate::failover::serving::{Event, OwnReport};
+    struct UnreadableOnceThenSixty(std::cell::Cell<bool>);
+    impl super::ServingClock for UnreadableOnceThenSixty {
+        fn now_us(&self) -> Option<u64> {
+            self.0.replace(true).then_some(60)
+        }
+    }
+    on_a_record_window_opened_at_ten(|volume| {
+        let token = volume.serving_token().expect("a serving token");
+        volume.authority.clock = Box::new(UnreadableOnceThenSixty(std::cell::Cell::new(false)));
+        volume.authority_event(Event::OwnHolder(OwnReport {
+            pair: super::gate_fixture::own(),
+            lineage: token.lineage,
+            submitted_at: 10,
+            certified_at: 10,
+        }));
+        assert_eq!(
+            (volume.serving_window(), volume.serving_sample()),
+            ((Some(10), Some(10), Some(60)), 60),
+            "the fault's pass cuts the window's end to the last sample 10 and records the close at the second \
+             reading 60, which becomes the own sample"
+        );
+    });
+}
+
 fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
-    use crate::failover::serving::{Cause, Event, OwnReport, Rejection, State as Serving};
+    use crate::failover::serving::{
+        Cause, Event, OwnReport, Readiness, Rejection, State as Serving,
+    };
     on_a_record_window_opened_at_ten(|volume| {
         let token = volume.serving_token().expect("a serving token");
         let report = Event::OwnHolder(OwnReport {
@@ -512,12 +542,19 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
             let kept = (volume.authority_state(), volume.serving_window()) == (state, window);
             (state, outcome, kept)
         };
-        let serving = volume.authority_state();
-        assert!(
-            matches!(serving, Serving::Recovering | Serving::Serving),
-            "premise: {serving:?}"
+        assert_eq!(
+            volume.authority_state(),
+            Serving::Recovering,
+            "premise: the crossing left the machine recovering"
         );
         let mut judged = vec![judge(volume)];
+        let ready = volume.authority_event(Event::Readiness(Readiness::ReadReady { token }));
+        assert_eq!(
+            volume.authority_state(),
+            Serving::Serving,
+            "premise: the read readiness under the same token moved the machine to Serving: {ready:?}"
+        );
+        judged.push(judge(volume));
         volume.authority_event(Event::Withdraw(Cause::Planned));
         judged.push(judge(volume));
         volume.authority_event(Event::Close);
@@ -532,7 +569,8 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
         assert_eq!(
             judged,
             [
-                rejected(serving),
+                rejected(Serving::Recovering),
+                rejected(Serving::Serving),
                 rejected(Serving::Withdrawn),
                 rejected(Serving::Closed)
             ],

@@ -3469,9 +3469,16 @@ fn a_holder_volume_entry_beside_each_reservation_report_field_decodes_as_it_stan
             };
             let bytes = entry.encode().unwrap();
             assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{entry:?}");
-            assert!(
-                writer(1).seal(&state, &[entry], 0, 0).is_ok(),
-                "the writer seals {entry:?}"
+            let sealed = writer(1)
+                .seal(&state, &[entry], 0, 0)
+                .unwrap_or_else(|refused| panic!("the writer seals {entry:?}: {refused:?}"));
+            let report = Reader::default()
+                .accept(&sealed, key_of)
+                .unwrap_or_else(|refused| panic!("the reader accepts {entry:?}: {refused:?}"));
+            assert_eq!(
+                report.entries,
+                [entry],
+                "the authenticated reader takes the sealed entry as the writer was given it"
             );
         }
     }

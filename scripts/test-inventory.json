@@ -4776,6 +4776,7 @@
             "storage::volume::sealed_sim_tests::the_one_block_facts_under_the_atomic_verdict_refuse_unit_below_io_unit",
             "storage::volume::sealed_sim_tests::the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_the_bootstrap",
             "storage::volume::sealed_sim_tests::zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach_formats",
+            "storage::volume::single_reach_gate_tests::a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_and_becomes_the_own_sample",
             "storage::volume::single_reach_gate_tests::a_driver_that_states_reservation_limits_and_single_reach_ends_unfenced_unsupported",
             "storage::volume::single_reach_gate_tests::a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sample",
             "storage::volume::single_reach_gate_tests::a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver",

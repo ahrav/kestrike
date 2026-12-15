@@ -2048,20 +2048,32 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
     use crate::host::fencer::{Admitted, Fencer, Kept, Release};
     use crate::storage::store_tests::client;
     let cases = [
-        ("the kernel driver", Some(SpdkAttachError::KernelBinding)),
-        ("a held address", Some(SpdkAttachError::AlreadyAttached)),
-        ("control", None),
+        (
+            "the kernel driver",
+            (true, false),
+            Some(SpdkAttachError::KernelBinding),
+        ),
+        (
+            "a held address",
+            (false, true),
+            Some(SpdkAttachError::AlreadyAttached),
+        ),
+        (
+            "a held address under the kernel driver",
+            (true, true),
+            Some(SpdkAttachError::AlreadyAttached),
+        ),
+        ("control", (false, false), None),
     ];
-    for (index, (case, refusal)) in cases.into_iter().enumerate() {
+    for (index, (case, (kernel, held), refusal)) in cases.into_iter().enumerate() {
         let bdf = format!("0000:5d:15.{index}");
         let setup = super::attach_tests::recorded_owner_attach(3, &bdf);
-        match &refusal {
-            Some(SpdkAttachError::KernelBinding) => {
-                std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
-                bind_driver(setup.host(), &bdf, "nvme");
-            }
-            Some(_) => assert!(attached().insert(bdf.clone()), "{case}: premise"),
-            None => {}
+        if kernel {
+            std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
+            bind_driver(setup.host(), &bdf, "nvme");
+        }
+        if held {
+            assert!(attached().insert(bdf.clone()), "{case}: premise");
         }
         let _assumed = assume_supplies(DeviceKind::Hdd);
         let store = fresh_store(single(
