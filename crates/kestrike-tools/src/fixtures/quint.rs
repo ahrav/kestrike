@@ -118,7 +118,7 @@ impl fmt::Display for Failure {
 /// On Linux, an empty Quint name fails with `ENOENT`, whatever `PATH` holds.
 /// On Linux, a bare Quint name of more than `NAME_MAX` bytes fails with `ENAMETOOLONG` for every
 /// `PATH`, and a `PATH` whose entries all hold at least `PATH_MAX` bytes fails a bare name with
-/// `ENAMETOOLONG`.
+/// `ENAMETOOLONG` before the launcher calls `stdout_factory`.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
@@ -129,7 +129,7 @@ impl fmt::Display for Failure {
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.
 #[cfg_attr(
     not(target_os = "linux"),
-    doc = "The launch follows the platform contract of `Command::spawn`."
+    doc = "On other targets, `run` follows the platform contract of `Command::spawn`."
 )]
 pub fn run(
     program: &OsStr,
