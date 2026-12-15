@@ -3,7 +3,9 @@
 //! pair.
 
 use super::action::ActionKind;
-use super::checker::check;
+use super::bounds::SearchBudget;
+use super::checker::{check, check_within};
+use super::content::Geometry;
 use super::coverage::Cover;
 use super::golden::*;
 use super::history::History;
@@ -4217,6 +4219,8 @@ enum Across {
     Covered,
     CoveredAheadOfTheRestore,
     Uncovered,
+    CoveredAlone,
+    Alone,
 }
 
 fn restored_across_the_hits_response(across: Across, refused: bool) -> (History, OpId) {
@@ -4250,11 +4254,15 @@ fn restored_across_the_hits_response(across: Across, refused: bool) -> (History,
     s.evict(K, A);
     let open = s.begin_lookup(K, ClockSample::Seconds(1));
     invalidate(&mut s, Across::CoveredAheadOfTheRestore);
-    let again = s.open(later, ActionKind::Restore, K, Some(A));
+    let alone = matches!(across, Across::CoveredAlone | Across::Alone);
+    let again = (!alone).then(|| s.open(later, ActionKind::Restore, K, Some(A)));
     invalidate(&mut s, Across::Covered);
+    invalidate(&mut s, Across::CoveredAlone);
     let hit = s.end_lookup(open, HIT, Some(A));
     s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
-    s.close(again, None);
+    if let Some(again) = again {
+        s.close(again, None);
+    }
     let served = edited(&s.finish(), |rows| {
         for row in rows.iter_mut().filter(|row| row.op == later) {
             row.cut = Some(OTHER_CUT);
@@ -4335,4 +4343,60 @@ fn a_cover_that_a_restore_across_the_hits_response_can_precede_leaves_the_hit_ex
         unexpected.push(format!("CoveredAheadOfTheRestore: {:?}", check(&served)));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn a_cover_inside_the_hit_counts_where_a_removal_took_out_each_restore_the_hit_can_follow() {
+    let judged = |across: Across| {
+        let (served, hit) = restored_across_the_hits_response(across, false);
+        let rows = served.rows();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        let alone = across != Across::Covered;
+        assert_eq!(restores.len(), if alone { 1 } else { 2 }, "{across:?}");
+        assert!(restores[0].responded < eviction.responded, "{across:?}");
+        assert!(eviction.responded < lookup.invoked, "{across:?}");
+        assert!(eviction.records_event() && !eviction.evidence.is_recovery());
+        assert_eq!(
+            invalidation.is_some(),
+            across != Across::Alone,
+            "{across:?}"
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert!(lookup.invoked < invalidation.invoked, "{across:?}");
+            assert!(invalidation.responded < lookup.responded, "{across:?}");
+        }
+        let mut zero = SearchBudget::new(0);
+        let unsearched = check_within(&served, Geometry::GOLDEN, &mut zero);
+        (unsearched, check(&served), hit)
+    };
+    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let (unsearched, searched, hit) = judged(Across::CoveredAlone);
+    let Verdict::Violation(failed) = unsearched else {
+        panic!("a cover and no restore the hit can follow: {unsearched:?}");
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, revived, hit)
+    );
+    let refused = rule(&searched).map(|(obligation, _)| obligation);
+    assert_eq!(refused, Some(Obligation::History), "{searched:?}");
+    let (unsearched, searched, _) = judged(Across::Alone);
+    assert_eq!(unsearched, spent);
+    let refused = rule(&searched).map(|(obligation, _)| obligation);
+    assert_eq!(refused, Some(Obligation::History), "{searched:?}");
+    let (unsearched, searched, _) = judged(Across::Covered);
+    assert_eq!(unsearched, spent);
+    assert!(matches!(searched, Verdict::Pass(_)), "{searched:?}");
 }
