@@ -163,8 +163,9 @@ impl crate::bind::Metadata for Unanswered {
     }
 }
 
-/// The local source of a gated tenure over `lock`: it reads the state directory's record under the binding
-/// [`local_binding`] gives and the key of the demanded pair.
+/// The local source of a gated tenure over `lock`. Its read refuses a record whose binding differs from the
+/// one [`local_binding`] gives, or whose key's incarnation differs from the demanded pair's; the tenure's
+/// preflight compares the whole pair.
 pub(crate) fn local_records<'r>(
     lock: &'r crate::bind::OwnerLock,
     records: &Records<'r>,
@@ -178,6 +179,10 @@ pub(crate) fn local_records<'r>(
     }
 }
 
+/// The binding a gated tenure demands of the local record: the record's own, its attachment included, where
+/// the record reads and its instance and volume are the locked mappings file's; else the mappings file's
+/// instance and volume, each empty where the file gives none, with an empty attachment, which no record holds.
+/// So the tenure compares a record's attachment with nothing but itself.
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
     let mappings = lock.mappings().ok();
     let volume = (mappings

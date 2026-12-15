@@ -3,16 +3,20 @@
 Read this before you run, or change, a case of `storage::device::spdk::hardware_tests::gated::commands` on a cell
 of the network-disk kind (`ebs` in the code), or the gate file of an exercise that starts one. The cell's usage
 text, which a gated case prints with each exit of 2, states the cell's own variables and records; this guide
-states what the gated module adds.
+states what the gated module adds. `prepare` prints its own inputs between its reason and that text.
 
 ## What the cell must supply
 
-A cell starts each gated case with `env`, one `NAME=VALUE` word for each input, the test executable, `--ignored`,
-`--exact`, the case's full name and `--nocapture`.
+A cell starts the gated cases `prepare` and `start` with `env`, one `NAME=VALUE` word for each input, the test
+executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and `--nocapture`. The
+gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
+none and exits 0, so a step counts as run by what its case prints beside its exit status.
 
-The exercise's gate file, which the cell holds outside this repository, lists the steps of one cycle of an
-exercise that starts the cache's own owner. In order they are `wipe`, `prepare`, `start`, `fill@instant`,
-`!interrupt`, `!await`, `!start`, `check`, `stop` and `release`.
+The gate file of the exercise `power-interruption`, which the cell holds outside this repository, lists the
+steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`, `!interrupt`, `!await`,
+`!start`, `check`, `stop` and `release`; `@instant` and the mark `!` are that file's own notation. `prepare`
+takes the same place, behind the wipe and ahead of the first `start`, in a cycle of any exercise that starts
+the cache's own owner.
 
 - **`wipe`** removes the state directory's entries: the host-local record `authority`, the cell's own records and
   the soak store's directory. The state directory stands on the host's system disk.
@@ -23,27 +27,47 @@ exercise that starts the cache's own owner. In order they are `wipe`, `prepare`,
 
   | Variable | Value |
   | --- | --- |
-  | `KESTRIKE_CELL_STATE` | the state directory, as every cell command takes it |
+  | `KESTRIKE_CELL_STATE` | the state directory, by the cell's rule for its path, the room for `/owner.sock` included |
   | `KESTRIKE_CELL_INSTANCE` | the owner host's instance ID: `i-` and 8 or 17 lowercase hexadecimal digits |
   | `KESTRIKE_CELL_VOLUME` | the volume's ID as the mappings file records it: `vol-` and 1 to 17 lowercase hexadecimal digits. The cell's other kinds read the same variable in their own forms. |
   | `KESTRIKE_CELL_ATTACHMENT` | the control-plane attachment ID: 1 to 63 bytes of ASCII letters, digits and `-_:./` |
 
   The case holds the state directory's owner lock and lays the record through the repository's own writer, under
-  the pair a gated open demands, the gate fixture's own. It prints one line, `AUTHORITY` and the binding it laid
-  as a JSON object, and exits 0.
+  the pair a gated open demands, the gate fixture's own. It reads the record back from the state directory,
+  releases the lock, prints one line, `AUTHORITY` and the binding it laid as a JSON object, and exits 0. The
+  record is laid where the case exits 0 and its line stands in its output.
 
-  It lays once: beside a standing `authority` entry, readable or not, it writes nothing and exits 1. The second
-  `start` of a cycle so meets the record the first met, and a record lost between the two starts stays lost: the
-  second open is refused `local`.
+  It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
+  it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
+  between the two starts stays lost: the second open is refused `local`. Both hold for a cycle that runs its
+  steps in the order above, among commands that take the owner lock. The case cannot tell a wiped directory
+  from one whose record the cache removed, and its write replaces an entry that a writer outside the lock
+  places between its look and its write.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
-  directory, where the write returns an error and where its line does not print. It exits 2 for a word it cannot
-  take, for a cell device directory (`/var/lib/kestrike-cell`) that does not read, for a caller that is not root
-  in the host's PID namespace and for a state directory the cell's rule refuses.
+  directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
+  record does not read back and where its line does not print. Exit 1 rolls nothing back. Behind a line that
+  does not print the record is laid; behind a record that does not read back its entry stands; behind a write
+  error the entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of
+  1 the cell cuts the cycle and begins the next at `wipe`.
+
+  A record does not read back in two cases. The case ran under a file creation mask that clears an owner bit,
+  which leaves the entry another mode than 0600. Or a retained refusal of the cache for the same words, an
+  entry `authority-refused-*`, outlived the wipe: the wipe removes every entry of the state directory, the
+  cache's own among them.
+
+  It exits 2, ahead of the owner lock and with nothing written, for a word it cannot take, where the check of
+  the state path against the cell's device directory (`/var/lib/kestrike-cell`) cannot read that directory or
+  `/var/lib` for a cause other than an absent entry, for a caller that is not root in the host's PID namespace
+  and for a state directory the cell's rule refuses. These checks come first, so a word the case cannot take
+  exits 2 beside a standing record as well. Taking the owner lock can create `bind.lock`, which stays.
 
   The case checks the form of its words. An instance or a volume other than the one the mappings file records
-  is laid all the same, and the first `start` then refuses the open as `local`.
+  is laid all the same, and the first `start` then refuses the open as `local`. The attachment is compared
+  with nothing: a gated open takes the laid record's own, so any word of the form passes.
 - **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
-- The exercise's workload gives 32 keys (`KESTRIKE_CELL_KEYS`).
+- The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
+  `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the count is
+  2048, which a gated `start` refuses with 2.
