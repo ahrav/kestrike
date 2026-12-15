@@ -483,10 +483,13 @@ programs and models of the suffix, preserve, watermark and join families as the 
 state them; `run_recorded.json`, `join_cli_recorded.json` and `preserve_cli_recorded.json` list
 models alone. A header's
 `over.changed` lists each of those paths whose text the recording took changed from the second
-commit's: the watermark check program, whose two drop runs clear a capture of value 1 and which
-declares the runs and mutants of the floor's generation, and the watermark model, whose floor holds
-the generation of the adopting record. No commit holds the changed check program, since the tree
-holds no Python file. `watermark_recorded.json` names both blobs in `blobs`.
+commit's: the watermark check program and the watermark model, which hold the changes that the
+watermark family's cases and `quint/watermark.qnt` took behind that commit.
+`crates/kestrike-tools/src/quint_check/watermark_check_recorded.json` holds the changed check
+program's text, one line of the program a string of `lines`. The lines, each with a line feed behind
+it, are the text of the blob that the document's `recorded.blob` names, and `recorded.over` names the
+second commit and that commit's blob of the program. `watermark_recorded.json` names the program's
+blob and the model's in `blobs`.
 `frozen_blob` of `crates/kestrike-tools/src/quint_check/sweep_tests.rs` reads `over.blobs` of the
 sweep recording: it gives the changed text's blob for a path that recording's `over.changed` lists and
 the second commit's blob for the other paths of `over.paths`, and for every other path the blob of

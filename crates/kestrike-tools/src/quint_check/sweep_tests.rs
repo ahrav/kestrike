@@ -14,6 +14,7 @@ use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("sweep_recorded.json");
+const PROGRAM: &str = include_str!("watermark_check_recorded.json");
 const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
 const OVER_COMMIT: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
@@ -53,6 +54,32 @@ static OVER: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
 /// path the blob ID from `FROZEN_COMMIT`.
 pub(super) fn frozen_blob(path: &str) -> &'static str {
     OVER.get(path).unwrap_or_else(|| &BLOBS[path])
+}
+
+#[test]
+fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
+    let doc = json::parse_unique(PROGRAM).unwrap();
+    let (path, second) = OVER_WATERMARK[1];
+    let head = get(&doc, "recorded");
+    assert_eq!(text(get(head, "path")), path);
+    let over = get(head, "over");
+    assert_eq!(text(get(over, "commit")), OVER_COMMIT);
+    assert_eq!(text(get(over, "blob")), second);
+    let lines = array(get(&doc, "lines"));
+    assert!(!lines.is_empty());
+    let mut program = String::new();
+    for line in lines {
+        let line = text(line);
+        assert!(!line.contains(['\n', '\r']), "{line:?}");
+        program.push_str(line);
+        program.push('\n');
+    }
+    let id = blob_id::<sha1::Sha1>(program.as_bytes());
+    assert_eq!(id, text(get(head, "blob")));
+    assert_eq!(id, frozen_blob(path));
+    assert_ne!(id, second);
+    let short = &program[..program.len() - 1];
+    assert_ne!(blob_id::<sha1::Sha1>(short.as_bytes()), id);
 }
 
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
