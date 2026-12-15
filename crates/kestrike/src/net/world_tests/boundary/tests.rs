@@ -354,7 +354,7 @@ fn witnessed_behind(
     let counted = counted(ran, label)?;
     let issued = stranger_read(ran).map(|got| got.issued);
     let turns = [relaunched, judged, issued];
-    if relaunched.is_none() || !turns.is_sorted_by(|before, after| before < after) {
+    if turns.contains(&None) || !turns.is_sorted_by(|before, after| before < after) {
         return Err(format!(
             "{label}: the owner relaunched at turn {relaunched:?}, the restore was judged at turn {judged:?}, the read issued at turn {issued:?}"
         ));
@@ -536,6 +536,16 @@ fn a_run_edited_out_of_the_restart_turn_order_fails_the_witness() {
     let [relaunched, judged] = premises;
     let issued = stranger_read(&ran).map(|got| got.issued);
     let at = issued.expect("the run collected the stranger's read");
+    // The three turns of the order completed the steps the witness names.
+    let script = stranger_behind_restart(ROOT, true).1.script;
+    let completed = |turn: Option<usize>| {
+        let turn = &ran.report.turns[turn?];
+        completed_step(&turn.event, turn.outcome).map(|step| script[step as usize].name)
+    };
+    assert_eq!(
+        [relaunched, judged, issued].map(completed),
+        [Some("relaunch"), Some("judge-warm"), Some("get-stranger")]
+    );
     let order = |[relaunched, judged]: [Option<usize>; 2], issued: Option<usize>| {
         Err(format!(
             "{label}: the owner relaunched at turn {relaunched:?}, the restore was judged at turn {judged:?}, the read issued at turn {issued:?}"
@@ -575,11 +585,13 @@ fn a_run_edited_out_of_the_restart_turn_order_fails_the_witness() {
 
 /// The restart run's tape replays every turn: an execution that reads each
 /// decision from the tape of the first takes the same turns and leaves the
-/// same state after each. Each warm load of the run that ends `Open` runs
-/// its busy shares on scoped workers, whose schedule is the host's and
-/// stands on no tape, so the two executions sample that schedule twice. No
-/// bundle records the run, so this replay in one process stands where a
-/// listed history has its recorded bundle's replay.
+/// same sampled state (`Ran::seen`) after each. Two inputs stand on no
+/// tape: the schedule of the scoped workers that run the busy shares of
+/// each warm load that ends `Open`, which is the host's, and the thread's
+/// fixture session sequence, under which the second execution runs later
+/// sessions. The two executions sample that schedule twice. No bundle
+/// records the run, so this replay in one process stands where a listed
+/// history has its recorded bundle's replay.
 #[test]
 fn the_restart_run_replays_its_tape_turn_for_turn() {
     let (ran, first, _) = restart_ran(ROOT, true, Plant::None);
@@ -590,7 +602,7 @@ fn the_restart_run_replays_its_tape_turn_for_turn() {
     let (again, second, _) = mixed_run(replay, &profile, plan, goal, LIMITS, &mut ());
     assert_eq!((second, again.report.end), (None, End::Done));
     assert_eq!(again.report.turns, turns, "the tape replays every turn");
-    assert_eq!(again.seen, seen, "and each turn leaves the same state");
+    assert_eq!(again.seen, seen, "and each turn samples the same state");
     again.finish();
 }
 
@@ -675,7 +687,7 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
 /// one read the plant reaches, and it stands behind the relaunch and the
 /// restore judgment. The run ends in the unpublished-hit rule, and the
 /// case over planted runs reports the restart run's failure under its own
-/// label beside the standing run's, each on the root it ran.
+/// label beside the standing run's, each under the root the case passed.
 #[test]
 fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
@@ -688,7 +700,7 @@ fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublis
     assert_eq!(hit.outcome, Outcome::Complete);
     let turns = [relaunched, judged, Some(hit.issued)];
     assert!(
-        relaunched.is_some() && turns.is_sorted_by(|before, after| before < after),
+        !turns.contains(&None) && turns.is_sorted_by(|before, after| before < after),
         "{turns:?}: the planted read was issued behind the relaunch and the restore judgment"
     );
     for root in [1, ROOT] {
