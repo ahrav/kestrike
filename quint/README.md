@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,607 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,608 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -146,12 +146,13 @@ for the runner and judge contracts.
 
 ### Writing replay traces
 
-The trace writers `binder_fixtures`, `burst_fixtures`, `creation_fixtures`,
-`detect_route_fixtures`, `detect_witness_fixtures`, `escrow_fixtures`,
-`extent_fixtures`, `fill_fixtures`, `gate_fixtures`, `grace_fixtures`,
-`keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`, `pool_fixtures`,
-`put_fixtures`, `read_fixtures`, `reclaim_fixtures`, `register_fixtures`,
-`settle_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
+The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
+`creation_fixtures`, `detect_route_fixtures`, `detect_witness_fixtures`,
+`escrow_fixtures`, `extent_fixtures`, `fill_fixtures`, `gate_fixtures`,
+`grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
+`pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
+`register_fixtures`, `settle_fixtures`, `visit_fixtures` and
+`watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -2190,6 +2191,59 @@ the cursor already passed, releasing a live entry before the hook, and, on
 `cxT1`'s recipe, a load that admits nothing and raises no alarm and a load
 that installs each entry under another incarnation (both judged by
 `LoadRetains`). These are finite checks at the stated bounds.
+
+### Replay against a live storage
+
+`crates/kestrike/src/storage/capture_replay_fixtures` holds four directed
+traces of the unchanged model, 43 steps together, one for each recipe the
+capture family declares: `reuse` (13 steps, the recipe of `cxT1`),
+`boundExcluded` (9, `capture-bind-start-publish-scan`), `overflow` (10,
+`capture-overflow`) and `visited` (11, the schedule of the cursor mutant).
+Each carries its recipe, its step count and the model's SHA-256, and none is
+seeded. `capture_fixtures` writes them.
+
+`crates/kestrike/src/storage/capture_replay_tests.rs` drives a heap `Storage`
+of the model's shape, three slots over four payload units with the one-unit
+reserve, and its capture pass through every recorded step. `bind` points the
+claim cursor at the slot and completes a reservation, `publish` publishes the
+bound owner, `start` starts a pass with a side list of two entries, `remove`
+is the exact removal, `release` certifies once and services until the slot
+returns, `scan` visits one slot, `complete` takes the side list and finishes
+the pass, `crash` drops the storage and keeps the checkpoint's entries through
+an encode and a decode, and `load` is the batch guard, `guarded_load`, over
+those entries. `remove`, `release` and `complete` are several calls where the
+model takes one step, and the comparison follows the last call.
+
+After each step the replay compares the live, bound and retiring entries by
+slot, the free units through a map from each model unit to the extent its
+reservation took, the free and owned counts of the raw ledger, the insert
+clock, `t0`, the cursor, the entries emitted so far, the side list's length
+and at `complete` its entries, the abandonment and the checkpoint; from
+`crash` on it compares the decoded checkpoint, and at `load` the guard's
+verdict and the entries it admits. A mismatch names the trace, the state's
+index and the component. The replay reads `t0` from the insert clock at the
+`start`, since the pass has no reader of it once it is abandoned or finished.
+Two mappings stand between the model's sets and a slot's words: a completed
+owner's slot reads resident with a zero step word ahead of its publication,
+and a removal clears the step word where the model's retiring entry keeps its
+insertion step. No step of the four traces disagrees.
+
+Together the traces take each of the nine choices of `step`. They do not
+reach the install of a load, so the model's `bound`, `free` and ledger after
+`load` stand against no storage; a step after `load`; or a `remove` with no
+pass in flight, of a member published after the start, or after the
+abandonment. The publication proof, which refuses a cut across a change the
+suffix did not record, a stage's unit writes and the journal lie outside the
+model and the replay.
+
+A driver that drops a `scan` or a `release` fails at that state, a trace with
+one recorded value changed fails at the state it changes, a trace of another
+model text is refused as `fixture model digest`, and a trace whose state
+count differs from its steps as `fixture steps`. The `capture-replay` case
+makes the traces again with `capture_fixtures`, requires each to equal its
+committed fixture byte for byte and replays them, so a changed model fails
+it. The replay is a simulation result: it shows agreement on these four
+schedules and is exhaustive over no bound of the model or of the code.
 
 ## Preservation model
 

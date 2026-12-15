@@ -15,7 +15,8 @@
 //! recorded digest.
 //!
 //! Every other row is compared strictly, so a change that moves the registry's cases removes the
-//! rows that rest on them in the same change and names them with the reason.
+//! rows that rest on them in the same change and names them with the reason. [`MOVED`] names the
+//! rows that left that way.
 //!
 //! Stream and changed-file comparisons use normalized text decoded as UTF-8 with replacement.
 //! For inline records, [`incidental`] also normalizes usage blocks, program prefixes and OS-error
@@ -54,19 +55,54 @@ const COMMIT: &str = "4494d456b96cb52fcb07f995ac13388bd4719ed1";
 /// `BLOB` identifies the script blob at that commit.
 const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
 
-/// `ROWS` pairs each word with the count of rows the document holds for it.
-const ROWS: [(&str, usize); 6] = [
-    ("shard", 6),
-    ("judge", 85),
-    ("pins", 85),
-    ("derive", 83),
-    ("outcomes", 1),
+/// `ROWS` pairs each word with the count of rows the document holds for it. The word `outcomes`
+/// held one row, which [`MOVED`] names.
+const ROWS: [(&str, usize); 5] = [
+    ("shard", 5),
+    ("judge", 62),
+    ("pins", 62),
+    ("derive", 60),
     ("properties", 48),
 ];
 
 /// [`held`] compares `NAMES` with the SHA-256 hex digest of the document's `<word> <name>` lines,
 /// one per row in document order.
-const NAMES: &str = "ce0648f2114458c9279411ece887d523a5ecf76aa82da98efa9d9ba9fdf20c72";
+const NAMES: &str = "b66df99518cd2c9320dfc56a0ea16979738b38cf9fc0cd3fd66de4bc67c57072";
+
+/// `MOVED` names the rows that the document held at [`COMMIT`] and holds no longer. Each rested on
+/// the set of cases the registry named there, and left in the change that gave the capture family
+/// its replay case, `capture-replay`, which that set lacks. `shard_1_lists_its_cases` held the
+/// listing of the shard the new case joins, and `the_runner_s_cases_stand_with_their_outcomes`, the
+/// one row of the word `outcomes`, held every case with its outcome. Each other name stood once for
+/// each of `judge`, `pins` and `derive`, over evidence with one result for each case of that set:
+/// the tool finds the new case missing from it before it reaches the row's own subject.
+const MOVED: [&str; 25] = [
+    "shard_1_lists_its_cases",
+    "the_runner_s_cases_stand_with_their_outcomes",
+    "a_case_without_its_files_is_a_tool_failure",
+    "a_case_without_its_log_is_a_mismatch",
+    "a_connect_replay_of_fewer_traces_is_a_mismatch",
+    "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it",
+    "a_join_under_a_github_run_credits_every_case",
+    "a_join_under_a_host_run_credits_every_case",
+    "a_log_the_runner_refuses_is_a_mismatch",
+    "a_loop_on_a_case_that_declares_none_is_a_mismatch",
+    "a_missing_case_is_a_tool_failure",
+    "a_negative_time_is_malformed_evidence",
+    "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    "a_repeated_case_is_a_tool_failure",
+    "a_retained_input_that_differs_is_a_tool_failure",
+    "a_summary_other_than_the_log_s_is_a_mismatch",
+    "a_time_that_is_no_number_is_malformed_evidence",
+    "a_tlc_case_without_a_port_is_a_mismatch",
+    "an_average_that_is_not_finite_is_malformed_evidence",
+    "an_exit_status_against_the_outcome_is_a_mismatch",
+    "an_exit_status_that_is_no_integer_is_a_mismatch",
+    "an_extra_case_is_a_tool_failure",
+    "another_command_is_a_mismatch",
+    "complete_evidence_credits_every_case",
+    "other_inputs_are_a_tool_failure",
+];
 
 /// `LANE` lists the lane's file names in an evidence directory and in a shard's directory.
 const LANE: [&str; 9] = [
@@ -97,8 +133,8 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
-/// The six replays of a word and the control that alters a verdict each run in a process of their
-/// own, so the cases of this module together run at most seven times as many.
+/// The five replays of a word and the control that alters a verdict each run in a process of their
+/// own, so the cases of this module together run at most six times as many.
 const STARTS: usize = 7;
 
 /// `APART` marks a process that [`apart`] started to run one case of this module.
@@ -1425,14 +1461,6 @@ fn derive_gives_what_the_script_s_function_gave_on_each_row() {
 }
 
 #[test]
-fn outcomes_gives_what_the_script_s_runner_gave() {
-    apart(
-        stringify!(outcomes_gives_what_the_script_s_runner_gave),
-        || settled("outcomes"),
-    );
-}
-
-#[test]
 fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
     apart(
         stringify!(properties_gives_what_the_verifier_s_function_gave_on_each_model),
@@ -1556,6 +1584,17 @@ fn each_retired_row_stands_in_the_document() {
     assert_eq!(words(RETIRED[4]), ["judge"]);
 }
 
+/// No row that left with the registry's cases stands in the document, under any word.
+#[test]
+fn no_moved_row_stands_in_the_document() {
+    let document = recorded();
+    for name in MOVED {
+        let held = document.rows.iter().filter(|row| row.name == name);
+        assert_eq!(held.count(), 0, "{name}");
+    }
+    assert!(document.rows.iter().all(|row| row.word != "outcomes"));
+}
+
 /// The control removes one refusing row from the document: the replay of its word then fails
 /// ahead of every start, on the count of the word's rows.
 #[test]
@@ -1564,7 +1603,7 @@ fn a_document_without_one_of_its_refusing_rows_fails_the_replay() {
     let rows = document.rows.len();
     document
         .rows
-        .retain(|row| !(row.word == "judge" && row.name == "a_missing_case_is_a_tool_failure"));
+        .retain(|row| !(row.word == "judge" && row.name == "a_missing_identity_is_a_tool_failure"));
     assert_eq!(document.rows.len(), rows - 1, "the document holds the row");
     let refusal = replayed(&document, "judge", &|_| true).expect_err("a missing row is refused");
     assert!(refusal.starts_with("the document holds "), "{refusal}");

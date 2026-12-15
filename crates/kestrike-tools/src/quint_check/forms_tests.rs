@@ -531,11 +531,14 @@ pub(super) fn probe_unbound_argv(document: &str, name: &str) {
         let n = &case.fields().name;
         assert_eq!(text(object(row).get("name").unwrap()), n, "{name}");
         let recorded = array(object(row).get("argv").unwrap());
+        // A replay's command starts the test runner and names none of the three.
+        let replay = case.fields().command == Command::Replay;
         for (port, endpoint) in [(Some(4242), "127.0.0.1:4242"), (None, "127.0.0.1:None")] {
             let wanted: Vec<OsString> = recorded
                 .iter()
                 .enumerate()
                 .map(|(at, word)| match (at, text(word)) {
+                    (_, word) if replay => word.into(),
                     (0, _) => "/opt/q".into(),
                     (_, "/evidence/tlc.json") => "/run/x/tlc.json".into(),
                     (_, "127.0.0.1:9999") => endpoint.into(),
