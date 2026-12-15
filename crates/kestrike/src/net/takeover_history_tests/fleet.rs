@@ -1832,9 +1832,9 @@ impl Report {
     /// configuration's scenario: a copy whose `recon.incarnations` is emptied is judged as a run with no
     /// reconciler, its settle verdict by the withdrawn rule or the restart bound, with no census verdict.
     pub(crate) fn judged(&self) -> Verdicts {
-        let (config, evidence) = (&self.config, &self.evidence);
+        let (config, rows) = (&self.config, (&self.shards[..], &self.evidence));
         let faults = (&self.volumes, &self.end_faults());
-        judge(config, self.crashes, evidence, &self.recon, faults)
+        judge(config, self.crashes, rows, &self.recon, faults)
     }
 
     /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
@@ -2259,7 +2259,7 @@ impl From<Refusal> for Stopped {
 fn judge(
     config: &Config,
     crashes: u32,
-    evidence: &Evidence,
+    (shards, evidence): (&[ShardReport], &Evidence),
     recon: &ReconLog,
     faults: (&volumes::VolumeLog, &oracles::EndFaults),
 ) -> Verdicts {
@@ -2269,9 +2269,18 @@ fn judge(
         .map(|row| row.shard.get())
         .collect();
     rostered.sort_unstable();
+    let swept = |row: &oracles::Retention| {
+        let mut logged = (shards.iter()).filter(|shard| shard.placement.shard == row.shard);
+        let (Some(shard), None) = (logged.next(), logged.next()) else {
+            return false;
+        };
+        let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
+        sweeps.eq(row.sweeps.iter().copied())
+    };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
         _ if !rostered.into_iter().eq(1..=config.shape.shards) => Verdict::Unrun(oracles::UNSWEPT),
+        _ if !evidence.retention.iter().all(swept) => Verdict::Unrun(oracles::UNSWEPT),
         judged => judged,
     };
     Verdicts {

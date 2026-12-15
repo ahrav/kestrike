@@ -218,16 +218,38 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         report.evidence.retention[other] = report.evidence.retention[third].clone();
     });
     assert_eq!(copied.evidence.retention.len(), rows);
-    let unrostered = [
+    let relabeled = altered(&|report| {
+        report.shards[other].recoveries.clear();
+        let shard = report.evidence.retention[other].shard;
+        report.evidence.retention[other] = oracles::Retention {
+            shard,
+            ..report.evidence.retention[third].clone()
+        };
+    });
+    assert_eq!(relabeled.shards[other].recoveries, []);
+    assert_eq!(relabeled.evidence.retention[other].sweeps, [Some((8, 8))]);
+    let resized = altered(&|report| {
+        report.shards[other].recoveries[0].sweep = Some((9, 9));
+    });
+    assert_eq!(resized.evidence.retention[other].sweeps, [Some((8, 8))]);
+    let unbacked = [
         ("no retention row of another shard", &unlisted),
         (
             "a copy of a third shard's passing row in another shard's place",
             &copied,
         ),
+        (
+            "a copy of a third shard's passing row under the id of another shard that holds no recovery",
+            &relabeled,
+        ),
+        (
+            "a retention row whose sweep counts differ from those of its shard's recovery",
+            &resized,
+        ),
     ];
     let unswept = Verdict::Unrun(oracles::UNSWEPT);
     let mut credited = Vec::new();
-    for (name, report) in unrostered {
+    for (name, report) in unbacked {
         assert_eq!(hosts::expected(report), Verdict::Pass, "{name}");
         credited.extend(Some((name, report.credit())).filter(|(_, credit)| *credit != unswept));
     }
