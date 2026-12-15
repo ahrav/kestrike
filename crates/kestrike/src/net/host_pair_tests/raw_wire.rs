@@ -32,15 +32,15 @@
 //!   place once, at its place's length alone, and reads no order among them: an exchange is whole when every
 //!   DATA datagram of its object arrived, and a datagram the path doubled or cut counts for nothing. The
 //!   responder holds one exchange a slot and takes a request only where it is newer than the last one its slot
-//!   took: of a later sequence of the same pinger, or of another pinger, which a request names by the
-//!   microseconds its pinger read off the wall clock at its start. So a second copy of a request and a request
-//!   the path delivers behind a later one of its slot move nothing, a newer request replaces the slot's
+//!   took: of a later sequence of the same pinger, or of another pinger, which a request names by a word of
+//!   eight bytes its pinger drew from the system's randomness at its start. So a second copy of a request and a
+//!   request the path delivers behind a later one of its slot move nothing, a newer request replaces the slot's
 //!   exchange, and a second pinger started against one responder is served. The word tells pingers apart and
 //!   orders none: a request of an earlier pinger that the path delivers into a later pinger's run replaces its
-//!   slot's exchange, which then ends as a row `lost`. A pinger's sequences rise from one and do not wrap: each
-//!   of a run's five parts holds [`PART_ROWS`] rows at most. The responder drops a request whose object is empty
-//!   or longer than [`STRIPE`] DATA datagrams. The pinger takes a datagram only under its own word, its slot's
-//!   sequence and the kind its slot awaits.
+//!   slot's exchange, which then ends as a row `lost` unless the responder had sent its last datagram. A
+//!   pinger's sequences rise from one and do not wrap: each of a run's five parts holds [`PART_ROWS`] rows at
+//!   most. The responder drops a request whose object is empty or longer than [`STRIPE`] DATA datagrams. The
+//!   pinger takes a datagram only under its own word, its slot's sequence and the kind its slot awaits.
 //! - PREPARED: every datagram leaves a header buffer that stood before the part: a request its slot's own, and
 //!   a datagram of a queued run one of the end's [`BATCH`] batch headers, a copy of its slot's header that takes
 //!   a DATA datagram's place at the send. A DATA datagram carries a range of one arena buffer filled before the
@@ -89,11 +89,11 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -1147,6 +1147,14 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// The word a pinger names itself by: eight bytes of the system's randomness, so no two pingers share it, whatever
+/// their hosts' clocks and process numbers read.
+fn pinger_word() -> std::io::Result<u64> {
+    let mut word = [0; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut word)?;
+    Ok(u64::from_le_bytes(word))
+}
+
 /// Writes `line` to standard error itself, past the test harness's capture of what a case prints through the
 /// print macros, so a launcher reads the line while the case runs and behind a case that passed. A write that
 /// fails is returned and unwinds nothing, so it stands in no teardown's way.
@@ -1157,8 +1165,8 @@ fn observe(line: std::fmt::Arguments<'_>) -> std::io::Result<()> {
 /// The responder of the raw wire: it brings the owner host's port up, writes [`READY`] to standard error and
 /// answers each request of the pinger from prepared buffers until a SIGTERM or the serving time ends it, then
 /// stops the port with its proof and tears down in order. Behind the teardown it fails where one of its lines
-/// did not reach standard error, having served no turn without the readiness line, and where its transport
-/// started a recovery of the port.
+/// did not reach standard error, having served no turn and written no further line where the readiness line did
+/// not, and where its transport started a recovery of the port.
 #[test]
 #[ignore = "needs a cell: root, the owner host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and KESTRIKE_PEER"]
 fn the_owner_answers_prepared_datagrams() {
@@ -1186,11 +1194,14 @@ fn the_owner_answers_prepared_datagrams() {
     let report = link.report();
     let port = link.into_port();
     let after = port.allowances();
-    let told = observe(format_args!("observe: raw-wire transport {report:?}")).and_then(|()| {
-        observe(format_args!(
-            "observe: raw-wire allowances before {before:?} after {after:?}"
-        ))
-    });
+    let told = match ready {
+        Ok(()) => observe(format_args!("observe: raw-wire transport {report:?}")).and_then(|()| {
+            observe(format_args!(
+                "observe: raw-wire allowances before {before:?} after {after:?}"
+            ))
+        }),
+        Err(_) => Ok(()),
+    };
     let _undone = teardown(port, pools, registration, &arena);
     finish(env);
     drop(view);
@@ -1231,6 +1242,7 @@ fn the_client_times_prepared_datagrams() {
     let samples = Path::new(&samples);
     placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
     let rows = reserved(&plan, &tape).unwrap_or_else(|reason| panic!("{reason}"));
+    let word = pinger_word().unwrap_or_else(|error| panic!("/dev/urandom: {error}"));
     let (mappings, _lock) = mappings();
     dataplane!(mappings, env, arena, registration, view, pools, port);
     let before = port.allowances();
@@ -1242,9 +1254,7 @@ fn the_client_times_prepared_datagrams() {
         &view,
         source.expect("a buffer for the DATA payloads"),
     );
-    // The microseconds of the wall clock: two pingers of one host, started one behind the other, differ in them.
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    end.name_pinger(since.map_or(0, |since| since.as_micros() as u64));
+    end.name_pinger(word);
     let file = created(samples);
     let written = file
         .map_err(|error| format!("the samples file is not created new: {error}"))

@@ -10,8 +10,8 @@ use super::super::super::owner_tests::pool;
 use super::{
     ACK, DATA, End, FILL, HIT, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT, PLACE, PLAN, Pinger,
     Plan, REPLY, Request, SCAN, SLOTS, STRIPE, Stamp, Stamped, Tape, created, datagrams,
-    names_a_commit, part, part_rows, placed, reserved, room, run, stamp, stamped, totals,
-    unrecovered, vacant,
+    names_a_commit, part, part_rows, pinger_word, placed, reserved, room, run, stamp, stamped,
+    totals, unrecovered, vacant,
 };
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
@@ -444,8 +444,9 @@ fn sized<'a>(
         header: &header,
         payload: [Payload::EMPTY; 2],
     };
-    if let Some(range) = end.source.source(0..payload).filter(|_| payload > 0) {
-        datagram.payload[0] = Payload::Retained(range);
+    if payload > 0 {
+        let range = end.source.source(0..payload);
+        datagram.payload[0] = Payload::Retained(range.expect("the source holds the payload"));
     }
     assert_eq!(end.link.send(&[datagram]), Ok(1));
 }
@@ -1542,6 +1543,8 @@ fn the_responder_drops_a_request_older_than_its_slot_s_last_and_serves_a_second_
     );
     assert_eq!((far.slots[0].sequence, far.slots[0].out), (8, 22));
     // A second pinger, under its own word: its first request on slot 0 is of sequence 1, below the slot's 8.
+    // A pinger draws its word from the system's randomness, so two draws differ.
+    assert_ne!(pinger_word().unwrap(), pinger_word().unwrap());
     near.name_pinger(0x0000_0001_a1b2_c3d4);
     let mut pinger = Pinger::new(&mut near, vec![8240], storage(4));
     let now = Cell::new(0);
