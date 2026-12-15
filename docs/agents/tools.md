@@ -2052,6 +2052,13 @@ controls from `verification/obligations.json`.
   the selector's loaders read, one JSON object and a line feed, and exit 0. A refusal of a loader is exit
   2 with one line `select-tests: <words>`; `judged` exits 0 for every report it prints.
 
+Every command that loads the inventory, the registry and the catalog reads them by a walk from the top
+level, which refuses a symbolic link at each directory of a document's name and at the file: the refusal
+is exit 2 with `unreadable input <path>: <link> is a symbolic link`. The top level's own path is
+resolved with its links followed. `--catalog FILE` is walked from the top level where FILE lies below
+it, and otherwise from the root directory or the working directory, and a FILE with a `..` component
+behind that start is refused.
+
 Every command exits 120 where a write to a standard stream fails or ends short.
 
 ## The lane's reads

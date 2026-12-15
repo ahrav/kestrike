@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
@@ -33,6 +34,109 @@ fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
         Value::Object(object) => object.get(key).unwrap_or_else(|| panic!("{key} stands")),
         other => panic!("{other:?} is no object"),
     }
+}
+
+fn copied(scratch: &Scratch) -> PathBuf {
+    let made = scratch.0.join("top");
+    for file in [
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
+    ] {
+        let path = made.join(file);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::copy(top().join(file), path).expect("the file is copied");
+    }
+    made
+}
+
+fn relinked(top: &Path, name: &str) {
+    let held = format!("{name}-held");
+    fs::rename(top.join(name), top.join(&held)).expect("the directory is moved");
+    symlink(&held, top.join(name)).expect("the link is made");
+}
+
+fn refusal(path: &Path, link: &Path) -> String {
+    format!(
+        "select-tests: unreadable input {}: {} is a symbolic link\n",
+        path.display(),
+        link.display()
+    )
+}
+
+/// Matching the checkout's `inventory` output establishes a working baseline before `relinked`
+/// introduces the symlink.
+#[test]
+fn a_linked_directory_of_the_catalog_or_of_the_inventory_is_refused() {
+    for (directory, file) in [
+        ("verification", "verification/obligations.json"),
+        ("scripts", "scripts/test-inventory.json"),
+    ] {
+        let scratch = Scratch::new("selector-documents");
+        let made = copied(&scratch);
+        let whole = served_at(&made, &["inventory"]);
+        assert_eq!((whole.0, whole.2.as_str()), (0, ""), "{directory}");
+        assert_eq!(whole.1, served_at(&top(), &["inventory"]).1, "{directory}");
+        relinked(&made, directory);
+        let words = refusal(&made.join(file), &made.join(directory));
+        for args in [
+            &["inventory"][..],
+            &["registry", "--today", "9999-01-01"],
+            &["harness", "--module", "none"],
+        ] {
+            let (code, out, err) = served_at(&made, args);
+            assert_eq!((code, out.as_str()), (2, ""), "{directory} {args:?}");
+            assert_eq!(err, words, "{directory} {args:?}");
+        }
+    }
+}
+
+#[test]
+fn a_catalog_operand_is_walked_from_the_top_where_it_lies_below_it_and_from_the_root_otherwise() {
+    let scratch = Scratch::new("selector-documents");
+    let made = copied(&scratch);
+    let whole = served_at(&made, &["inventory"]);
+    assert_eq!((whole.0, whole.2.as_str()), (0, ""));
+    let outside = scratch.0.join("outside");
+    fs::create_dir(&outside).expect("the directory is made");
+    fs::copy(
+        made.join("verification/obligations.json"),
+        outside.join("catalog.json"),
+    )
+    .expect("the catalog is copied");
+    symlink("outside", scratch.0.join("alias")).expect("the link is made");
+    symlink("verification", made.join("alias")).expect("the link is made");
+    let served = |catalog: &Path| {
+        let operand = catalog.to_str().expect("UTF-8");
+        served_at(&made, &["inventory", "--catalog", operand])
+    };
+    for direct in [
+        outside.join("catalog.json"),
+        made.join("verification/obligations.json"),
+    ] {
+        assert_eq!(served(&direct), whole, "{direct:?}");
+    }
+    for (linked, link) in [
+        (
+            scratch.0.join("alias/catalog.json"),
+            scratch.0.join("alias"),
+        ),
+        (made.join("alias/obligations.json"), made.join("alias")),
+    ] {
+        let (code, out, err) = served(&linked);
+        assert_eq!((code, out.as_str()), (2, ""), "{linked:?}");
+        assert_eq!(err, refusal(&linked, &link), "{linked:?}");
+    }
+    let reached = scratch.0.join("reached");
+    symlink("top", &reached).expect("the link is made");
+    assert_eq!(served_at(&reached, &["inventory"]), whole);
+    let below = reached.join("verification/obligations.json");
+    let operand = below.to_str().expect("UTF-8");
+    let through = served_at(&reached, &["inventory", "--catalog", operand]);
+    assert_eq!(through, whole);
+    let (code, out, err) = served(&below);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert_eq!(err, refusal(&below, &reached));
 }
 
 #[test]

@@ -21,8 +21,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    DEFAULT_BLOCK, READ_BYTES, Status, block_of, bytes_of, in_blocks, read, read_through,
-    read_within, status_of, without_ansi, zeroed,
+    DEFAULT_BLOCK, READ_BYTES, Status, anchored, block_of, bytes_of, in_blocks, read,
+    read_plain_walked, read_through, read_walked, read_within, status_of, without_ansi, zeroed,
 };
 use crate::classes::compiled;
 use crate::fixtures::close;
@@ -1124,4 +1124,80 @@ fn the_bytes_between_the_classes_end_no_sequence() {
             assert_eq!(without_ansi(text.clone()), text);
         }
     }
+}
+
+/// The successful `read` distinguishes `read_walked`'s symlink refusal from a target lookup failure.
+#[test]
+fn a_walked_read_refuses_a_linked_directory_below_its_top_and_names_the_link() {
+    let row = row("a link in the directories of the path");
+    let scratch = Scratch::new("selector-input");
+    let path = made(row, &scratch);
+    let text = expected(row, &path);
+    assert_eq!(written(&read(&path)), text);
+    let link = Text::from_os(scratch.0.join("via").as_os_str());
+    let words = format!("{} is a symbolic link", link.to_str().expect("UTF-8"));
+    for top in [scratch.0.as_path(), Path::new("/"), Path::new("elsewhere")] {
+        assert_eq!(
+            written(&read_walked(top, &path)),
+            refusal_at(&path, &words),
+            "{top:?}"
+        );
+    }
+    let real = scratch.0.join("real/input");
+    assert_eq!(written(&read_walked(&scratch.0, &real)), text);
+    assert_eq!(written(&read_walked(Path::new("elsewhere"), &real)), text);
+    assert_eq!(written(&read_walked(&scratch.0.join("via"), &path)), text);
+}
+
+#[test]
+fn a_walk_starts_at_the_top_the_root_directory_or_the_working_directory() {
+    for (top, path, root, name) in [
+        (
+            "/top",
+            "/top/verification/file",
+            "/top",
+            "verification/file",
+        ),
+        ("/top/../top", "/top/../top/file", "/top/../top", "file"),
+        ("/top", "/topmost/file", "/", "topmost/file"),
+        ("/top", "/other/file", "/", "other/file"),
+        ("/top", "other/file", ".", "other/file"),
+        ("top", "top/file", "top", "file"),
+        (".", "./file", ".", "file"),
+        ("", "file", ".", "file"),
+        ("/top", "/top", "/top", ""),
+    ] {
+        assert_eq!(
+            anchored(Path::new(top), Path::new(path)),
+            (Path::new(root), Path::new(name)),
+            "{top:?} {path:?}"
+        );
+    }
+}
+
+#[test]
+fn a_walked_path_with_a_parent_component_or_with_no_name_below_its_root_is_refused() {
+    let row = row("a link in the directories of the path");
+    let scratch = Scratch::new("selector-input");
+    made(row, &scratch);
+    let top = scratch.0.as_path();
+    let below = format!("it names no file below {}", top.to_str().expect("UTF-8"));
+    for path in [top.join("real/../real/input"), top.to_owned()] {
+        assert_eq!(written(&read_walked(top, &path)), refusal_at(&path, &below));
+    }
+    let outside = Path::new("../input");
+    assert_eq!(
+        written(&read_walked(top, outside)),
+        refusal_at(outside, "it names no file below .")
+    );
+}
+
+#[test]
+fn a_plain_walked_read_keeps_the_control_sequences_a_walked_read_removes() {
+    let scratch = Scratch::new("selector-input");
+    let path = scratch.0.join("input");
+    fs::write(&path, "a\x1b[0mb\r\n").expect("the file is written");
+    let text = |result: Result<Text, Error>| result.expect("the file reads");
+    assert_eq!(text(read_walked(&scratch.0, &path)), "ab\n");
+    assert_eq!(text(read_plain_walked(&scratch.0, &path)), "a\x1b[0mb\n");
 }
