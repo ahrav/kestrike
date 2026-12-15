@@ -810,7 +810,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
             ReportError::Field,
         ),
         (
-            "the gate reason inventory, a command's decision",
+            "the gate reason inventory beside halted",
             &[(gate + 1, reasons)],
             0,
             ReportError::Field,
@@ -1123,6 +1123,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Verifying), Some(Reason::HostCap)),
         (Some(State::Held), Some(Reason::Store)),
         (Some(State::Held), Some(Reason::Rebuilding)),
+        (Some(State::Held), Some(Reason::Inventory)),
         (Some(State::Halted), Some(Reason::ProgressUnverified)),
         (Some(State::Done), None),
     ];
@@ -1150,9 +1151,12 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Held), Some(Reason::Owns)),
         (Some(State::Halted), Some(Reason::Owns)),
         (Some(State::Verifying), Some(Reason::Owns)),
-        (Some(State::Held), Some(Reason::Inventory)),
         (Some(State::Halted), Some(Reason::Inventory)),
         (Some(State::Verifying), Some(Reason::Inventory)),
+        (Some(State::Admitting), Some(Reason::Inventory)),
+        (Some(State::Done), Some(Reason::Inventory)),
+        (Some(State::Idle), Some(Reason::Inventory)),
+        (None, Some(Reason::Inventory)),
     ];
     for (state, reason) in refused {
         assert_eq!(
