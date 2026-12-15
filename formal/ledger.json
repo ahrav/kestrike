@@ -160,7 +160,7 @@
     },
     {
       "item": "d-standing-preserve-barrier-gated-reuse-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
