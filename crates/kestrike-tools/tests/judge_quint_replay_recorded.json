@@ -13,11 +13,22 @@
     "quint/watermark.qnt",
     "quint/watermark_check.py"
    ],
+   "blobs": {
+    "quint/join_check.py": "77f91bf5fcce4a45f8a764fa25719ee92ad4e3d7",
+    "quint/joins.qnt": "6e0766427d208b306860e9341c89b018fa850242",
+    "quint/preserve.qnt": "dfab7f6a97d35f712bcc14be6aa22c36dac5e54d",
+    "quint/preserve_check.py": "5a68f5d4ecce2706de7169b62ccec3b2192ac13b",
+    "quint/suffix.qnt": "54790127e25dac81b54c3fdfbb7812527b3c68bd",
+    "quint/suffix_check.py": "470c4c1ec6b82bcc86154e779538364ed708b53b",
+    "quint/watermark.qnt": "62ceb601bfaa0b594b0d266038768afc815bc9f8",
+    "quint/watermark_check.py": "bdf9059694b0bc1874aa543c8305f7575f7d98b1"
+   },
    "registry": "verification/quint/expected.json",
    "changed": [
     "quint/watermark.qnt",
     "quint/watermark_check.py"
-   ]
+   ],
+   "step": "step 5 of command"
   },
   "script": {
    "path": "scripts/judge-quint.py",
@@ -36,7 +47,7 @@
    "sha256": "b9c39783fac8eb4b9066de051bdfaf5688b19924edff4142885e6c23375601f7"
   },
   "python": "3.9.25",
-  "command": "python3 -I -B -c \"$PROGRAM\" \"$PROGRAM\" 4494d456b96cb52fcb07f995ac13388bd4719ed1 > crates/kestrike-tools/tests/judge_quint_replay_recorded.json, run at the top of a clean worktree of that commit, with PROGRAM the text under program",
+  "command": "1. A new checkout TREE at the base 4494d456b96cb52fcb07f995ac13388bd4719ed1. 2. In TREE, `git restore --source 0bfaba22bc25f1423b80b7ae1a0d2228402707c0 --worktree -- quint/join_check.py quint/joins.qnt quint/preserve.qnt quint/preserve_check.py quint/suffix.qnt quint/suffix_check.py quint/watermark.qnt quint/watermark_check.py`, then, for each path of over.changed, the text of its blob of over.blobs written at that path, and the registry of SHA-256 b9c39783fac8eb4b9066de051bdfaf5688b19924edff4142885e6c23375601f7 written at verification/quint/expected.json: the model's text is `model` of the head of crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check program's is the lines of crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line feed behind it, and the registry is the one of the commit that holds these rows. 3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for verification/quint/expected.json and for each path of over.paths, and no other line; `git hash-object PATH` gives the blob over.blobs names for each path: quint/join_check.py 77f91bf5fcce4a45f8a764fa25719ee92ad4e3d7, quint/joins.qnt 6e0766427d208b306860e9341c89b018fa850242, quint/preserve.qnt dfab7f6a97d35f712bcc14be6aa22c36dac5e54d, quint/preserve_check.py 5a68f5d4ecce2706de7169b62ccec3b2192ac13b, quint/suffix.qnt 54790127e25dac81b54c3fdfbb7812527b3c68bd, quint/suffix_check.py 470c4c1ec6b82bcc86154e779538364ed708b53b, quint/watermark.qnt 62ceb601bfaa0b594b0d266038768afc815bc9f8, quint/watermark_check.py bdf9059694b0bc1874aa543c8305f7575f7d98b1; `sha256sum verification/quint/expected.json` gives b9c39783fac8eb4b9066de051bdfaf5688b19924edff4142885e6c23375601f7. 4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" 4494d456b96cb52fcb07f995ac13388bd4719ed1`, its standard output written to a new file outside TREE, with PROGRAM the text under program and LIFTED that text with its one line `assert git(\"status\", \"--porcelain\", \"--untracked-files=all\") == \"\", \"the worktree holds a change\"` replaced by the line `pass`: the program's assertion of a clean worktree is lifted for the overlay, and the check of step 3 stands in its place. 5. The head the program prints holds no over, and its normalization ends ahead of the two entries on incidental data: this step lays over behind commit, sets command to this text and appends those two entries to normalization.",
   "normalization": [
    "`<scratch>` stands for the path of the row's fresh directory, in a file's text, a link's target, an argument and every stored stream and file. `<checkout>` stands for the path of the judged checkout's top in every stored stream and file.",
    "`\"<models>\"` in an identity record stands for the judged checkout's own `models`: what the script's `model_digests()` gives for the recorded commit, and for the tool its listing with the member `judge_quint`.",

@@ -501,6 +501,24 @@ the two family CLI recordings, `over.properties` names the models whose property
 `registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
+`judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
+programs that recorded their rows, and neither program prints `over`. Each of the two headers
+states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
+`commit` names; the paths of `over.paths` with the blob of each, which `over.blobs` names as the
+sweep recording does; the check of the tree the rows come from; the recorder's start; and the step
+that lays `over` into the head the recorder printed, which `over.step` names. The runner's recorder
+starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
+step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
+base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
+checks that `git status` lists the overlay's paths alone, each path's blob and the registry's
+SHA-256. The cases
+`a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
+`tests/judge_quint_replay.rs` and
+`a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
+`tests/quint_replay_report/controls.rs` build each `command` from the header's own commit, `over`
+and registry digest, and compare each `over` with the header's own blobs and with `over` of the
+sweep recording.
+
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
 list. For a Quint model pointer whose family lists a passing case it starts `quint-check cases` once more under the
