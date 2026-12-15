@@ -1178,7 +1178,8 @@ fn a_record_that_is_not_published_prints_no_line_and_lines_not_written_leave_exi
     let child = cell.started(Stdio::null(), Stdio::from(full));
     let run = crate::restart::bounded_started(child, Duration::from_secs(240));
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-    let reason = "measure-raw: the lines are not written whole inside the limit: ";
+    let reason = "measure-raw: the lines are not written whole inside the limit with no signal \
+                  recorded: ";
     assert!(stderr(&run).contains(reason), "{}", stderr(&run));
     assert!(
         stderr(&run).contains("cell-record states exit 0\n"),
