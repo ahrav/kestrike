@@ -81,12 +81,20 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     Ok(scan.found.into_values().collect())
 }
 
+/// Each record pairs a guard's name with the flag that lets the guard credit a start, and a record
+/// with an empty name is a nameless hold; a body is held while it has a record.
+///
 /// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
 /// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`. A `let` of the guard's own
-/// block whose pattern binds its name again clears the name, so the hold lasts to the scope's end;
-/// a `let` that may bind it, under a `cfg` or `cfg_attr` attribute or in a macro pattern, keeps the
-/// name and adds a nameless hold to the scope's end. Where the tail of the guard's own block (its
-/// last expression, or a macro, with no semicolon) names the guard while it is held, the scan reads
+/// block whose pattern binds its name again replaces the record with a nameless hold that lasts to
+/// the scope's end, apart from a move into a binding of the same name (`let g = g;`), which keeps
+/// the record. A `let` that may bind the name, under a `cfg` or `cfg_attr` attribute or in a macro
+/// pattern, keeps the record and adds the nameless hold, and so does a macro statement of that
+/// block whose tokens name the guard, since its expansion may bind the name. A `let` that takes a
+/// guard in a form [`guard`] rejects adds a record whose flag is `false`, unless a record of its
+/// own block holds its name. The tail of a block is its last statement and each statement before
+/// it that only [`removable`] statements follow. Where a tail that is an expression or a macro with
+/// no semicolon names a guard recorded in that block, the scan reads
 /// the innermost body (a function's, a closure's or an async block's) as held through its end.
 type Guards = Vec<(String, bool)>;
 fn at(ident: &Ident) -> LineColumn {
@@ -276,6 +284,8 @@ fn held(local: &Local) -> Option<String> {
 }
 
 /// `dropped` reads a statement `PATH(NAME);` with `PATH` ending in `drop` as the drop of `NAME`.
+/// The semicolon discards the call's value, and a block's tail call yields it, so the tail rule of
+/// [`Guards`] reads a tail `PATH(NAME)` as a tail that names the guard `NAME`.
 fn dropped(stmt: &Stmt) -> Option<String> {
     let Stmt::Expr(Expr::Call(call), Some(_)) = stmt else {
         return None;
@@ -418,7 +428,8 @@ struct Scan {
     blocks: usize,
     value: bool,
     strict: bool,
-    /// A glob import among the file's tokens withholds the `syscall` number exemption.
+    /// A glob among the file's tokens, a `*` after `::` or among the members of a brace group after
+    /// `::`, withholds the `syscall` exemptions for an unlisted number and for the [`MARK`] call.
     globbed: bool,
     /// The opening position of each [`attributed`] group.
     attributed: Vec<LineColumn>,
