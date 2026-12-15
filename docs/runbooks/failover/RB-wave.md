@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 69 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -51,8 +51,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   of a reopened phase or of a successor, is the way on once every named volume is read retired or deleted, or
   its shard is listed again. Fewer names in the reports are no such condition: a report can drop the entry of
   a volume that still stands, and a new gate keeps no name of it. The readback of the names the gate keeps is
-  no proof of that condition either: the gate kept 4,096 names and could keep neither the name that latched
-  the refusal nor any name it read behind it, and the entry of such a name can leave the reports while its
+  no proof of that condition either: the gate could not keep the name that latched the refusal, nor any later
+  name it read while it held 4,096, and the entry of such a name can leave the reports while its
   volume stands. The proof is a read of every volume of every shard the directory omits, from the volume
   listing by shard and the store's volume records, which is `TBD - BLOCKS EXECUTION`: until that read exists the
   reopen behind a names overflow stays blocked, and the reports alone reopen no phase. A new gate keeps no reading of a volume retired or deleted either: where a
@@ -107,7 +107,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   gate's first successful rebuild: they replace what the gate's own ticks read, and a handed row stands over the
   tenure of an unverified action row of its shard, since the handed row is the later reading, and a shard with
   such an action row is kept. An action row
-  with no handed row still sets its shard's owner. A gate that has rebuilt once keeps its own record through
+  with no handed row still sets its shard's owner. A handed row also leaves a mark that the gate's own ticks
+  set ahead of that rebuild, so a gate that ticked first compares the handed owner at the listing behind its
+  own omission, and a row under an attempt count that no shard record holds refuses the rebuild `Kept`. A gate that has rebuilt once keeps its own record through
   every later rebuild, a failed one between included, and takes no listed row again, so a row of a shard the
   gate compared, verified or removed brings nothing back. The gate holds the kept owners of at most 4,096
   omitted shards (`MAX_SLOTS`) and at most 8,192 recorded owners in all (`MAX_KEPT`). A tick whose directory
@@ -125,7 +127,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   names a moved host owner, or a view without that host, lapses the host's move, and the tick stamps no move
   (`Gate::read_moves`); and an action's exit that a fresh report reads resumed in place, and a handoff's write
   that it reads refused or its target that it reads as a takeover, stand against that action on the ticks
-  behind (`Latched::against`). `Gate::deliverable` reads both bounds on the view it is given, so a view past
+  behind (`Latched::against`). It latches the halt its view shows, as any tick does, but three that the first
+  tick that grades and compares reads again: a takeover, an action past the progress bound and a second resume
+  (`Reason::stands`). `Gate::deliverable` reads both bounds on the view it is given, so a view past
   one that no tick has read sends no request either. The gate's ticks go on once a listing or
   an accepted removal leaves 4,096 or fewer. A rebuild that would leave the gate more than 8,192 recorded
   owners is refused `Length`; where the gate's own readings ahead of its first rebuild cause it, open the
@@ -164,7 +168,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   gate owes nothing. A `Start` or `Rollback` of that release reads the restored members of its color and of
   each earlier color beside what the gate knows, and one of another release id ends them and the canary. The
   restored canary holds no slot and is sent to no host, and the gate grades it as the gate that admitted it
-  did. The gate carries at most 8,192 owed members over every color (`MAX_KEPT`): a rebuild past that is
+  did. Where the action log holds a row under the canary's identity, that row stands in the canary's place if
+  the two are one action, and the rebuild is refused `Conflict` if they differ. The canary is the one verified
+  row a new gate takes: every other restart the earlier gate verified is unknown to it, and the wave restarts
+  that shard again when its color runs again. The gate carries at most 8,192 owed members over every color (`MAX_KEPT`): a rebuild past that is
   refused `Length`, and an install whose membership would pass it reads `inventory` and changes nothing, the
   way on being step 8's removals of the owed members that left the zone. With every listed shard of the color
   done and no action of the release unreleased, the gate reads `Held` with `inventory` while the directory
@@ -836,7 +843,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and that reopen is the controller's owner's. Fewer names in the reports are no such condition: a report can
   drop the entry of a volume that still stands, and a new gate keeps no name of it. The readback of the names
   the gate keeps is no proof of that condition either, since the gate could not keep the name that latched the
-  refusal nor any name read behind it. The proof is a read of every volume of every shard the directory omits,
+  refusal, nor any later name it read while it held 4,096. The proof is a read of every volume of every shard the directory omits,
   from the volume listing by shard and the store's volume records, which is `TBD - BLOCKS EXECUTION`: until
   that read exists, send no reopen behind this cause and escalate. The reports show the entries
   they hold now, so the reports alone reopen no phase. A new gate keeps no reading of a volume retired or

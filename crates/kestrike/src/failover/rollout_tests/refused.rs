@@ -255,3 +255,69 @@ fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
         assert_eq!(kept_shards(&gate) == [2], named, "{listing:?}");
     }
 }
+
+/// The store client's alarm stands on a refused tick alone. The gate latches that halt on the tick, and reads
+/// halted on the fitting tick behind it until a `Resume`. A refused tick with no alarm latches nothing. An action
+/// past its progress bound on a refused tick latches nothing either: the refused tick verified nothing, and the
+/// first tick that grades reads the action again.
+#[test]
+fn a_refused_tick_latches_the_halt_its_view_shows() {
+    for alarmed in [true, false] {
+        let (mut gate, mut world, extra) = crowded();
+        world.omitted.clone_from(&extra);
+        world.inputs.store_alarm = alarmed;
+        let (over, _) = run(&mut gate, &mut world, Vec::new(), 1);
+        let halted = (State::Halted, Some(Reason::StoreRegression));
+        assert_eq!(over == [halted], alarmed, "{over:?}");
+        assert_eq!(over == [HELD], !alarmed, "{over:?}");
+        world.inputs.store_alarm = false;
+        world.omitted.clear();
+        let (fitting, _) = run(&mut gate, &mut world, Vec::new(), 1);
+        assert_eq!(fitting == [halted], alarmed, "{fitting:?}");
+        assert_eq!(gate.halt().is_some(), alarmed);
+    }
+    let (mut gate, mut world, extra) = crowded();
+    let canary = gate.unreleased().next().copied().unwrap();
+    world.omitted.clone_from(&extra);
+    world.later(20_000);
+    let late = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&late), HELD);
+    assert_eq!(gate.halt(), None);
+    world.omitted.clear();
+    world.later(20);
+    world.complete(&canary);
+    let graded = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), None, "{graded:?}");
+    assert_eq!(admitted_pairs(&graded), [(1, 5)], "the canary verified");
+}
+
+/// On a refused tick a copy of a standing `HostMove` and a copy of an ended move's `HostMoved` read `Accepted`,
+/// and a `HostMoved` of a standing move is refused and leaves the move.
+#[test]
+fn a_refused_tick_answers_a_copy_of_a_move_s_commands_and_ends_no_move() {
+    let mut world = solo();
+    world.records.remove(&shard(4));
+    let extra = crowd_reported(&mut world);
+    let mut gate = gate();
+    let (host, id) = (host(4), MoveId::new([4; 16]));
+    let moving = Command::HostMove { host, id };
+    let moved = Command::HostMoved { host, id };
+    let recorded = tick(&mut gate, &mut world, vec![moving.clone()]);
+    assert_eq!(recorded.decisions, [Decision::Accepted]);
+    world.omitted.clone_from(&extra);
+    world.later(1);
+    let over = tick(&mut gate, &mut world, vec![moving.clone(), moved.clone()]);
+    let refused = Decision::Refused(Reason::Inventory);
+    assert_eq!(over.decisions, [Decision::Accepted, refused]);
+    assert_eq!(gate.host_moves().count(), 1);
+    world.omitted.clear();
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![moved.clone()]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(gate.host_moves().count(), 0);
+    world.omitted.clone_from(&extra);
+    world.later(1);
+    let copies = tick(&mut gate, &mut world, vec![moved, moving]);
+    assert_eq!(copies.decisions, [Decision::Accepted, refused]);
+    assert_eq!(gate.host_moves().count(), 0);
+}

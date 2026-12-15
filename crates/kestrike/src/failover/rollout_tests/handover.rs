@@ -69,14 +69,18 @@ fn an_omitted_member_s_restart_on_a_host_of_another_color_leaves_it_owed() {
     assert_eq!(gate.members(), Some(owed(B, &[(1, 3)])));
 }
 
-/// A first gate holds color B on shard 1, which host 3 owes. A second gate opened from its records runs color A
-/// again, and a third is opened from the second's records while color A is unfinished there. The second gate's
-/// records still carry color B's owed member. The directory retires host 3 before the third gate installs color
-/// B, so that gate knows the member from those records alone, and it holds color B on it until its removal.
+/// A first gate holds color B on shard 1, which host 3 owes, and the directory retires host 3, so no later gate
+/// knows the member but from the records handed to it. A second gate opened from the first's records runs color
+/// A again, and a third is opened from the second's records while color A is unfinished there. The second gate's
+/// records still carry color B's owed member, and the third holds color B on it until its removal.
 #[test]
 fn a_second_reopen_keeps_the_owed_members_of_a_later_color() {
-    let (first, mut world) = held_by_a_member_restarted_in_an_earlier_color();
+    let (mut first, mut world) = held_by_a_member_restarted_in_an_earlier_color();
     world.departed.clear();
+    world.retired.push(host(3));
+    world.records.remove(&shard(3));
+    let (retired, _) = run(&mut first, &mut world, Vec::new(), 1);
+    assert_eq!(retired, [HELD]);
     let mut second = successor(&first, &world);
     world.later(20);
     let again = tick(&mut second, &mut world, vec![start(A, release(1, NEW))]);
@@ -91,7 +95,6 @@ fn a_second_reopen_keeps_the_owed_members_of_a_later_color() {
         .rebuild(log.clone(), [], second.kept(), Some(handed), world.now_us)
         .unwrap();
     run_color_a(&mut third, &mut world, log);
-    world.retired.push(host(3));
     world.later(20);
     let later = tick(&mut third, &mut world, vec![start(B, release(1, NEW))]);
     assert_eq!(later.decisions, [Decision::Accepted]);
@@ -230,6 +233,30 @@ fn a_successor_takes_a_canary_short_of_full_evidence() {
     };
     assert_eq!(handed.canary, Some(short));
     assert_eq!(handed.colors, [(A, Vec::new())]);
+    let other = Action {
+        host: host(2),
+        shard: (shard(2), canary.shard.1, canary.shard.2),
+        ..canary
+    };
+    for (logged, taken) in [
+        (other, Err(RebuildError::Conflict(canary.id))),
+        (canary, Ok(())),
+    ] {
+        let mut gate = Gate::new(bounds());
+        let rebuilt = gate.rebuild([logged], [], [], Some(handed.clone()), world.now_us);
+        assert_eq!(rebuilt, taken);
+        assert_eq!(gate.rebuilt(), taken.is_ok());
+        let unreleased: Vec<Action> = gate.unreleased().copied().collect();
+        let expected = if taken.is_ok() {
+            vec![canary]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            unreleased, expected,
+            "the log's row stands in the canary's place"
+        );
+    }
     for (command, decision, expected) in [
         (start(A, release(1, NEW)), Decision::Accepted, Some(MOVED)),
         (
@@ -302,4 +329,77 @@ fn a_successor_grades_a_canary_it_took_and_holds_on_an_abandoned_one() {
         assert_ne!(again.state, State::Done);
         assert_eq!(read(&again), read(&abandoned));
     }
+}
+
+/// Shard 1 holds a restart of release 1 with full evidence on host 1, of color A, and a handoff moved it to host
+/// 3, of color B. Color B is installed with the shard listed, and a second handoff moves it back to host 1 ahead
+/// of its restart on host 3. The wave holds `moved`: host 3 owes the member's restart, and the restart under
+/// color A completes nothing.
+#[test]
+fn a_listed_member_handed_out_of_its_color_ahead_of_its_restart_holds_the_wave() {
+    let mut world = World::new();
+    let mut gate = gate();
+    run_color_a(&mut gate, &mut world, Vec::new());
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    run(&mut gate, &mut world, moved.admitted, 4);
+    let mut record = world.records[&shard(1)];
+    assert_eq!(record.owner, host(3));
+    record.standby = Some(host(1));
+    world.put(record);
+    world.departed.clear();
+    world.later(20);
+    let commands = vec![start(B, release(1, NEW)), handoff(&world, 1, 10)];
+    let back = tick(&mut gate, &mut world, commands);
+    assert_eq!(back.decisions[0], Decision::Accepted);
+    assert_eq!(admitted_pairs(&back), [(3, 1)], "the handoff alone");
+    assert!(matches!(back.admitted[0].kind, ActionKind::Transfer { .. }));
+    assert_eq!(gate.members(), Some(owed(B, &[(1, 3), (3, 3), (4, 4)])));
+    let (reads, order) = run(&mut gate, &mut world, back.admitted, 12);
+    assert_eq!(world.records[&shard(1)].owner, host(1));
+    assert_eq!(order, [(3, 3), (4, 4)]);
+    assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
+    assert_eq!(reads.last(), Some(&MOVED));
+    assert_eq!(gate.members(), Some(owed(B, &[(1, 3)])));
+}
+
+/// A gate that has rebuilt keeps the owed members of its first rebuild through a later one, whatever that names.
+/// Its own kept baseline of a shard stands over an action row a later rebuild restores for that shard: the view
+/// omitted shard 2 under host 4, the later rebuild restores a restart admitted under host 2, and the shard
+/// listed again under host 2 halts on the takeover.
+#[test]
+fn a_rebuilt_gate_keeps_its_members_and_its_kept_baseline_through_a_later_rebuild() {
+    let first = owed(A, &[(7, 1)]);
+    let mut seeded = Gate::new(bounds());
+    seeded.rebuild([], [], [], Some(first.clone()), 0).unwrap();
+    seeded.rebuild([], [], [], None, 0).unwrap();
+    assert_eq!(seeded.members(), Some(first.clone()));
+    let other = owed(B, &[(8, 3)]);
+    seeded.rebuild([], [], [], Some(other), 0).unwrap();
+    assert_eq!(seeded.members(), Some(first));
+
+    let mut world = World::new();
+    let older = logged(&world, 7, 2);
+    let mut gate = gate();
+    tick(&mut gate, &mut world, Vec::new());
+    take_over(&mut world, 2, 4);
+    run(&mut gate, &mut world, Vec::new(), 1);
+    world.omitted.push(shard(2));
+    run(&mut gate, &mut world, Vec::new(), 1);
+    let kept = |gate: &Gate| -> Vec<(u32, Host)> {
+        let marked = gate.kept().filter(|kept| kept.marked);
+        marked.map(|kept| (kept.shard.get(), kept.owner)).collect()
+    };
+    assert_eq!(kept(&gate), [(2, host(4))]);
+    gate.rebuild([older], [], [], None, world.now_us).unwrap();
+    assert_eq!(kept(&gate), [(2, host(4))]);
+    assert_eq!(gate.unreleased().count(), 1);
+    let record = world.records.get_mut(&shard(2)).unwrap();
+    record.owner = host(2);
+    record.attempts += 1;
+    world.omitted.clear();
+    let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(listed, [TAKEOVER]);
 }

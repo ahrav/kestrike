@@ -2,7 +2,7 @@
 //! each shard its view omits, and decides a removal on the names it holds for the shard's volumes.
 
 use super::gate::naming;
-use super::rules::handoff;
+use super::rules::{handoff, logged};
 use super::*;
 use crate::failover::records::VolumeState;
 use crate::failover::rollout::{Kept, MAX_KEPT, Member, Members};
@@ -355,14 +355,23 @@ fn a_copy_of_a_removal_is_refused_at_a_later_directory_revision() {
 }
 
 /// Host 4 is retired and its held report lists shard 5's volume in the standby role. The owner's report holds
-/// no entry of the shard, so no fresh report reads the volume. The removal is refused on every tick. Once the
+/// no entry of the shard, so no fresh report reads the volume, and the gate is opened anew, so the held report
+/// is the one source of the volume's name. The removal is refused on every tick. Once the
 /// owner's fresh report reads that volume retired, the reading stands over the retired host's older entry
 /// (SUPERSEDED) and the removal is accepted while the held report still lists the volume.
 #[test]
 fn a_retired_host_s_held_entry_refuses_a_removal_until_a_fresh_report_reads_its_volume_ended() {
-    let (mut gate, mut world, _) = held_by_shard_5();
+    let (earlier, mut world, _) = held_by_shard_5();
     world.retired.push(host(4));
     world.unreported.push(shard(5));
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([], [], earlier.kept(), earlier.members(), world.now_us)
+        .unwrap();
+    world.later(20);
+    let again = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(again.decisions, [Decision::Accepted]);
+    let (reads, _) = run(&mut gate, &mut world, again.admitted, 4);
+    assert_eq!(reads.last(), Some(&HELD));
     let sent = |gate: &mut Gate, world: &mut World| {
         let command = removal(world, 5);
         world.now_us += 20;
@@ -383,8 +392,14 @@ fn a_retired_host_s_held_entry_refuses_a_removal_until_a_fresh_report_reads_its_
     assert!(held.iter().any(|entry| entry.shard == shard(5)), "{held:?}");
     let ended = sent(&mut gate, &mut world);
     assert_eq!(ended.decisions, [Decision::Accepted]);
-    assert_eq!(read(&ended), DONE);
     assert_eq!(kept_shards(&gate), [] as [u32; 0]);
+    assert_eq!(
+        admitted_pairs(&ended),
+        [(1, 1)],
+        "the name held host 1's restart"
+    );
+    let (reads, _) = run(&mut gate, &mut world, ended.admitted, 4);
+    assert_eq!(reads.last(), Some(&DONE));
 }
 
 /// The gate read shard 5's volume named while the view omitted the shard. Every entry of the shard then leaves
@@ -634,6 +649,19 @@ fn a_rebuild_refuses_kept_baselines_past_its_bound_and_a_shard_under_two_tenures
     assert_eq!(gate.kept().count(), 0);
     let twice = gate.rebuild([], [], [row(7, 1), row(7, 2)], None, 0);
     assert_eq!(twice, Err(RebuildError::Kept(shard(7))));
+    let at_bound = Kept {
+        attempts: crate::failover::records::ATTEMPTS_MAX,
+        ..row(8, 1)
+    };
+    let past = Kept {
+        attempts: at_bound.attempts + 1,
+        ..at_bound
+    };
+    let mut bounded = Gate::new(bounds());
+    let refused = bounded.rebuild([], [], [past], None, 0);
+    assert_eq!(refused, Err(RebuildError::Kept(shard(8))));
+    assert_eq!(bounded.kept().count(), 0);
+    assert_eq!(bounded.rebuild([], [], [at_bound], None, 0), Ok(()));
     assert_eq!(
         gate.rebuild([], [], [row(7, 1), row(7, 1)], None, 0),
         Ok(())
@@ -971,6 +999,35 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
     assert_eq!(past, Err(RebuildError::Length));
     let mut gate = Gate::new(bounds());
     assert_eq!(gate.rebuild([], [], rows(), None, world.now_us), Ok(()));
+    let mut full = gate.clone();
+    let held = full.rebuild([logged(&world, 7, 100)], [], [], None, world.now_us);
+    assert_eq!(held, Ok(()), "a restored row of a shard the gate holds");
+    assert_eq!(
+        (full.kept().count(), full.unreleased().count()),
+        (MAX_KEPT, 1)
+    );
+    let mut full = gate.clone();
+    let past = full.rebuild([logged(&world, 8, 1)], [], [], None, world.now_us);
+    assert_eq!(
+        past,
+        Err(RebuildError::Length),
+        "a restored row of one shard more"
+    );
+    assert!(!full.rebuilt());
+    assert_eq!(
+        (full.kept().count(), full.unreleased().count()),
+        (MAX_KEPT, 0)
+    );
+    let mut within = world.clone();
+    for at in 1..=5 {
+        within.records.remove(&shard(at));
+    }
+    let mut overlapping = Gate::new(bounds());
+    tick(&mut overlapping, &mut within, Vec::new());
+    assert_eq!(overlapping.kept().count(), MAX_SLOTS);
+    let taken = overlapping.rebuild([], [], rows(), None, within.now_us);
+    assert_eq!(taken, Ok(()), "rows that overlap the gate's own owners");
+    assert_eq!(overlapping.kept().count(), MAX_KEPT);
     let over = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&over), HELD, "five further records pass the bound");
     assert_eq!(gate.kept().count(), MAX_KEPT);
@@ -1085,8 +1142,9 @@ fn a_reopened_gate_holds_a_recovered_member_under_a_retired_owner_until_its_remo
 }
 
 /// A reopened gate takes shard 5 as an owed member with no kept baseline of it, and no tick lists the shard. The
-/// removal reads its proofs as it does for a shard with a baseline: a stale host refuses it, and the accepted
-/// removal takes the shard out of the membership, so the color reads done.
+/// removal reads its proofs as it does for a shard with a baseline: a name of the shard's volume refuses it, also
+/// once the entry has left the reports, a stale host refuses it, and the accepted removal takes the shard out of
+/// the membership, so the color reads done.
 #[test]
 fn a_removal_of_a_recovered_member_with_no_baseline_reads_its_proofs_and_ends_the_membership() {
     for stale in [true, false] {
@@ -1105,11 +1163,23 @@ fn a_removal_of_a_recovered_member_with_no_baseline_reads_its_proofs_and_ends_th
         assert_eq!(first.decisions, [Decision::Accepted]);
         assert_eq!(read(&first), HELD);
         assert_eq!(kept_shards(&gate), [] as [u32; 0]);
-        world.hosts.get_mut(&host(3)).unwrap().fresh = !stale;
         let command = Command::Removed {
             shard: record.shard,
             directory: world.directory,
         };
+        world.departed.push((host(4), standby_entry(&record)));
+        world.later(20);
+        let named = tick(&mut gate, &mut world, vec![command.clone()]);
+        assert_eq!(named.decisions, [Decision::Refused(Reason::Inventory)]);
+        world.departed.clear();
+        world.later(20);
+        let kept = tick(&mut gate, &mut world, vec![command.clone()]);
+        assert_eq!(kept.decisions, [Decision::Refused(Reason::Inventory)]);
+        assert_eq!(gate.members(), handed);
+        let mut ended = standby_entry(&record);
+        ended.volume_state = Some(VolumeState::Retired);
+        world.departed.push((host(4), ended));
+        world.hosts.get_mut(&host(3)).unwrap().fresh = !stale;
         world.later(20);
         let removed = tick(&mut gate, &mut world, vec![command]);
         if stale {
