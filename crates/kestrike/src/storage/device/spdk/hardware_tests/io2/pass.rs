@@ -1,6 +1,6 @@
 //! The capture pass of the capture arm: one pass a run through the storage's own capture calls, in the order a tenure's duties take them, one transition a step. The pass starts at the capture `steady`'s opening reading, walks the membership `UNIT_ENTRIES` slots a step, takes the side list, encodes the cut on the owner's thread, writes and reads back one checkpoint unit at a time, proves the cut intact and ends. It publishes nothing: the stage ends unpublished and releases its reservation, which leaves its slot quarantined once a unit write was staged and free otherwise.
 //!
-//! Unit writes are paced at one interval: the least whole number of microseconds that, taken once for each unit of the stage, sums past the two capture spans and [`GAP_S`] between them. The first write is due at the encode, so the last is staged one interval short of that sum. A pass is in flight from its start until it ends, and while an unrecorded membership change has not released it. The capture spans send no fill, so no change releases it.
+//! Unit writes are paced at one interval: the least whole number of microseconds that, taken once for each unit of the stage, sums past the two capture spans and [`GAP_S`] between them. The first write is due one interval behind the encode and each later one an interval behind the write before it, so the last is staged past that sum and the units outlast the spans. A pass is in flight from its start until it ends, and while an unrecorded membership change has not released it. The capture spans send no fill, so no change releases it.
 
 use super::super::cell::binding::seal;
 use super::super::cell::owner::Cut;
@@ -300,7 +300,7 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Reserves the stage's slot and encodes the whole cut on the calling thread. The first unit write is due at once, and each later one a pace behind the write before it.
+    /// Reserves the stage's slot and encodes the whole cut on the calling thread. The first unit write is due one pace behind the encode, and each later one a pace behind the write before it, so the stage's units spend one interval each.
     fn encode(&mut self, cut: &checkpoint::Cut, now_us: u64) -> Stage {
         self.encoded_at = Some(now_us);
         let checkpoint = Checkpoint {
@@ -320,7 +320,7 @@ impl<'s> Pass<'s> {
             Ok(staged) => {
                 self.units = staged.units().len() as u32;
                 self.pace_us = pace_us(self.outlast_us, self.units);
-                self.due_us = now_us;
+                self.due_us = now_us.saturating_add(self.pace_us);
                 Stage::Unit(staged, Unit::Write(0))
             }
             Err((refusal, reservation)) => {

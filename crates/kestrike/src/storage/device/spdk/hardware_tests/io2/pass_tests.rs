@@ -219,10 +219,14 @@ fn the_pass_takes_its_transitions_in_order_one_a_step_at_its_pace() {
         );
     }
     let encoded = came_to(Turn::Unit(Unit::Write(0)));
-    assert_eq!(
-        staged(0),
-        encoded + STEP_US,
-        "the first write is due at the encode"
+    let first = staged(0) - encoded;
+    assert!(
+        (pace..pace + STEP_US).contains(&first),
+        "the first write is due one pace behind the encode: {first}"
+    );
+    assert!(
+        staged(units - 1) - encoded > outlast_us,
+        "the last write is staged past the time the units outlast"
     );
     let mut pass = pass.into_inner();
     assert!(pass.intact() && pass.ended_early().is_none());
@@ -313,7 +317,7 @@ fn an_unpaced_pass_writes_each_unit_at_the_step_behind_the_read_back_before_it()
     let layout = plan.shape.admitted().unwrap();
     let pass = RefCell::new(Pass::new(tenure.volume(), layout, u64::MAX / 2).unwrap());
     pass.borrow_mut().start(now.get()).unwrap();
-    let waits = |pass: &Pass<'_>| pass.turn() == Turn::Unit(Unit::Write(1));
+    let waits = |pass: &Pass<'_>| pass.turn() == Turn::Unit(Unit::Write(0));
     stepped(&mut sim, &mut tenure, (&pass, &now), waits);
     let left = Cell::new(100usize);
     let hundred = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
@@ -324,11 +328,11 @@ fn an_unpaced_pass_writes_each_unit_at_the_step_behind_the_read_back_before_it()
         "the write waits for its pace"
     );
     pass.borrow_mut().unpace();
-    let held = |pass: &Pass<'_>| pass.turn() != Turn::Unit(Unit::Write(1));
+    let held = |pass: &Pass<'_>| pass.turn() != Turn::Unit(Unit::Write(0));
     let (turns, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), held);
     assert_eq!(
         (turns.first().map(|turn| turn.0), steps),
-        (Some(Turn::Unit(Unit::Written(1))), 1)
+        (Some(Turn::Unit(Unit::Written(0))), 1)
     );
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     assert!(pass.borrow().intact());
@@ -375,7 +379,7 @@ fn a_span_sums_the_time_in_flight_and_released_and_a_released_pass_ends_early() 
     );
     assert_eq!(
         pass.borrow().turn(),
-        Turn::Unit(Unit::Write(1)),
+        Turn::Unit(Unit::Write(0)),
         "premise: the pass waits for its pace"
     );
 
@@ -415,7 +419,7 @@ fn a_span_sums_the_time_in_flight_and_released_and_a_released_pass_ends_early() 
     let cut = pass.ended_early().map(|cut| cut.what.as_str());
     assert_eq!(
         (cut, pass.intact()),
-        (Some("capture-unit 1: Released"), false)
+        (Some("capture-unit 0: Released"), false)
     );
     assert_eq!(pass.word(), Word::Out);
     stop(&mut sim, tenure).unwrap();

@@ -577,7 +577,7 @@ fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_clos
     let hold: fn(&Storage<TestPlatform>) = |storage| {
         std::mem::forget(storage.pool().capture_membership_lock().unwrap());
     };
-    let stayed = "capture-end: the pass stood at Unit(Write(1)) 30 s behind the capture saturation";
+    let stayed = "capture-end: the pass stood at Unit(Write(0)) 30 s behind the capture saturation";
     let held = |limit_us: u64| {
         let plan = Plan { limit_us, ..plan() };
         let (ran, stops) = hooked(&plan, &Dir::new(), FIRST_US + 600_000, hold);
@@ -649,7 +649,7 @@ fn a_pass_that_ends_early_or_is_released_stands_the_capture_arm_down() {
         let (plan, dir) = (plan(), Dir::new());
         let (ran, stops) = hooked(&plan, &dir, mid_steady, hook);
         let cut = ran.cut.as_ref().map(|cut| cut.what.clone());
-        assert_eq!(cut, Some(format!("capture-unit 1: {word}")), "{word}");
+        assert_eq!(cut, Some(format!("capture-unit 0: {word}")), "{word}");
         assert!(
             ran.samples.whole() && stops == 2,
             "{word}: the tenure ran to its stop"
