@@ -10,6 +10,7 @@ use super::binding::{
     handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet, private_to,
     requests_a_volume_alone, reusable, spawn_quiet, without_eni,
 };
+use super::device_tests::Opens;
 use super::inputs::Inputs;
 use super::measure::{
     Device, Left, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind, device as probed,
@@ -10471,6 +10472,12 @@ fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+    struct Returned<'r>(&'r AtomicBool);
+    impl Drop for Returned<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let (restored, link) = (&bound.restored, bound.restored.with_file_name("driver"));
     let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
     let name = bind.clone().into_os_string().into_encoded_bytes();
@@ -10496,12 +10503,11 @@ fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option
                 .ok()?;
             let mut taken = Vec::new();
             loop {
-                let last = ended();
+                let last = returned.load(Ordering::SeqCst);
                 let mut chunk = [0u8; 64];
                 match fifo.read(&mut chunk) {
-                    Ok(0) if !taken.is_empty() || last => break,
+                    Ok(0) | Err(_) if last => break,
                     Ok(read) => taken.extend_from_slice(&chunk[..read]),
-                    Err(_) if last => break,
                     Err(_) => {}
                 }
                 std::thread::sleep(Duration::from_millis(1));
@@ -10510,10 +10516,61 @@ fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option
                 .ok()
                 .filter(|taken| !taken.is_empty())
         });
-        let acted = act();
-        returned.store(true, Ordering::SeqCst);
+        let acted = {
+            let _returned = Returned(&returned);
+            act()
+        };
         (acted, kernel.join().unwrap())
     })
+}
+
+#[test]
+fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each_bind_write() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::Duration;
+    let unbound = || {
+        let bound = Bound::on("vfio-pci");
+        std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+        let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
+        (bound, bind)
+    };
+
+    let (bound, bind) = unbound();
+    let bdf = bound.recorded.bdf();
+    let (second, taken) = beside_a_kernel_bind(&bound, || {
+        std::fs::write(&bound.restored, "nvme").unwrap();
+        std::fs::write(&bind, bdf).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut again = std::fs::OpenOptions::new();
+        let again = again.write(true).custom_flags(libc::O_NONBLOCK).open(&bind);
+        again.and_then(|mut file| file.write_all(bdf.as_bytes()))
+    });
+    let row = "a bind write 50 ms behind the first writer's close finds the reader";
+    assert!(second.is_ok(), "{row}: {second:?}");
+    assert_eq!(taken, Some(format!("{bdf}{bdf}")), "{row}");
+    let shown = std::fs::read_link(bound.restored.with_file_name("driver")).unwrap();
+    assert_eq!(shown.file_name(), Some("nvme".as_ref()));
+
+    let (bound, _) = unbound();
+    let named = || std::fs::write(&bound.restored, "nvme").unwrap();
+    let ((), taken) = beside_a_kernel_bind(&bound, named);
+    assert_eq!(taken, None, "an act that writes no bind");
+
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (bound, _) = unbound();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            beside_a_kernel_bind::<()>(&bound, || panic!("the act unwinds"))
+        }));
+        ended.send(unwound.is_err()).unwrap();
+    });
+    let unwound = end.recv_timeout(Duration::from_secs(30));
+    assert_eq!(
+        unwound,
+        Ok(true),
+        "the reader ends with an act that unwinds"
+    );
 }
 
 /// After the guard's own bind, the guard accepts the saved override if the first read or a later read within the wait finds the admitted serial at the recorded address.
@@ -10532,9 +10589,15 @@ fn the_release_s_override_behind_its_own_bind_passes_once_the_admitted_serial_sh
     guard.written(&bind, late.recorded.bdf()).unwrap();
     symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
     let serial = late.host.sys().join("class/nvme/nvme1/serial");
+    let mut read = Opens::with(&[serial.as_path()], libc::IN_CLOSE_NOWRITE);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            let began = std::time::Instant::now();
+            while read.taken() == 0 {
+                let waited = began.elapsed();
+                assert!(waited < AMPLE(), "the guard reads the third serial");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             std::fs::write(&serial, format!("{SERIAL:<20}\n")).unwrap();
         });
         guard.written(&late.restored, RESTORED).unwrap();
@@ -10561,7 +10624,8 @@ fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_over
     let (binder, record) = (bound.binder(), bound.record());
     std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
     let (refused, taken) = beside_a_kernel_bind(&bound, || {
-        binder.release_under(locked(&bound.state), SERIAL, None, BRIEF)
+        let lock = locked(&bound.state);
+        super::commands::Owner::release_under(&binder, lock, SERIAL, None, BRIEF)
     });
     let named = "release: override failed: the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial; device now";
     let refused = refused.unwrap_err();
@@ -10577,12 +10641,12 @@ fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_over
 fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_another_address_and_a_link_off_the_kernel_driver()
  {
     use std::time::Duration;
-    fn bound_by<'m>(moved: &'m Bound, left: Left<'m>) -> (Restoring<'m>, PathBuf) {
+    fn bound_by<'m>(moved: &'m Bound, left: Left<'m>) -> Restoring<'m> {
         let (guard, link, bind) = unbound_by_its_guard(moved, left);
         guard.written(&moved.restored, "nvme").unwrap();
         guard.written(&bind, moved.recorded.bdf()).unwrap();
         symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
-        (guard, link)
+        guard
     }
     let refused = |moved: &Bound, guard: &Restoring<'_>, why: &str| {
         let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
@@ -10598,31 +10662,48 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
     ];
     for (left, row) in lefts {
         let moved = Bound::on("vfio-pci");
-        let (guard, _) = bound_by(&moved, left);
+        let guard = bound_by(&moved, left);
         assert!(moved.host.resolved(SERIAL).is_ok(), "{row}");
         refused(&moved, &guard, ended);
     }
 
     let moved = Bound::on("vfio-pci");
-    let (guard, _) = bound_by(&moved, AMPLE);
+    let guard = bound_by(&moved, AMPLE);
     stated(&moved.host, "nvme1", THIRD_SERIAL);
     planted(&moved.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
     let elsewhere =
         "the recorded address does not show the admitted volume: the read answered another address";
     refused(&moved, &guard, elsewhere);
 
-    let moved = Bound::on("vfio-pci");
-    let (guard, link) = bound_by(&moved, AMPLE);
-    stated(&moved.host, "nvme1", THIRD_SERIAL);
+    let unshown = "the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered";
+    let answers = [
+        (false, "another namespace or geometry"),
+        (true, "Namespaces(0)"),
+    ];
+    for (removed, answer) in answers {
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, BRIEF);
+        let namespace = moved.host.sys().join("class/nvme/nvme1/nvme1n1");
+        match removed {
+            true => std::fs::remove_dir_all(&namespace).unwrap(),
+            false => std::fs::write(namespace.join("nsid"), "2\n").unwrap(),
+        }
+        refused(&moved, &guard, &format!("{unshown} {answer}"));
+    }
+
     let unlinked =
         "the driver link of the recorded address shows no kernel driver behind the identity's read";
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(120));
+    for serial in [THIRD_SERIAL, SERIAL] {
+        let moved = Bound::on("vfio-pci");
+        let link = moved.restored.with_file_name("driver");
+        let parted = || {
             std::fs::remove_file(&link).unwrap();
-        });
+            AMPLE()
+        };
+        let guard = bound_by(&moved, &parted);
+        stated(&moved.host, "nvme1", serial);
         refused(&moved, &guard, unlinked);
-    });
+    }
 }
 
 #[test]
