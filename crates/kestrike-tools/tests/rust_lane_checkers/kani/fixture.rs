@@ -293,6 +293,7 @@ done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
 for name in "${names[@]}"; do
     if [ "$name" = "${STUB_UNREAD:-}" ]; then exit 125; fi
+    if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi
     if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "$STUB_SIGNAL" "$$"; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"

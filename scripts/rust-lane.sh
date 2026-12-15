@@ -1728,7 +1728,8 @@ kani() {
   # is judged with the rest, so the run goes on to the next. The run stops when
   # the total runs out or a batch exits 125, 129, 130, 137 or 143. The lane
   # writes each batch's `$stem.argv` from the argument array that launches the
-  # batch. kani-run.json records
+  # batch, and `expected_command` of `crates/kestrike-tools/src/kani/run.rs`
+  # checks `argv` against `expected` and `names`. kani-run.json records
   # each batch as its child exits. Behind each batch the lane writes the line a
   # step writes, under the batch's stem, with the seconds the total left it as
   # its limit, and behind the last one the line `kani-run`, the seconds since
@@ -1767,7 +1768,12 @@ kani() {
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
-    case $code in 125 | 129 | 130 | 137 | 143) break ;; esac
+    case $code in
+      125 | 129 | 130 | 137 | 143)
+        echo "$stem exited $code; the run stops at this batch"
+        break
+        ;;
+    esac
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"

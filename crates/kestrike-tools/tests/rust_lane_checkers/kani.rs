@@ -87,6 +87,7 @@ fn kani_lane(
     removed: &[&str],
 ) -> Run {
     let mut command = lane.lane(cwd, Path::new(SCRIPT), words);
+    command.env_remove("KANI_TOTAL");
     for name in removed {
         command.env_remove(name);
     }
@@ -547,6 +548,45 @@ fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
 }
 
 fn assert_first_arm_ends_the_comparison(code: &str) {
+    let (_lane, evidence, step) = compared_at(code);
+    assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
+    assert_eq!(
+        (
+            read_file(&evidence.join("compare-without.txt")),
+            read_file(&evidence.join("compare-without.exit"))
+        ),
+        ("compared\n".to_owned(), format!("{code}\n"))
+    );
+    assert_eq!(
+        names(&evidence, "compare-with.", ""),
+        Vec::<String>::new(),
+        "the lane started the second arm behind {code}"
+    );
+    assert_refused_by_the_first_arm(&evidence, code);
+}
+
+/// When the first arm exits with 1 or 124, the lane runs both arms, and the judge cites the first
+/// arm's exit code as the reason for refusal.
+#[test]
+fn a_comparison_arm_that_exits_1_or_124_goes_on_to_the_second_arm() {
+    for code in ["1", "124"] {
+        let (_lane, evidence, step) = compared_at(code);
+        assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
+        for arm in ["without", "with"] {
+            assert_eq!(
+                (
+                    read_file(&evidence.join(format!("compare-{arm}.txt"))),
+                    read_file(&evidence.join(format!("compare-{arm}.exit")))
+                ),
+                ("compared\n".to_owned(), format!("{code}\n")),
+                "{code}: the {arm} arm"
+            );
+        }
+        assert_refused_by_the_first_arm(&evidence, code);
+    }
+}
+
+fn compared_at(code: &str) -> (Lane, PathBuf, Run) {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
     let run = run_file(&lane, "compared\n");
@@ -568,19 +608,10 @@ fn assert_first_arm_ends_the_comparison(code: &str) {
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],
     );
-    assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
-    assert_eq!(
-        (
-            read_file(&evidence.join("compare-without.txt")),
-            read_file(&evidence.join("compare-without.exit"))
-        ),
-        ("compared\n".to_owned(), format!("{code}\n"))
-    );
-    assert_eq!(
-        names(&evidence, "compare-with.", ""),
-        Vec::<String>::new(),
-        "the lane started the second arm behind {code}"
-    );
+    (lane, evidence, step)
+}
+
+fn assert_refused_by_the_first_arm(evidence: &Path, code: &str) {
     let failure = read_file(&evidence.join("failure.txt"));
     assert!(
         failure.contains("the comparison refused: ")

@@ -560,30 +560,51 @@ fn no_survivors(fixture: &BatchLane) {
     );
 }
 
-/// The lane stops after the first batch when `kani-1.exit` records 125, 129 (SIGHUP) or 137
-/// (SIGKILL). The run record lists only the first batch and sets `complete` to `false`.
 #[test]
 fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
-    for (code, stub, signal) in [
-        ("125", "STUB_UNREAD", ""),
-        ("129", "STUB_KILLED", "HUP"),
-        ("137", "STUB_KILLED", "KILL"),
+    const INCOMPLETE: &str = "run record is not marked complete";
+    for (code, stub, stop, judged, reason) in [
+        ("125", "STUB_UNREAD", ("STUB_SIGNAL", ""), 2, INCOMPLETE),
+        ("129", "STUB_KILLED", ("STUB_SIGNAL", "HUP"), 2, INCOMPLETE),
+        (
+            "130",
+            "STUB_EXITED",
+            ("STUB_EXIT_CODE", "130"),
+            3,
+            "interrupted (exit 130)",
+        ),
+        ("137", "STUB_KILLED", ("STUB_SIGNAL", "KILL"), 2, INCOMPLETE),
+        (
+            "143",
+            "STUB_EXITED",
+            ("STUB_EXIT_CODE", "143"),
+            3,
+            "interrupted (exit 143)",
+        ),
     ] {
-        assert_first_batch_ends_the_run(code, stub, signal);
+        assert_first_batch_ends_the_run(code, &[stub, stop.0, stop.1], judged, reason);
     }
 }
 
-fn assert_first_batch_ends_the_run(code: &str, stub: &str, signal: &str) {
+/// `stop` names the stand-in's variable that picks the stopped batch, then the variable that sets
+/// its signal or its exit code, then that variable's value.
+fn assert_first_batch_ends_the_run(code: &str, stop: &[&str; 3], judged: u64, reason: &str) {
     let fixture = BatchLane::new();
     let planned = &fixture.scheduled;
     assert!(planned.len() > 1, "the scheduled profile plans two batches");
     let step = fixture.run(
         "scheduled",
-        &[(stub, &planned[0][0]), ("STUB_SIGNAL", signal)],
+        &[(stop[0], &planned[0][0]), (stop[1], stop[2])],
     );
-    let report = fixture.report(&step);
     assert_eq!(fixture.ran(), planned[..1], "{code}: {step:?}");
     no_survivors(&fixture);
+    assert!(
+        step.stdout
+            .lines()
+            .any(|line| line == format!("kani-1 exited {code}; the run stops at this batch")),
+        "{code}: {step:?}"
+    );
+    let report = fixture.report(&step);
     assert_eq!(
         listed_batches(&fixture),
         expected_files(planned.len(), 1..=1),
@@ -607,13 +628,19 @@ fn assert_first_batch_ends_the_run(code: &str, stub: &str, signal: &str) {
         (
             step.code,
             member(&report, "credited"),
-            member(&report, "harnesses")
+            member(&report, "harnesses"),
+            member(&report, "code")
         ),
-        (Some(1), &Value::Bool(false), &object(vec![])),
+        (
+            Some(1),
+            &Value::Bool(false),
+            &object(vec![]),
+            &count(judged)
+        ),
         "{code}: {report:?}"
     );
     assert!(
-        string(member(&report, "reason")).contains("run record is not marked complete"),
+        string(member(&report, "reason")).contains(reason),
         "{code}: {report:?}"
     );
 }
