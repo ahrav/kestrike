@@ -12,16 +12,22 @@ and the receipt's paths stand beside them.
 
 `ledger::Root` holds a checkout's root open, and `ledger::row` and
 `ledger::pins` open their file beneath it: a path that an absolute name, a
-`..` or a symbolic link would take out of the root is refused, and a link
-that stays beneath it is followed. `ledger::row` reads the ledger of
+`..` or a symbolic link would take out of the root is refused, as is a link
+with an absolute target, and a relative link that stays beneath it is
+followed. A descriptor 0 that `openat2` returns while descriptor 0 was open
+before is refused and left open, and `openat2` is retried up to 8 times on
+`EINTR` or `EAGAIN`. `ledger::row` reads the ledger of
 schema 1 and the one row whose `id` is the row id: another schema, no row,
 several rows, a row with no string `id`, and a row with no string `judge`
 are refused. A JSON key that occurs twice in an object and trailing text are
 refused. `ledger::pins` reads the one `tools:` block list of the project
-file, each item `- <name> <version>` at the first item's indentation, and
+file, each item `- <name> <version>` at the first item's indentation (a plain
+name, and a version of one or more words, such as TLC's `2.0 2026-10-06`,
+that opens with no YAML indicator and holds no `: `), and
 refuses a top-level line that is no `<key>:` entry with a plain key of ASCII
 letters, digits, `_`, `-` and `.`, an indentation of another character than
-a space, a `tools` key with a value, a second `tools:` list, a repeated
+a space, a `tools` key with a value, a top-level quoted or flow value that
+its line leaves open, a second `tools:` list, a repeated
 tool, another item form, a tools item with a space character other than a
 space or a tab, a line break other than a line feed (a carriage return but
 the one that ends a line before its line feed, a

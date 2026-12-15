@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::*;
+use crate::Outcome;
 use crate::tests::allocated;
 use crate::tests::{Scratch, fresh};
 
@@ -29,10 +30,9 @@ fn ledger(rows: &[&str]) -> String {
 
 fn refused(text: &str, id: &str, reason: &str) {
     let scratch = written(text);
-    let detail = row(&root(&scratch), "ledger.json", id)
-        .expect_err("a refused ledger")
-        .detail;
-    assert!(detail.contains(reason), "{detail}");
+    let verdict = row(&root(&scratch), "ledger.json", id).expect_err("a refused ledger");
+    assert_eq!(verdict.outcome, Outcome::ToolFailure, "{}", verdict.detail);
+    assert!(verdict.detail.contains(reason), "{}", verdict.detail);
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn the_tools_list_pins_each_wanted_tool_once() {
         ),
         ("tools:\n  - cargo 1.99.0\n", "pins no version of rustc"),
         (
-            "tools:\n  - cargo 1.99.0 extra\n  - rustc 1.99.0\n",
+            "tools:\n  - cargo: 1.99.0\n  - rustc 1.99.0\n",
             "is not `- <name> <version>`",
         ),
         (
@@ -145,9 +145,9 @@ fn the_tools_list_pins_each_wanted_tool_once() {
         ("system: kestrike\n", "holds no tools list"),
     ];
     for (text, reason) in cases {
-        let detail = project(text, &["cargo", "rustc"])
-            .expect_err("a refused project")
-            .detail;
+        let verdict = project(text, &["cargo", "rustc"]).expect_err("a refused project");
+        assert_eq!(verdict.outcome, Outcome::ToolFailure, "{text:?}");
+        let detail = verdict.detail;
         assert!(detail.contains(reason), "{text:?}: {detail}");
     }
 }
@@ -335,15 +335,14 @@ fn a_tools_list_reads_comments_keys_and_items_strictly() {
             "other than a space or a tab",
         ),
         (
-            format!(
-                "tools:\n  - cargo 1.99.0 {}\n  - rustc 1.99.0\n",
-                "word ".repeat(4096)
-            ),
+            "tools:\n  - \"cargo 1.99.0\"\n  - rustc 1.99.0\n".to_owned(),
             "is not `- <name> <version>`",
         ),
     ];
     for (text, reason) in cases {
-        let detail = read(&text).expect_err("a refused project").detail;
+        let verdict = read(&text).expect_err("a refused project");
+        assert_eq!(verdict.outcome, Outcome::ToolFailure, "{text:?}");
+        let detail = verdict.detail;
         assert!(detail.contains(reason), "{text:?}: {detail}");
     }
 }
@@ -355,7 +354,8 @@ fn a_long_tools_item_or_judge_string_is_read_without_an_entry_for_each_word() {
     let words = "w ".repeat(WORDS);
     let item = format!("tools:\n  - cargo 1.99.0 {words}\n  - rustc 1.99.0\n");
     let (read, bytes) = allocated(|| project(&item, &["cargo"]));
-    assert!(read.is_err());
+    let pins = read.expect("the pins");
+    assert_eq!(pins["cargo"], format!("1.99.0 {}", words.trim_end()));
     assert!(
         bytes < 8 * item.len(),
         "{bytes} bytes for {} bytes",
@@ -434,7 +434,9 @@ fn a_tools_list_keeps_each_character_of_its_lines() {
         ),
     ];
     for (text, reason) in cases {
-        let detail = read(&text).expect_err("a refused project").detail;
+        let verdict = read(&text).expect_err("a refused project");
+        assert_eq!(verdict.outcome, Outcome::ToolFailure, "{text:?}");
+        let detail = verdict.detail;
         assert!(detail.contains(reason), "{text:?}: {detail}");
     }
 }
@@ -586,4 +588,119 @@ fn a_tools_list_with_crlf_line_ends_reads_as_with_line_feeds() {
         detail.ends_with(":3: a line break other than a line feed"),
         "{detail}"
     );
+}
+
+#[test]
+fn a_tools_item_takes_its_whole_version_and_refuses_other_yaml_forms() {
+    let found = project(
+        "# the pins\n\ntools:\n  - cargo 1.99.0\n  - tlc 2.0 2026-10-06 # the jar\n\n  - rustc\t1.99.0\n",
+        &["cargo", "tlc", "rustc"],
+    )
+    .expect("the pins");
+    assert_eq!(found["tlc"], "2.0 2026-10-06");
+    assert_eq!(found["rustc"], "1.99.0");
+    for (text, reason) in [
+        ("tools:\n  - cargo: 1.99.0\n", "is not `- <name> <version>`"),
+        (
+            "tools:\n  - [cargo, 1.99.0]\n",
+            "is not `- <name> <version>`",
+        ),
+        (
+            "tools:\n  - 'cargo' 1.99.0\n",
+            "is not `- <name> <version>`",
+        ),
+        (
+            "tools:\n  - cargo \"1.99.0\"\n",
+            "is not `- <name> <version>`",
+        ),
+        ("tools:\n  - cargo {v: 1}\n", "is not `- <name> <version>`"),
+        ("tools:\n  - cargo a: b\n", "is not `- <name> <version>`"),
+        ("tools:\n  - cargo\n", "is not `- <name> <version>`"),
+        ("tools:\n  -cargo 1.99.0\n", "is not `- <name> <version>`"),
+        (
+            "tools:\n  -\u{c}cargo 1.99.0\n",
+            "a line break other than a line feed",
+        ),
+        (
+            "notes: \"a\ntools:\n  - cargo 9\"\ntools:\n  - cargo 1.99.0\n",
+            ":1: a quoted or flow value that its line does not close",
+        ),
+        (
+            "notes: [a,\ntools:\n  - cargo 9]\n",
+            ":1: a quoted or flow value that its line does not close",
+        ),
+        (
+            "notes: '\ntools:\n  - cargo 1.99.0\n",
+            "its line does not close",
+        ),
+    ] {
+        let verdict = project(text, &["cargo"]).expect_err("a refused project");
+        assert_eq!(verdict.outcome, Outcome::ToolFailure, "{text:?}");
+        assert!(
+            verdict.detail.contains(reason),
+            "{text:?}: {}",
+            verdict.detail
+        );
+    }
+    let found = project(
+        "notes: \"one line\"\nmore: [a, b]\ntools:\n  - cargo 1.99.0\n",
+        &["cargo"],
+    )
+    .expect("closed values");
+    assert_eq!(found["cargo"], "1.99.0");
+}
+
+#[test]
+fn a_descriptor_is_adopted_only_where_it_is_open_and_new() {
+    let held = fs::File::open("/proc/self/stat").expect("a file");
+    let fd = std::os::fd::IntoRawFd::into_raw_fd(held);
+    let file = adopted(libc::c_long::from(fd), false).expect("an open descriptor");
+    drop(file);
+    let detail = adopted(libc::c_long::from(fd), false).expect_err("a closed descriptor");
+    assert_eq!(detail.raw_os_error(), Some(libc::EBADF));
+    assert!(adopted(libc::c_long::from(i32::MAX) + 1, true).is_err());
+    // SAFETY: `fcntl` with `F_GETFD` reads descriptor 0's flags and reports `EBADF` if descriptor 0 is closed.
+    let before = unsafe { libc::fcntl(0, libc::F_GETFD) };
+    if before != -1 {
+        let error = adopted(0, false).expect_err("descriptor 0 that was open before the call");
+        assert!(error.to_string().contains("descriptor 0"), "{error}");
+        // SAFETY: `fcntl` with `F_GETFD` reads descriptor 0's flags and reports `EBADF` if descriptor 0 is closed.
+        assert_eq!(unsafe { libc::fcntl(0, libc::F_GETFD) }, before);
+        assert!(!vacant_zero());
+    }
+}
+
+#[test]
+fn an_open_that_fails_names_its_path_and_a_text_reads_whole() {
+    let scratch = fresh();
+    let dir = canonical(&scratch);
+    let tree = root(&scratch);
+    let detail = row(&tree, "absent.json", "sample-geometry")
+        .expect_err("a missing ledger")
+        .detail;
+    assert!(detail.contains("absent.json: No such file"), "{detail}");
+    std::os::unix::fs::symlink("loop-b", dir.join("loop-a")).expect("a link");
+    std::os::unix::fs::symlink("loop-a", dir.join("loop-b")).expect("a link");
+    let detail = row(&tree, "loop-a", "sample-geometry")
+        .expect_err("a link cycle")
+        .detail;
+    assert!(detail.contains("too many symbolic links"), "{detail}");
+    std::os::unix::fs::symlink(dir.join("x.json"), dir.join("inside.json")).expect("a link");
+    fs::write(dir.join("x.json"), ledger(&[ROW])).expect("a ledger");
+    let detail = row(&tree, "inside.json", "sample-geometry")
+        .expect_err("an absolute link")
+        .detail;
+    assert!(detail.contains("or through an absolute link"), "{detail}");
+    let detail = Root::open(&dir.join("none"))
+        .err()
+        .expect("a missing root")
+        .detail;
+    assert!(detail.contains("none"), "{detail}");
+    fs::write(dir.join("plain.txt"), "a text\n").expect("a text");
+    assert_eq!(text(&dir.join("plain.txt")).expect("the text"), "a text\n");
+    let ignored = ledger(&[ROW]).replace(
+        r#""excluded": []"#,
+        r#""excluded": [{"why": "a", "why": "b"}]"#,
+    );
+    refused(&ignored, "sample-geometry", "the key why occurs twice");
 }
