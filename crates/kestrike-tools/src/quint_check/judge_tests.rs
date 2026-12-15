@@ -743,15 +743,23 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
         ),
         (
             "7 states generated, 7 distinct states found, 0 states left on queue",
-            Ok(()),
+            Ok([7, 7, 0]),
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue",
-            Ok(()),
+            Ok([8, 7, 0]),
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue.",
-            Ok(()),
+            Ok([8, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\r",
+            Ok([8, 7, 0]),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\nwrote /x/9 states generated, 1 distinct states found, 0 states left on queue",
+            Ok([8, 7, 0]),
         ),
         (
             "-8 states generated, 7 distinct states found, 0 states left on queue",
@@ -769,6 +777,10 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
             "8 states generated, 7 distinct states found, 0 states left on queue\n6 states generated, 7 distinct states found, 0 states left on queue",
             Err("stray: TLC reports 6 states generated, below its 7 distinct states"),
         ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue\n-8 states generated, 7 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports no explored state"),
+        ),
     ] {
         let found = verdict(
             &safe,
@@ -785,7 +797,15 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
                 ("mismatch", sentence),
                 "{counts}"
             ),
-            Ok(()) => drop(found.unwrap_or_else(|refused| panic!("{counts}: {refused:?}"))),
+            Ok(read) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{counts}: {refused:?}"));
+                let read = read.map(|count: u64| Value::Integer(Integer::from(count)));
+                assert_eq!(
+                    facts.get("states"),
+                    Some(&Value::Array(read.into())),
+                    "{counts}"
+                );
+            }
         }
     }
 
@@ -819,6 +839,7 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
             Err("stray: the trace's state 2 holds no state under its header"),
         ),
         ("fixture\n", Ok(())),
+        ("<<1, 2>>\n", Ok(())),
         ("<step>\n/\\ x = 1\n\n", Ok(())),
     ] {
         let found = verdict(
@@ -866,6 +887,10 @@ fn the_depth_of_the_search_is_read_from_a_whole_line() {
         ("The depth of the complete state graph search is 5.", Ok(())),
         ("The depth of the complete state graph search is 5", Ok(())),
         (
+            "The depth of the complete state graph search is 5.\r",
+            Ok(()),
+        ),
+        (
             "Then: The depth of the complete state graph search is 5.",
             Err("stray: the search reached depth None, not 5"),
         ),
@@ -876,6 +901,10 @@ fn the_depth_of_the_search_is_read_from_a_whole_line() {
         (
             "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 4.",
             Err("stray: the search reached depth 4, not 5"),
+        ),
+        (
+            "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 5 or more.",
+            Err("stray: the search reached depth None, not 5"),
         ),
     ] {
         let found = verdict(
@@ -937,6 +966,11 @@ fn tlc_s_stuttering_marker_ends_the_trace_and_leaves_its_labels() {
             format!("{stutters}State 4: <step>\n/\\ x = 2\n\n"),
             None,
             Err("stray: the trace's state 4 follows the stuttering marker of state 3"),
+        ),
+        (
+            format!("{first}{second}State bad: Stuttering\n"),
+            Some(2),
+            Err("stray: the violation's trace holds 2 states, not states 1 to 2 in order"),
         ),
     ] {
         let found = verdict(

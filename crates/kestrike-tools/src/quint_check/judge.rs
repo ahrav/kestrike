@@ -98,8 +98,10 @@ patterns! {
     CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
-    STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
-    DEPTH = r"(?m)^The depth of the complete state graph search is (\d+)\.?$";
+    COUNTS = r"(?m)^\S+ states generated,.*$";
+    STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\r?\z";
+    DEPTHS = r"(?m)^The depth of the complete state graph search is.*$";
+    DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\r?\z";
     LABEL = r"(?m)^State ([^\s:]+): ";
 }
 
@@ -154,8 +156,9 @@ fn stutters(line: &str) -> bool {
 
 /// `blocks` maps each `State <digits>: ` header's number to the text that follows the header, up to the
 /// next header or the end of the log; a repeated number maps to its last text. A header line that
-/// holds only an action label in angle brackets needs a nonblank line below it, and any other header
-/// needs nonblank text after `State N: `. The stuttering header ends the trace.
+/// holds only an action label, as `<Initial predicate>`, needs a nonblank line below it, and any other
+/// header, including one with a `<<` tuple, needs nonblank text after `State N: `. The stuttering
+/// header ends the trace.
 ///
 /// # Errors
 ///
@@ -174,7 +177,7 @@ fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Re
             refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
         }
         let label = line.trim();
-        let held = if label.starts_with('<') && label.ends_with('>') {
+        let held = if label.starts_with('<') && !label.starts_with("<<") && label.ends_with('>') {
             below
         } else {
             text
@@ -455,6 +458,13 @@ const INVARIANT: &str = "Error: Invariant q_inv is violated.";
 const TEMPORAL: &str = "Error: Temporal property q_temporalProps was violated.";
 const RECIPE_END: &str = ", which end at its recipe's last action";
 
+/// `summary` treats the final match of `lines` as authoritative: where `form` fails on it, `summary`
+/// returns `None`, whatever an earlier match holds.
+fn summary<'l>(log: &'l str, lines: &Regex, form: &Regex) -> Option<regex::Captures<'l>> {
+    let last = lines.find_iter(log).last()?;
+    form.captures(last.as_str())
+}
+
 fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts {
     let f = case.fields();
     let name = &f.name;
@@ -472,8 +482,8 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }
-    let depth = DEPTH.captures_iter(log).last();
-    let Some(states) = STATES.captures_iter(log).last() else {
+    let depth = summary(log, &DEPTHS, &DEPTH);
+    let Some(states) = summary(log, &COUNTS, &STATES) else {
         refuse! { Mismatch, name, "TLC reports no explored state" }
     };
     if number(&states[2])? == Integer::from(0u64) {
@@ -520,7 +530,8 @@ fn violated(case: &Case, log: &str, trace: usize, bound: Option<&str>) -> Result
         .captures_iter(log)
         .filter(|found| {
             let rest = &log[found.get_match().end()..];
-            !stutters(rest.split_once('\n').map_or(rest, |(line, _)| line))
+            let line = rest.split_once('\n').map_or(rest, |(line, _)| line);
+            !(HEADER.is_match(found.get_match().as_str()) && stutters(line))
         })
         .map(first)
         .collect();
