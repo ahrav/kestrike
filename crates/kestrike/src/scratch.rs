@@ -178,6 +178,10 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
 /// canonicalization fails; otherwise the first entry from `/` down to the
 /// canonical form whose `lstat` fails, reports a non-directory, or meets
 /// neither arm of the rule.
+#[allow(
+    dead_code,
+    reason = "the integration targets that include this file by path reach `checked_on` through `select` alone"
+)]
 pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
     checked_on(base, owner, fs::read_to_string(MOUNT_INFO).ok().as_deref())
 }

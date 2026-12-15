@@ -408,20 +408,22 @@ type Statfs = unsafe extern "C" fn(*const libc::c_char, *mut libc::statfs) -> li
 /// directory at `path`. A kernel or sandbox that blocks or lacks the syscall
 /// answers `ENOSYS` or `EPERM`, and `effective_access` returns `false`.
 fn effective_access(path: &std::ffi::CStr) -> bool {
-    type Word = libc::c_long;
+    use super::tool::{Word, raw};
     // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
     // NUL-terminated `path`, which outlives the call, writes no memory of the caller and keeps no
-    // pointer. The arguments are long words for musl's `syscall`; the zero fifth and sixth words
-    // are unused by the kernel's `faccessat2`.
+    // pointer. `faccessat2` reads four arguments, and entry observers see zeros in slots five
+    // and six.
     let answered = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_faccessat2,
-            Word::from(libc::AT_FDCWD),
-            path.as_ptr() as usize as Word,
-            Word::from(libc::W_OK | libc::X_OK),
-            Word::from(libc::AT_EACCESS),
-            0 as Word,
-            0 as Word,
+            [
+                Word::from(libc::AT_FDCWD),
+                path.as_ptr().expose_provenance() as Word,
+                Word::from(libc::W_OK | libc::X_OK),
+                Word::from(libc::AT_EACCESS),
+                0,
+                0,
+            ],
         )
     };
     answered == 0
