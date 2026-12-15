@@ -577,6 +577,157 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     assert_eq!(violated.credit().rule(), Some(lost));
 }
 
+#[test]
+fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered_one_fails() {
+    let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
+    assert_eq!(hosts::checkpoint_outcome(&legal), None);
+    let seed = versions(&legal)[0].checkpoint.expect("a seeded checkpoint");
+    let cold = *versions(&legal).last().expect("a record");
+    assert_eq!(cold.checkpoint, None);
+    let next = crate::net::ownership::ShardGeneration::new(cold.generation.get() + 1);
+    let next = next.expect("a next generation");
+    let append = |report: &mut Report, records: &[ShardRecord]| {
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let before = *stored.last().expect("a stored version");
+        stored.extend((1..=records.len() as u64).map(|at| before + at));
+        report.evidence.histories[FAULTED].1.extend(records);
+        before
+    };
+    let flip = |report: &mut Report| {
+        let flipped = ShardRecord {
+            generation: next,
+            attempts: 0,
+            ..cold
+        };
+        append(report, &[flipped]);
+    };
+    let drop_again = |report: &mut Report, cause: crate::oracle::LoadCause| {
+        report.duties.plain.clear();
+        let last = *versions(report).last().expect("a record");
+        let publisher = ShardRecord {
+            attempts: last.attempts + 1,
+            ..last
+        };
+        let session = (publisher.generation.get() << 32) | (u64::from(publisher.attempts) * 2);
+        let published = crate::failover::records::NamedCheckpoint { session, ..seed };
+        let named = ShardRecord {
+            checkpoint: Some(published),
+            ..publisher
+        };
+        let bumped = ShardRecord {
+            attempts: named.attempts + 1,
+            ..named
+        };
+        let cleared = hosts::emptied(&bumped);
+        let before = append(report, &[publisher, named, bumped, cleared]);
+        report.evidence.captures[FAULTED].push((published, 0, Some(before + 1)));
+        let (publishing, clearing) = (tenure_of(&named), tenure_of(&cleared));
+        let activated = &mut report.shards[FAULTED].activated;
+        activated.extend([(publishing, named.owner), (clearing, cleared.owner)]);
+        report.evidence.drops.push(Dropped {
+            shard: cleared.shard,
+            tenure: clearing,
+            checkpoint: published,
+            version: before + 4,
+            cause,
+        });
+    };
+    let saved = crate::oracle::LoadCause::Saved;
+    let rule = |edit: &dyn Fn(&mut Report)| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        hosts::checkpoint_outcome(&report)
+    };
+    let failed = Some(Verdict::Fail(
+        hosts::CHECKPOINT,
+        format!("shard {}", FAULTED + 1),
+    ));
+    assert_eq!(
+        rule(&|report| drop_again(report, saved)),
+        None,
+        "a second conforming drop of the seeded generation"
+    );
+    let replaced = |report: &mut Report| {
+        flip(report);
+        drop_again(report, saved);
+    };
+    assert_eq!(
+        rule(&replaced),
+        None,
+        "a conforming drop of a replacement generation"
+    );
+    let replaced_twice = |report: &mut Report| {
+        replaced(report);
+        drop_again(report, saved);
+    };
+    assert_eq!(
+        rule(&replaced_twice),
+        None,
+        "two conforming drops of a replacement generation"
+    );
+    let clocked = |report: &mut Report| {
+        flip(report);
+        drop_again(report, crate::oracle::LoadCause::Clock);
+    };
+    let unrecorded = |report: &mut Report| {
+        replaced(report);
+        report.evidence.drops.pop();
+    };
+    let other_tenure = |report: &mut Report| {
+        replaced(report);
+        report.evidence.drops.last_mut().expect("a drop").tenure.a += 2;
+    };
+    let kept_cut = |report: &mut Report| {
+        replaced(report);
+        let records = &mut report.evidence.histories[FAULTED].1;
+        records.last_mut().expect("the clear").cut = 1;
+    };
+    let recovered = |report: &mut Report| {
+        replaced(report);
+        let mut refusing = report.shards[FAULTED].recoveries[0];
+        refusing.tenure = tenure_of(versions(report).last().expect("the clear"));
+        report.shards[FAULTED].recoveries.push(refusing);
+    };
+    let renamed = |report: &mut Report| {
+        replaced(report);
+        let records = &report.evidence.histories[FAULTED].1;
+        let (named, cleared) = (records[records.len() - 2], records[records.len() - 1]);
+        append(
+            report,
+            &[ShardRecord {
+                checkpoint: named.checkpoint,
+                ..cleared
+            }],
+        );
+    };
+    let second_unrecorded = |report: &mut Report| {
+        replaced_twice(report);
+        report.evidence.drops.pop();
+    };
+    type Edit<'e> = &'e dyn Fn(&mut Report);
+    let edits: [(&str, Edit<'_>); 7] = [
+        ("a replacement's clear behind a clock refusal", &clocked),
+        ("a replacement's clear with no recorded drop", &unrecorded),
+        (
+            "a replacement's clear recorded for another tenure",
+            &other_tenure,
+        ),
+        ("a replacement's clear that keeps the cut", &kept_cut),
+        ("a replacement's clearing tenure that recovered", &recovered),
+        (
+            "a version behind the replacement's clear that names the cleared checkpoint",
+            &renamed,
+        ),
+        (
+            "a replacement's second clear with no recorded drop",
+            &second_unrecorded,
+        ),
+    ];
+    for (name, edit) in edits {
+        assert_eq!(rule(edit), failed, "{name}");
+    }
+}
+
 /// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.
 /// The rule pairs a clear with the record directly before it in the shard's whole history.
 #[test]

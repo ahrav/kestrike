@@ -2248,10 +2248,11 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// A tenure under a capture policy names each checkpoint it publishes, so a version of a shard whose duties hold
 /// one may name a checkpoint the shard's history recorded a capture of, whole by its slot, session, capture and
 /// units, where that capture landed ahead of the Publish that names it ([`captured_by`]), of a session that a
-/// tenure of the shard activated, at or before the tenure the version itself names. In the history's first run,
-/// the first pair of versions that `drop_of` recognizes clears the checkpoint, and the shard's recorded drops
-/// number one with that pair and zero otherwise. Starting with the clearing version, each version of that run has
-/// an empty checkpoint field or a published checkpoint later than the cleared one in (session, capture) order. A
+/// tenure of the shard activated, at or before the tenure the version itself names. Each pair of versions that
+/// `drop_of` recognizes, in any generation's run, is an admitted clear, and the shard's recorded drops number the
+/// admitted clears of all its history rows. From an admitted clear on, each version of that generation has an
+/// empty checkpoint field or a published checkpoint later, in (session, capture) order, than the checkpoint the
+/// latest admitted clear at or before that version cleared. A
 /// shard listed in `DutyLog::plain` names the seeded checkpoint until an admitted drop clears it, and names that
 /// checkpoint alone. Each
 /// version that names another checkpoint than the version before it names a later one, by session and then by
@@ -2259,13 +2260,6 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// units under one session and capture. Such a version names a checkpoint of the session of the tenure the
 /// version itself names: a tenure publishes under its own session, and a version another tenure commits keeps the
 /// checkpoint it read.
-///
-/// The clauses judge each generation's run of versions by itself, from the run's first version: the flip to a
-/// replacement starts a run whose first version names no checkpoint, which is that run's seed, so the flip drops
-/// the lost volume's checkpoint and no version behind it drops one. A flip writes a record of a higher generation
-/// that names no checkpoint (`failover::flip::flipped`), so a run that follows a lower generation and whose first
-/// version names a checkpoint fails, whatever the versions behind it name. A run that follows a higher generation
-/// is no flip's, and its first version is its seed whatever it names.
 ///
 /// A history of a shard the report holds no row of reads no activation and no capture. Both are read by the
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
@@ -2293,12 +2287,20 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             .collect();
         let drops = &report.evidence.drops;
         let stored_at = |version: usize| validated.and_then(|stored| stored.get(version).copied());
-        let dropped = runs.first().and_then(|run| {
-            (1..run.len()).find(|&version| {
-                let (named, cleared) = (&run[version - 1], &run[version]);
-                drop_of((row, drops), named, cleared, stored_at(version)).is_some()
-            })
+        let starts = runs.iter().scan(0, |next, run| {
+            let start = *next;
+            *next += run.len();
+            Some(start)
         });
+        let admitted: Vec<Vec<usize>> = (runs.iter().zip(starts))
+            .map(|(run, start)| {
+                let clears = (1..run.len()).filter(|&version| {
+                    let (named, cleared) = (&run[version - 1], &run[version]);
+                    drop_of((row, drops), named, cleared, stored_at(start + version)).is_some()
+                });
+                clears.collect()
+            })
+            .collect();
         let changed = runs.iter().enumerate().any(|(at, run)| {
             let seed = &run[0];
             let flipped = at > 0 && runs[at - 1][0].generation < seed.generation;
@@ -2306,25 +2308,27 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             let order = |record: &ShardRecord| {
                 (record.checkpoint).map(|named| (named.session, named.capture))
             };
-            let cleared = dropped.map(|dropped| &runs[0][dropped - 1]);
-            let returned = at > 0 && seed.generation == runs[0][0].generation;
-            let dropped = dropped.filter(|_| at == 0);
+            let cleared_by = |version: usize| {
+                let here = (admitted[at].iter().rev()).find(|&&clear| clear <= version);
+                let mut before = (0..at)
+                    .rev()
+                    .filter(|&of| runs[of][0].generation == seed.generation);
+                let here = here.map(|&clear| &run[clear - 1]);
+                here.or_else(|| {
+                    before.find_map(|of| admitted[of].last().map(|&clear| &runs[of][clear - 1]))
+                })
+            };
             let earlier = (run.windows(2).enumerate()).any(|(before, pair)| {
-                Some(before + 1) != dropped
+                !admitted[at].contains(&(before + 1))
                     && pair[1].checkpoint != pair[0].checkpoint
                     && order(&pair[1]) <= order(&pair[0])
             });
-            let unpublished = (run.iter().enumerate()).any(|(version, record)| {
-                let behind = match dropped {
-                    Some(dropped) => version >= dropped,
-                    None => returned,
-                };
-                match cleared.filter(|_| behind) {
+            let unpublished =
+                (run.iter().enumerate()).any(|(version, record)| match cleared_by(version) {
                     Some(_) if record.checkpoint.is_none() => false,
                     Some(cleared) => !published(record) || order(record) <= order(cleared),
                     None => record.checkpoint != seed.checkpoint && !published(record),
-                }
-            });
+                });
             let foreign = (run.windows(2)).any(|pair| {
                 pair[1].checkpoint != pair[0].checkpoint
                     && (pair[1].checkpoint).is_some_and(|named| named.session != own(&pair[1]))
@@ -2332,7 +2336,8 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             kept || unpublished || earlier || foreign
         });
         let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
-        if changed || receipts != usize::from(dropped.is_some()) {
+        let clears: usize = admitted.iter().map(Vec::len).sum();
+        if changed || receipts != clears {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
         }
@@ -3404,10 +3409,6 @@ pub(super) fn fallback_witnesses(
     vec![(!cleared && restored, SUFFIX_RESTORED)]
 }
 
-/// `drop_of` recognizes a checkpoint drop within one tenure. The checkpoint rule admits the first such pair of a
-/// shard's seeded generation. Later checkpoint-free versions skip the publication check, but a second drop violates
-/// checkpoint ordering.
-///
 /// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
 fn drop_of<'d>(
     (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
