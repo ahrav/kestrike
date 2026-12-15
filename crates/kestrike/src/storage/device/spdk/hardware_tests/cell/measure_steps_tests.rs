@@ -1310,6 +1310,25 @@ fn the_admission_leaves_the_mark_of_a_directory_it_refuses_and_refuses_a_mark_it
 
     let scratch = Scratch::new();
     let dir = scratch.path();
+    killed(dir, &other);
+    elsewhere(dir);
+    std::fs::write(dir.join("cell-identity"), &line).unwrap();
+    let mark = identity_of(&dir.join("cell-identity.tmp"));
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        another,
+        "another run's killed claim beside the command's own identity"
+    );
+    let beside = ["cell-identity", "cell-identity.tmp", "moved"];
+    assert_eq!(entries(dir), beside);
+    assert_eq!(
+        identity_of(&dir.join("cell-identity.tmp")),
+        mark,
+        "the other run's mark stays"
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
     cut(dir, &line);
     assert_eq!(
         admitted(dir, &line, Binding::Reuse),
