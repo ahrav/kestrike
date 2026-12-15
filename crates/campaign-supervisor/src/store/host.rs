@@ -1674,4 +1674,18 @@ impl ListFile {
             )),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn duplicate(&self) -> io::Result<fs::File> {
+        self.file.try_clone()
+    }
+}
+
+impl Drop for ListFile {
+    // `unlock` releases the `flock` for every copy of the descriptor, so
+    // another `list_host` call can acquire the lock while a forked child
+    // still holds its descriptor.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }

@@ -833,3 +833,16 @@ fn a_trim_refuses_a_partial_record_past_its_bound_and_cuts_one_within_it() {
         }
     }
 }
+
+#[test]
+fn a_list_s_lock_ends_with_its_handle_while_a_copy_of_its_descriptor_stays_open() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\n").expect("the file");
+    let list = super::list_host(&path).expect("the list opens");
+    let copy = list.duplicate().expect("a copy of the list's descriptor");
+    drop(list);
+    super::append_host(&path, b"line\n").expect("the append behind the dropped handle");
+    drop(copy);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
