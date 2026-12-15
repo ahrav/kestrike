@@ -91,6 +91,28 @@ fn lock(state: &Path) -> Held {
     Held::acquire(state).unwrap()
 }
 
+#[test]
+fn the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life() {
+    let id = "soak::store::tests::the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        use crate::bind::fixture::memberships;
+        let state = state("held-membership");
+        let before = memberships();
+        let held = lock(&state);
+        let holding = memberships();
+        let refused = Held::acquire(&state).err().map(|error| error.kind());
+        let beside = memberships();
+        drop(held);
+        let after = memberships();
+        remove(&state);
+        let would_block = Some(std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            (before, holding, refused, beside, after),
+            (0, 1, would_block, 1, 0)
+        );
+    });
+}
+
 fn owner() -> u32 {
     fs::metadata("/proc/self").unwrap().uid()
 }

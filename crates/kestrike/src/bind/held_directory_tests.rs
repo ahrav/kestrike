@@ -20,7 +20,15 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
     fs::write(dir.join("inner/record"), b"kept").unwrap();
     fs::write(dir.join("record"), b"kept").unwrap();
     let held = HeldDirectory::open(&dir.join("inner")).unwrap();
-    let names: [&[u8]; 6] = [b"", b".", b"..", b"../record", b"/record", b"rec\0ord"];
+    let absolute = fs::canonicalize(dir.join("record")).unwrap();
+    let names: [&[u8]; 6] = [
+        b"",
+        b".",
+        b"..",
+        b"../record",
+        absolute.as_os_str().as_bytes(),
+        b"rec\0ord",
+    ];
     let mut seen = Vec::new();
     for name in names {
         let name = OsStr::from_bytes(name);

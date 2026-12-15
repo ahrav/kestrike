@@ -15,10 +15,14 @@
 //!   the metadata lookup, and another entry can claim it then. That entry keeps the name, and the entry set aside
 //!   stays at the aside name if the restore encounters that entry. The aside name carries this process's ID. The
 //!   lookup compares the entry it observes, and a successful unlink removes whichever entry occupies the aside
-//!   name at unlink time. A process that ends between the first rename and the unlink or the restore leaves the
-//!   entry it set aside at the aside name. The refusal diagnostic identifies the receipt by `Entry`'s path and the
-//!   aside entry by that path with the aside name. The directory sync follows a completed unlink or restore, so a
-//!   host crash before that sync can leave the entry set aside at either name.
+//!   name at unlink time; the restore likewise moves whichever entry occupies the aside name at restore time. A
+//!   receipt name that leaves no room for the suffix under the file system's name limit fails the first rename
+//!   with `ENAMETOOLONG`, which leaves the entry at the receipt name unchanged. If the process exits after the
+//!   first rename and before the unlink or the restore, the entry set aside can remain at the aside name. The
+//!   refusal diagnostic identifies the receipt by `Entry`'s path and the aside entry by that path with the aside
+//!   name. Both names stand in the directory `Entry` holds, so after a link in the receipt path changes, the
+//!   printed paths can resolve in another directory. The directory sync follows a completed unlink or restore, so
+//!   a host crash before that sync can leave the entry set aside at either name.
 //! - FIRST-OPEN-NONBLOCKING: the soak holds the owner lock across `open_receipt`, so the first open of an existing
 //!   receipt takes `O_NONBLOCK` and returns without waiting for a FIFO's reader or for a lease break. A FIFO with
 //!   no reader and a socket fail that open with `ENXIO`. A file under a conflicting lease fails it with
@@ -113,7 +117,7 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
                 .map_err(|failed| format!("{error}; receipt: {failed}"))?;
             return Err(match entry.remove(&own) {
                 Ok(()) => error,
-                Err(failed) => format!("{error}; {failed}"),
+                Err(failed) => format!("{error}; removing the receipt: {failed}"),
             });
         }
         Err(error) => return Err(error),
@@ -197,18 +201,20 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
-    /// `remove` renames the receipt's name aside and unlinks the aside entry only where its device and inode match
-    /// `own`.
+    /// `remove` renames the receipt entry aside. If lookup at the aside name finds `own`'s device and inode,
+    /// `remove` unlinks whichever entry then occupies that name.
     ///
     /// # Errors
     ///
-    /// If the receipt name is absent or the aside name is occupied, the initial rename leaves all entries
-    /// unchanged. If the file system refuses `RENAME_NOREPLACE`, the receipt name retains the created receipt or its
-    /// replacement. If the aside entry disappears after the metadata check, the unlink returns `NotFound`. If the
-    /// device or inode differs from `own`, or the metadata lookup fails, `remove` renames the aside entry back to the
-    /// receipt name under no-replace. If another entry occupies the receipt name, it keeps that name and the
-    /// set-aside entry keeps the aside name. If the aside entry has disappeared, the restoration rename returns
-    /// `NotFound`. A directory sync error can follow a successful unlink or restoration.
+    /// `remove` returns the cleanup's diagnostic, which [`open_receipt`] joins to the check's refusal. If the receipt
+    /// name is absent, the aside name is occupied, or the aside name passes the file system's name limit, the
+    /// initial rename leaves all entries unchanged. If the no-replace rename is refused with `EINVAL`, the receipt
+    /// name retains the created receipt or its replacement. If the aside entry disappears after the metadata check,
+    /// the unlink returns `NotFound`. If the device or inode differs from `own`, or the metadata lookup fails,
+    /// `remove` renames the entry at the aside name back to the receipt name under no-replace. If another entry
+    /// occupies the receipt name, it keeps that name and the set-aside entry keeps the aside name. If the aside entry
+    /// has disappeared, the restoration rename returns `NotFound`. A directory sync error can follow a successful
+    /// unlink or restoration.
     fn remove(&self, own: &Metadata) -> Result<(), String> {
         let mut aside = self.name.to_os_string();
         aside.push(format!(".{}.aside", std::process::id()));
@@ -216,22 +222,7 @@ impl<'p> Entry<'p> {
         let aside_path = self.path.with_file_name(&aside);
         let shown = aside_path.display();
         if let Err(error) = self.directory.rename_noreplace(self.name, &aside) {
-            return Err(format!(
-                "removing the receipt: {}",
-                match error {
-                    error if error.kind() == io::ErrorKind::NotFound => {
-                        format!("{named} names no entry, so the cleanup removes nothing")
-                    }
-                    error if error.kind() == io::ErrorKind::AlreadyExists => {
-                        format!("{shown} names an entry, so it and the entry at {named} stay")
-                    }
-                    error if error.raw_os_error() == Some(libc::EINVAL) => format!(
-                        "the file system refuses a no-replace rename, so the created receipt, or an entry \
-                         that replaced it, stays at {named}"
-                    ),
-                    error => format!("{error}; the cleanup moved no entry"),
-                }
-            ));
+            return Err(unmoved(&error, self.path, &aside_path));
         }
         let created = self
             .directory
@@ -244,23 +235,20 @@ impl<'p> Entry<'p> {
         let (why, back) = match created {
             Ok(true) => {
                 if let Err(error) = self.directory.unlink(&aside) {
-                    return Err(format!(
-                        "removing the receipt: {}",
-                        match error {
-                            error if error.kind() == io::ErrorKind::NotFound => {
-                                format!("{shown} names no entry at the unlink")
-                            }
-                            error => format!(
-                                "{error}; the entry at {shown}, which the lookup read as the created \
-                                 receipt, stays"
-                            ),
+                    return Err(match error {
+                        error if error.kind() == io::ErrorKind::NotFound => {
+                            format!("{shown} names no entry at the unlink")
                         }
-                    ));
+                        error => format!(
+                            "{error}; the entry at {shown}, which the lookup read as the created receipt, \
+                             stays"
+                        ),
+                    });
                 }
                 return (self.readable.sync_all()).map_err(|error| {
                     format!(
-                        "removing the receipt: the created receipt is unlinked at {shown}; syncing the \
-                         receipt's directory: {error}"
+                        "the entry at {shown}, which the lookup read as the created receipt, is unlinked; \
+                         syncing the receipt's directory: {error}"
                     )
                 });
             }
@@ -270,7 +258,7 @@ impl<'p> Entry<'p> {
             ),
             Err(error) => {
                 let why = format!("{shown}: {error}");
-                let back = format!("{why}; the entry set aside stands at {named} again");
+                let back = format!("{why}; the entry at {shown} is renamed back to {named}");
                 (why, back)
             }
         };
@@ -289,7 +277,27 @@ impl<'p> Entry<'p> {
             }
             Err(error) => format!("{why}; the entry set aside stays at {shown}: {error}"),
         };
-        Err(format!("removing the receipt: {refusal}"))
+        Err(refusal)
+    }
+}
+
+/// `unmoved` describes why the initial rename failed: an absent receipt name, a taken aside name, an `EINVAL`
+/// refusal of the no-replace rename, or another error, whose text it carries. `EINVAL` comes from a file system
+/// that refuses `RENAME_NOREPLACE`, or from a C library that reports a kernel's `ENOSYS` as `EINVAL`.
+fn unmoved(error: &io::Error, receipt: &Path, aside: &Path) -> String {
+    let (named, shown) = (receipt.display(), aside.display());
+    match error.kind() {
+        io::ErrorKind::NotFound => {
+            format!("{named} names no entry, so the cleanup removes nothing")
+        }
+        io::ErrorKind::AlreadyExists => {
+            format!("{shown} names an entry, so it and the entry at {named} stay")
+        }
+        _ if error.raw_os_error() == Some(libc::EINVAL) => format!(
+            "a no-replace rename is refused ({error}), so the created receipt, or an entry that replaced it, \
+             stays at {named}"
+        ),
+        _ => format!("{error}; the cleanup moved no entry"),
     }
 }
 
