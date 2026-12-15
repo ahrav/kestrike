@@ -11,7 +11,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
-use super::super::cell::exercise::{Exercise, USAGE, composing, entered, in_host_time};
+use super::super::cell::exercise::{Exercise, USAGE, composing, entered, in_host_time, started};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
@@ -308,27 +308,51 @@ pub(crate) fn owner_under(
     })
 }
 
-/// `earlier` refuses, for the owner of the start `ordinal`, a writes record whose header states no earlier start
-/// of the cycle that entered its tenure. The cell's owner enters a start at most once, with the tenure's record
-/// published ahead of its first device step, and a cycle's starts are numbered in their order. So the record a
-/// later tenure finds states an earlier start whose tenure record stands. A start draws its own ordinal behind
-/// its words' reading, so only its owner holds the record to this.
+/// `written` holds a standing writes record to the start its header states: that start's record and its tenure
+/// record stand in the state directory as this run's and cycle's. The cell's start publishes its record ahead of
+/// its bind, and its owner publishes the tenure's record ahead of its first device step, so the writes record a
+/// later command finds states a start that left both. A start draws its ordinal above every start record that
+/// stands, behind its words' reading, so the start it holds the header to is an earlier one.
 ///
 /// # Errors
 ///
-/// [`instant::refused`] with the start the record states, or with the reason that start's tenure record does not
-/// read as this run's and cycle's.
-pub(super) fn earlier(armed: Armed, base: &Base, ordinal: u64) -> Result<Armed, String> {
+/// [`instant::refused`] with the start the record states and the record of it that does not stand or read.
+pub(super) fn written(armed: Armed, base: &Base) -> Result<Armed, String> {
     let Armed::Later(_, writer) = armed else {
         return Ok(armed);
     };
-    let tenured = entered(&base.state, writer, base).map_err(|why| instant::refused(&why))?;
-    if writer < ordinal && tenured {
-        return Ok(armed);
+    let dir = base.state.as_path();
+    let stands = started(dir, writer, base).and_then(|_| entered(dir, writer, base));
+    let why = match stands {
+        Ok(true) => return Ok(armed),
+        Ok(false) => "its tenure record does not stand".to_owned(),
+        Err(why) => why,
+    };
+    Err(unwritten(writer, &why))
+}
+
+fn unwritten(writer: u64, why: &str) -> String {
+    let rule = format!(
+        "{WRITES} states the start {writer}, no earlier start that entered its tenure: {why}"
+    );
+    instant::refused(&rule)
+}
+
+/// `earlier` refuses, for the owner of the start `ordinal`, a writes record that [`written`] refuses or whose
+/// header states the owner's own start or a later one. The cell's owner enters a start at most once, and a
+/// cycle's starts are numbered in their order, so the record a later tenure finds states an earlier start.
+///
+/// # Errors
+///
+/// As [`written`], and [`instant::refused`] with the start the record states where it is no earlier one.
+pub(super) fn earlier(armed: Armed, base: &Base, ordinal: u64) -> Result<Armed, String> {
+    match written(armed, base)? {
+        Armed::Later(_, writer) if writer >= ordinal => {
+            let why = format!("this owner is of the start {ordinal}");
+            Err(unwritten(writer, &why))
+        }
+        armed => Ok(armed),
     }
-    let rule =
-        format!("{WRITES} states the start {writer}, no earlier start that entered its tenure");
-    Err(instant::refused(&rule))
 }
 
 pub(crate) fn served(

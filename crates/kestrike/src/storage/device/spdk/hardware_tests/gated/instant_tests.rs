@@ -6,8 +6,8 @@ use std::ffi::OsString;
 
 use super::super::cell::binding::{Binder, Host};
 use super::super::cell::commands::{opened_by, own_euid, submitted};
-use super::super::cell::exercise::{record_name, tenure_record};
-use super::super::cell::inputs::Reader;
+use super::super::cell::exercise::{record_name, start_record, tenure_record};
+use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::commands::{Cased, armed, earlier, owner_under, recorded, start_under, worded};
@@ -119,9 +119,7 @@ fn header(run: &str, cycle: u64, instant: Instant) -> Header {
 /// run, cycle or instant, or one that opens with no header, is refused; so is `root-slot-landed`. The header is
 /// the one line its writer writes: the ordinal 0, a member stated twice, a run outside a run's name and another
 /// form, composition or piece length read as no header. An entry that is no regular file is refused, a FIFO
-/// without a wait for its writer. The owner of a start refuses a record that states no earlier start, or one
-/// whose tenure record does not stand. The control arm and a command with no instant arm nothing beside any
-/// record.
+/// without a wait for its writer. The control arm and a command with no instant arm nothing beside any record.
 #[test]
 fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s() {
     let cycle = Cycle::new();
@@ -140,19 +138,6 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
     let later = Armed::Later(held, 1);
     assert_eq!(armed(&event, dir, own), Ok(later));
-    // The owner's bound: the record states an earlier start, and that start's tenure record stands.
-    let base = cycle.base();
-    let unentered = earlier(later, &base, 2).unwrap_err();
-    let entry = tenure_record(&base, 1);
-    state::publish(dir, &record_name("tenure", 1), entry.as_bytes()).unwrap();
-    assert_eq!(earlier(later, &base, 2), Ok(later), "a later start's owner");
-    let same_start = earlier(later, &base, 1).unwrap_err();
-    for refused in [unentered, same_start] {
-        assert!(
-            refused.contains("no earlier start") && refused.ends_with(WORDS),
-            "{refused}"
-        );
-    }
     let refusals = [
         (
             words(None, Some("header-landed")),
@@ -251,6 +236,68 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
             "directory" => std::fs::remove_dir(&path).unwrap(),
             _ => std::fs::remove_file(&path).unwrap(),
         }
+    }
+}
+
+fn refused_as(refused: &str, why: &str) {
+    let stated = refused.contains("states the start 3, no earlier start");
+    assert!(
+        stated && refused.contains(why) && refused.ends_with(WORDS),
+        "{why}: {refused}"
+    );
+}
+
+/// `held_to_its_start` begins a writes record of the start 3 and requires `hold` to refuse it beside no start
+/// record of that start, beside one of another cycle and beside the cycle's start record with no tenure record.
+/// It leaves both records standing, and `hold` then passes.
+fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
+    let (base, dir) = (cycle.base(), cycle.state.as_path());
+    let left = |kind: &str, record: String| {
+        state::publish(dir, &record_name(kind, 3), record.as_bytes()).unwrap();
+    };
+    let stated = Header {
+        ordinal: 3,
+        ..header(&base.run, base.cycle, Instant::HeaderLanded)
+    };
+    drop(Writes::begin(dir, &stated).unwrap());
+    let foreign = Base {
+        cycle: base.cycle + 1,
+        ..base.clone()
+    };
+    let start = |base: &Base| start_record(base, 3, "boot", (1, None, None), true);
+    let steps = [
+        (None, "no start record stands"),
+        (
+            Some(start(&foreign)),
+            "of another form, run, cycle or ordinal",
+        ),
+        (Some(start(&base)), "its tenure record does not stand"),
+    ];
+    for (laid, why) in steps {
+        if let Some(record) = laid {
+            left("start", record);
+        }
+        refused_as(&hold().unwrap_err(), why);
+    }
+    left("tenure", tenure_record(&base, 3));
+    assert_eq!(hold(), Ok(()), "both records stand");
+}
+
+/// The owner of a start holds a standing writes record to an earlier start that left its start record and its
+/// tenure record. Beside both records it still refuses a record that states its own start or a later one.
+#[test]
+fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_its_records() {
+    let cycle = Cycle::new();
+    let base = cycle.base();
+    let later = Armed::Later(Instant::HeaderLanded, 3);
+    held_to_its_start(&cycle, &|| earlier(later, &base, 4).map(drop));
+    assert_eq!(earlier(later, &base, 4), Ok(later), "a later start's owner");
+    for own in [3, 2] {
+        let why = format!("this owner is of the start {own}");
+        refused_as(&earlier(later, &base, own).unwrap_err(), &why);
+    }
+    for unheld in [Armed::Nothing, Armed::First(Instant::HeaderLanded)] {
+        assert_eq!(earlier(unheld, &base, 1), Ok(unheld), "no record to hold");
     }
 }
 
