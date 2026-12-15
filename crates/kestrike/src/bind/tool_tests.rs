@@ -63,6 +63,22 @@ fn the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap() 
     );
 }
 
+/// A read of the tool's standard output that fails with an error no retry
+/// clears fails the run with that error, since what the run captured ahead
+/// of it is no complete output. The tool here exits 0 having written
+/// nothing, and the run reads a directory in the place of its output pipe,
+/// whose read answers `EISDIR`.
+#[test]
+fn a_run_whose_output_read_fails_returns_the_read_s_error_and_no_output() {
+    let mut child = spawn_sh("exit 0");
+    let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+    child.stdout = Some(directory.into());
+    let mut running = Running::new(child);
+    running.feed("");
+    let error = (running.run()).expect_err("a run whose standard output cannot be read");
+    assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+}
+
 /// Ignoring `SIGCHLD` makes the kernel release every child of this process
 /// at the child's exit.
 pub(crate) fn spawn_released_at_exit(script: &str) -> Child {

@@ -601,6 +601,159 @@ fn a_recorded_route_holds_its_key_under_any_word_and_under_a_type_of_service() {
     );
 }
 
+/// A type of service holds a key by its value. `ip` prints one by the name
+/// the host's table gives it, or as `0x` and its hexadecimal digits, and a
+/// record keeps the word a capture listed, so a value that gained or lost
+/// its name behind the bind lists in another word than the record's. A
+/// word that is no such number holds the key of every type of service, and
+/// the recorded route is appended; two numbers of other values, and a route
+/// with no type of service, hold other keys.
+#[test]
+fn a_type_of_service_holds_a_recorded_key_by_its_value_and_under_a_name_by_any_value() {
+    let recorded = ["10.0.7.0/24 tos 0x10 scope link"];
+    for (other, verb) in [
+        ("10.0.7.0/24 tos 0x10 dev ens7 scope link \n", "append"),
+        ("10.0.7.0/24 tos 0X010 dev ens7 scope link \n", "append"),
+        ("10.0.7.0/24 tos bulk dev ens7 scope link \n", "append"),
+        ("10.0.7.0/24 tos 16 dev ens7 scope link \n", "append"),
+        ("10.0.7.0/24 tos 0x08 dev ens7 scope link \n", "replace"),
+        ("10.0.7.0/24 dev ens7 scope link \n", "replace"),
+    ] {
+        assert_eq!(verbs("", other, &recorded), [Some(verb)], "{other}");
+    }
+    assert_eq!(
+        verbs(
+            "",
+            "10.0.7.0/24 tos 0x10 dev ens7 scope link \n",
+            &["10.0.7.0/24 tos bulk scope link", "10.0.7.0/24 scope link"]
+        ),
+        [Some("append"), Some("replace")],
+        "a record that holds the name"
+    );
+}
+
+/// A route with a tunnel encapsulation holds every key of its destination
+/// and is no route of the ENI, whatever the words behind its `encap` word
+/// read as: the block prints ahead of the route's own attributes, and one
+/// of its words can be a device's name. Here the tunnel's lower device is
+/// named `metric`, so the block's last word and the route's own `dev` word
+/// read as a metric, and the route, which has none, would hold no recorded
+/// key by its metric. The recorded routes are appended behind it.
+#[test]
+fn a_route_with_an_encapsulation_holds_every_key_of_its_destination_and_is_not_the_eni_s() {
+    for (other, recorded) in [
+        (
+            "10.9.0.0/16  encap xfrm if_id 0x5 link_dev metric dev ens7 scope link \n",
+            GATEWAY_ROUTE,
+        ),
+        (
+            "10.0.1.0/24  encap ip id 5 src 0.0.0.0 dst 192.0.2.1 ttl 0 tos 16 via 10.0.2.1 dev ens7 metric 7 \n",
+            PREFIX_ROUTE,
+        ),
+        (
+            "10.0.1.0/24  encap ip id 5 src 0.0.0.0 dst 192.0.2.1 ttl 0 tos 16 dev ens6 metric 1003 \n",
+            PREFIX_ROUTE,
+        ),
+    ] {
+        assert_eq!(verbs("", other, &[recorded]), [Some("append")], "{other}");
+    }
+}
+
+/// A multipath route whose every next hop is on the ENI is the ENI's, and a
+/// recorded route under its key is replaced, as on a host with no other
+/// route. One with a next hop on another device, and one whose next hops
+/// name no device, are not the ENI's, and the recorded route is appended.
+#[test]
+fn a_multipath_route_is_the_eni_s_only_with_every_next_hop_on_the_eni() {
+    let recorded = ["10.9.0.0/16 via 10.0.1.1 metric 5"];
+    for (hops, verb) in [
+        (
+            "nexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.1.2 dev ens6 weight 1",
+            "replace",
+        ),
+        (
+            "nexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.2.1 dev ens7 weight 1",
+            "append",
+        ),
+        (
+            "nexthop via 10.0.1.1 weight 1 \\\tnexthop via 10.0.1.2 weight 1",
+            "append",
+        ),
+    ] {
+        let other = format!("10.9.0.0/16 metric 5 \\\t{hops} \n");
+        assert_eq!(verbs("", &other, &recorded), [Some(verb)], "{other}");
+    }
+}
+
+/// The ENI's name is its link line's second word, and `ip` prints a name
+/// that holds `@` as it prints a name with its lower device behind it. A
+/// link line of the ENI with an `@` therefore tells no route of the
+/// complete listing as the ENI's: here the ENI is named `data@blue` beside
+/// a device named `data`, whose route under the recorded key leaves the
+/// recorded route to be appended, as the ENI's own route does.
+#[test]
+fn a_name_that_holds_an_at_sign_tells_no_route_of_the_complete_listing_as_the_eni_s() {
+    let links = LINK_LINES
+        .replace("6: ens6:", "6: data@blue:")
+        .replace("7: ens7:", "7: data:");
+    let read = |complete: &str| {
+        let output = format!("{links}{complete}");
+        let host = HostRoutes::read(&output, 6).expect("the route read reads");
+        host.verb(PREFIX_ROUTE)
+    };
+    assert_eq!(
+        [
+            read(&OTHER_PREFIX.replace("dev ens7", "dev data")),
+            read(&OWN_PREFIX.replace("dev ens6", "dev data@blue")),
+            read(""),
+        ],
+        [Some("append"), Some("append"), Some("replace")]
+    );
+}
+
+/// The read takes its output as the ENI's own routes, then the link lines,
+/// then the complete listing, and the ENI's name from the one link line its
+/// index leads. `ip` prints a link's alias as it stands, so a newline in
+/// one starts a line of the alias's own words. A second line led by the
+/// ENI's index, ahead of the ENI's own or behind it, and a line led by an
+/// index behind a route of the complete listing each fail the read as
+/// `InvalidData`, where the first would name another device as the ENI and
+/// the second would pass for a link line.
+#[test]
+fn a_route_read_out_of_its_three_sections_or_with_two_link_lines_of_the_eni_is_refused() {
+    let read = |output: &str| {
+        HostRoutes::read(output, 6)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let aliased = LINK_LINES.replace(
+        "brd ff:ff:ff:ff:ff:ff\n6: ens6:",
+        "brd ff:ff:ff:ff:ff:ff\\    alias x\n6: ens7: y\n6: ens6:",
+    );
+    assert_ne!(aliased, LINK_LINES, "premise: the alias stands on ens5");
+    for (output, answer) in [
+        (format!("{LINK_LINES}{OTHER_PREFIX}"), Ok(())),
+        (
+            format!("{LINK_LINES}6: ens7: y\n{OTHER_PREFIX}"),
+            Err(std::io::ErrorKind::InvalidData),
+        ),
+        (
+            format!("{aliased}{OTHER_PREFIX}"),
+            Err(std::io::ErrorKind::InvalidData),
+        ),
+        (
+            format!("{LINK_LINES}{OTHER_PREFIX}9: ens9: <BROADCAST> mtu 1500\n"),
+            Err(std::io::ErrorKind::InvalidData),
+        ),
+        (
+            format!("{LINK_LINES}{OTHER_PREFIX}9: 10.0.9.0/24 metric\n"),
+            Err(std::io::ErrorKind::InvalidData),
+        ),
+    ] {
+        assert_eq!(read(&output), answer, "{output}");
+    }
+}
+
 /// A failed bind's rollback restores the ENI's network state through the
 /// function a release restores it through. The bind's write of the ENI to
 /// `vfio-pci` fails behind the ENI's unbind from `ena`, and the host's
