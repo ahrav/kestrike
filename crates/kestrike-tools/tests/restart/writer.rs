@@ -3,13 +3,14 @@
 mod cases {
     use std::fs::{self, File};
     use std::io::{self, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::super::{Holder, Start, bounded, started_again};
+    use super::super::beside::{install_beside_with, stopped_at_its_open};
+    use super::super::{Holder, Start, bounded, install_beside, started_again};
     use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
 
     /// The cases identify a run of the stand-in by its exit code 7.
@@ -111,10 +112,11 @@ mod cases {
 
         let by_child = place.join("written-by-the-child");
         let mut holder = None;
-        install(&by_child, TEXT.as_bytes(), 0o755, |_| {
+        install_beside(&by_child, TEXT.as_bytes(), 0o755, || {
             holder = Some(Holder::forked())
         })
         .expect("the writer installs the fixture");
+        written(&by_child);
         let free = shown(start(&by_child));
         holder.expect("the holder is forked").released();
         assert_eq!(free, Ok(Some(7)));
@@ -128,6 +130,108 @@ mod cases {
         match started_again(WINDOW_AT) {
             Some(place) => window(&place),
             None => restarted(WINDOW, WINDOW_AT, "window", &[]),
+        }
+    }
+
+    fn unstepped() {
+        panic!("a step ran beside a writer that stood away from its open");
+    }
+
+    fn away(place: &Path) {
+        let file = place.join("stand-in");
+        let refused = |script: &str, limit: Duration| {
+            let refused = install_beside_with(&file, b"", 0o755, script, limit, unstepped);
+            let error = refused.expect_err("the writer stands away from its open");
+            assert!(childless(), "{script}: the refused writer is reaped");
+            assert!(
+                absent(&file),
+                "{script}: the refused writer published no file"
+            );
+            assert_eq!(fs::read_dir(place).unwrap().count(), 0, "{script}");
+            error
+        };
+        let ended = refused("exit 7", LIMIT);
+        let exited = libc::CLD_EXITED;
+        assert_eq!(
+            ended.to_string(),
+            format!("the writer ended ahead of its stop: code {exited}, status 7")
+        );
+        let elsewhere = "the stopped writer's standard output is ";
+        let rows = [
+            ("kill -STOP $$", "/dev/null"),
+            ("exec >> input; kill -STOP $$", "/input"),
+            (
+                ": > executable; exec 1< executable; kill -STOP $$",
+                "/executable",
+            ),
+        ];
+        for (script, output) in rows {
+            let text = refused(script, LIMIT).to_string();
+            let named = text.strip_prefix(elsewhere).and_then(|rest| {
+                let (path, flags) = rest.split_once(" with the flags ")?;
+                path.ends_with(output).then_some(flags)
+            });
+            let flags = named.unwrap_or_else(|| panic!("{script}: {text}"));
+            assert!(flags.starts_with("Some("), "{script}: {text}");
+        }
+        let limit = Duration::from_millis(300);
+        let began = Instant::now();
+        let late = refused("exec /bin/sleep 30", limit);
+        assert!(began.elapsed() >= limit);
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
+        assert_eq!(late.to_string(), "the writer ran 300ms without its stop");
+
+        let copies = "set -C; umask 077; exec /bin/cat > executable";
+        let copied = format!("the writer ended ahead of its stop: code {exited}, status 0");
+        assert_eq!(refused(copies, LIMIT).to_string(), copied);
+        let kept = place.join("kept");
+        fs::write(&kept, b"kept").unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o640)).unwrap();
+        let before = fs::metadata(&kept).unwrap();
+        let over = install_beside_with(&kept, TEXT.as_bytes(), 0o755, copies, LIMIT, unstepped);
+        assert_eq!(
+            over.expect_err("the writer never stops").to_string(),
+            copied
+        );
+        let after = fs::metadata(&kept).unwrap();
+        assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
+        assert_eq!(fs::read(&kept).unwrap(), b"kept");
+        fs::remove_file(&kept).unwrap();
+        assert!(childless(), "the writer over a kept file is reaped");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut reaped = None;
+        let lost = install_with(&file, b"", 0o755, "exit 0", LIMIT, |child| {
+            let writer = rustix::process::Pid::from_child(child);
+            let waited =
+                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty());
+            reaped = Some(waited.is_ok_and(|ended| ended.is_some()));
+            stopped_at_its_open(child, LIMIT)
+        })
+        .expect_err("the look at a reaped writer fails");
+        assert_eq!(
+            reaped,
+            Some(true),
+            "the case reaped the writer ahead of the look"
+        );
+        assert_eq!(lost.raw_os_error(), Some(libc::ECHILD), "{lost}");
+        assert!(childless());
+        assert!(absent(&file), "a lost writer publishes no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+    }
+
+    const AWAY: &str = "restart::writer::cases::a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it";
+    const AWAY_AT: &str = "KESTRIKE_TOOLS_WRITER_AWAY";
+
+    /// `install_beside` runs its step only beside a writer that is stopped with the staged file as
+    /// its standard output, open for writing. A writer that exits, one that stops on the null
+    /// device, on another file or on the staged file open for reading, and one that runs past the
+    /// limit each cause `install_beside_with` to return an error identifying the failed condition.
+    #[test]
+    fn a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it() {
+        match started_again(AWAY_AT) {
+            Some(place) => away(&place),
+            None => restarted(AWAY, AWAY_AT, "away", &[]),
         }
     }
 
@@ -276,7 +380,7 @@ mod cases {
             0o755,
             STOPS_WHEN_EMPTY,
             limit,
-            |_| {},
+            |_| Ok(()),
         )
         .expect_err("the stopped writer needs to be killed");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
@@ -324,6 +428,7 @@ mod cases {
             let mut holder = None;
             let error = install_with(&leaf, b"", 0o755, script, LIMIT, |_| {
                 holder = Some(Holder::forked());
+                Ok(())
             })
             .expect_err("the writer exits with status 7");
             holder.expect("the inheriting fork ran").released();
@@ -349,6 +454,7 @@ mod cases {
             LIMIT,
             |_| {
                 File::create_new(place.join("started")).expect("the marker is made");
+                Ok(())
             },
         )
         .expect("the writer returns");
