@@ -370,7 +370,9 @@ impl Mappings {
     /// recording no device, a value that would forge a field, or a record
     /// [`Mappings::read`] would refuse or read as another. A failure
     /// before the rename leaves `path` unchanged. If the write fails after
-    /// creating its temporary file, the writer removes that file. A failed
+    /// creating its temporary file, the writer unlinks that file's name where
+    /// the name still links the created file, and ignores the unlink's
+    /// error. A failed
     /// directory open or sync after the rename leaves the
     /// new file in place and visible, its durability unconfirmed. A failed
     /// unlink of a stale temporary file is ignored, and the exclusive

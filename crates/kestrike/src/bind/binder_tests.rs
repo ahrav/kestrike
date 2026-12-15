@@ -1652,13 +1652,14 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         }
     }
     let refused = |refusal: &str| (refusal.to_owned(), false, false, Some("ena".to_owned()));
+    let changed = record_changed(&other);
     let expected = [
         (
             "nothing",
             ("Ok".to_owned(), true, true, Some("vfio-pci".to_owned())),
         ),
-        ("entry", refused("Format(record changed)")),
-        ("dangling link", refused("Format(record changed)")),
+        ("entry", refused(&changed)),
+        ("dangling link", refused(&changed)),
         (
             "not a directory",
             refused(&format!("Io(errno {})", libc::ENOTDIR)),
@@ -1669,7 +1670,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     .map(|(act, (refusal, wrote, recorded, driver))| (act, 1, refusal, wrote, recorded, driver));
     assert_eq!(
         seen, expected,
-        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name, a failed lookup, or the directory replaced or moved away refuses the bind before any driver write or record"
+        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name refuses with RecordChanged printing the other owner's directory, and a failed lookup or the directory replaced or moved away refuses, each before any driver write or record"
     );
 
     fs::create_dir(&other).unwrap();
@@ -1694,14 +1695,19 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     binder.release(&[]).unwrap();
     assert_eq!(
         observed_release,
-        ("Format(record changed)".to_owned(), true, true, true, true),
-        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record before any restore"
+        (record_changed(&other), true, true, true, true),
+        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record with RecordChanged printing the other owner's directory, before any restore"
     );
+}
+
+fn record_changed(state_dir: &Path) -> String {
+    format!("RecordChanged {{ state_dir: {state_dir:?} }}")
 }
 
 fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
     match result {
         Ok(_) => "Ok".to_owned(),
+        Err(error @ BindError::RecordChanged { .. }) => error.to_string(),
         Err(BindError::Mappings(MappingsError::Io(error)))
             if error.kind() == io::ErrorKind::NotFound =>
         {
@@ -1715,13 +1721,16 @@ fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
     }
 }
 
-/// The binder returns `Mappings(Format("record changed"))` when another
-/// owner's record entry exists at the first lookup but disappears before
-/// the read.
+/// The binder returns `RecordChanged` naming another owner's directory when
+/// that owner's record entry exists at the first lookup but disappears
+/// before the read.
 #[test]
 fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
-    let mut seen = Vec::new();
-    for entry in ["a regular file", "a dangling link"] {
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for (entry, premise) in [
+        ("a regular file", (true, false, 1, true)),
+        ("a dangling link", (true, true, 1, true)),
+    ] {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         let other = fixture.root.join("owner-2");
@@ -1765,22 +1774,15 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
             (planted, is_link, runs.get(), gone),
             (refusal, wrote, recorded, driver),
         ));
+        wanted.push((
+            entry,
+            premise,
+            (record_changed(&other), false, false, Some("ena".to_owned())),
+        ));
     }
-    let refused = || {
-        (
-            "Format(record changed)".to_owned(),
-            false,
-            false,
-            Some("ena".to_owned()),
-        )
-    };
     assert_eq!(
-        seen,
-        [
-            ("a regular file", (true, false, 1, true), refused()),
-            ("a dangling link", (true, true, 1, true), refused()),
-        ],
-        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with Mappings(Format(record changed)), ahead of any second lookup"
+        seen, wanted,
+        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with RecordChanged printing the other owner's directory, ahead of any second lookup"
     );
 }
 
@@ -4443,7 +4445,7 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
     })
 }
 
-/// `RELEASE_BASE` names the scratch base of a child started by [`one_test_child_polled`].
+/// [`start_one_test_polled`] sets the environment variable named by `RELEASE_BASE` to the child's scratch base.
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
 /// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
@@ -4479,11 +4481,7 @@ fn wait_until(
 /// immediately and preserves `base`. The parent also panics and preserves `base` if the wait after `kill` returns
 /// an error or reaches its [`REAP`] deadline with the child still running.
 fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
-    let started = start_one_test(id, base, base, deadline)?;
-    if started.passed_one_test() && started.entered_by_its_base(id) {
-        return Ok(());
-    }
-    Err(started.text())
+    one_test_child_polled(id, base, deadline, std::process::Child::try_wait, REAP)
 }
 
 fn one_test_child_polled(

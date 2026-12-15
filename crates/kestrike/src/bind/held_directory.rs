@@ -75,6 +75,7 @@ impl HeldDirectory {
         Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
     }
 
+    /// `admits` returns `InvalidInput` for an empty name, `.`, `..`, or a name that holds `/` or a NUL byte.
     pub(crate) fn admits(name: &OsStr) -> io::Result<()> {
         component(name).map(drop)
     }
@@ -127,7 +128,9 @@ impl HeldDirectory {
     ///
     /// # Errors
     ///
-    /// `link_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry.
+    /// `link_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry. After
+    /// `entry` succeeds, `link_metadata` reads the metadata from the opened descriptor, and `NotFound` comes from
+    /// `entry` alone.
     pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
         self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
             .metadata()

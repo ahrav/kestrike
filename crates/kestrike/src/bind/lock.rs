@@ -224,6 +224,8 @@ impl OwnerLock {
         &self.state_dir
     }
 
+    /// `named` returns the absolute form of the path supplied to `acquire` or, after `reached_by`, to
+    /// `reached_by`. Both keep the path's symbolic links as written.
     pub(crate) fn named(&self) -> &Path {
         &self.named
     }

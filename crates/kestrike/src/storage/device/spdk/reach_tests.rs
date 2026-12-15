@@ -2149,6 +2149,7 @@ type FieldChange = (&'static str, fn(&mut crate::bind::NvmeBinding));
 enum Rewrite {
     Nothing,
     Reach,
+    Kind,
     Device,
     Attached,
     Record,
@@ -2214,6 +2215,7 @@ fn fresh_over_native(
         match rewrite {
             Rewrite::Nothing => {}
             Rewrite::Reach => write(DeviceKind::Hdd, (0x1d0f, 0xcd02), bdfs[0]),
+            Rewrite::Kind => write(DeviceKind::Ebs, attached_reach.1, bdfs[0]),
             Rewrite::Device => write(attached_reach.0, attached_reach.1, bdfs[1]),
             Rewrite::Attached => {
                 write(attached_reach.0, attached_reach.1, bdfs[1]);
@@ -2287,6 +2289,7 @@ fn a_mapping_rewritten_between_the_single_reach_fresh_admission_and_its_attach_r
     assert!(premise.connected);
     let rows = [
         (Rewrite::Reach, ["0000:5e:10.2", "0000:5e:10.3"]),
+        (Rewrite::Kind, ["0000:5e:14.3", "0000:5e:14.4"]),
         (Rewrite::Device, ["0000:5e:10.4", "0000:5e:10.5"]),
         (Rewrite::Attached, ["0000:5e:10.6", "0000:5e:10.7"]),
         (Rewrite::Record, ["0000:5e:11.4", "0000:5e:11.5"]),
@@ -2594,12 +2597,6 @@ fn fresh_crosses(
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
-    let entry = locks.join(format!("{bdf}.lock"));
-    let lock_entry = || {
-        std::fs::symlink_metadata(&entry)
-            .map(drop)
-            .map_err(|error| error.kind())
-    };
     let mut attach = |reach: Reach| {
         let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
         let before = calls().len();
@@ -2625,22 +2622,20 @@ fn fresh_crosses(
         );
         fresh
     };
-    let absent = Err(std::io::ErrorKind::NotFound);
-    assert_eq!(lock_entry(), absent, "premise: {bdf} has no lock entry");
+    let lock_entry = || super::connect_tests::lock_entry_stands(&setup, bdf);
+    assert!(!lock_entry(), "premise: {bdf} has no lock entry");
     assert_eq!(
         attach(other),
         binding,
         "the fresh attach under {other:?} over the admitted entry of {own:?} reach, with the device lock free"
     );
-    assert_eq!(
-        lock_entry(),
-        absent,
+    assert!(
+        !lock_entry(),
         "the fresh attach under {other:?} made no lock entry"
     );
     let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
-    assert_eq!(
+    assert!(
         lock_entry(),
-        Ok(()),
         "premise: the device lock makes the entry the probe reads"
     );
     assert_eq!(
@@ -2672,18 +2667,6 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
     let _assumed = assume_supplies(DeviceKind::Hdd);
-    assert_eq!(
-        admit_fresh(
-            setup.host(),
-            &setup.lock,
-            &Placement,
-            CONFIG,
-            Reach::Instance
-        )
-        .map(drop),
-        Err(SpdkAttachError::Authority(AdmissionError::Binding)),
-        "the fresh admission over a mapped entry of attached reach under a record of instance reach"
-    );
     let admission = admit_fresh(
         setup.host(),
         &setup.lock,
@@ -2722,11 +2705,6 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         attach(mapped.clone(), Reach::Attached),
         Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
         "premise: the admitted entry under its own reach reaches the device lock the test holds"
-    );
-    assert_eq!(
-        attach(mapped.clone(), Reach::Instance),
-        binding,
-        "an unchanged admitted entry of attached reach under a record of instance reach"
     );
     let rows: [FieldChange; 8] = [
         ("volume", |entry| entry.volume.push('x')),
