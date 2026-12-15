@@ -1230,7 +1230,7 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
             ((Err(Fault::Memory), (2, [place, 400])), true),
             ((Err(Fault::Memory), (2, [place, 400])), true)
         ),
-        "under the limit each scan releases the reserve ahead of its second reading, so no \
+        "under the limit each scan releases the reserve ahead of its second reading's name, so no \
          name's refusal is retried: a place and a name for the `fault` read and for the \
          `members` read"
     );
