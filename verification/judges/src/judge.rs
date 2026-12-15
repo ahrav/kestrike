@@ -209,9 +209,9 @@ struct Ran {
 }
 
 /// `unshaped` rejects entries at paths Cargo searches for configuration when building in
-/// `tree`: `.cargo/config.toml` and `.cargo/config` in each directory above `tree`, and
-/// `config.toml` and `config` in `home`, the effective Cargo home, and a Cargo home that
-/// `scratch::owned` refuses.
+/// `unshaped` rejects either `.cargo/config.toml` or `.cargo/config` in any ancestor of `tree`,
+/// and either `config.toml` or `config` in `home`, the effective Cargo home. It also requires the
+/// Cargo home to pass `scratch::owned`.
 fn unshaped(tree: &Path, home: &Path) -> Judged<()> {
     let home = tree.join(home);
     scratch::owned(&home).map_err(|verdict| {

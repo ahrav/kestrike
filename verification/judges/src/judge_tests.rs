@@ -716,7 +716,6 @@ fn the_judges_digest_covers_every_source_it_builds() {
     assert_eq!(judge_digest().len(), 64);
 }
 
-/// Whether an ancestor of `dir` is one that `scratch::private` refuses, as `/tmp` is.
 fn shared(dir: &Path) -> bool {
     dir.ancestors().any(|dir| scratch::private(dir).is_err())
 }

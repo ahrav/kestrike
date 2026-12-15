@@ -79,9 +79,7 @@ fn install() -> std::io::Result<()> {
         (libc::SIGXFSZ, libc::SIG_IGN),
     ] {
         // SAFETY: `stopped` makes one atomic store, which is async-signal-safe. SIGCHLD at its
-        // default keeps each exited child a zombie until the judge reaps it. SIGXFSZ ignored
-        // makes a write past a file-size limit fail with EFBIG, which refuses the run; each
-        // phase's program starts with SIGXFSZ at its default.
+        // default keeps each exited child a zombie until the judge reaps it.
         if unsafe { libc::signal(signal, action) } == libc::SIG_ERR {
             return Err(std::io::Error::last_os_error());
         }
