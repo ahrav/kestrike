@@ -101,7 +101,7 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             if length > limit {
                 return Err(longer());
             }
-            let bytes = reserved(length).map_err(|_| longer())??;
+            let bytes = reserved(usize::try_from(length).map_err(|_| longer())?)?;
             filled(file, bytes, length)
         });
     read.map_err(|error| error.to_string())
@@ -117,6 +117,8 @@ pub(crate) fn filled(source: impl Read, bytes: Vec<u8>, length: u64) -> io::Resu
     })
 }
 
+/// `Unfilled` tells why a bounded read returned no bytes: `Unread` holds the error of the read, and
+/// `Longer` means that the source yielded a byte past the limit.
 pub(crate) enum Unfilled {
     Unread(io::Error),
     Longer,
@@ -138,13 +140,15 @@ fn bounded_into(source: impl Read, mut bytes: Vec<u8>, limit: u64) -> Result<Vec
     }
 }
 
-pub(crate) fn reserved(length: u64) -> Result<io::Result<Vec<u8>>, std::num::TryFromIntError> {
-    let room = usize::try_from(length)?.saturating_add(1);
+/// `reserved` returns an empty buffer with room for `length` bytes and the probe byte of
+/// `bounded_into`, or `ErrorKind::OutOfMemory` where the capacity check or the allocator refuses
+/// that room.
+pub(crate) fn reserved(length: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    Ok(bytes
-        .try_reserve_exact(room)
+    bytes
+        .try_reserve_exact(length.saturating_add(1))
         .map(|()| bytes)
-        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory)))
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))
 }
 
 #[cfg(test)]

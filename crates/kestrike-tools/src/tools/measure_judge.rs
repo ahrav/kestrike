@@ -62,6 +62,7 @@ const SIGCHLD_MASK: u64 = 1 << 16;
 pub type Link = fn(&Path, &Path) -> io::Result<()>;
 pub type DirectorySync = fn(&Path) -> io::Result<()>;
 pub type Unlink = fn(&Path) -> io::Result<()>;
+/// `StagedSync` makes the staged receipt's bytes durable ahead of the link.
 pub type StagedSync = fn(&File) -> io::Result<()>;
 
 /// `Publication` supplies the file system calls that [`published`] and `withdrawn` use to publish
@@ -839,11 +840,11 @@ pub fn collected<L: Read, K: Read, T: Read>(
     run: &FioRun,
     mounts: impl FnMut() -> io::Result<(L, u64)>,
     release: impl FnOnce() -> io::Result<(K, u64)>,
-    lookup: impl FnMut() -> io::Result<(File, PathBuf, File)>,
-    descriptor: impl FnMut(&Path, &File, u64) -> Result<T, String>,
+    mut lookup: impl FnMut() -> io::Result<(File, PathBuf, File)>,
+    mut descriptor: impl FnMut(&Path, &File, u64) -> Result<T, String>,
 ) -> Result<Option<String>, String> {
     let fitted = fitted(run)?;
-    guarded(run, mounts, release, lookup, descriptor)?;
+    guarded(run, mounts, release, &mut lookup, &mut descriptor)?;
     let (claim, stage) = created(run, &fitted)?;
     let ran = measured(run, &fitted, claim);
     receipted(run, stage, ran)
@@ -958,11 +959,7 @@ fn created(run: &FioRun, fitted: &Fitted<'_>) -> Result<(Claim, Stage), String> 
             .map_err(|error| format!("{parent:?} is not synced ahead of the creates: {error}"))?;
     }
     let create = |path: &Path, read: bool| {
-        let mut options = OpenOptions::new();
-        options.read(read).write(true).create_new(true).mode(0o644);
-        options
-            .open(path)
-            .map_err(|error| at_path(path, error.to_string()))
+        fresh(path, read).map_err(|error| at_path(path, error.to_string()))
     };
     create(&run.job, false)?
         .write_all(fitted.text.as_bytes())
@@ -1049,6 +1046,13 @@ fn at_path(path: &Path, reason: String) -> String {
     format!("{path:?}: {reason}")
 }
 
+/// `fresh` returns `ErrorKind::AlreadyExists` when an entry occupies `path`.
+pub fn fresh(path: &Path, read: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(read).write(true).create_new(true).mode(0o644);
+    options.open(path)
+}
+
 fn utf8<'p>(path: &'p Path, flag: &str) -> Result<&'p str, String> {
     path.to_str().ok_or(format!("{flag} {path:?} is not UTF-8"))
 }
@@ -1090,11 +1094,8 @@ pub fn exit_readable(status: &Path, proc: u64) -> Result<(), String> {
     sigchld_delivered(status, opened, from.dev(), proc, std::process::id())
 }
 
-/// The caller supplies the text of `/proc/self/status` as `status` and the device number of its
-/// file as `from`. `sigchld_delivered` returns `Ok` if the text holds exactly one `SigIgn:` line
-/// whose hexadecimal `u64` mask has the `SIGCHLD_MASK` bit clear. It returns `Err` if `from`
-/// differs from `proc`, the device number of /proc, on a read error, past `FILE_MAX_BYTES`, and on
-/// a last line with no newline.
+/// The caller supplies a reader for `/proc/self/status` as `status`, its file's device number as
+/// `from`, and the device number of `/proc` as `proc`.
 pub fn sigchld_delivered(
     name: &Path,
     status: impl Read,
@@ -1278,11 +1279,13 @@ pub fn spanned(block: bool, length: u64, span: u128) -> Result<(), String> {
     }
 }
 
-/// `mount_devices` reads `/proc/self/mountinfo` records from `list`, a file on the device `from`,
-/// and returns the device number of each mount of type proc in them, in the encoding of
-/// `MetadataExt::dev`. It returns `Err` where `from` is not `proc`, the device number of /proc, on
-/// a read error, past `MOUNTS_MAX_BYTES`, on a last line with no newline, on a malformed line, and
-/// where `proc` is the device of no proc mount.
+/// `list` supplies `/proc/self/mountinfo` records, and `from` is the caller-supplied device number
+/// of their source. `MountDevices::names` holds every mount's device number and
+/// `MountDevices::procfs` those of the `proc` mounts, in the encoding of `MetadataExt::dev`.
+/// `mount_devices` returns `Err` if `from != proc` (`proc` is the device number of /proc), on a
+/// read error, past `MOUNTS_MAX_BYTES`, on a last line with no newline, and on a row that
+/// `mount_row` refuses. `mount_devices` also requires unique mount ids and at least one `proc`
+/// mount with device number `proc`.
 pub fn mount_devices(list: impl Read, from: u64, proc: u64) -> Result<MountDevices, String> {
     if from != proc {
         return Err(format!(
@@ -1301,12 +1304,19 @@ pub fn mount_devices(list: impl Read, from: u64, proc: u64) -> Result<MountDevic
     // identical spellings of the id.
     let mut ids = BTreeSet::new();
     for (at, line) in lines.split(|byte| *byte == b'\n').enumerate() {
-        let (mount, device, proc_mount) = mount_row(line, at)?;
-        if !ids.insert(mount) {
-            return Err(format!(
+        let repeated = || {
+            format!(
                 "{MOUNTS}: line {} repeats the mount id of an earlier line",
                 at + 1
-            ));
+            )
+        };
+        let row = mount_row(line, at).map_err(|malformed| match mount_ids(line) {
+            Some((mount, _)) if ids.contains(&mount) => repeated(),
+            _ => malformed,
+        });
+        let (mount, device, proc_mount) = row?;
+        if !ids.insert(mount) {
+            return Err(repeated());
         }
         devices.named.insert(device);
         if proc_mount {
@@ -1319,20 +1329,29 @@ pub fn mount_devices(list: impl Read, from: u64, proc: u64) -> Result<MountDevic
     }
 }
 
-/// `mount_row` returns the mount id, the device number in `MetadataExt::dev` encoding, and whether
-/// the file system type is `proc`. It refuses a malformed row as line `at + 1` of `MOUNTS`.
-fn mount_row(line: &[u8], at: usize) -> Result<(i32, u64, bool), String> {
-    let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
-    let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
-    let id = |field: Option<&&[u8]>| -> Option<i32> {
-        let field = field?;
-        let canonical = *field == b"0" || field.first().is_some_and(|byte| *byte != b'0');
+/// `mount_ids` parses the first two fields of a `MOUNTS` row as the mount id and the parent id,
+/// and admits only canonical decimal numbers from 0 to 2147483647.
+fn mount_ids(line: &[u8]) -> Option<(i32, i32)> {
+    let id = |field: &[u8]| -> Option<i32> {
+        let canonical = field == b"0" || field.first().is_some_and(|byte| *byte != b'0');
         match canonical && field.iter().all(u8::is_ascii_digit) {
             true => std::str::from_utf8(field).ok()?.parse().ok(),
             false => None,
         }
     };
-    let (Some(mount), Some(_)) = (id(fields.first()), id(fields.get(1))) else {
+    let mut fields = line.split(|byte| *byte == b' ');
+    Some((id(fields.next()?)?, id(fields.next()?)?))
+}
+
+/// `mount_row` returns the mount id, the device number in `MetadataExt::dev` encoding, and whether
+/// the file system type is `proc`. `mount_row` accepts a row if `mount_ids` accepts its ids, its
+/// root, mount point and options fields are nonempty, a `-` field from the seventh on precedes a
+/// nonempty type, a source and nonempty options, and its device is two decimal `u32` numbers
+/// joined by a colon. `mount_row` reports malformed input as line `at + 1` of `MOUNTS`.
+fn mount_row(line: &[u8], at: usize) -> Result<(i32, u64, bool), String> {
+    let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
+    let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+    let Some((mount, _)) = mount_ids(line) else {
         return Err(malformed());
     };
     let separator = fields.iter().skip(6).position(|field| *field == b"-");
@@ -1402,6 +1421,8 @@ pub fn descriptor_text(path: &Path, directory: &File, proc: u64) -> Result<File,
     }
 }
 
+/// For a relative `path`, `through_texts` returns `Err` if the working directory handle from
+/// `lookup` and the handle opened at `from` have different fdinfo mount ids.
 pub fn through_texts<R: Read>(
     path: &Path,
     mounts: &MountDevices,
@@ -1454,6 +1475,13 @@ pub fn same_mount(held: impl Read, named: impl Read) -> Result<bool, String> {
     Ok(mount_id(held)? == mount_id(named)?)
 }
 
+/// For a relative `path`, `walked` returns `Ok(true)` before looking up `from` if `mounts.procfs`
+/// contains `held.0`. The walk starts at `from` for a relative `path` and at `/` for an absolute
+/// `path`. It returns `Ok(true)` at the first component whose device is in `mounts.procfs`. It
+/// returns `Ok(false)` at the walk's end, and where a component or the directory a `..` step
+/// leaves is absent. `Ok(false)` covers both existing and missing paths. Other lookup errors, a
+/// component on a device that `mounts` does not name, a `..` step out of a file and more than
+/// `LINKS_MAX` links return `Err`.
 pub fn walked(
     path: &Path,
     mounts: &MountDevices,
@@ -1479,6 +1507,11 @@ pub fn walked(
         }
     }
     let mut pending: Vec<OsString> = Vec::new();
+    let looked = |at: &Path| match fs::symlink_metadata(at) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(named(error)),
+    };
     let push = |pending: &mut Vec<OsString>, path: &Path| {
         let parts = path.components().rev();
         pending.extend(parts.map(|part| part.as_os_str().to_owned()));
@@ -1497,21 +1530,16 @@ pub fn walked(
                 ));
             }
             Some("..") => {
-                // The kernel looks `..` up in the directory the step leaves, which takes the right to
-                // search that directory, at the root as well.
-                match fs::symlink_metadata(at.join(".")) {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-                    Err(error) => return Err(named(error)),
+                // Resolving `..` requires search permission on `at`, even at the file system root.
+                if looked(&at.join("."))?.is_none() {
+                    return Ok(false);
                 }
                 at.pop();
             }
             _ => at.push(&part),
         }
-        let meta = match fs::symlink_metadata(&at) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(named(error)),
+        let Some(meta) = looked(&at)? else {
+            return Ok(false);
         };
         if mounts.procfs.contains(&meta.dev()) {
             return Ok(true);
@@ -1527,6 +1555,7 @@ pub fn walked(
                     "{path:?} passes more than {LINKS_MAX} symbolic links"
                 ));
             }
+            // If `at` disappears between its lookup and `fs::read_link`, the walk returns an error.
             let target = fs::read_link(&at).map_err(named)?;
             at.pop();
             directory = true;
@@ -1553,8 +1582,7 @@ fn settled(path: &Path, made: File) -> Result<Vec<u8>, String> {
     }
     made.sync_all().map_err(|error| error.to_string())?;
     synced(directory(path)).map_err(|error| format!("its directory is not synced: {error}"))?;
-    let bytes = input::reserved(length)
-        .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::OutOfMemory)))
+    let bytes = input::reserved(usize::try_from(length).unwrap_or(usize::MAX))
         .map_err(|error| error.to_string())?;
     input::filled(made, bytes, length).map_err(|error| error.to_string())
 }
@@ -1622,11 +1650,12 @@ fn absent(path: &Path) -> Result<(), String> {
     }
 }
 
-/// `published` writes `bytes` to `staged`, syncs `staged` via `calls.staged_sync`, and checks that
-/// `part` names `staged` before calling `link` and that `path` names it after `link` succeeds. If
-/// either check finds a different file, `published` leaves that entry in place and returns `Err`
-/// naming its path. After verifying the link and attempting to remove `part`, `published` calls
-/// `directory_sync` on the parent directory of `path`.
+/// `staged` is the handle of `part`'s exclusive create, empty and at offset 0. `published` calls
+/// `calls.link` only after `calls.staged_sync` confirms that the complete receipt is synced. A
+/// check that finds another file at `part` or `path` leaves that entry in place and returns `Err`
+/// naming its path. `Ok(None)` means that the receipt stands at `path` and `part` is removed, and
+/// `Ok(Some(note))` that the receipt stands and `note` says why `part` stays.
+/// `calls.directory_sync` makes the directory entry of `path` durable.
 pub fn published(
     path: &Path,
     part: &Path,
@@ -1661,22 +1690,22 @@ pub fn published(
             format!("{path:?}: what the receipt's name holds is unknown: {cause}; {lookup}")
         }
     };
-    match (written, seen(&staged, part)) {
-        (Ok(()), Seen::Staged) => {}
-        (Ok(()), Seen::Other) => {
+    if let Err((error, short)) = written {
+        let reason = unlinked(error.to_string(), Some(short));
+        return Err(unstaged(part, &staged, reason, unlink));
+    }
+    match seen(&staged, part) {
+        Seen::Staged => {}
+        Seen::Other => {
             let cause = format!("{part:?} names another file, which stays");
             return Err(unlinked(cause, None));
         }
-        (Ok(()), Seen::Absent) => {
+        Seen::Absent => {
             return Err(unlinked(format!("{part:?} is absent"), None));
         }
-        (Ok(()), Seen::Unread(error)) => {
+        Seen::Unread(error) => {
             let cause = format!("{part:?} is unread, and what it names stays: {error}");
             return Err(unlinked(cause, None));
-        }
-        (Err((error, short)), _) => {
-            let reason = unlinked(error.to_string(), Some(short));
-            return Err(unstaged(part, &staged, reason, unlink));
         }
     }
     if let Err(error) = link(part, path) {
