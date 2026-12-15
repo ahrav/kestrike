@@ -668,6 +668,13 @@ impl Member<'_> {
                 && expired(held.deadline, bound.clock);
             lapsed || precedes(self.live, bound, held, tenure, self.log)
         };
+        let contradicts = |used: &Row, publication: &Row| match (used.kind, used.outcome) {
+            (ActionKind::Lookup, Some(Outcome::Hit)) => expired(publication.deadline, used.clock),
+            (ActionKind::Lookup, Some(Outcome::Expired)) | (ActionKind::Expire, _) => {
+                !expired(publication.deadline, used.clock)
+            }
+            _ => false,
+        };
         let served = |publication: &Row| {
             self.live.iter().any(|used| {
                 let used_in = self.log.tag(used);
@@ -675,7 +682,8 @@ impl Member<'_> {
                     && (used.interval().1 < publication.interval().0
                         || used_in < tenure
                         || (used_in == tenure
-                            && precedes(self.live, used, publication, tenure, self.log)))
+                            && (precedes(self.live, used, publication, tenure, self.log)
+                                || contradicts(used, publication))))
             })
         };
         let published = self.live.iter().any(|publication| {
@@ -728,6 +736,10 @@ impl Member<'_> {
     fn carries(&self, capture: &Row) -> bool {
         let tenure = self.log.tag(capture);
         let until = capture.interval().1;
+        let ends = |removal: &Row, hold: &Row| match hold.kind {
+            ActionKind::Restore => precedes(self.live, hold, removal, tenure, self.log),
+            _ => !precedes(self.live, removal, hold, tenure, self.log),
+        };
         let kept = |hold: &Row| {
             !self.live.iter().any(|removal| {
                 matches!(
@@ -737,7 +749,7 @@ impl Member<'_> {
                     && self.names(removal)
                     && self.log.tag(removal) == tenure
                     && precedes(self.live, removal, capture, tenure, self.log)
-                    && !precedes(self.live, removal, hold, tenure, self.log)
+                    && ends(removal, hold)
             })
         };
         self.log.activations().iter().any(|recorder| {

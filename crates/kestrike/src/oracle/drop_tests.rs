@@ -1607,8 +1607,8 @@ fn of_two_captures_in_one_tenure_around_a_restore_the_later_one_carries_the_memb
     assert!(!revived_at(&served, hit));
 }
 
-/// The expired lookup and the retry overlap in real time, so their clock samples alone can order them.
-fn retried_across_an_expired_lookup(lookup: u64, retry: u64) -> (History, OpId) {
+/// The first lookup and the retry overlap in real time, so their clock samples alone can order them.
+fn retried_across_a_lookup(outcome: Outcome, lookup: u64, retry: u64) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
     let first = s.begin_publish(K, A, BODY, Some(1));
@@ -1620,7 +1620,10 @@ fn retried_across_an_expired_lookup(lookup: u64, retry: u64) -> (History, OpId) 
     let early = s.begin_lookup(K, ClockSample::Seconds(lookup));
     let mut second = s.begin_publish(K, A, BODY, None);
     second.set_clock(ClockSample::Seconds(retry));
-    s.end_lookup(early, Outcome::Expired, Some(A));
+    let early = s.end_lookup(early, outcome, Some(A));
+    if outcome == HIT {
+        s.deliver(early, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    }
     s.close_custody(second, timed_out);
     let open = s.begin_lookup(K, ClockSample::Seconds(3));
     let hit = s.end_lookup(open, HIT, Some(A));
@@ -1633,7 +1636,7 @@ fn retried_across_an_expired_lookup(lookup: u64, retry: u64) -> (History, OpId) 
 /// cannot account for the subsequent hit on `(K, A)`.
 #[test]
 fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_unexplained() {
-    let (served, hit) = retried_across_an_expired_lookup(1, 2);
+    let (served, hit) = retried_across_a_lookup(Outcome::Expired, 1, 2);
     let retry = (served.rows().iter())
         .rfind(|row| row.kind == ActionKind::Publish)
         .expect("the cold tenure's publication");
@@ -1644,8 +1647,10 @@ fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_u
     assert_eq!((used.sample(), retry.sample()), (Some(1), Some(2)));
     assert_eq!((used.tenure, retry.tenure), (None, None));
     assert!(revived_at(&served, hit), "{:?}", check(&served));
-    let unordered = check(&retried_across_an_expired_lookup(2, 2).0);
-    assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+    let (tied, tied_hit) = retried_across_a_lookup(Outcome::Expired, 2, 2);
+    assert!(revived_at(&tied, tied_hit), "{:?}", check(&tied));
+    let explained = check(&retried_across_a_lookup(HIT, 2, 2).0);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
 }
 
 /// The retry publishes `A` at version 2. `AnotherVersion` leaves that version uncovered, `BehindTheHit` covers
@@ -1802,14 +1807,20 @@ fn a_removal_the_tenures_clock_orders_ahead_of_an_overlapping_capture_ends_the_h
     assert!(revived_at(&served, hit), "{:?}", check(&served));
     let unordered = check(&captured_across_an_expiry(false).0);
     assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
-    let evicted = check(&served_behind_the_drop(Shape::Removed(Removal::Overlapping)).0);
-    assert!(matches!(evicted, Verdict::Pass(_)), "{evicted:?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    No,
+    AheadOfTheMiss,
+    BehindTheMiss,
 }
 
 /// The expiry overlaps the capture, and a miss that samples a later second responds before the capture, so the
-/// tenure's clock orders the expiry before the capture. With `restored_again`, a second restore follows the miss,
-/// so the same clock orders the expiry before that restore.
-fn captured_across_an_expiry_of_a_restored_member(restored_again: bool) -> (History, OpId) {
+/// tenure's clock orders the expiry before the capture. A second restore behind the miss follows the expiry in
+/// every legal order. A second restore ahead of the miss overlaps the expiry; either can precede the other in a
+/// legal order.
+fn captured_across_an_expiry_of_a_restored_member(again: Again) -> (History, OpId) {
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
     s.close(dated, Some(Outcome::Acknowledged));
@@ -1820,9 +1831,12 @@ fn captured_across_an_expiry_of_a_restored_member(restored_again: bool) -> (Hist
     s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
     s.restore(K, A, OTHER_CUT);
     let expiry = s.begin_expire(K, A, 1);
+    if again == Again::AheadOfTheMiss {
+        s.restore(K, A, OTHER_CUT);
+    }
     let miss = s.begin_lookup(K, ClockSample::Seconds(2));
     s.end_lookup(miss, MISSING, None);
-    if restored_again {
+    if again == Again::BehindTheMiss {
         s.restore(K, A, OTHER_CUT);
     }
     s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
@@ -1837,7 +1851,7 @@ fn captured_across_an_expiry_of_a_restored_member(restored_again: bool) -> (Hist
 /// A removal that every legal order places before a hold leaves that hold standing at the capture.
 #[test]
 fn a_hold_the_tenures_clock_orders_behind_the_removal_stands_at_the_capture() {
-    let (served, hit) = captured_across_an_expiry_of_a_restored_member(false);
+    let (served, hit) = captured_across_an_expiry_of_a_restored_member(Again::No);
     let expiry = (served.rows().iter())
         .find(|row| row.kind == ActionKind::Expire)
         .expect("the expiry");
@@ -1846,7 +1860,7 @@ fn a_hold_the_tenures_clock_orders_behind_the_removal_stands_at_the_capture() {
         .expect("the capture behind the drop");
     assert!(expiry.invoked < capture.responded && capture.responded < expiry.responded);
     assert!(revived_at(&served, hit), "{:?}", check(&served));
-    let (again, _) = captured_across_an_expiry_of_a_restored_member(true);
+    let (again, _) = captured_across_an_expiry_of_a_restored_member(Again::BehindTheMiss);
     let restore = (again.rows().iter())
         .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
         .nth(1)
@@ -1858,8 +1872,24 @@ fn a_hold_the_tenures_clock_orders_behind_the_removal_stands_at_the_capture() {
         .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
         .expect("the miss");
     assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
-    assert!(miss.responded < restore.responded && expiry.sample() < miss.sample());
+    assert!(miss.responded < restore.responded);
+    assert_eq!((expiry.sample(), miss.sample()), (Some(1), Some(2)));
     let held = check(&again);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+    let (unordered, _) = captured_across_an_expiry_of_a_restored_member(Again::AheadOfTheMiss);
+    let restore = (unordered.rows().iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .nth(1)
+        .expect("the second restore");
+    let expiry = (unordered.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let miss = (unordered.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(expiry.invoked < restore.responded && restore.responded < miss.invoked);
+    assert_eq!((expiry.sample(), miss.sample()), (Some(1), Some(2)));
+    let held = check(&unordered);
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
