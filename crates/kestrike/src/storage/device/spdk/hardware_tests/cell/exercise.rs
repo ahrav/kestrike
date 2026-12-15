@@ -215,8 +215,12 @@ created the lock file.
 start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
-directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
-standing identity record is a refused state directory, exit 2, and so is
+directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark
+cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped
+before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed
+verdict or by the admission; a refusal of the identity record comes first, exit 2. A failed sync that admits a
+standing identity record is a refused state directory, exit 2, and so are a mark under a second link that holds
+another line and
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the

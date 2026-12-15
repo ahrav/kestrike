@@ -260,10 +260,11 @@ line as `<phase>: <count> of its hits reported from the draining state`: exit 1 
 that ended in error that way counts under other and cuts nothing.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread, or the claim's mark cell-identity.tmp, which stands beside the
-identity from the claim's link to its verdict, held this command's line under a second link for an earlier claim
-with no verdict, stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by
-the admission (the cut identity-unsynced in each), the tools binary is above 1 GiB or the kernel refused its
-sealed copy, the bind
+identity from the claim's link until the claim's verdict removes it, held this command's line under a second
+link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or
+unread, or had an unproven removal behind a claimed verdict or by the admission (the cut identity-unsynced in
+each; a refusal of the identity record comes first and exits 2), the tools binary is above 1 GiB or the kernel
+refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
@@ -278,7 +279,12 @@ A command killed between its release's restore and the removal of its mappings r
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
 (`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside
 the bound volume` where the node has another name), until the cell's pass that empties the state directory,
-or a reboot, ends it.";
+or a reboot, ends it.
+A command that stops between its identity's link and the removal of cell-identity.tmp, or whose claim is cut as
+identity-unsynced while cell-identity and cell-identity.tmp link one file, leaves both names. While both stand,
+each later measure or start of that run, cycle, size and device that reaches the mark is cut as
+identity-unsynced, until the cell's pass that empties the state directory, or the operator on the rig at rest,
+removes both.";
 
 pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;

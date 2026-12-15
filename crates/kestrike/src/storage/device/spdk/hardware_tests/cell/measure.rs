@@ -686,25 +686,27 @@ pub(crate) fn admitted_by(
     let held = || state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed);
     let other = || Err(Unclaimed::Refused(ANOTHER_RUN.to_owned()));
     let mark = claim_mark(state, line);
-    match held()? {
-        Some(held) if held != line.as_bytes() => other(),
-        Some(_) => unmarked(state, mark).and_then(|()| synced()),
+    let standing = held()?;
+    match &standing {
+        Some(held) if held != line.as_bytes() => return other(),
         None if step == Binding::Reuse => {
             let why = "the state directory holds a bound volume and no identity record";
-            Err(Unclaimed::Refused(why.to_owned()))
+            return Err(Unclaimed::Refused(why.to_owned()));
         }
-        None => {
-            unmarked(state, mark)?;
-            match claim() {
-                Ok(true) => Ok(()),
-                Ok(false) => match held()? {
-                    Some(held) if held == line.as_bytes() => synced(),
-                    _ => other(),
-                },
-                Err(Unclaimed::Refused(why)) => Err(stated(why)),
-                Err(left) => Err(left),
-            }
-        }
+        _ => {}
+    }
+    unmarked(state, mark)?;
+    if standing.is_some() {
+        return synced();
+    }
+    match claim() {
+        Ok(true) => Ok(()),
+        Ok(false) => match held()? {
+            Some(held) if held == line.as_bytes() => synced(),
+            _ => other(),
+        },
+        Err(Unclaimed::Refused(why)) => Err(stated(why)),
+        Err(left) => Err(left),
     }
 }
 
