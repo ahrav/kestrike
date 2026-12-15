@@ -1805,6 +1805,10 @@ fn declares_keeper(path: &str, name: &str, words: &str) -> Text {
     text!(path, " declares the keeper ", name, words)
 }
 
+fn holds_no_line(path: &str, name: &str) -> Text {
+    text!(path, " holds no mod line of the keeper ", name)
+}
+
 fn root_refusals(shown: &str, root: &UnitTest, target: &str, modules_above: bool) -> Vec<Text> {
     let mut problems = Vec::new();
     if root.rules != handing(target) {
@@ -1905,6 +1909,10 @@ const STORAGE_LIBRARY: [(&str, &str); 34] = [
     ("writable_tests.rs", "storage::writable_tests::"),
 ];
 
+/// A `MountRule` uses the module directory, file, and prefix to check the `mod` items that mount a
+/// [`Split`]'s `library` file. It returns `Ok(Some(diagnostic))` for a rejected mount.
+type MountRule = fn(&Split, &Path, &str, &str, &mut Parents) -> Result<Option<Text>, Error>;
+
 /// `Split` partitions a kernel crate module's unit tests between the library and dedicated test
 /// targets. In [`own_unit_tests`] order, `library` pairs each module file that defines its own
 /// `unit_test!` with the test-name prefix the library target keeps.
@@ -1913,7 +1921,7 @@ struct Split {
     target: &'static str,
     library: &'static [(&'static str, &'static str)],
     loom: &'static [&'static str],
-    by_file: bool,
+    mount: MountRule,
 }
 
 const FAILOVER: Split = Split {
@@ -1921,7 +1929,7 @@ const FAILOVER: Split = Split {
     target: "failover_unit",
     library: &FAILOVER_LIBRARY,
     loom: &[],
-    by_file: false,
+    mount: Split::chained,
 };
 
 const STORAGE_LOOM: [&str; 14] = [
@@ -1946,7 +1954,7 @@ const STORAGE: Split = Split {
     target: "storage_unit",
     library: &STORAGE_LIBRARY,
     loom: &STORAGE_LOOM,
-    by_file: true,
+    mount: Split::line,
 };
 
 fn stem(file: &str) -> &str {
@@ -1992,14 +2000,31 @@ fn other_build(counted: Build) -> &'static str {
     }
 }
 
-/// `Mount` classifies a file below `net` by the chain of `mod` items from `net/mod.rs` to it.
+/// A `LineRule` returns `None` for accepted attribute forms of a `mod` item and a diagnostic for
+/// every other form.
+type LineRule = fn(&[String]) -> Option<&'static str>;
+
+/// `Tree` is a module of the kernel crate whose keepers [`chain`] reads. `directory` holds the
+/// module's `mod.rs`, and `shown` is that directory below the checkout's top with a closing `/`.
+/// `own` judges the outer attributes of a keeper's own `mod` item where the item mounts the file
+/// of its module by name. `above` judges those of each `mod` item above a keeper's own, and those
+/// a keeper's own item carries beside the `#[path]` that mounts the keeper's file.
+struct Tree<'a> {
+    directory: &'a Path,
+    shown: &'a str,
+    above: LineRule,
+    own: LineRule,
+}
+
+/// `Mount` classifies a keeper's file by the chain of `mod` items from its tree's `mod.rs` to it.
 enum Mount {
     /// `Absent` means a link of the chain holds zero declarations of the next segment, or declares
-    /// the file's own module inline.
-    Absent,
-    /// `Declared` holds `None` where each link is one `mod` item that [`net_line`] admits and that
-    /// no inner `cfg` gates. Otherwise it holds the diagnostic of the first failing link from
-    /// `net/mod.rs`.
+    /// the file's own module inline. It holds the diagnostic of the first failing link from the
+    /// tree's `mod.rs`.
+    Absent(Text),
+    /// `Declared` holds `None` where each link is one `mod` item that the tree's `above` or `own`
+    /// admits and that its outer attributes alone gate. Otherwise it holds the diagnostic of the
+    /// first failing link from the tree's `mod.rs`.
     Declared(Option<Text>),
 }
 
@@ -2109,38 +2134,77 @@ fn mount(
         .unwrap_or_default();
     Ok(match declaration(lines, name, &beside, module) {
         Declaration::One(at) if lines[at].file => refusal(&lines[at].attributes).and_then(keeper),
-        Declaration::One(_) | Declaration::Absent => {
-            Some(text!(shown, " holds no mod line of the keeper ", name))
-        }
+        Declaration::One(_) | Declaration::Absent => Some(holds_no_line(&shown, name)),
         Declaration::Renamed => keeper(" under another name through #[path]"),
         Declaration::Unread => Some(unread_path(&shown, name)),
         Declaration::Several => keeper(" in several mod lines"),
     })
 }
 
-fn net_line(attributes: &[String]) -> Option<&'static str> {
+fn ordinary_line(attributes: &[String]) -> Option<&'static str> {
     match attributes {
-        [] => None,
         [one] if ORDINARY_LINES.contains(&one.as_str()) => None,
         [one] if LOOM_LINES.contains(&one.as_str()) => Some(other_build(Build::Ordinary)),
         _ => Some(UNREAD_LINE),
     }
 }
 
-/// `chain` reads the `mod` items from `net/mod.rs` down to `file`, a path below `net`, one segment of
-/// its module path at a time: a file `mod` line leads to the declarations of the module's file, an
-/// inline module to the `mod` items of its body. An inline module with an inner `cfg` breaks its
-/// link, and so does a file whose top level holds one. `chain` keeps the first broken link's
-/// diagnostic and reads the deeper links, so a file that no `mod` item declares below a broken
-/// link is `Absent`. So is a file below a broken link that [`may_keep`] rules out as a keeper.
-fn chain(directory: &Path, file: &str, parents: &mut Parents) -> Result<Mount, Error> {
-    let segments: Vec<&str> = stem(file).split('/').collect();
+fn net_line(attributes: &[String]) -> Option<&'static str> {
+    match attributes {
+        [] => None,
+        _ => ordinary_line(attributes),
+    }
+}
+
+fn failover_line(attributes: &[String]) -> Option<&'static str> {
+    match attributes {
+        [one] if HOLDER_LINES.contains(&one.as_str()) => None,
+        _ => net_line(attributes),
+    }
+}
+
+const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
+
+/// `path_mount` checks the keeper's `mod` item when `file` has a nonstandard module path. It
+/// returns `beside`'s judgment of the item's other attributes where exactly one attribute is a
+/// `#[path]` attribute and `line.paths` contains exactly one entry, `Some(path)`, with `path`
+/// resolving to `file` relative to `base`.
+fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule) -> Option<&'static str> {
+    let others: Vec<String> = line
+        .attributes
+        .iter()
+        .filter(|attribute| !attribute.starts_with("path="))
+        .cloned()
+        .collect();
+    let mounts = others.len() + 1 == line.attributes.len()
+        && matches!(&line.paths[..], [Some(path)] if resolved(base, path).as_deref() == Some(file));
+    if mounts {
+        beside(&others)
+    } else {
+        Some(OTHER_FILE)
+    }
+}
+
+/// `chain` reads the `mod` items from the tree's `mod.rs` down to `file`, a path below the tree's
+/// directory. `module` gives the slash-separated module path of `file` relative to the tree's
+/// module, and `chain` reads one item for each segment. A file `mod` line leads to the declarations
+/// of the module's file, an inline module to the `mod` items of its body. `chain` returns
+/// `Mount::Absent` for a link with zero declarations of its segment and for a final inline module.
+/// An inline module with an inner `cfg` breaks its link, and so does a file whose top level holds
+/// one. For each remaining nonfinal link, `tree.above` checks the attributes. For a remaining final
+/// file declaration, `tree.own` checks them when `file` equals `{module}.rs` or `{module}/mod.rs`,
+/// and [`path_mount`] checks the item for every other `file`. `chain` keeps the first broken link's
+/// diagnostic and reads the deeper links. A broken link above a file that [`may_keep`] rules out as
+/// a keeper also returns `Mount::Absent`.
+fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result<Mount, Error> {
+    let segments: Vec<&str> = module.split('/').collect();
     let (mut parent, mut inline): (PathBuf, Vec<usize>) = (PathBuf::from("mod.rs"), Vec::new());
     let mut failed = None;
     for (depth, name) in segments.iter().enumerate() {
-        let shown = format!("{NET}{}", parent.display());
+        let shown = format!("{}{}", tree.shown, parent.display());
         let keeper = |words: &str| declares_keeper(&shown, name, words);
-        let items = cached(directory, &parent, parents)?;
+        let absent = || holds_no_line(&shown, name);
+        let items = cached(tree.directory, &parent, parents)?;
         let gated = inline.is_empty() && items.inner_cfg;
         let mut lines = &items.lines[..];
         for at in &inline {
@@ -2156,7 +2220,7 @@ fn chain(directory: &Path, file: &str, parents: &mut Parents) -> Result<Mount, E
             segments[..depth].join("/").into()
         };
         let at = match declaration(lines, name, &base, &module) {
-            Declaration::Absent => return Ok(Mount::Absent),
+            Declaration::Absent => return Ok(Mount::Absent(failed.unwrap_or_else(absent))),
             Declaration::Renamed => {
                 let renamed = keeper(" under another name through #[path]");
                 return Ok(Mount::Declared(failed.or(Some(renamed))));
@@ -2172,21 +2236,30 @@ fn chain(directory: &Path, file: &str, parents: &mut Parents) -> Result<Mount, E
         };
         let (line, last) = (&lines[at], depth + 1 == segments.len());
         if last && !line.file {
-            return Ok(Mount::Absent);
+            return Ok(Mount::Absent(failed.unwrap_or_else(absent)));
         }
-        if let Some(words) = (gated || line.inner_cfg)
-            .then_some(UNREAD_LINE)
-            .or_else(|| net_line(&line.attributes))
-        {
-            if failed.is_none() && !last && !may_keep(&directory.join(file)) {
-                return Ok(Mount::Absent);
+        let by_name = [format!("{module}.rs"), format!("{module}/mod.rs")]
+            .iter()
+            .any(|named| named == file);
+        let refused = if gated || line.inner_cfg {
+            Some(UNREAD_LINE)
+        } else if !last {
+            (tree.above)(&line.attributes)
+        } else if by_name {
+            (tree.own)(&line.attributes)
+        } else {
+            path_mount(line, &base, file, tree.above)
+        };
+        if let Some(words) = refused {
+            if failed.is_none() && !last && !may_keep(&tree.directory.join(file)) {
+                return Ok(Mount::Absent(keeper(words)));
             }
             failed.get_or_insert_with(|| keeper(words));
         }
         if !line.file {
             inline.push(at);
         } else if !last {
-            parent = parent_file(directory, &module)?;
+            parent = parent_file(tree.directory, &module)?;
             inline.clear();
         }
     }
@@ -2284,9 +2357,51 @@ impl Split {
         )
     }
 
+    /// [`chain`] checks `mod` declarations starting at the split's `mod.rs`. `chained` passes
+    /// `chain` the stem of `file` by default. When `prefix` has the form
+    /// `<self.module>::<below>::` and starts outside the stem's module path, `chained` passes
+    /// `below` with `::` replaced by `/`. When `chain` returns a diagnostic, `chained` prefixes it
+    /// with the keeper path.
+    fn chained(
+        &self,
+        directory: &Path,
+        file: &str,
+        prefix: &str,
+        parents: &mut Parents,
+    ) -> Result<Option<Text>, Error> {
+        let shown = format!("crates/kestrike/src/{}/", self.module);
+        let tree = Tree {
+            directory,
+            shown: &shown,
+            above: failover_line,
+            own: ordinary_line,
+        };
+        let whole = format!("{}::{}::", self.module, stem(file).replace('/', "::"));
+        let below = prefix
+            .strip_prefix(self.module)
+            .and_then(|below| below.strip_prefix("::"))
+            .and_then(|below| below.strip_suffix("::"))
+            .filter(|_| !prefix.starts_with(&whole));
+        let module = below.map_or_else(|| stem(file).to_owned(), |below| below.replace("::", "/"));
+        let problem = match chain(&tree, &module, file, parents)? {
+            Mount::Absent(problem) => Some(problem),
+            Mount::Declared(problem) => problem,
+        };
+        Ok(problem.map(|problem| {
+            text!(
+                "the keeper ",
+                shown,
+                file,
+                " has no mount this check reads: ",
+                problem
+            )
+        }))
+    }
+
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
     /// - The files that define their own `unit_test!` are the files in `library`.
+    /// - `mount` returns `None` for each such file.
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
     ///   `library` prefix.
     /// - Each `library` prefix starts a test in `named`.
@@ -2309,28 +2424,13 @@ impl Split {
             Err(problem) => return Ok(Err(problem)),
         };
         let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
-        if !self.by_file {
-            for line in declared(&root, &text)? {
-                let keeper = self
-                    .library
-                    .iter()
-                    .any(|(file, _)| file.strip_suffix(".rs") == Some(line.name.as_str()));
-                let read = !line.inner_cfg
-                    && matches!(&line.attributes[..], [one] if ORDINARY_LINES.contains(&one.as_str()));
-                if keeper && !read {
-                    problems.push(declares_keeper(&shown_root, &line.name, UNREAD_LINE));
-                }
-            }
-        }
         let own = own_unit_tests(&directory, |_| Ok(true))?;
-        if self.by_file {
-            let mut parents = BTreeMap::new();
-            for (file, prefix) in self.library {
-                if own.iter().any(|(held, _)| held == file)
-                    && let Some(problem) = self.line(&directory, file, prefix, &mut parents)?
-                {
-                    problems.push(problem);
-                }
+        let mut parents = Parents::new();
+        for (file, prefix) in self.library {
+            if own.iter().any(|(held, _)| held == file)
+                && let Some(problem) = (self.mount)(self, &directory, file, prefix, &mut parents)?
+            {
+                problems.push(problem);
             }
         }
         let files: Vec<&str> = own.iter().map(|(file, _)| file.as_str()).collect();
@@ -2510,9 +2610,15 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     }
     let (mut parents, mut chains) = (Parents::new(), BTreeMap::new());
     let (mut reached, mut unreached) = (vec!["mod.rs".to_owned()], Vec::new());
+    let tree = Tree {
+        directory: &directory,
+        shown: NET,
+        above: net_line,
+        own: net_line,
+    };
     let mut own = own_unit_tests(&directory, |file| {
-        Ok(match chain(&directory, file, &mut parents)? {
-            Mount::Absent => {
+        Ok(match chain(&tree, stem(file), file, &mut parents)? {
+            Mount::Absent(_) => {
                 unreached.push(file.to_owned());
                 false
             }

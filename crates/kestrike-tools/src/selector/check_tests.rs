@@ -1849,25 +1849,385 @@ fn the_root_s_unit_test_in_a_form_outside_the_tree_s_is_the_one_problem() {
     }
 }
 
+fn unmounted(file: &str, link: &str) -> String {
+    const ROOT: &str = "crates/kestrike/src/failover/";
+    format!("the keeper {ROOT}{file} has no mount this check reads: {ROOT}{link}")
+}
+
+/// `failover_edit` writes the bytes of `file` back after the rule runs, so one scratch tree serves
+/// every row of a case.
+fn failover_edit(scratch: &Top, failover: &Path, file: &str, text: &str, by: &str) -> Vec<String> {
+    let path = failover.join(file);
+    let source = fs::read(&path).expect("the source reads");
+    replace_in(&path, text, by);
+    let found = rule(scratch, super::failover_unit_cited);
+    fs::write(&path, source).expect("the source is written back");
+    found
+}
+
+const UNREAD: &str = " under attributes outside the forms this check reads";
+const LOOM_ALONE_LINE: &str =
+    " for the Loom build alone, and the ordinary build compiles its tests";
+
 #[test]
 fn a_failover_keeper_line_the_ordinary_build_leaves_out_is_a_problem() {
     let line = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\nmod tenure_replay_tests;\n";
     let ordinary = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]";
+    let holder = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
+    let declares = |words: &str| format!("mod.rs declares the keeper tenure_replay_tests{words}");
+    let absent = "mod.rs holds no mod line of the keeper tenure_replay_tests".to_owned();
     let rows = [
-        "#[cfg(any())]\nmod tenure_replay_tests;\n".to_owned(),
-        format!("{ordinary}\nmod tenure_replay_tests {{\n    #![cfg(any())]\n}}\n"),
-        format!("{ordinary}\nmod tenure_replay_tests {{\n    #![r#cfg(any())]\n}}\n"),
-        "#[cfg(any())]\nunsafe mod tenure_replay_tests;\n".to_owned(),
+        (
+            "#[cfg(any())]\nmod tenure_replay_tests;\n".to_owned(),
+            declares(UNREAD),
+        ),
+        (
+            format!("{ordinary}\nmod tenure_replay_tests {{\n    #![cfg(any())]\n}}\n"),
+            absent.clone(),
+        ),
+        (
+            format!("{ordinary}\nmod tenure_replay_tests {{\n    #![r#cfg(any())]\n}}\n"),
+            absent.clone(),
+        ),
+        (
+            "#[cfg(any())]\nunsafe mod tenure_replay_tests;\n".to_owned(),
+            declares(UNREAD),
+        ),
+        (
+            format!("{ordinary}\nmod tenure_replay_tests {{}}\n"),
+            absent,
+        ),
+        ("mod tenure_replay_tests;\n".to_owned(), declares(UNREAD)),
+        (
+            format!("{holder}\nmod tenure_replay_tests;\n"),
+            declares(UNREAD),
+        ),
+        (
+            "#[cfg(all(test, loom))]\nmod tenure_replay_tests;\n".to_owned(),
+            declares(LOOM_ALONE_LINE),
+        ),
+        (format!("{line}{line}"), declares(" in several mod lines")),
     ];
-    let unread = "crates/kestrike/src/failover/mod.rs declares the keeper tenure_replay_tests under attributes outside the forms this check reads";
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for to in rows {
-        let scratch = Top::new();
-        let failover = with_module(&scratch, "failover");
-        assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
-        replace_in(&failover.join("mod.rs"), line, &to);
-        found.push((to.clone(), rule(&scratch, super::failover_unit_cited)));
-        expected.push((to, vec![unread.to_owned()]));
+    for (to, link) in rows {
+        let problems = failover_edit(&scratch, &failover, "mod.rs", line, &to);
+        found.push((to.clone(), problems));
+        expected.push((to, vec![unmounted("tenure_replay_tests.rs", &link)]));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_checkout_mounts_each_failover_keeper() {
+    assert_eq!(rule(&Top::new(), super::failover_unit_cited), [""; 0]);
+}
+
+#[test]
+fn a_failover_keeper_whose_own_mod_line_is_deleted_is_a_problem() {
+    let ordinary = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let rows = [
+        (
+            "reconcile_tests.rs",
+            "#[path = \"creation_replay_tests.rs\"]\npub(in crate::failover) mod creation_replay;\n"
+                .to_owned(),
+            "creation_replay_tests.rs",
+            "creation_replay",
+        ),
+        (
+            "mod.rs",
+            format!("{ordinary}mod detect_route_replay_tests;\n"),
+            "detect_route_replay_tests.rs",
+            "detect_route_replay_tests",
+        ),
+        (
+            "reconcile_tests.rs",
+            "#[path = \"loss_replay_tests.rs\"]\nmod loss_replay;\n".to_owned(),
+            "loss_replay_tests.rs",
+            "loss_replay",
+        ),
+        (
+            "planned/request.rs",
+            "#[cfg(test)]\n#[path = \"request_tests.rs\"]\nmod tests;\n".to_owned(),
+            "planned/request_tests.rs",
+            "tests",
+        ),
+        (
+            "report.rs",
+            "#[cfg(test)]\nmod sha256_tests;\n".to_owned(),
+            "report/sha256_tests.rs",
+            "sha256_tests",
+        ),
+        (
+            "reconcile_tests.rs",
+            "#[path = \"standbys_replay_tests.rs\"]\nmod standbys_replay;\n".to_owned(),
+            "standbys_replay_tests.rs",
+            "standbys_replay",
+        ),
+        (
+            "mod.rs",
+            format!("{ordinary}mod tenure_replay_tests;\n"),
+            "tenure_replay_tests.rs",
+            "tenure_replay_tests",
+        ),
+    ];
+    let keepers: Vec<&str> = rows.iter().map(|(_, _, keeper, _)| *keeper).collect();
+    let library: Vec<&str> = super::FAILOVER_LIBRARY
+        .iter()
+        .map(|(file, _)| *file)
+        .collect();
+    assert_eq!(keepers, library);
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (parent, line, keeper, name) in rows {
+        found.push((
+            keeper,
+            failover_edit(&scratch, &failover, parent, &line, ""),
+        ));
+        let link = format!("{parent} holds no mod line of the keeper {name}");
+        expected.push((keeper, vec![unmounted(keeper, &link)]));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_check_refuses_a_tree_whose_failover_keeper_lost_its_mod_line() {
+    let rows = [
+        (
+            "mod.rs",
+            "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\nmod tenure_replay_tests;\n",
+            unmounted(
+                "tenure_replay_tests.rs",
+                "mod.rs holds no mod line of the keeper tenure_replay_tests",
+            ),
+        ),
+        (
+            "reconcile_tests.rs",
+            "#[path = \"creation_replay_tests.rs\"]\npub(in crate::failover) mod creation_replay;\n",
+            unmounted(
+                "creation_replay_tests.rs",
+                "reconcile_tests.rs holds no mod line of the keeper creation_replay",
+            ),
+        ),
+    ];
+    let keeper_lines = |scratch: &Top| -> (u8, Vec<u8>, Vec<String>) {
+        let mut err = Vec::new();
+        let (code, out) = checked(&scratch.scratch.0, &mut err);
+        let lines = String::from_utf8_lossy(&err)
+            .lines()
+            .filter(|line| line.contains("the keeper "))
+            .map(str::to_owned)
+            .collect();
+        (code, out, lines)
+    };
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    assert_eq!(keeper_lines(&scratch), (2, Vec::new(), Vec::new()));
+    for (parent, line, problem) in rows {
+        let path = failover.join(parent);
+        let source = fs::read(&path).expect("the source reads");
+        replace_in(&path, line, "");
+        let refusal = format!("select-tests: {problem}");
+        assert_eq!(keeper_lines(&scratch), (2, Vec::new(), vec![refusal]));
+        fs::write(&path, source).expect("the source is written back");
+    }
+}
+
+#[test]
+fn a_failover_keeper_below_a_link_the_check_refuses_is_a_problem() {
+    let ordinary = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let holder = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let replays = [
+        ("creation_replay_tests.rs", "creation_replay"),
+        ("loss_replay_tests.rs", "loss_replay"),
+        ("standbys_replay_tests.rs", "standbys_replay"),
+    ];
+    let below_reconcile = |link: &dyn Fn(&str) -> String| -> Vec<String> {
+        replays
+            .iter()
+            .map(|(keeper, name)| unmounted(keeper, &link(name)))
+            .collect()
+    };
+    let rows = [
+        (
+            "mod.rs",
+            format!("{ordinary}pub(crate) mod reconcile_tests;\n"),
+            String::new(),
+            below_reconcile(&|_| "mod.rs holds no mod line of the keeper reconcile_tests".into()),
+        ),
+        (
+            "mod.rs",
+            format!("{ordinary}pub(crate) mod reconcile_tests;\n"),
+            "#[cfg(all(test, loom))]\npub(crate) mod reconcile_tests;\n".to_owned(),
+            below_reconcile(&|_| {
+                format!("mod.rs declares the keeper reconcile_tests{LOOM_ALONE_LINE}")
+            }),
+        ),
+        (
+            "reconcile_tests.rs",
+            "use core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
+            "#![cfg(any())]\nuse core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
+            below_reconcile(&|name| {
+                format!("reconcile_tests.rs declares the keeper {name}{UNREAD}")
+            }),
+        ),
+        (
+            "reconcile_tests.rs",
+            "#[path = \"endbind_replay_tests.rs\"]\n".to_owned(),
+            "#[path = concat!(\"endbind_replay_tests.rs\")]\n".to_owned(),
+            below_reconcile(&|name| {
+                format!(
+                    "reconcile_tests.rs holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper {name}"
+                )
+            }),
+        ),
+        (
+            "mod.rs",
+            format!("{holder}pub mod planned;\n"),
+            "#[cfg(any())]\npub mod planned;\n".to_owned(),
+            vec![unmounted(
+                "planned/request_tests.rs",
+                &format!("mod.rs declares the keeper planned{UNREAD}"),
+            )],
+        ),
+        (
+            "planned/mod.rs",
+            "pub mod request;\n".to_owned(),
+            String::new(),
+            vec![unmounted(
+                "planned/request_tests.rs",
+                "planned/mod.rs holds no mod line of the keeper request",
+            )],
+        ),
+        (
+            "planned/mod.rs",
+            "pub mod request;\n".to_owned(),
+            "pub mod request {}\n".to_owned(),
+            vec![unmounted(
+                "planned/request_tests.rs",
+                "planned/mod.rs holds no mod line of the keeper tests",
+            )],
+        ),
+        (
+            "mod.rs",
+            format!("{holder}pub mod report;\n"),
+            String::new(),
+            vec![unmounted(
+                "report/sha256_tests.rs",
+                "mod.rs holds no mod line of the keeper report",
+            )],
+        ),
+    ];
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (parent, text, to, problems) in rows {
+        found.push((
+            to.clone(),
+            failover_edit(&scratch, &failover, parent, &text, &to),
+        ));
+        expected.push((to, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_failover_keeper_s_path_line_is_read_in_the_forms_that_mount_its_file() {
+    const PATH: &str = "#[path = \"creation_replay_tests.rs\"]\n";
+    const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
+    const CREATION: &str = "creation_replay_tests.rs";
+    let line = format!("{PATH}pub(in crate::failover) mod creation_replay;\n");
+    let named = "pub(in crate::failover) mod creation_replay;\n";
+    let declares = |words: &str| {
+        vec![(
+            CREATION,
+            format!("reconcile_tests.rs declares the keeper creation_replay{words}"),
+        )]
+    };
+    let beside_unresolved = || {
+        let unresolved = |name: &str| {
+            format!(
+                "reconcile_tests.rs holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper {name}"
+            )
+        };
+        [
+            declares(OTHER_FILE),
+            vec![
+                ("loss_replay_tests.rs", unresolved("loss_replay")),
+                ("standbys_replay_tests.rs", unresolved("standbys_replay")),
+            ],
+        ]
+        .concat()
+    };
+    let rows = [
+        (
+            format!("#[path = \"./creation_replay_tests.rs\"]\n{named}"),
+            Vec::new(),
+        ),
+        (
+            format!("#[path = r\"creation_replay_tests.rs\"]\n{named}"),
+            Vec::new(),
+        ),
+        (format!("#[cfg(test)]\n{line}"), Vec::new()),
+        (format!("{PATH}#[cfg(test)]\n{named}"), Vec::new()),
+        (
+            format!("#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n{line}"),
+            Vec::new(),
+        ),
+        (named.to_owned(), declares(OTHER_FILE)),
+        (
+            format!("#[path = \"creation_replay.rs\"]\n{named}"),
+            declares(OTHER_FILE),
+        ),
+        (
+            format!("#[path = \"../creation_replay_tests.rs\"]\n{named}"),
+            beside_unresolved(),
+        ),
+        (
+            format!("#[path = concat!(\"creation_replay_tests.rs\")]\n{named}"),
+            beside_unresolved(),
+        ),
+        (format!("{PATH}{line}"), declares(OTHER_FILE)),
+        (
+            format!("#[cfg_attr(test, path = \"creation_replay_tests.rs\")]\n{named}"),
+            declares(OTHER_FILE),
+        ),
+        (format!("#[cfg(any())]\n{line}"), declares(UNREAD)),
+        (
+            format!("#[cfg(test)]\n#[cfg(test)]\n{line}"),
+            declares(UNREAD),
+        ),
+        (
+            format!("#[cfg(all(test, loom))]\n{line}"),
+            declares(LOOM_ALONE_LINE),
+        ),
+        (format!("{line}{line}"), declares(" in several mod lines")),
+        (
+            format!("{PATH}pub(in crate::failover) mod creation_replay {{}}\n"),
+            vec![(
+                CREATION,
+                "reconcile_tests.rs holds no mod line of the keeper creation_replay".to_owned(),
+            )],
+        ),
+    ];
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (to, links) in rows {
+        found.push((
+            to.clone(),
+            failover_edit(&scratch, &failover, "reconcile_tests.rs", &line, &to),
+        ));
+        let problems: Vec<String> = links
+            .iter()
+            .map(|(keeper, link)| unmounted(keeper, link))
+            .collect();
+        expected.push((to, problems));
     }
     assert_eq!(found, expected);
 }
