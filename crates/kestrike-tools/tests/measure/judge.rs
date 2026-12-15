@@ -253,6 +253,70 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
 }
 
 #[test]
+fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues_a_sync_request() {
+    const RATES: [&str; 4] = ["rate", "rate_iops", "rate_min", "rate_iops_min"];
+    const SYNCS: [&str; 5] = [
+        "fsync",
+        "fdatasync",
+        "sync_file_range",
+        "end_fsync",
+        "fsync_on_close",
+    ];
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
+    assert_ne!(made, flushed);
+    let mut mixed = flushed.clone();
+    for (from, to) in [
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+    ] {
+        assert_eq!(mixed.matches(from).count(), 1, "{from}");
+        mixed = mixed.replacen(from, to, 1);
+    }
+    for (name, text) in [("one-size.json", flushed), ("mixed.json", mixed)] {
+        let workload = scratch.file(name, text.as_bytes());
+        let run = tool(&["fio-job", "--workload", &workload]);
+        assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+        let job_file = String::from_utf8(run.stdout).expect("UTF-8");
+        let mut rated = Vec::new();
+        let mut syncing = Vec::new();
+        let mut opened_dsync = Vec::new();
+        for section in job_file.split("\n\n") {
+            let mut lines = section.lines();
+            let job = lines.next().expect("a section opens with its job's name");
+            let options: Vec<(&str, &str)> = lines
+                .map(|line| line.split_once('=').expect("an option is key=value"))
+                .collect();
+            let keys: Vec<&str> = options.iter().map(|option| option.0).collect();
+            let syncs: Vec<&str> = SYNCS.into_iter().filter(|key| keys.contains(key)).collect();
+            if RATES.iter().any(|key| keys.contains(key)) {
+                assert!(
+                    syncs.is_empty(),
+                    "{name}: {job} holds a rate together with {syncs:?}"
+                );
+                rated.push(job);
+            }
+            if !syncs.is_empty() {
+                syncing.push(job);
+            }
+            if options.contains(&("sync", "dsync")) {
+                assert!(options.contains(&("direct", "1")), "{name}: {job}");
+                assert!(options.contains(&("iodepth", "1")), "{name}: {job}");
+                opened_dsync.push(job);
+            }
+        }
+        assert_eq!(rated, ["[read]", "[read-large]", "[write]"], "{name}");
+        assert_eq!(syncing, ["[write-rate]"], "{name}");
+        assert_eq!(opened_dsync, ["[write]"], "{name}");
+    }
+}
+
+#[test]
 fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
     let scratch = Scratch::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
