@@ -1462,7 +1462,7 @@ fn status_pipe() -> io::Result<(File, File)> {
     let mut ends: [libc::c_int; 2] = [-1; 2];
     // SAFETY: `pipe2` writes two descriptor numbers to `ends`, which
     // outlives the call.
-    result(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) })?;
+    result(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) })?;
     let [reader, writer] = ends.map(|end| {
         if end < 0 {
             return Err(io::Error::new(
@@ -1492,8 +1492,18 @@ fn hook_error(mut status: File) -> io::Result<Option<io::Error>> {
     while held < code.len() {
         match status.read(&mut code[held..]) {
             Ok(0) => break,
+            Ok(count) if count > code.len() - held => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "a status read returned {count} bytes for {} asked",
+                        code.len() - held
+                    ),
+                ));
+            }
             Ok(count) => held += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
             Err(error) => return Err(error),
         }
     }
@@ -1509,9 +1519,14 @@ fn hook_error(mut status: File) -> io::Result<Option<io::Error>> {
             ),
         ));
     }
-    Ok(Some(io::Error::from_raw_os_error(
-        libc::c_int::from_ne_bytes(code),
-    )))
+    let number = libc::c_int::from_ne_bytes(code);
+    if number <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a child's status report holds {number}, which is no error number"),
+        ));
+    }
+    Ok(Some(io::Error::from_raw_os_error(number)))
 }
 
 /// Starts `command` by `spawn` with [`before_exec_forked`] as its hook,
@@ -1556,12 +1571,10 @@ fn spawn_armed(
     let mut child = spawned?;
     let failed = match hook_error(status) {
         Ok(None) => return Ok(child),
-        Ok(Some(error)) => error,
-        Err(unread) => {
-            let _ = child.kill();
-            unread
-        }
+        Ok(Some(error)) | Err(error) => error,
     };
+    let _ = kill_group(child.id());
+    let _ = child.kill();
     // The hook or status-pipe error takes precedence over any `wait` error.
     let _ = child.wait();
     Err(failed)
@@ -3505,20 +3518,29 @@ pub(crate) mod tests {
             return;
         }
         let width = u64::try_from(size_of::<libc::c_int>()).unwrap();
+        let answer = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let given = std::sync::Arc::clone(&answer);
         answered(libc::SYS_read, move |data| {
-            (data.args[2] == width).then_some(-i64::from(libc::EIO))
+            (data.args[2] == width).then(|| given.load(std::sync::atomic::Ordering::SeqCst))
         });
-        let mut sleeper = quiet("/bin/sleep");
-        sleeper.arg("600");
-        let began = Instant::now();
-        let unread = super::spawn_leader(sleeper).unwrap_err();
-        assert_eq!(unread.raw_os_error(), Some(libc::EIO), "{unread}");
-        assert_eq!(
-            any_child(libc::WNOHANG),
-            Err(Some(libc::ECHILD)),
-            "the spawner's children behind the unread status"
-        );
-        assert!(began.elapsed() < CHILD_DEADLINE, "{:?}", began.elapsed());
+        let unread = Some(libc::EIO);
+        for (count, code) in [(-i64::from(libc::EIO), unread), (4, None), (8, None)] {
+            answer.store(count, std::sync::atomic::Ordering::SeqCst);
+            let mut sleeper = quiet("/bin/sleep");
+            sleeper.arg("600");
+            let began = Instant::now();
+            let refused = super::spawn_leader(sleeper).unwrap_err();
+            assert_eq!(refused.raw_os_error(), code, "{count}: {refused}");
+            if code.is_none() {
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{count}");
+            }
+            assert_eq!(
+                any_child(libc::WNOHANG),
+                Err(Some(libc::ECHILD)),
+                "the spawner's children behind a status read answered with {count}"
+            );
+            assert!(began.elapsed() < CHILD_DEADLINE, "{:?}", began.elapsed());
+        }
     }
 
     #[test]
@@ -3539,6 +3561,9 @@ pub(crate) mod tests {
             whole.map(|error| error.raw_os_error()),
             Some(Some(libc::EPERM))
         );
+        let (status, report) = super::status_pipe().unwrap();
+        assert!(super::hook_error(status).unwrap().is_none());
+        drop(report);
         let (status, report) = super::status_pipe().unwrap();
         drop(report);
         assert!(super::hook_error(status).unwrap().is_none());
