@@ -659,10 +659,12 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `Lock` when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
+    /// `RecordChanged` with the directory when a lookup of another owner's
+    /// record finds an entry and its read returns `NotFound`,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
     /// or when, around a read that finds no record in a directory of
-    /// `request.others`, a lookup of the record's name finds an entry or
+    /// `request.others`, a lookup of the record's name
     /// fails, or that directory then has another device or inode, all
     /// before any neighbor change. A refusal before the record is
     /// written writes no driver attribute;
