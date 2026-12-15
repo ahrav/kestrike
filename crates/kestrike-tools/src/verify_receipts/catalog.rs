@@ -468,7 +468,8 @@ impl<'a> Catalog<'a> {
     /// `integration` returns the target of `place` where it is an integration target, whose
     /// root is `tests/<target>.rs` of its crate, and `None` for the crate's library and a
     /// target of the library's sources, which the crate's own roots resolve. It reads the
-    /// crate's manifest once for each place.
+    /// crate's manifest once for each place. A place whose crate or target holds a lone
+    /// surrogate keeps its target, which names no item, so no root of the crate answers for it.
     ///
     /// # Errors
     ///
@@ -476,7 +477,7 @@ impl<'a> Catalog<'a> {
     /// crate or target that names no directory entry.
     fn integration<'p>(&mut self, place: Place<'p>) -> Result<Option<&'p Text>, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
-            return Ok(None);
+            return Ok(Some(place.target));
         };
         let key = (krate.to_owned(), target.to_owned());
         let rooted = match self.rooted.get(&key) {
@@ -556,7 +557,7 @@ impl Catalog<'_> {
                 .map(|(_, job)| job)
         };
         let needs = job(GATE).map_or(&[][..], |gate| &gate.needs[..]);
-        let required = Required::read(inventory)?;
+        let required = Required::read(inventory, catalog)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
         refusals.extend(keyed(catalog, self.fuzz));
@@ -612,6 +613,11 @@ type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
     /// places it, or `None` for a test that does and for one no rule places.
+    ///
+    /// # Errors
+    ///
+    /// `unresolved` propagates the faults of a source read and, for a test another crate's
+    /// target lists, the faults of [`Self::integration`], among them a crate without a manifest.
     fn unresolved(&mut self, test: &Text, resolved: Resolved<'_>) -> Result<Option<Text>, Fault> {
         let head = " is no #[test] fn under its module path in the ";
         Ok(match resolved {
@@ -637,6 +643,10 @@ impl Catalog<'_> {
     /// places the test: its own target's function for a test another crate lists, the holder's
     /// crate's for a holder's test, and the one definition among all crates for a test no rule
     /// places. `None` for a test two targets share, for which no one function stands.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`Self::unresolved`].
     fn resolved_text(
         &mut self,
         test: &Text,
@@ -756,11 +766,11 @@ impl Catalog<'_> {
                     holds(&self.flags(&test, word)?, written)?
                 } else {
                     let resolved = required.resolved(&test, job);
-                    match self.resolved_text(&test, word, resolved)? {
-                        Some(text) => text.contains(written),
-                        // The citation is refused above as one two targets share.
-                        None => continue,
-                    }
+                    // A citation that two targets share is refused above and has no text.
+                    let Some(text) = self.resolved_text(&test, word, resolved)? else {
+                        continue;
+                    };
+                    text.contains(written)
                 };
                 (!stands).then(|| {
                     text!(

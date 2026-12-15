@@ -834,6 +834,13 @@ fn the_reader_s_tool_and_case_modules_are_the_build_s_own_lists() {
         assert!(declared.len() >= 4, "{file}");
         let read = read_rust(&package.join(file)).expect("the including file reads");
         assert!(read.contains(&declared.join("\n")), "{file}");
+        // The read declares the build's modules beside the including file's own and no other.
+        let modules = |text: &str| {
+            let declares = |line: &&str| line.starts_with("mod ") || line.starts_with("pub mod ");
+            text.lines().filter(declares).count()
+        };
+        let own = fs::read_to_string(package.join(file)).expect("the including file");
+        assert_eq!(modules(&read), modules(wrote) + modules(&own), "{file}");
     }
 }
 

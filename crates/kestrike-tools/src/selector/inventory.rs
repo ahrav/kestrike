@@ -855,7 +855,9 @@ impl<'a> Lister<'a> {
 
     /// Whether a build for `arch` compiles `test`, by this target's own `unbuilt` list. The
     /// target's ignores take no part: the derivation of its own crate refuses a test that the
-    /// target requires and ignores.
+    /// target requires and ignores. An ignore of the test by a target of another crate leaves
+    /// the declaration standing, and the admission refuses a citation of a test any crate
+    /// ignores.
     fn builds(&self, test: &Text, arch: &str) -> Result<bool, Error> {
         let prefixes = unbuilt(self.witnesses, Some(arch))?;
         Ok(!prefixes.iter().any(|prefix| test.starts_with(prefix)))
@@ -942,8 +944,8 @@ fn abroad<'t, 'l>(
 /// the job's records cite, for the first cited test that a target of `outside` and a second required
 /// target both list, and for an architecture on which a job record that cites a test has no runnable
 /// test: an architecture listed in the `unbuilt` map of a target of `held` or of a target of
-/// `outside` that lists a cited test, whose crate the refusal then names as the one that declares
-/// it. For a target that names a job, `derived` returns the errors of [`shaped`] for the catalog
+/// `outside` that lists a cited test. The refusal names each crate that declares modules unbuilt
+/// for that architecture, the scope first. For a target that names a job, `derived` returns the errors of [`shaped`] for the catalog
 /// ahead of those: a fault for a catalog [`records_of`] rejects and a refusal with [`TOOL_FAILURE`]
 /// for a record [`check_shape`] fails. `derived` returns the fault of [`unbuilt`] for a target of
 /// `outside` whose list of unbuilt modules for such an architecture is no list of strings.
@@ -997,14 +999,16 @@ fn derived(
     };
     let abroad = abroad(job, &named, outside, local)?;
     let ignores: HashSet<&Text> = ignored.of(own.target).iter().collect();
-    // Each architecture with the crate that declares modules unbuilt for it: the scope where one
-    // of its targets does, and otherwise the crate of the first cited test whose target does.
-    let mut arches: BTreeMap<&Text, Text> = BTreeMap::new();
+    // Each architecture with the crates that declare modules unbuilt for it: the scope where one
+    // of its targets does, then the crate of each cited test whose own target does.
+    let mut arches: BTreeMap<&Text, Vec<Text>> = BTreeMap::new();
     for witnessed in held {
         match witnessed.object.get("unbuilt") {
             None => {}
             Some(Value::Object(unbuilt)) => {
-                arches.extend(unbuilt.iter().map(|(arch, _)| (arch, scope.clone())));
+                for (arch, _) in unbuilt.iter() {
+                    arches.entry(arch).or_insert_with(|| vec![scope.clone()]);
+                }
             }
             other => {
                 let place = text!("the unbuilt modules of ", witnessed.target, " in ", scope);
@@ -1013,14 +1017,21 @@ fn derived(
         }
     }
     for lister in named.iter().filter_map(|test| abroad.get(test)) {
+        let declarer = text!("crate ", lister.krate);
         for arch in lister.arches() {
-            let declarer = || text!("crate ", lister.krate);
-            arches.entry(arch).or_insert_with(declarer);
+            let declarers = arches.entry(arch).or_default();
+            if !declarers.contains(&declarer) {
+                declarers.push(declarer.clone());
+            }
         }
     }
-    for (arch, declarer) in arches {
+    for (arch, declarers) in arches {
+        let mut declarer = text!(declarers[0], " declares");
+        for other in &declarers[1..] {
+            declarer = text!(declarer, " and ", other, " declares");
+        }
         let Some(name) = arch.to_str() else {
-            let words = text!(scope, " declares unbuilt modules for ", arch);
+            let words = text!(declarer, " unbuilt modules for ", arch);
             return Err(Error::Fault(text!(words, ", which holds a lone surrogate")));
         };
         let prefixes = held
@@ -1058,7 +1069,7 @@ fn derived(
             bare.sort_unstable();
             let words = text!(
                 declarer,
-                " declares unbuilt for ",
+                " unbuilt for ",
                 arch,
                 " every runnable test of the"
             );

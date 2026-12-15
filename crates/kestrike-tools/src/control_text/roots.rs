@@ -12,7 +12,7 @@ use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
 use crate::text::newlines;
 
-use super::generated::spliced;
+use super::generated;
 
 const LIMIT: u64 = 8 << 20;
 static INCLUDE: LazyLock<regex::Regex> =
@@ -67,8 +67,8 @@ pub(super) fn open_source(path: &Path) -> Result<Option<File>, PathError> {
 }
 
 /// The text of the regular file at `path` with each line ending read as `\n`, and with the
-/// declarations of [`spliced`] where the file includes a module list of the tools crate's build
-/// script; `None` for a path that names no regular file.
+/// declarations of [`generated::spliced`] where the file includes a module list of the tools
+/// crate's build script; `None` for a path that names no regular file.
 pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
     let Some(mut file) = open_source(path)? else {
         return Ok(None);
@@ -76,7 +76,7 @@ pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
     let mut text = String::new();
     let read = file.read_to_string(&mut text);
     close(file).and(read).map_err(|e| PathError::new(path, e))?;
-    spliced(newlines(text), path).map(Some)
+    generated::spliced(newlines(text), path).map(Some)
 }
 
 /// The root of the integration target `target` of `package`, `tests/<target>.rs`, as

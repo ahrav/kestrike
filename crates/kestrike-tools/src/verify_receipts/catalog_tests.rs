@@ -418,29 +418,37 @@ fn a_records_object_yields_a_malformed_record_for_each_key() {
 /// The tools crate and the crate `aux` hold no workspace job: each requires tests of its library
 /// and of an integration target, and the integration target of `aux` holds another job. Both
 /// targets of the tools crate list `shared::holds`, and `unit` of `k` and `service` of `aux` both
-/// list `twice::t`.
+/// list `twice::t`. Both holders list `each::t`, as the declaration lists a test that a record of
+/// each one's job cites. The holder's target ignores `words::kept`, which the tools crate lists,
+/// and a target of `aux` whose name holds a lone surrogate lists `surrogate::t`.
 const PLACED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
-  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]},
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t", "each::t"]},
                      "unit": {"tests": ["m::u", "twice::t"]}},
-        "ignored": {}},
+        "ignored": {"k": ["words::kept"]}},
   "kestrike-tools": {"required": {
       "kestrike_tools": {"tests": ["tools::alpha::tests::holds", "tools::alpha::tests::helper", "shared::holds"]},
-      "tools": {"tests": ["words::holds", "words::plain", "words::absent", "shared::holds"]}},
+      "tools": {"tests": ["words::holds", "words::plain", "words::absent", "words::kept", "shared::holds"]}},
     "ignored": {"tools": ["words::skipped"]}},
   "aux": {"required": {"aux": {"tests": ["n::t", "lone"]},
-                       "service": {"catalog": "other", "tests": ["runs", "idles", "twice::t"]}},
+                       "service": {"catalog": "other",
+                                   "tests": ["runs", "idles", "both", "twice::t", "each::t"]},
+                       "\ud800": {"tests": ["surrogate::t"]}},
           "ignored": {}}}}"#;
 
-/// The sources of [`PLACED`]. The holder's crate `k` holds a test at `n::t` and at
-/// `words::holds`, the paths of a test of `aux` and of a case of the tools crate, each with
-/// another body, so a lookup that searched the holder's crate or every crate would read another
-/// function than the one the list places. `lone` is a test of the integration target of `aux`,
-/// listed for its library, and `words::unlisted` a test no list holds.
+/// The sources of [`PLACED`]. The holder's crate `k` holds a test at `n::t`, at `words::holds`
+/// and at `words::plain`, the paths of a test of `aux` and of two names of the tools crate's
+/// cases, each with another body, so a lookup that searched the holder's crate or every crate
+/// would read another function than the one the list places. The library of `aux` holds a test
+/// at `both` and at `idles`, the paths of a test and of a plain function of its integration
+/// target, so a lookup that fell back to the crate's roots would too. `lone` is a test of the
+/// integration target of `aux`, listed for its library, and `words::unlisted` and `m::spare` are
+/// tests no list holds. Each holder's crate holds `each::t` with a body of its own, and the
+/// library of `aux` holds `surrogate::t`.
 const PLACED_SOURCES: [(&str, &str); 11] = [
     ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
     (
         "crates/k/src/lib.rs",
-        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n\n    fn u() {}\n}\nmod n {\n    #[test]\n    fn t() {\n        assert!(service())\n    }\n}\nmod words {\n    #[test]\n    fn holds() {\n        assert!(alpha())\n    }\n}\n",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n\n    fn u() {}\n\n    #[test]\n    fn spare() {}\n}\nmod n {\n    #[test]\n    fn t() {\n        assert!(service())\n    }\n}\nmod words {\n    #[test]\n    fn holds() {\n        assert!(alpha())\n    }\n\n    #[test]\n    fn plain() {}\n}\nmod each {\n    #[test]\n    fn t() {\n        assert!(holder())\n    }\n}\n",
     ),
     ("crates/kestrike-tools/Cargo.toml", "[package]\n"),
     ("crates/aux/Cargo.toml", "[package]\n"),
@@ -459,41 +467,62 @@ const PLACED_SOURCES: [(&str, &str); 11] = [
     ),
     (
         "crates/kestrike-tools/tests/words.rs",
-        "#[test]\nfn holds() {\n    assert!(words())\n}\n\nfn plain() {}\n\n#[test]\nfn unlisted() {}\n",
+        "#[test]\nfn holds() {\n    assert!(words())\n}\n\nfn plain() {}\n\n#[test]\nfn unlisted() {}\n\n#[test]\nfn kept() {}\n",
     ),
     (
         "crates/aux/src/lib.rs",
-        "mod n {\n    #[test]\n    fn t() {\n        assert!(aux())\n    }\n}\n",
+        "mod n {\n    #[test]\n    fn t() {\n        assert!(aux())\n    }\n}\nmod each {\n    #[test]\n    fn t() {\n        assert!(other())\n    }\n}\nmod surrogate {\n    #[test]\n    fn t() {}\n}\n\n#[test]\nfn both() {\n    assert!(library())\n}\n\n#[test]\nfn idles() {}\n",
     ),
     (
         "crates/aux/tests/service.rs",
-        "#[test]\nfn runs() {\n    assert!(service())\n}\n\nfn idles() {}\n\n#[test]\nfn lone() {}\n",
+        "#[test]\nfn runs() {\n    assert!(service())\n}\n\nfn idles() {}\n\n#[test]\nfn lone() {}\n\n#[test]\nfn both() {\n    assert!(integration())\n}\n",
     ),
 ];
 
-/// The refusals of the workspace `records` under [`PLACED`] in a checkout of [`PLACED_SOURCES`],
-/// without the ones every catalog of this file's workflow draws: each one's code and reason.
-fn placed(records: &[String]) -> Vec<(String, String)> {
+/// The refusals of `records` under `inventory` in a checkout of `sources`, without the ones of
+/// the gate's structure: each one's record, code and reason.
+fn judged_in(
+    sources: &[(&str, &str)],
+    inventory: &Value,
+    records: &[String],
+) -> Vec<(Value, String, String)> {
     let top = Scratch::new("catalog-placed");
-    for (name, text) in PLACED_SOURCES {
+    for (name, text) in sources {
         let path = top.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+    let Value::Object(members) = inventory else {
+        panic!("the inventory is a map");
+    };
     let catalog = format!(
-        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        r#"{{"baseline": {}, "records": [{}]}}"#,
+        json::line(members.get("baseline").expect("a baseline")),
         records.join(", ")
     );
-    let (inventory, quint) = (json::parse(PLACED).unwrap(), listing(&top, "[]"));
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let quint = listing(&top, "[]");
+    let mut judge = Catalog::new(&top.0, &quint, inventory, &[], &[]);
     let jobs = workflow_jobs(WORKFLOW).unwrap();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
     refusals
         .unwrap()
         .into_iter()
         .filter(|refusal| refusal.code != "gate-structure")
-        .filter(|refusal| refusal.record != Value::String(Text::from("qemu")))
-        .map(|refusal| (refusal.code.to_owned(), refusal.reason.to_string()))
+        .map(|refusal| {
+            let (code, reason) = (refusal.code.to_owned(), refusal.reason.to_string());
+            (refusal.record, code, reason)
+        })
+        .collect()
+}
+
+/// The refusals of the workspace `records` under [`PLACED`] in a checkout of [`PLACED_SOURCES`],
+/// without the ones every catalog of this file's workflow draws: each one's code and reason.
+fn placed(records: &[String]) -> Vec<(String, String)> {
+    let inventory = json::parse(PLACED).unwrap();
+    judged_in(&PLACED_SOURCES, &inventory, records)
+        .into_iter()
+        .filter(|(record, ..)| *record != Value::String(Text::from("qemu")))
+        .map(|(_, code, reason)| (code, reason))
         .collect()
 }
 
@@ -515,10 +544,10 @@ fn cites(id: &str, tests: &[&str], controls: &[String]) -> String {
 
 /// A workspace record cites a test of each kind of target of another crate than the holder's: a
 /// tool's test of the tools crate's library, a case of its test executable `tools`, a test of
-/// another crate's library and one of its integration target, which holds another job. Each is
-/// admitted with a control whose violation its own target's function holds and the holder's
-/// function of the same path does not, beside the holder's own test and a test of the holder's
-/// second target, which no rule places.
+/// another crate's library and two of its integration target, which holds another job. Each is
+/// admitted with a control whose violation its own target's function holds and no function of
+/// the same path does in the holder's crate or in another target of its own crate, beside the
+/// holder's own test and a test of the holder's second target, which no rule places.
 #[test]
 fn a_cited_test_function_of_another_crate_s_required_target_is_admitted() {
     let tests = [
@@ -528,6 +557,7 @@ fn a_cited_test_function_of_another_crate_s_required_target_is_admitted() {
         "words::holds",
         "n::t",
         "runs",
+        "both",
     ];
     let controls = [
         control("m::t", "assert!(true)"),
@@ -536,17 +566,20 @@ fn a_cited_test_function_of_another_crate_s_required_target_is_admitted() {
         control("words::holds", "assert!(words())"),
         control("n::t", "assert!(aux())"),
         control("runs", "assert!(service())"),
+        control("both", "assert!(integration())"),
     ];
     let admitted = placed(&[cites("a", &tests, &controls)]);
     assert_eq!(admitted, Vec::<(String, String)>::new());
 }
 
 /// Each cited name stays refused. A name whose function in its own target is no `#[test]`
-/// function or is absent is refused with the crate and target that list it, also where another
-/// target of that crate holds a test of the name. A name no required list holds is refused though
-/// a test function of it stands in a listed target's sources, and so is a name a registry row
-/// ignores. A control is refused whose violation stands in another function than its own target's:
-/// in another target's, or in the holder's function of the same path.
+/// function or is absent is refused with the crate and target that list it, also where the
+/// holder's crate or another target of its own crate holds a test of the name, and so is a name
+/// of a target whose own name names no file. A name no required list holds is refused though a
+/// test function of it stands in a listed target's sources or in the holder's, and so is a name a
+/// registry row ignores, for its own target or for the holder's. A control is refused whose
+/// violation stands in another function than its own target's: in another target's, or in the
+/// holder's function of the same path.
 #[test]
 fn a_cited_name_another_crate_lists_is_refused_as_a_holder_s_is() {
     let head = " is no #[test] fn under its module path in the target ";
@@ -569,16 +602,37 @@ fn a_cited_name_another_crate_lists_is_refused_as_a_holder_s_is() {
         })
         .collect();
     assert_eq!(placed(&[cites("a", &names, &[])]), expected);
-    let found = placed(&[cites("a", &["words::unlisted", "words::skipped"], &[])]);
+    let found = placed(&[cites("a", &["surrogate::t"], &[])]);
+    let [(code, reason)] = &found[..] else {
+        panic!("one refusal: {found:?}");
+    };
+    assert_eq!(code, "nonexistent-test");
+    assert!(
+        reason.starts_with(&format!("surrogate::t{head}")),
+        "{reason}"
+    );
+    assert!(reason.ends_with(" of the aux sources"), "{reason}");
+    let unplaced = [
+        "words::unlisted",
+        "m::spare",
+        "words::skipped",
+        "words::kept",
+    ];
+    let found = placed(&[cites("a", &unplaced, &[])]);
     let expected = [
         (
             "nonexistent-test",
             "words::unlisted is not in the inventory for job workspace",
         ),
         (
+            "nonexistent-test",
+            "m::spare is not in the inventory for job workspace",
+        ),
+        (
             "ignored-required-test",
             "words::skipped is a declared ignore",
         ),
+        ("ignored-required-test", "words::kept is a declared ignore"),
     ];
     let expected = expected.map(|(code, reason)| (code.to_owned(), reason.to_owned()));
     assert_eq!(found, expected);
@@ -587,6 +641,7 @@ fn a_cited_name_another_crate_lists_is_refused_as_a_holder_s_is() {
         ("tools::alpha::tests::holds", "assert!(words())"),
         ("runs", "assert!(aux())"),
         ("n::t", "assert!(service())"),
+        ("both", "assert!(library())"),
     ];
     let names: Vec<&str> = swapped.iter().map(|(test, _)| *test).collect();
     let controls: Vec<String> = swapped
@@ -603,10 +658,14 @@ fn a_cited_name_another_crate_lists_is_refused_as_a_holder_s_is() {
     assert_eq!(placed(&[cites("a", &names, &controls)]), expected);
 }
 
-/// An id that two required targets list, one of them outside the holder's crate, belongs to no
-/// one target, whether the second target stands in the same crate or in the holder's: each
-/// citation is refused once, and its control's violation is judged against no text. A record of a
-/// job that no target holds cites the same names with no test function asked of them.
+/// An id that two committed lists hold, one of them outside the holder's crate, belongs to no
+/// one target, whether the second list stands in the same crate or in the holder's: each
+/// citation is refused once, and its control's violation is judged against no text. A test that
+/// both holders list because a record of each one's job cites it stands in no committed list:
+/// each record's citation is judged in its own holder's crate. A record of a job that no target
+/// holds cites a shared id and a name of the tools crate with no test function asked of them,
+/// and a test of the other holder's integration target at that holder's crate roots, which hold
+/// none, in the same catalog whose workspace record finds it in the target.
 #[test]
 fn a_cited_id_that_two_required_targets_list_is_refused_and_another_job_s_is_unplaced() {
     let head = " is listed by the required targets ";
@@ -627,14 +686,111 @@ fn a_cited_id_that_two_required_targets_list_is_refused_and_another_job_s_is_unp
         })
         .collect();
     assert_eq!(placed(&[cites("a", &[], &controls)]), expected);
-    let other = record(
+    let own = [control("each::t", "assert!(holder())")];
+    let others = format!("[{}]", control("each::t", "assert!(other())"));
+    let other = record("c", "other", "[]", &others, "r");
+    let unheld = record(
         "b",
         "nojob",
-        r#"["words::plain", "shared::holds"]"#,
+        r#"["words::plain", "shared::holds", "runs"]"#,
         "[]",
         "r",
     );
-    let found = placed(&[cites("a", &["m::t"], &[]), other]);
-    let expected = ("missing-job", "job 'nojob' is not a workflow job");
-    assert_eq!(found, [(expected.0.to_owned(), expected.1.to_owned())]);
+    let found = placed(&[cites("a", &["m::t", "runs"], &own), other, unheld]);
+    let expected = [
+        ("missing-job", "job 'other' is not a workflow job"),
+        ("missing-job", "job 'nojob' is not a workflow job"),
+        (
+            "nonexistent-test",
+            "runs is no #[test] fn under its module path in the aux sources",
+        ),
+    ];
+    let expected = expected.map(|(code, reason)| (code.to_owned(), reason.to_owned()));
+    assert_eq!(found, expected);
+}
+
+/// The sources of the selector's planted inventory: the holder's crate `kernel` with its cited
+/// test, and the crate `tools` with an empty library and the test of each of its two targets,
+/// which are integration targets by their names.
+const DECLARED_SOURCES: [(&str, &str); 5] = [
+    (
+        "crates/kernel/src/lib.rs",
+        "mod k {\n    #[test]\n    fn cited() {}\n}\n",
+    ),
+    ("crates/tools/Cargo.toml", "[package]\n"),
+    ("crates/tools/src/lib.rs", ""),
+    (
+        "crates/tools/tests/tools_lib.rs",
+        "mod tools {\n    mod alpha {\n        mod tests {\n            #[test]\n            fn holds() {}\n        }\n    }\n}\n",
+    ),
+    (
+        "crates/tools/tests/cases.rs",
+        "mod words {\n    #[test]\n    fn holds() {\n        assert!(v())\n    }\n}\n",
+    ),
+];
+
+/// The admission judges what the selector declares. With a required list on each target of
+/// another crate, the declaration leaves the cited tests of that crate out of the holder's list,
+/// and the admission finds each in its own target, the holder's cited test in the holder's crate
+/// and asks no function of the test a second target of the holder's crate lists. An ignore of
+/// such a test for the holder's target leaves the declaration standing, and the admission refuses
+/// the citation. Where a target of the other crate holds a second job whose record cites the
+/// holder's test, the declaration lists that test for both holders, and the admission judges each
+/// record in its own holder's crate.
+#[test]
+fn the_admission_judges_each_citation_where_the_declaration_places_it() {
+    use crate::selector::other_crate_tests::{
+        KERNEL, TOOLS, UNIT, inventory, loaded, record as cited, tests as listed,
+    };
+    let named = |found: Vec<(Value, String, String)>| -> Vec<(String, String, String)> {
+        let ids = ["mixed", "tool", "second"].map(|id| Value::String(Text::from(id)));
+        let of = found
+            .into_iter()
+            .filter(|(record, ..)| ids.contains(record));
+        of.map(|(record, code, reason)| (json::line(&record), code, reason))
+            .collect()
+    };
+    let row = |id: &str, code: &str, reason: &str| {
+        let id = format!("\"{id}\"");
+        (id, code.to_owned(), reason.to_owned())
+    };
+    let records = [
+        cited("mixed", &["k::cited", "u::listed"], &["words::holds"]),
+        cited("tool", &["tools::alpha::tests::holds"], &[]),
+    ];
+    let planted = inventory(KERNEL, UNIT, TOOLS);
+    let declared = loaded(&planted, &[], &records).unwrap();
+    assert_eq!(
+        listed(&declared, "kernel", "kernel"),
+        ["k::control", "k::cited"]
+    );
+    let found = named(judged_in(&DECLARED_SOURCES, &declared, &records));
+    assert_eq!(found, []);
+    let declared = loaded(&planted, &[("kernel", "words::holds")], &records).unwrap();
+    let found = named(judged_in(&DECLARED_SOURCES, &declared, &records));
+    let ignored = "words::holds is a declared ignore";
+    assert_eq!(found, [row("mixed", "ignored-required-test", ignored)]);
+    let jobbed = TOOLS.replace(
+        r#""tests": ["words::holds"]"#,
+        r#""tests": ["words::holds"], "catalog": "other""#,
+    );
+    let second = cited("second", &["k::cited"], &[]);
+    let second = second.replace(r#""job": "workspace""#, r#""job": "other""#);
+    let records = [records[0].clone(), second];
+    let declared = loaded(&inventory(KERNEL, UNIT, &jobbed), &[], &records).unwrap();
+    assert_eq!(
+        listed(&declared, "kernel", "kernel"),
+        ["k::control", "k::cited"]
+    );
+    assert_eq!(
+        listed(&declared, "tools", "cases"),
+        ["words::holds", "k::cited"]
+    );
+    let found = named(judged_in(&DECLARED_SOURCES, &declared, &records));
+    let absent = "k::cited is no #[test] fn under its module path in the tools sources";
+    let expected = [
+        row("second", "missing-job", "job 'other' is not a workflow job"),
+        row("second", "nonexistent-test", absent),
+    ];
+    assert_eq!(found, expected);
 }
