@@ -2276,7 +2276,9 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// (`failover::flip::flipped`), so a run that follows a lower generation fails when its first version names a
 /// checkpoint. `drop_of` recognizes a pair only while every version ahead of the pair carries the pair's
 /// generation or a lower one, so each admitted clear stands in a run of the highest generation the shard's
-/// history has reached.
+/// history has reached. After a generation decrease, the run's first version must name no checkpoint, retain
+/// the checkpoint field of the last version of that generation's latest earlier run, or name a later published
+/// checkpoint of its own tenure's session.
 ///
 /// A history of a shard the report holds no row of reads no activation and no capture. Both are read by the
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
@@ -2339,6 +2341,18 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             let order = |record: &ShardRecord| {
                 (record.checkpoint).map(|named| (named.session, named.capture))
             };
+            let mut resumed = (0..at)
+                .rev()
+                .filter(|&of| runs[of][0].generation == seed.generation);
+            let resumed = resumed.find_map(|of| runs[of].last());
+            let rejoined = at > 0
+                && !flipped
+                && seed.checkpoint.is_some_and(|named| {
+                    let retained = resumed.is_some_and(|last| last.checkpoint == seed.checkpoint);
+                    let later = resumed.is_none_or(|last| order(last) < order(seed));
+                    let tenured = named.session == own(seed);
+                    !retained && !(published(seed) && tenured && later)
+                });
             let cleared_by = |version: usize| {
                 let here = (admitted[at].iter().rev()).find(|&&clear| clear <= version);
                 let mut before = (0..at)
@@ -2364,7 +2378,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
                 pair[1].checkpoint != pair[0].checkpoint
                     && (pair[1].checkpoint).is_some_and(|named| named.session != own(&pair[1]))
             });
-            kept || unpublished || earlier || foreign
+            kept || rejoined || unpublished || earlier || foreign
         });
         let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
         let clears: usize = admitted.iter().map(Vec::len).sum();

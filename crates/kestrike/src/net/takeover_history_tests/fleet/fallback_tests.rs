@@ -1194,8 +1194,87 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         let named = records[records.len() - 3];
         append(report, &[named]);
     };
+    let fallen_back = |report: &mut Report, named: &dyn Fn(ShardRecord) -> Option<u64>| {
+        let replacement = flip_to(report, next);
+        let above = flip_to(report, third);
+        drop_behind(report, above, saved);
+        let cleared = *versions(report)
+            .last()
+            .expect("the third generation's clear");
+        let back = ShardRecord {
+            attempts: replacement.attempts + 1,
+            ..replacement
+        };
+        let session = named(cleared);
+        let checkpoint = session.map(|session| {
+            let own = (back.generation.get() << 32) | (u64::from(back.attempts) * 2);
+            let named = crate::failover::records::NamedCheckpoint { session, ..seed };
+            let stored = &report.evidence.shard_versions[FAULTED].1;
+            let before = *stored.last().expect("a stored version");
+            if session == own {
+                report.evidence.captures[FAULTED].push((named, 0, Some(before)));
+                let activated = &mut report.shards[FAULTED].activated;
+                activated.push((tenure_of(&back), back.owner));
+            }
+            named
+        });
+        append(report, &[ShardRecord { checkpoint, ..back }]);
+    };
+    let session_of = |record: ShardRecord| {
+        Some((record.generation.get() << 32) | (u64::from(record.attempts) * 2))
+    };
+    let back_unnamed = |report: &mut Report| fallen_back(report, &|_| None);
+    let back_published = |report: &mut Report| {
+        fallen_back(report, &|cleared| {
+            let replacement = (next.get() << 32) | 2;
+            assert!(Some(replacement) < session_of(cleared));
+            Some(replacement)
+        });
+    };
+    let back_under_the_clearing_tenure = |report: &mut Report| fallen_back(report, &session_of);
+    let back_uncaptured = |report: &mut Report| {
+        fallen_back(report, &|_| Some((next.get() << 32) | 2));
+        report.evidence.captures[FAULTED].pop();
+    };
+    let back_behind_two_captures = |report: &mut Report, latest: bool| {
+        let named = published_behind_a_flip(report);
+        let published = named.checkpoint.expect("the replacement's checkpoint");
+        let later = crate::failover::records::NamedCheckpoint {
+            capture: published.capture + 1,
+            ..published
+        };
+        let renamed = ShardRecord {
+            checkpoint: Some(later),
+            ..named
+        };
+        let before = append(report, &[renamed]);
+        report.evidence.captures[FAULTED].push((later, 0, Some(before)));
+        flip_to(report, third);
+        append(report, &[if latest { renamed } else { named }]);
+    };
+    let back_retained = |report: &mut Report| back_behind_two_captures(report, true);
+    let back_to_an_earlier_capture = |report: &mut Report| back_behind_two_captures(report, false);
+    let resumed: [(&str, Edit<'_>); 3] = [
+        (
+            "a version of the replacement generation behind a third generation's clear, naming no checkpoint",
+            &back_unnamed,
+        ),
+        (
+            "the same version naming a checkpoint its own tenure published",
+            &back_published,
+        ),
+        (
+            "a version of the replacement generation behind a third generation's flip, naming the checkpoint its generation last named",
+            &back_retained,
+        ),
+    ];
+    let mut refused = Vec::new();
+    for (name, edit) in resumed {
+        refused.extend(Some((name, rule(edit))).filter(|(_, judged)| judged.is_some()));
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
     type Edit<'e> = &'e dyn Fn(&mut Report);
-    let edits: [(&str, Edit<'_>); 12] = [
+    let edits: [(&str, Edit<'_>); 15] = [
         (
             "a clear in a run behind a higher generation, its checkpoint published",
             &returned,
@@ -1231,6 +1310,18 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         (
             "a version behind the second clear that names, under its publisher's tenure, the checkpoint that clear removed",
             &renamed_twice,
+        ),
+        (
+            "a version of the replacement generation behind a third generation's clear, naming a checkpoint under the session of the clearing tenure",
+            &back_under_the_clearing_tenure,
+        ),
+        (
+            "the same version naming a checkpoint of its own session that the history recorded no capture of",
+            &back_uncaptured,
+        ),
+        (
+            "a version of the replacement generation behind a third generation's flip, naming a published capture of its session earlier than the one its generation last named",
+            &back_to_an_earlier_capture,
         ),
     ];
     let mut passed = Vec::new();
