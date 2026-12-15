@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -48,21 +48,28 @@ recorded as unread.
 - **Action:** read the field in the table's "Read first" column
   ([reading a host report](README.md#reading-a-host-report),
   [reading the reconciler status](README.md#reading-the-reconciler-status)). For a `load-refused` or
-  `load-refused-clock` alarm, first resolve the firing report: the one accepted report of the series' writer host at
-  the alarm's time whose entry of the series (writer host, shard, volume) reads the value the alarm's row fires on.
-  Read `entries.load_refusal`, `entries.load_cause`, `entries.retention` and `entries.tenure` from that one entry,
-  and record the report's writer boot and sequence beside them.
+  `load-refused-clock` alarm, first resolve the firing report. The alarm's time is the evaluator's receive time for
+  the report it fired on, read on the evaluator's receive clock. A report's `sealed_at_us` is its writer's
+  wall-clock reading, which a stepped clock skews and which can repeat, so no match of `sealed_at_us` with the
+  alarm's time resolves the report. Resolve it only through a record that binds the firing to the report's writer
+  host, writer boot and sequence: the firing report is the accepted report those three name, where its entry of the
+  series (writer host, shard, volume) reads the value the alarm's row fires on. Read `entries.load_refusal`,
+  `entries.load_cause`, `entries.retention` and `entries.tenure` from that one entry, and record the binding record
+  and the report's writer boot and sequence beside them.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: record it. For a `load-refused` or `load-refused-clock` alarm, where
-  no accepted report or more than one answers the alarm's series and time, the report cannot be read, or its entry
-  of the series does not read the value the row fires on, record the alarm as uncorrelated and the four fields as
-  unread.
+  no record binds the firing to a writer host, writer boot and sequence, the report those three name cannot be
+  read, or its entry of the series does not read the value the row fires on, record the alarm as uncorrelated and
+  the four fields as unread. The alarm record names the row, the series, the time and the severity and no report
+  (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`), so an alarm with that record alone
+  is uncorrelated.
 - **Retry or reconcile:** read the next report. For a `load-refused` or `load-refused-clock` alarm a later report is
   a separate observation, recorded apart under its own sequence: it gives no field of the firing entry.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the field and the record's sequence; for a `load-refused` or `load-refused-clock` alarm, the firing
-  report's writer boot and sequence with the four fields read from its entry, or the word uncorrelated.
+- **Evidence:** the field and the record's sequence; for a `load-refused` or `load-refused-clock` alarm, the record
+  that binds the firing and the firing report's writer boot and sequence with the four fields read from its entry,
+  or the word uncorrelated.
 
 ### Step G2: Open the procedure
 
