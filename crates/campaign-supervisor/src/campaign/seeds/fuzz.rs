@@ -777,6 +777,10 @@ fn recovered(root: &Path) -> io::Result<()> {
 ///   `merged`.
 /// - If both `corpus.new` and `corpus` name `merged`: `InvalidData`, and
 ///   `replaced` attempts to record the merge.
+/// - If `corpus.new` names `merged` and `corpus` holds a non-directory
+///   entry, `replaced` refuses the swap and attempts to record the merge.
+/// - If `corpus.new` names `merged` and the read of `corpus` fails,
+///   `replaced` returns the read error.
 /// - If `corpus.new` names `merged` and `corpus` is absent: `NotFound`,
 ///   and `replaced` attempts to record the merge.
 ///
@@ -784,9 +788,9 @@ fn recovered(root: &Path) -> io::Result<()> {
 /// record, and preserves existing records, including malformed records.
 /// A failed read of `corpus` at the first refusal, or of `corpus.swap`,
 /// leaves `corpus.swap` unchanged; the refusal retains its kind and
-/// includes the read error. If a write fails at the first two refusals,
-/// the refusal retains its kind and includes the write error; at the
-/// third, `replaced` returns the write error.
+/// includes the read error. If a write fails where `corpus` is absent,
+/// `replaced` returns the write error; at every other refusal, the
+/// refusal retains its kind and includes the write error.
 fn replaced(
     held: &crate::store::HeldDir,
     merged: &crate::store::NewDir,

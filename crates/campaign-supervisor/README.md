@@ -1256,7 +1256,8 @@ A run goes through these steps:
    swap leaves the replaced corpus there, so the merged directory at
    `corpus/` does not show that the swap installed it. Under a record of the merged
    directory alone, which a swap writes where it finds no `corpus/` or
-   reads the merged directory itself at `corpus/`,
+   an entry there that is no directory, or reads the merged directory
+   itself at `corpus/`,
    that directory alone at `corpus/` is kept, and a directory at
    `corpus.new/` beside it ends the run with exit 4 with nothing written
    or removed: a swap writes that record with the merged directory at
