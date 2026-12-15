@@ -1302,6 +1302,10 @@ impl<'a> Bench<'a> for Stored<'a, '_> {
         self.sessions.admits(dir)
     }
 
+    fn held(&self) -> Option<PathBuf> {
+        self.sessions.held()
+    }
+
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         let standing = Draw {
             opens,
@@ -2661,6 +2665,55 @@ fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the
 
     state::aside(&root, other.path()).unwrap();
     state::aside(&moved, &root).unwrap();
+}
+
+/// If another directory takes the lock's state path at the directory sync before zeroing unlinks `RETIRING`, zeroing removes `RETIRING` from the held directory. The replacement retains its original entries and bytes. The path mismatch cuts the run before the next draw.
+#[test]
+fn a_zeroing_removes_the_marker_of_the_held_directory_when_another_takes_the_lock_s_path_at_the_sync_ahead_of_the_unlink()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let (plan, aside, other) = (plan(), BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let (mut lock, _) = stored(&scratch);
+    state::publish(other.path(), RETIRING, b"7 11\n").unwrap();
+    let substitute = entries(other.path());
+    let names = (root.clone(), moved.clone(), other.path().to_owned());
+    let mut pending = Some(move || {
+        state::aside(&names.0, &names.1).unwrap();
+        state::aside(&names.2, &names.0).unwrap();
+    });
+    let held = scratch.anchored();
+    let at_the_sync = move |step| {
+        let ahead = step == RecordStep::DirectorySync && leftovers(&held) == [RETIRING];
+        if ahead && let Some(substituted) = pending.take() {
+            substituted();
+        }
+    };
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, &root, (&now, &left));
+    bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+    let run = || five_phases(&mut bench, &root, &plan, &tape, ticking(&now, &left));
+    let (ran, _) = scripted(Vec::new(), Box::new(at_the_sync), run);
+    let stretches = std::mem::take(&mut bench.stretches);
+    drop(bench);
+    assert!(moved.exists(), "premise: the substitution ran");
+    let (at_path, in_held) = (entries(&root), leftovers(&moved));
+    state::aside(&root, other.path()).unwrap();
+    state::aside(&moved, &root).unwrap();
+
+    let renamed: Vec<_> = (substitute.iter())
+        .map(|(path, bytes)| (root.join(path.file_name().unwrap()), bytes.clone()))
+        .collect();
+    assert_eq!(at_path, renamed, "the directory at the lock's path");
+    assert_eq!(in_held, Vec::<String>::new(), "the held directory");
+    let another = "the state directory's path names another directory than the locked one";
+    assert_eq!(ran.cut, Some(Cut::new(another)));
+    assert_eq!(stretches, [Stretch::Zero]);
 }
 
 /// `drawn_behind_zero` holds a named state directory to the owner's rule on the entry itself. A link at the path to a private directory of this user is refused behind the first refused draw, with no second draw, and the directory behind the link keeps its store and every byte.

@@ -1549,6 +1549,26 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
+    zero_by(rig, dir, shape, state_owner, admit)
+}
+
+/// `held` must point through a descriptor the caller keeps open on the state directory. [`state_private`] follows that link. Store admission, owner-file retirement, and store removal use the held directory even if its original path names another directory.
+pub(crate) fn zero_held<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    held: &Path,
+    shape: &Shape,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
+    zero_by(rig, held, shape, state_private, admit)
+}
+
+fn zero_by<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    dir: &Path,
+    shape: &Shape,
+    owner: fn(&Path) -> Result<u32, Cut>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
     if !dir.is_absolute() {
         return Err(Cut::new("state-directory"));
@@ -1562,7 +1582,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     if cap != shape.bytes {
         return Err(Cut::new(format!("capacity {cap}")));
     }
-    admit_store(dir)?;
+    store_admitted(dir, crate::soak::STORE_DIR, &mount_root, owner(dir)?)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
     retire_owner((&device, rig.serial()), dir)
@@ -1672,7 +1692,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     };
     match fault {
         Some(fault) => Err(fault.behind(stopped)),
-        None => stopped.and_then(|()| remove_store(dir)),
+        None => stopped.and_then(|()| remove_store_owned(dir, &mount_root, owner(dir)?)),
     }
 }
 
