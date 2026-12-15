@@ -1149,3 +1149,41 @@ fn a_handoff_whose_transfer_write_the_store_refused_explains_no_takeover_by_its_
         assert_eq!(gate.unreleased().count(), 1, "{refused}");
     }
 }
+
+#[test]
+fn a_refused_handoff_s_target_named_owner_of_a_listed_shard_halts_as_a_takeover() {
+    use crate::failover::report::Restart;
+    for standing in [false, true] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(1);
+        let status = ExitStatus::Restarting(Restart::TransferRefused);
+        world.entry(1).exit = exit(action.id, status);
+        let refused = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "{standing}: {refused:?}");
+        world.later(1);
+        if standing {
+            world.inputs.store_alarm = true;
+            let alarmed = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(gate.halt(), Some(Reason::StoreRegression), "{alarmed:?}");
+            world.inputs.store_alarm = false;
+            world.later(1);
+        }
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 2;
+        record.standby = None;
+        let named = tick(&mut gate, &mut world, Vec::new());
+        if !standing {
+            assert_eq!(read(&named), TAKEOVER);
+            continue;
+        }
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(resumed.decisions, [Decision::Accepted]);
+        assert_ne!(gate.halt(), Some(Reason::Takeover), "{resumed:?}");
+    }
+}
