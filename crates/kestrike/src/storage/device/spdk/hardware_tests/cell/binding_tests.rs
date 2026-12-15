@@ -7293,7 +7293,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
 
     let held = dir.join("held");
-    std::fs::create_dir_all(held.join("kind")).unwrap();
+    std::fs::create_dir_all(scratch.held_at(&held.join("kind"))).unwrap();
     let from = later.find("test ! -L \"$kind\"\n").expect("the lock");
     let to = later.find("\nlisted=").expect("the listing");
     let lock = [
@@ -7312,8 +7312,9 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let (code, output) = ran(&held, &twice, &[("INNER", os(&lock))]);
     assert_eq!(code, Some(0), "{output}");
     assert_eq!(output.matches("another run holds ").count(), 1, "{output}");
-    std::fs::remove_file(held.join("kind/.publish.lock")).unwrap();
-    symlink("elsewhere", held.join("kind/.publish.lock")).unwrap();
+    let publish_lock = scratch.held_at(&held.join("kind/.publish.lock"));
+    std::fs::remove_file(&publish_lock).unwrap();
+    symlink("elsewhere", &publish_lock).unwrap();
     let (code, output) = ran(&held, &lock, &[]);
     assert_eq!(code, Some(1), "{output}");
     assert!(!held.join("kind/elsewhere").exists());
