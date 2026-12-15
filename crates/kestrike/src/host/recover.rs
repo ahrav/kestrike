@@ -65,7 +65,7 @@ use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach;
 use crate::failover::takeover::Next;
-use crate::net::ownership::Shard;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
@@ -315,6 +315,22 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     #[cfg(test)]
     pub(crate) fn target(&self) -> Target {
         self.authority.session().target()
+    }
+
+    /// The `(g, a)` of the tenure's session, which an owner over the tenure serves at.
+    pub fn session(&self) -> (ShardGeneration, ActivatedEpoch) {
+        let session = self.authority.session();
+        (session.generation(), session.epoch())
+    }
+
+    /// Whether the tenure's sequence named a warm source for the attach: its restart or takeover read a shard
+    /// record that names a checkpoint, the record the warm source derives from ([`Restarted::read`]). An owner that
+    /// reaches `Live` over such a tenure opened warm; a fresh acquisition names none.
+    ///
+    /// [`Restarted::read`]: crate::failover::restart::Restarted::read
+    pub fn opens_warm(&self) -> bool {
+        let named = self.named.as_ref();
+        named.is_some_and(|read| read.value().checkpoint.is_some())
     }
 
     /// The warm source the tenure's authority carries to the attach, as the restart or takeover built it

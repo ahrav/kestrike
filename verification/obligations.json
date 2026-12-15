@@ -3852,7 +3852,7 @@
     {
       "id": "a-refused-open-prints-its-code-once",
       "property": "P8; ONE-CODE; CAUSE-KEPT",
-      "transition": "the Display of host::cause::Cause over each kind of refusal; host::recover over a restart whose reservation nobody holds, over a fresh first acquisition whose reservation another host's pair holds, and over a connect of a restart and of a fresh role that returns an attach error, one that names no driver condition and one that names one; host::serve::bring_up over a closed storage whose volume attach refuses",
+      "transition": "the Display of host::cause::Cause over each kind of refusal; host::recover over a restart whose reservation nobody holds, over a fresh first acquisition whose reservation another host's pair holds, and over a connect of a restart and of a fresh role that returns an attach error, one that names no driver condition and one that names one; host::serve::bring_up over a closed storage whose volume attach refuses; host::incarnation::incarnate over the same three refusals",
       "invariant": "a refused open keeps its typed cause and prints one reason code, the text ahead of the first space: a check of an ownership sequence prints with its module (fresh::Check::Variant, restart::Check::Variant, takeover::Check::Variant), an OpenReason prints its own Display, and an exit prints Exit::Variant, each followed by its fields behind a space; a restart or a fresh first acquisition its sequence refuses ahead of the attach ends with that sequence's check as its cause; an attach error that names no driver condition is the cause of the restart it holds, as SpdkAttachError::Variant, in place of the ready step that failed behind it, while a driver condition stays the restart's own check; on the fresh path, whose host-ID step names no cause, every attach error is the cause; a refused volume attach is the bring-up's cause, as AttachError::Variant, beside a fault whose text keeps the error's Debug form; a single-reach restart whose connect returns an attach error keeps the single-reach check, which wraps the error, as its cause",
       "job": "workspace",
       "tests": [
@@ -3862,7 +3862,10 @@
         "host::cause::tests::an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it_holds",
         "host::cause::tests::an_attach_error_is_the_cause_of_the_fresh_acquisition_whose_host_id_step_it_fails",
         "host::cause::tests::a_refused_volume_attach_is_the_bring_up_s_cause_beside_its_fault",
-        "host::recover_reach_tests::a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps"
+        "host::recover_reach_tests::a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps",
+        "host::incarnation::tests::a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check",
+        "host::incarnation::tests::a_refused_driver_attach_is_a_refused_open_whose_first_word_is_the_attach_error",
+        "host::incarnation::tests::a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error"
       ],
       "controls": [
         {
@@ -3870,7 +3873,93 @@
           "violation": "a refusal prints another text than its code"
         }
       ],
-      "reference": "a table of one cause of each kind beside its exact text; the control prints each cause in its Debug form; LIMITS: the record holds the cause and its text on the recovery's and the bring-up's end, and no line a process prints, which the owner binary's record holds with its count"
+      "reference": "a table of one cause of each kind beside its exact text; the control prints each cause in its Debug form; LIMITS: the record holds the cause and its text on the recovery's, the bring-up's and the incarnation's end, and no line a process prints, which the owner binary's record holds with its count"
+    },
+    {
+      "id": "a-starting-precedes-recovery",
+      "property": "P4; STARTING-ORDER",
+      "transition": "host::incarnation::begin over a record that names the host owner at E > 0: the Starting publication, the bounded wait for the agent's take, the role read and the restart through a fencer whose connect runs at the sequence's first device step",
+      "invariant": "an incarnation publishes a Starting status that carries its caller's run before its first store read and before its sequence's connect, the first step that can reach a device; a cell that refuses the status on every try ends the incarnation with a fault and no store read or connect; the wait for the agent's take ends at the take or once one status period passed on the turn clock, and a wait of zero reads the clock once",
+      "job": "workspace",
+      "tests": [
+        "host::incarnation::tests::an_incarnation_publishes_starting_with_its_run_before_its_first_store_read_and_its_connect",
+        "host::incarnation::tests::a_starting_status_the_cell_refuses_ends_the_incarnation_with_no_store_read_and_no_connect",
+        "host::incarnation::tests::the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period"
+      ],
+      "controls": [
+        {
+          "test": "host::incarnation::tests::control_a_role_read_ahead_of_the_starting_status_fails_the_starting_order",
+          "violation": "Starting precedes recovery"
+        }
+      ],
+      "reference": "the phase of the status the link's cell holds, read by a store double at the first read of the volume record and by the connect closure; the control runs a role read on the incarnation's own client ahead of begin; LIMITS: the cases run the restart role over the store double and the simulated driver of the host test modules, on one thread with the turn clock passed in"
+    },
+    {
+      "id": "a-incarnation-ends-through-one-exit",
+      "property": "P5; ONE-EXIT; STOP-BEFORE-WAIT",
+      "transition": "host::incarnation::incarnate from begin through bring_up, the lane's start, the duties, serve and the lane's end, for a restart role and a fresh role, with each of the eight kinds of exit returned from the first serving turn; the caller's stop, the lane's end and the park behind an exit that parks; a stop that is not proven; a role that waits and a role read that fails; a lane that fails to start, a lane whose start unwinds and duties that refuse their capture policy; a retired role; a tenure its duties retire over a listing that names a foreign attachment",
+      "invariant": "an incarnation returns the one exit its tenure ended through; the three kinds of exit that park publish the parked status with the exit's label, read the role until it changes and leave with Rerun::RoleChanged, and the five other kinds neither park nor publish a parked status; behind every kind the volume's recovery status counts one attempt and the shard record one bump; the caller is told of the open's outcome exactly once, for an accepted open ahead of the first serving turn and for a refused open ahead of its stop; the caller's stop takes the custody exactly once on each path that took one, ahead of the lane's end and ahead of a park, and on no path that took none; behind a stop that is not proven no park follows and no parked status is published; a restart role opens warm and a fresh role opens fresh at the tenure of its own bump, and the store client returns; an unnamed role publishes Starting, issues its two role reads and returns that it waits; a failed role read ends Rerun::Records with no device command; a Live owner whose duties are not built, behind a lane that failed to start or unwound or a capture policy the duties refused, is a refused open the caller is told of once ahead of its stop, runs the caller's hook in no turn and tears down to its driver; a retired role takes no custody, so no stop runs, its transport returns in the result and it parks until its stop request, and on every end the transport returns exactly where no custody went to the stop; a tenure its duties retire parks on the status of its last turn, which keeps that turn's entry and flip flag; a park that begins with the stop set ends ahead of its first role read, with no store request behind the caller's stop, and a park whose first role read fails reads its role again a period later; a restart held behind a bump of unknown reply hands its held status over ahead of its tenure, and the status returns unpublished where the cell refuses it; a parked status the cell took leaves no final status unpublished; a turn's exit is the duties' ahead of the hook's; the duties are built at one reading of the turn clock, behind the lane's start",
+      "job": "workspace",
+      "tests": [
+        "host::incarnation::tests::each_kind_of_exit_ends_its_incarnation_once_and_only_a_parking_exit_waits_for_its_role_to_change",
+        "host::incarnation::tests::a_stop_that_is_not_proven_is_followed_by_no_park",
+        "host::incarnation::tests::a_restart_role_runs_to_a_stopped_exit_through_a_warm_open",
+        "host::incarnation::tests::a_fresh_role_runs_to_a_stopped_exit_through_a_fresh_open",
+        "host::incarnation::tests::an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits",
+        "host::incarnation::tests::a_failed_role_read_ends_the_incarnation_with_a_rerun_and_no_device_command",
+        "host::incarnation::tests::a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_stop",
+        "host::incarnation::tests::a_retired_role_parks_with_nothing_to_stop_and_returns_its_transport",
+        "host::incarnation::tests::a_tenure_its_duties_retire_parks_on_the_status_of_its_last_turn",
+        "host::incarnation::tests::a_park_that_begins_with_the_stop_set_ends_ahead_of_its_first_role_read",
+        "host::incarnation::tests::a_park_whose_first_role_read_fails_reads_its_role_again_a_period_later",
+        "host::incarnation::tests::a_restart_held_behind_an_unknown_bump_hands_its_held_status_over",
+        "host::incarnation::tests::a_parked_status_the_cell_takes_leaves_no_final_status_unpublished",
+        "host::incarnation::tests::a_turn_s_exit_is_the_duties_ahead_of_the_caller_s_hook"
+      ],
+      "controls": [
+        {
+          "test": "host::incarnation::tests::control_a_second_recovery_behind_a_parking_exit_fails_the_one_exit_rule",
+          "violation": "an exit is followed by a second recovery"
+        }
+      ],
+      "reference": "the exit the caller's turn hook returned, the recovery status's attempt count, the shard record's E, the status the link's cell holds behind the incarnation, and the order of the caller's closures and of the lane's end as the cases note them; the control runs a second restart behind each exit that parks; LIMITS: the eight exits enter through the caller's hook of a Live owner over the warm volume of the host test modules, and the retirement through the duties' poll, with the recovery helpers and the store lane inline"
+    },
+    {
+      "id": "a-bring-up-is-paired-with-fall-back",
+      "property": "P6; FALLBACK-PAIRED",
+      "transition": "host::incarnation::incarnate over a warm volume whose suffix block fails its check: the restart, a bring_up that holds on the refused warm load with a verdict of drop, and settle with a clear that commits, a clear the store refuses behind another writer's move while the cell is held, and a log that unwinds behind the clear",
+      "invariant": "a bring-up that ends short of Live reaches exactly one fall_back before its custody is released: the shard record shows the restart's bump and one clear, the refused open's cause is the load's refusal and cause as OpenReason prints them, and the driver reaches the caller's stop once; a clear the store refuses keeps the checkpoint named and the held final status comes back to the caller unpublished where the cell refuses its hand-over; a fallback that unwinds ends Rerun::Unwound with nothing handed over and the owner still tears down to its driver; every incarnation the cases of the module run carries a fallback's outcome exactly where its bring-up ended short of Live",
+      "job": "workspace",
+      "tests": [
+        "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",
+        "host::incarnation::tests::a_fall_back_whose_clear_is_refused_returns_the_unpublished_final_status_to_the_caller",
+        "host::incarnation::tests::a_fall_back_that_unwinds_ends_unwound_through_the_teardown_with_the_driver_returned"
+      ],
+      "controls": [
+        {
+          "test": "host::incarnation::tests::control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule",
+          "violation": "a bring-up short of Live reached no fall_back"
+        }
+      ],
+      "reference": "the fallback's outcome on the incarnation's end, the shard record's commit count and checkpoint, and the final status returned unpublished; the control runs the restart and bring_up and tears the held owner down with no fallback; LIMITS: a record of Shared reach over the simulated driver, the stand-in for the kind io2"
+    },
+    {
+      "id": "a-duties-hold-the-four-builders",
+      "property": "P7; FOUR-BUILDERS",
+      "transition": "the duties host::incarnation builds for a Live owner from its serving inputs, over an inline lane, with the inputs of one builder given at a time: the capture policy, the roll cap, the request intake and the status link",
+      "invariant": "serving duties are built through Duties::new and through each of the four builders whose inputs the caller gave, and through no builder whose inputs it did not give; the capture policy's side list is charged to the engine budget the caller gave, which no other builder charges, and a budget that cannot hold it refuses the duties",
+      "job": "workspace",
+      "tests": [
+        "host::incarnation::tests::the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave",
+        "host::incarnation::tests::the_capture_policy_s_side_list_is_charged_to_the_engine_budget"
+      ],
+      "controls": [
+        {
+          "test": "host::incarnation::tests::control_duties_built_with_the_roll_cap_dropped_fail_the_four_builders_rule",
+          "violation": "the duties lack the roll cap"
+        }
+      ],
+      "reference": "Duties::builders, the test build's reading of the capture policy, the roll cap, the request intake and the status link the duties hold; LIMITS: the record holds which builders the duties were built through, and no behavior of a roll, a request or a capture pass, which the records of those duties hold"
     }
   ]
 }

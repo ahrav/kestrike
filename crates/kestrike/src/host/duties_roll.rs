@@ -224,6 +224,19 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         self
     }
 
+    /// Which builders these duties were built through, in the order capture policy, roll cap, request intake and
+    /// status link.
+    #[cfg(test)]
+    pub(crate) fn builders(&self) -> [bool; 4] {
+        let roll = self.rolling.as_deref();
+        [
+            self.capture.is_some(),
+            roll.is_some_and(|roll| roll.roll_deadline.is_some()),
+            roll.is_some_and(|roll| roll.requests.is_some()),
+            self.linking.is_some(),
+        ]
+    }
+
     /// Decodes and admits, in delivery order, each request the inbox delivered this turn, for duties built through
     /// [`Duties::requesting`]. An accepted request records its receipt on the owner's exit tracker and waits for a
     /// view submitted after now. A request that fails its tag or fields changes nothing; every other binding changes
