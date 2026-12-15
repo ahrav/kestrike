@@ -1,4 +1,5 @@
 //! Files of the state directory: published by an exclusive create and a rename or installed by a link of a file with no name, read through one descriptor, and removed by a rename aside where the removal names a file.
+//! [`unlinked`] removes `name` from `dir` only if `name` refers to `file`.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -274,7 +275,7 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
 /// `file`. An entry that arrived at `dir/name` between the check and the rename is renamed back by `aside`, so it
 /// is absent from `dir/name` between the two renames. Where an entry stands at the process's name, or at
 /// `dir/name` when the entry returns, the call fails with the rename's error and the entries stay where they are.
-fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
+pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
     let target = dir.join(name);
     match installed(&target, file) {
         Ok(()) => {}

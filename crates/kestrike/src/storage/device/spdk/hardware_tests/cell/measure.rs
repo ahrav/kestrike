@@ -535,25 +535,63 @@ pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
     claimed_by(state, line, super::ledger::linked, state::sync_directory)
 }
 
-/// A claim stands where the directory sync succeeded and the identity's name then holds the written file.
+/// [`claimed_by`] links the written file at `CLAIM_MARK` before attempting the identity link. After `Ok(true)`,
+/// `Ok(false)` or `Refused`, it calls [`state::unlinked`] on `CLAIM_MARK`.
+pub(crate) const CLAIM_MARK: &str = "cell-identity.tmp";
+
+/// `claimed_by` returns `Ok(true)` where the verdict's directory sync succeeded and the identity's name then holds the
+/// written file, and `Ok(false)` where another entry stood at the identity's name. It links the written file at
+/// [`CLAIM_MARK`] and syncs the directory before the identity's link. After `Ok(true)`, `Ok(false)` and `Refused` it
+/// calls [`state::unlinked`] on the mark with the written file, and a `Left` verdict keeps the mark. An error of that
+/// call turns `Ok(true)` into `Left` and `Ok(false)` or `Refused` into `Refused`.
 pub(crate) fn claimed_by(
     state: &Path,
     line: &str,
     link: impl FnOnce(&File, &Path) -> io::Result<()>,
-    mut sync: impl FnMut(&Path) -> io::Result<()>,
+    sync: impl FnMut(&Path) -> io::Result<()>,
 ) -> Result<bool, Unclaimed> {
+    let refused = |error: io::Error| Unclaimed::Refused(error.to_string());
     let mut file = OpenOptions::new()
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_TMPFILE)
         .open(state)
-        .map_err(|error| Unclaimed::Refused(error.to_string()))?;
-    let named = state.join(super::record::IDENTITY);
-    let linked = file
-        .write_all(line.as_bytes())
+        .map_err(refused)?;
+    (file.write_all(line.as_bytes()))
         .and_then(|()| file.sync_all())
-        .and_then(|()| link(&file, &named));
-    let installed = || state::installed(&named, &file);
+        .map_err(refused)?;
+    super::ledger::linked(&file, &state.join(CLAIM_MARK))
+        .map_err(|error| Unclaimed::Refused(format!("{CLAIM_MARK}: {error}")))?;
+    let verdict = match state::sync_directory(state) {
+        Ok(()) => linked_claim(state, &file, link, sync),
+        Err(error) => Err(Unclaimed::Refused(format!(
+            "{CLAIM_MARK} was linked and unsynced: {error}"
+        ))),
+    };
+    if let Err(Unclaimed::Left(why)) = verdict {
+        return Err(Unclaimed::Left(why));
+    }
+    let Err(error) = state::unlinked(state, CLAIM_MARK, &file) else {
+        return verdict;
+    };
+    let unproven =
+        format!("{CLAIM_MARK}'s removal behind the claim's verdict is unproven: {error}");
+    Err(match verdict {
+        Ok(true) => Unclaimed::Left(unproven),
+        Ok(false) => Unclaimed::Refused(format!("{} stood; {unproven}", super::record::IDENTITY)),
+        Err(unclaimed) => Unclaimed::Refused(format!("{}; {unproven}", unclaimed.why())),
+    })
+}
+
+fn linked_claim(
+    state: &Path,
+    file: &File,
+    link: impl FnOnce(&File, &Path) -> io::Result<()>,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<bool, Unclaimed> {
+    let named = state.join(super::record::IDENTITY);
+    let linked = link(file, &named);
+    let installed = || state::installed(&named, file);
     let unread = |error: io::Error| {
         let absent = error.kind() == io::ErrorKind::NotFound;
         match state::replaced(&error) || absent {
@@ -582,6 +620,33 @@ pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Un
     admitted_by(state, line, step, || claimed(state, line))
 }
 
+/// `unresolved` opens the entry at [`CLAIM_MARK`] once and takes its metadata through that descriptor. It returns
+/// `Ok(())` if the mark is absent or if [`state::unlinked`] succeeds on a regular file with one link. It returns `Left`
+/// for a mark of another link count or kind, an open error other than `NotFound`, or a metadata or removal error.
+fn unresolved(state: &Path) -> Result<(), Unclaimed> {
+    let left = |why: String| Unclaimed::Left(format!("{CLAIM_MARK} {why}"));
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mark =
+        match (OpenOptions::new().read(true).custom_flags(flags)).open(state.join(CLAIM_MARK)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            opened => opened.map_err(|error| left(format!("is unread: {error}")))?,
+        };
+    let meta = (mark.metadata()).map_err(|error| left(format!("is unread: {error}")))?;
+    if !meta.is_file() {
+        return Err(left("is no regular file".to_owned()));
+    }
+    if meta.nlink() != 1 {
+        let why = "'s claim of an earlier command has no verdict";
+        return Err(Unclaimed::Left(format!("{}{why}", super::record::IDENTITY)));
+    }
+    match state::unlinked(state, CLAIM_MARK, &mark) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(left(format!(
+            "of a cut claim has an unproven removal: {error}"
+        ))),
+    }
+}
+
 pub(crate) fn admitted_by(
     state: &Path,
     line: &str,
@@ -596,6 +661,7 @@ pub(crate) fn admitted_by(
         let why = "the state directory is of another run, cycle, size or device";
         Err(Unclaimed::Refused(why.to_owned()))
     };
+    unresolved(state)?;
     match held()? {
         Some(held) if held == line.as_bytes() => synced(),
         Some(_) => other(),
