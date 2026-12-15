@@ -290,7 +290,14 @@ pub(crate) fn stop_port_watched(
     port: &mut EnaPort<'_>,
     watchdog: &super::watchdog::Watchdog,
 ) -> Result<DeviceStopped, StopFailure> {
-    let stopped = stop_port(port);
+    watched(stop_port(port), watchdog)
+}
+
+#[cfg(test)]
+pub(crate) fn watched<T>(
+    stopped: Result<T, Unproven>,
+    watchdog: &super::watchdog::Watchdog,
+) -> Result<T, StopFailure> {
     if watchdog.expired() {
         return Err(StopFailure::Late);
     }

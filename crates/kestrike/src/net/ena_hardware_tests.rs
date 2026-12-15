@@ -55,7 +55,7 @@ use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
     DmaPolicy, EnaPort, Ended, Link, Port, RecoveryStage, RecoveryWatch, Returned, Role,
-    StartupReport, Station, StopFailure, Supervisor, Unproven, Watchdog, Wire, bring_up,
+    StartupReport, Station, StopFailure, Supervisor, Watchdog, Wire, bring_up, watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
@@ -408,11 +408,7 @@ fn send_data<'a: 'b, 'b, P: Port>(
 /// where the port says so. The stop's proof stays with the port, for the
 /// release to take.
 fn stop_watched(port: &mut EnaPort<'_>, watchdog: &Watchdog) -> Result<(), StopFailure> {
-    let stopped = port.stop();
-    if watchdog.expired() {
-        return Err(StopFailure::Late);
-    }
-    stopped.map_err(|Unproven| StopFailure::Unproven)
+    watched(port.stop(), watchdog)
 }
 
 /// The census the outstanding witness reads before the first stop call.
