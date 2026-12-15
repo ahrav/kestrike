@@ -329,7 +329,7 @@ fn launched(
     loop {
         pin = pin.take().or_else(|| pinned(report, &mut id));
         if let Some(child) = pin.as_ref().filter(|_| killed.is_none()) {
-            let running = !ready_now(child.as_raw_fd(), open);
+            let running = id.and_then(|pid| runs(child, pid, open)) == Some(true);
             if running
                 && group
                 && let Some(leader) = id
@@ -406,9 +406,26 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 /// process a process descriptor names, or a byte or EOF on a pipe end. A failed poll reads as
 /// no event.
 fn ready_now(fd: RawFd, open: &libc::sigset_t) -> bool {
+    polled(fd, open).unwrap_or(false)
+}
+
+fn polled(fd: RawFd, open: &libc::sigset_t) -> io::Result<bool> {
     let now = timespec(Duration::ZERO);
-    ready(&[fd], open, Some(&now))
-        .is_ok_and(|events| events.first().is_some_and(|&event| event != 0))
+    ready(&[fd], open, Some(&now)).map(|events| events.first().is_some_and(|&event| event != 0))
+}
+
+/// `descriptor` and `pid` name one child. A poll of `descriptor` with no event reads as running,
+/// and one with an event as ended. If the poll fails, `runs` checks `process::held(pid)`, where
+/// `Held::Gone` or an error reads as unknown, `None`.
+fn runs(descriptor: &OwnedFd, pid: u32, open: &libc::sigset_t) -> Option<bool> {
+    match polled(descriptor.as_raw_fd(), open) {
+        Ok(ready) => Some(!ready),
+        Err(_) => match process::held(pid) {
+            Ok(Held::Running) => Some(true),
+            Ok(Held::Ended(_)) => Some(false),
+            Ok(Held::Gone) | Err(_) => None,
+        },
+    }
 }
 
 fn timespec(time: Duration) -> libc::timespec {
