@@ -1190,6 +1190,35 @@ fn stops_exit_is_one_wherever_the_release_refuses() {
     }
 }
 
+#[test]
+fn stop_asks_a_release_only_inside_a_window_the_clock_gives_and_exits_1_without_one() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    for (given, exit) in [(false, 1), (true, 0)] {
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let mut readings = 0_u64;
+        let mut clock = || {
+            readings += 1;
+            (given || readings != 3).then_some(readings)
+        };
+        let mut asked = false;
+        let release = |_| {
+            asked = true;
+            (true, None)
+        };
+        let read_in = stopped(&base, &mut units, (&mut clock, false), release);
+        assert_eq!(
+            (read_in, asked),
+            ((Ok(exit), base.state.clone()), given),
+            "the release's window given: {given}"
+        );
+    }
+}
+
 fn counting() -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -4865,6 +4894,8 @@ fn stop_refuses_a_mappings_record_of_another_volume_whatever_its_boot() {
             "{step:?}"
         );
     }
+    let unread = Settle::Refuse("the host's identity".to_owned());
+    assert_eq!(settle_of(dir, &sample_serial(), None), unread);
 }
 
 #[test]
@@ -5290,6 +5321,56 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
     }
 }
 
+struct Opens(std::fs::File);
+
+impl Opens {
+    fn watching(file: &Path) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        let refused = || -> ! {
+            let error = std::io::Error::last_os_error();
+            let named = file.display();
+            panic!(
+                "premise: the kernel grants an inotify watch of {named}; it refused one: {error}"
+            )
+        };
+        // SAFETY: `inotify_init1` takes its flags by value.
+        let created = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if created < 0 {
+            refused();
+        }
+        // SAFETY: `inotify_init1` returned `created` as a fresh descriptor, and `OwnedFd` takes sole ownership.
+        let queue = unsafe { OwnedFd::from_raw_fd(created) };
+        let name = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        // The kernel coalesces consecutive identical unread events. An intervening IN_CLOSE_WRITE keeps two IN_OPEN
+        // events distinct.
+        let mask = libc::IN_OPEN | libc::IN_CLOSE_WRITE;
+        // SAFETY: `name` is a NUL-terminated string that outlives the call.
+        if unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), mask) } < 0 {
+            refused();
+        }
+        Self(queue.into())
+    }
+
+    /// An inotify event for a watched file has a zero-length name field, so the 16-byte header is the entire
+    /// record. The mask occupies bytes 4..8.
+    fn taken(&self) -> usize {
+        use std::io::Read;
+        let mut events = [0u8; 4096];
+        let read = match (&self.0).read(&mut events) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
+            Err(error) => panic!("the watch's queue: {:?}", error.kind()),
+        };
+        let opened = |event: &&[u8; 16]| {
+            let mask = u32::from_ne_bytes([event[4], event[5], event[6], event[7]]);
+            mask & libc::IN_OPEN != 0
+        };
+        let (whole, _) = events[..read].as_chunks::<16>();
+        whole.iter().filter(opened).count()
+    }
+}
+
 /// `settled_on` holds one owner lock from the mappings record's read through its release. Where a second holder has
 /// that lock, `settled_on` reports `WouldBlock` and preserves the mappings record and the device's overrides.
 #[test]
@@ -5303,6 +5384,7 @@ fn the_settle_reads_and_releases_under_one_owner_lock_and_a_second_holder_refuse
 
     let bound = Bound::on("nvme");
     let entry = bound.state.join(super::exercise::OWNER_LOCK);
+    let opens = Opens::watching(&entry);
     let barred = || {
         std::fs::remove_file(&entry).unwrap();
         std::fs::create_dir(&entry).unwrap();
@@ -5313,6 +5395,11 @@ fn the_settle_reads_and_releases_under_one_owner_lock_and_a_second_holder_refuse
     };
     let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
     let (settled, held) = settled_on(&binder, SERIAL, None, (&mut counting(), 4), (read, unread));
+    assert_eq!(
+        opens.taken(),
+        1,
+        "one open of the lock's file from held_dir through the release"
+    );
     let acquired = OwnerLock::acquire(&bound.state).map(drop);
     assert!(
         acquired.is_err(),
@@ -5350,6 +5437,47 @@ fn the_settle_reads_and_releases_under_one_owner_lock_and_a_second_holder_refuse
     assert_eq!((label.as_str(), held), ("Unopened", None));
     assert_eq!(*binder.2.borrow(), ["state_dir"], "no read and no release");
     assert_eq!(bound.record(), stood, "the record stands");
+    assert_eq!(bound.overrides(), unrestored);
+}
+
+/// When the mappings record names another volume, `settled_on` drops the owner lock before the node read and
+/// returns the directory `held_dir` admitted under that lock. The mappings record and the device's overrides stand.
+#[test]
+fn a_settle_step_refused_under_its_owner_lock_frees_the_lock_ahead_of_its_node_read() {
+    use super::commands::settled_on;
+    use super::measure::Reads;
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let stood = bound.record();
+    let binder = Told(
+        bound.binder(),
+        Ok(None),
+        Default::default(),
+        Seams::default(),
+    );
+    let unasked = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> {
+        panic!("the caller gives no record, so the node read compares with the serial")
+    };
+    let node = |_: &dyn Reads, _: &str| {
+        let free = OwnerLock::acquire(&bound.state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        assert_eq!(free, Ok(()), "the owner lock at the node read");
+        Some("ok".to_owned())
+    };
+    let (settled, held) = settled_on(
+        &binder,
+        THIRD_SERIAL,
+        None,
+        (&mut counting(), 4),
+        (unasked, node),
+    );
+    let refused = Err("the mappings record names another volume".to_owned());
+    assert_eq!(settled, ("ok".to_owned(), refused));
+    assert_eq!(*binder.2.borrow(), ["state_dir", "held"], "no release");
+    assert_eq!(held, std::fs::canonicalize(&bound.state).ok());
+    assert_eq!(bound.record(), stood, "the record stands");
+    let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(bound.overrides(), unrestored);
 }
 
@@ -5449,11 +5577,73 @@ fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_st
         "stop by the directory's own path releases"
     );
     assert_eq!(bound.record(), None, "the release removed the record");
+    let opens = Opens::watching(&dir.join(super::exercise::OWNER_LOCK));
     assert_eq!(
         owner(&base(&pinned(&opened))),
         (0, true),
         "the owner on its pin enters"
     );
+    assert_eq!(
+        opens.taken(),
+        1,
+        "one open of the lock's file from the owner's held_dir through its tenure"
+    );
+}
+
+const STALLED_OWNER_REFUSAL: &str = "KESTRIKE_CELL_CASE_STALLED_OWNER_REFUSAL";
+
+#[test]
+fn an_owner_that_held_dir_refuses_reports_its_text_and_one_whose_lock_is_refused_reports_another_owner()
+ {
+    if let Some(root) = stalled_child_root(STALLED_OWNER_REFUSAL) {
+        return owner_refusal_child(&root);
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "an_owner_that_held_dir_refuses_reports_its_text_and_one_whose_lock_is_refused_reports_another_owner",
+    );
+    let rows = [
+        (
+            "link",
+            "start 1: the state directory is no private directory",
+        ),
+        ("barred", "start 1 is another owner's or none's: lock"),
+    ];
+    let scratch = Scratch::new();
+    for (row, why) in rows {
+        let root = scratch.path().join(row);
+        let state = root.join("state");
+        super::owner_tests::private(&root);
+        super::owner_tests::private(&state);
+        let entry = state.join(super::exercise::OWNER_LOCK);
+        match row == "link" {
+            true => std::os::unix::fs::symlink(&state, root.join("given")).unwrap(),
+            false => std::fs::create_dir(&entry).unwrap(),
+        }
+        let (said, ended) = stalled(case, (STALLED_OWNER_REFUSAL, &root), || Ok(()));
+        assert!(ended.success(), "{row}: {ended}");
+        assert_eq!(said, format!("cell: {why}\n"), "{row}");
+        let exit = std::fs::read_to_string(root.join("ended")).ok();
+        assert_eq!(exit.as_deref(), Some("1"), "{row}: the owner's exit");
+        assert!(!root.join("entered").exists(), "{row}: no tenure ran");
+        let held: Vec<_> = (std::fs::read_dir(&state).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(held, [entry], "{row}: the owner wrote no record");
+    }
+}
+
+fn owner_refusal_child(root: &Path) {
+    let given = match root.file_name() == Some("link".as_ref()) {
+        true => root.join("given"),
+        false => root.join("state"),
+    };
+    super::owner_tests::put(&root.join("held"), b"").unwrap();
+    let exit = owned(&base(&given), 1, |_| {
+        super::owner_tests::put(&root.join("entered"), b"").unwrap();
+        true
+    });
+    super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
 }
 
 /// Retargeting the link makes `given` resolve to `second`, while `first()` still names the directory `given`
@@ -5651,17 +5841,31 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
         ..Seams::default()
     });
     let before = tree(&two.second);
-    let freed = super::commands::released(
-        &binder,
-        SERIAL,
-        None,
-        (&mut stepping(20_000_000), 60_000_000),
-    );
+    let freed = std::cell::RefCell::new(None);
+    let release = |_| {
+        let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut stepping(20_000_000), 60_000_000);
+        let step = super::commands::released(&binder, SERIAL, None, node);
+        *freed.borrow_mut() = Some(step.clone());
+        step
+    };
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let given = base(&two.given);
+    let read_in = stopped(&given, &mut units, (&mut counting(), false), release);
     let row = "a link moved behind the settle step's read";
+    let first = std::fs::canonicalize(two.first()).unwrap();
     assert_eq!(
-        freed,
-        (false, std::fs::canonicalize(two.first()).ok()),
+        freed.into_inner(),
+        Some((false, Some(first.clone()))),
         "{row}"
+    );
+    assert_eq!(
+        read_in,
+        (Ok(1), first),
+        "{row}: stop reads in the step's directory behind a refused release"
     );
     let steps = binder.2.borrow();
     let releases: Vec<_> = (steps.iter())
@@ -5673,6 +5877,79 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(two.bound.overrides(), unrestored, "{row}");
     assert_eq!(tree(&two.second), before, "{row}: the second directory");
+}
+
+#[test]
+fn stop_reads_its_end_record_and_its_custody_in_the_directory_a_moved_link_gave_its_settle_step() {
+    use super::commands::settled_on;
+    use super::measure::Reads;
+    let _quiet = super::binding::spawn_quiet();
+    let rows = [
+        (
+            "the end record",
+            (Ended::Clean, Ended::Failed),
+            (false, false),
+            1,
+        ),
+        (
+            "the custody mark",
+            (Ended::Clean, Ended::Clean),
+            (false, true),
+            1,
+        ),
+        (
+            "the first directory's failed end and mark",
+            (Ended::Failed, Ended::Clean),
+            (true, false),
+            0,
+        ),
+    ];
+    for (row, (first_end, second_end), (first_marked, second_marked), stopped_with) in rows {
+        let two = TwoDirectories::under(Scratch::new());
+        let boot = two.boot();
+        ended_in(two.first(), first_end);
+        ended_in(&two.second, second_end);
+        for (marked, dir) in [
+            (first_marked, two.first()),
+            (second_marked, two.second.as_path()),
+        ] {
+            if marked {
+                super::measure::mark(dir, &boot).unwrap();
+            }
+        }
+        let stood = two.bound.record();
+        let binder = two.binder(Seams::default());
+        let unasked = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> {
+            panic!("{row}: the second directory holds no mappings record")
+        };
+        let node = |_: &dyn Reads, _: &str| Some("ok".to_owned());
+        let mut out = Vec::new();
+        let release = |serial: &str, limit| {
+            two.moved();
+            let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut counting(), limit);
+            let settled = settled_on(&binder, serial, None, clock, (unasked, node));
+            let freed = released_by(settled, &mut out);
+            let second = std::fs::canonicalize(&two.second).ok();
+            assert_eq!(freed, (true, second), "{row}: the step's directory");
+            freed
+        };
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let custody = (Some(boot.as_str()), false);
+        let exit = stop_run(
+            &base(&two.given),
+            &mut units,
+            &mut counting(),
+            release,
+            custody,
+        );
+        assert_eq!(exit, stopped_with, "{row}: the second directory's exit");
+        assert_eq!(*binder.2.borrow(), ["state_dir", "held"], "{row}");
+        assert_eq!(two.bound.record(), stood, "{row}: the first record stands");
+    }
 }
 
 #[test]
@@ -5794,6 +6071,11 @@ fn the_owner_s_hand_back_behind_a_moved_link_on_low_cpus() {
         };
         let exit = owner_by(&var, (euid(), (0, &host)), &kind, serve);
         assert_eq!(exit, 0, "{row}");
+        assert_eq!(
+            std::fs::canonicalize(&two.given).ok(),
+            std::fs::canonicalize(&two.second).ok(),
+            "{row}: the given path names the second directory"
+        );
         let marked = Some((early, true));
         assert_eq!(
             marks.get(),
