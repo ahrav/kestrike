@@ -1488,6 +1488,7 @@ where
                     return Some(Exit::Fault(why.clone()));
                 }
                 let exit = duties.turn(owner, now);
+                let refused = || owner.authority_report().refusal.is_some();
                 if let Err(why) = serving.turn(&gated, storage, now) {
                     return Some(turned(exit, why));
                 }
@@ -1500,6 +1501,7 @@ where
                     session: session.1,
                     dir: &scope.dir,
                     publish: &published,
+                    refused: &refused,
                 });
                 match write {
                     Write::Idle => {

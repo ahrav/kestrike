@@ -1001,7 +1001,10 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::owner::tenure(") < withdrawn, "{body}");
+    assert!(
+        at("= tenured(rig, direct, timeout, gated);") < withdrawn,
+        "{body}"
+    );
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -2496,6 +2499,41 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
         },
     );
     assert_eq!((started, launched.get()), (2, 0));
+}
+
+#[test]
+fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2_ahead_of_its_launch()
+ {
+    let host = super::super::cell::binding::Host::system();
+    let started = |given: &[(&str, &str)]| {
+        let mut cycle = custody::Cycle::new();
+        let named = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        cycle.vars.extend(given.iter().map(named));
+        let (var, launched) = (cycle.var(), Cell::new(0));
+        let started = super::commands::start_under(
+            &var,
+            (super::super::cell::commands::own_euid(), (0, &host)),
+            |_| -> Lingering { panic!("a refused timeout makes no units") },
+            |_, _, _, _, _, _| {
+                launched.set(launched.get() + 1);
+                7
+            },
+        );
+        (started, launched.get())
+    };
+    let (instant, timeout) = ("KESTRIKE_CELL_INSTANT", super::late::TIMEOUT);
+    assert_eq!(
+        started(&[(timeout, "199999")]),
+        (2, 0),
+        "one microsecond below the floor of the driver's fault cases"
+    );
+    assert_eq!(started(&[(instant, "late"), (timeout, "199999")]), (2, 0));
+    assert_eq!(started(&[(timeout, "soon")]), (2, 0), "no whole number");
+    assert_eq!(
+        started(&[(instant, "late")]),
+        (2, 0),
+        "late counts against a timeout, and none is given"
+    );
 }
 
 #[test]

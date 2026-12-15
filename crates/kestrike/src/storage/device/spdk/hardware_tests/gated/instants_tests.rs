@@ -29,15 +29,17 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_four_words_an_empty_word_is_none_and_another_word_is_refused() {
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
         ("streaming", Instant::Streaming),
+        ("late", Instant::Late),
     ];
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
-        assert_eq!(instant.held(), instant != Instant::Streaming);
+        let held = [Instant::PayloadWrite, Instant::SuffixWrite].contains(&instant);
+        assert_eq!(instant.held(), held);
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
             (read.instant, read.rounds, read.pace_ms),
@@ -51,7 +53,13 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
+    for word in [
+        "Streaming",
+        "payload",
+        "suffix-write-outstanding ",
+        "Late",
+        ASKED,
+    ] {
         let refused = given(&[("INSTANT", word)]);
         assert_eq!(refused, Err("KESTRIKE_CELL_INSTANT".to_owned()), "{word:?}");
     }
@@ -81,7 +89,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         [passed("INSTANT", "payload-write-outstanding")]
     );
     assert!(Given::default().passed().is_empty());
-    assert_eq!(Given::names().len(), 3);
+    assert_eq!(Given::names().len(), 4);
     for (name, value) in [
         ("STREAM_ROUNDS", "0"),
         ("STREAM_ROUNDS", "two"),

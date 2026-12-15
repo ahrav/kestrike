@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -25,6 +26,7 @@ use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
 use super::instants::{self, Armed, Given, Instant};
+use super::late::{self, Counts, Keeping, Timeout};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
 use crate::failover::record::Binding;
@@ -198,8 +200,8 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// `carried` returns the tenure's pattern once the sizing and the storage carry it: the workload's acts, and beside
-/// `streaming` the stream's refills that `crash` counts.
+/// `carried` returns the tenure's pattern once the sizing and the storage carry it: the workload's acts, beside
+/// `streaming` the stream's refills and beside `late` one round of `reuse`, as `crash` counts them.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -221,7 +223,7 @@ pub(crate) fn carried(
     }
     let pattern = (crash.refills(&acts))
         .and_then(|refills| counted(&acts).refilling(refills))
-        .ok_or("the sizing: the stream's refills pass u64")?;
+        .ok_or("the sizing: the tenure's refills pass u64")?;
     let sized =
         sizing::sized(&shape, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
     sizing::storage(&shape, pattern, &sized.layout).map_err(|why| format!("the sizing: {why}"))?;
@@ -256,7 +258,7 @@ pub(crate) fn owner_under(
     kind: Kind<'_>,
     records: &Records<'_>,
 ) -> i32 {
-    let crash = match Given::read(var) {
+    let crash = match Given::read(var).and_then(Given::launched) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
@@ -266,7 +268,8 @@ pub(crate) fn owner_under(
 }
 
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
-/// instant, and the state directory's open records state whether an earlier start of the cycle stands.
+/// instant and the driver's I/O timeout, and the state directory's open records state whether an earlier start of
+/// the cycle stands. Beside `late` the watch keeps the counts of the tenure's late terminals.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -279,9 +282,16 @@ pub(crate) fn served(
     };
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
     let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
-    let watch = match watch {
-        Ok(watch) => watch,
-        Err(why) => return usage(&why),
+    let timeout = (crash.timeout_us).map(|micros| match crash.instant {
+        Some(Instant::Late) => Timeout::Counted(Rc::new(Counts::against(micros))),
+        _ => Timeout::Plain(micros),
+    });
+    let watch = match (watch, &timeout) {
+        (Ok(watch), Some(Timeout::Counted(counts))) => {
+            watch.keeping(Keeping::of(Rc::clone(counts)))
+        }
+        (Ok(watch), _) => watch,
+        (Err(why), _) => return usage(&why),
     };
     let _composed = composing(Composition::Cache { named: None });
     // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
@@ -295,7 +305,7 @@ pub(crate) fn served(
             loaded,
             (shape, pattern),
             binder,
-            records,
+            (records, timeout),
         )
     });
     drop(watching);
@@ -304,13 +314,14 @@ pub(crate) fn served(
     exit
 }
 
+/// `tenure` runs the gated tenure over the bound volume, through [`tenured`].
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
     (shape, pattern): (&Shape, Pattern),
     binder: &dyn Owner,
-    records: &Records<'_>,
+    (records, timeout): (&Records<'_>, Option<Timeout>),
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
@@ -358,7 +369,7 @@ fn tenure(
     }
     let placed = arena(shape, TestPlatform::linux())
         .and_then(|arena| limits().map(|limits| (arena, (Direct::new(limits), limits))));
-    let (arena, (mut direct, limits)) = match placed {
+    let (arena, (direct, limits)) = match placed {
         Ok(placed) => placed,
         Err(refused) => {
             noted(&refusal(&refused.code));
@@ -391,7 +402,7 @@ fn tenure(
     };
     let intake = || (readying.borrow().as_ref()).is_some_and(Readying::confirmed);
     let timed = || in_host_time(Path::new("/proc")).unwrap_or(false);
-    let mut rig = Spdk {
+    let rig = Spdk {
         lock: &lock,
         host: Host::system(),
         env: &env,
@@ -438,7 +449,7 @@ fn tenure(
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
-    let tenured = super::owner::tenure(&mut rig, &mut direct, gated);
+    let (tenured, mut rig) = tenured(rig, direct, timeout, gated);
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
     }
@@ -477,6 +488,30 @@ fn tenure(
 }
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
+
+/// `tenured` runs the gated tenure of `gated` and hands the cell's rig back. With no `timeout` the tenure runs
+/// over the cell's rig and the device rig's adapter, as every other exercise's does. With one it runs over
+/// [`late::Rig`], whose driver takes that I/O timeout, and with counts beside the timeout its adapter hands the
+/// cache a driver that raises them.
+fn tenured<'a, 'l>(
+    mut rig: Spdk<'a, 'l>,
+    mut direct: Direct,
+    timeout: Option<Timeout>,
+    gated: Gated<'_>,
+) -> (Tenured, Spdk<'a, 'l>) {
+    let Some(timeout) = timeout else {
+        return (super::owner::tenure(&mut rig, &mut direct, gated), rig);
+    };
+    let mut rig = late::Rig::over(rig, timeout.micros());
+    let tenured = match timeout {
+        Timeout::Plain(_) => super::owner::tenure(&mut rig, &mut direct, gated),
+        Timeout::Counted(counts) => {
+            let mut kept = late::kept(direct, counts);
+            super::owner::tenure(&mut rig, &mut kept, gated)
+        }
+    };
+    (tenured, rig.spdk)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -662,7 +697,8 @@ fn start_command(var: Var<'_>) -> i32 {
 }
 
 /// `start_under` launches the owner of a cycle whose crash `var` names. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable and where the sizing refuses the pattern with the stream's refills. Its binder
+/// [`Given::read`] refuses a variable, where the instant is `late` and no timeout is given, and where the sizing
+/// refuses the pattern with the tenure's refills. Its binder
 /// hands the owner's unit what `var` names. Behind a launch that returned 0 it publishes `cell-armed.<ordinal>` for a
 /// start that was given an instant, and exits 1 where that record is not written.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
@@ -671,7 +707,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
-    let crash = match Given::read(var) {
+    let crash = match Given::read(var).and_then(Given::launched) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };

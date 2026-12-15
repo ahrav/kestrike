@@ -1005,7 +1005,7 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
     assert_eq!(admitted(&key_only, keyed), refused);
 }
 
-fn copied(setup: &Setup) -> DeviceLock {
+pub(super) fn copied(setup: &Setup) -> DeviceLock {
     let dir = crate::scratch::own_dir(&setup.state, "copy", 0o700);
     for entry in std::fs::read_dir(&setup.state).unwrap() {
         let entry = entry.unwrap();
@@ -1028,7 +1028,7 @@ fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
     }
 }
 
-fn device<'a, 'l>(
+pub(super) fn device<'a, 'l>(
     lock: &'l DeviceLock,
     env: &'a crate::native::Environment,
     arena: &'a BufferArena<TestPlatform>,

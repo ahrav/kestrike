@@ -36,19 +36,19 @@ use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
 const KEYS: u64 = 8;
-const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
 /// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
 /// the pattern that exercise's workload gives.
-struct Cycle {
-    setup: Setup,
-    exercise: Exercise,
-    acts: Acts,
+pub(super) struct Cycle {
+    pub(super) setup: Setup,
+    pub(super) exercise: Exercise,
+    pub(super) acts: Acts,
 }
 
 impl Cycle {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let setup = owner_setup();
         let exercise = Exercise {
             base: based(&setup.state),
@@ -74,17 +74,17 @@ impl Cycle {
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    fn base(&self) -> &Base {
+    pub(super) fn base(&self) -> &Base {
         &self.exercise.base
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
     /// and ready records, and the armed record of a start that was given an instant.
-    fn started(&self, ordinal: u64, given: &Given) {
+    pub(super) fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
@@ -96,12 +96,12 @@ impl Cycle {
         }
     }
 
-    fn ledger(&self) -> Ledger {
+    pub(super) fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
 
-    fn record(&self, ordinal: u64) -> Option<Record> {
+    pub(super) fn record(&self, ordinal: u64) -> Option<Record> {
         Record::read(self.dir(), self.base(), ordinal).unwrap()
     }
 
@@ -191,7 +191,7 @@ fn tenure<T: Send>(
     (tenured, done, parks.get())
 }
 
-fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
+pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(exercise, given, commands::remote, timing, &mut out);
@@ -386,6 +386,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);

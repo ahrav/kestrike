@@ -99,7 +99,7 @@ fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
 }
 
 /// The state directory, the cycle's base and the ordinal of the start a command serves.
-type At<'a> = (&'a Path, &'a Base, u64);
+pub(super) type At<'a> = (&'a Path, &'a Base, u64);
 
 /// A command's clock and the pause between two refills of its stream.
 pub(crate) type Timing<'t> = (
@@ -113,7 +113,7 @@ pub(crate) type Timing<'t> = (
 ///
 /// `answer` returns [`instants::ask`]'s error, the refusal of the owner's record, and an error where no record
 /// states the ask ahead of `limit_us`.
-fn answer(at: At<'_>, (clock, limit_us): Clock<'_>) -> Result<Record, String> {
+pub(super) fn answer(at: At<'_>, (clock, limit_us): Clock<'_>) -> Result<Record, String> {
     let (dir, base, ordinal) = at;
     let number = instants::ask(dir, base, ordinal)?;
     loop {
@@ -308,6 +308,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// It exits 2 where the standing fill does and where `given` is not what the last start was armed with. With an
 /// instant it exits 0 where the instant was relayed and the fill sent every act or ended on a call with no reply,
 /// and 1 otherwise; with none it exits as the standing fill, and 1 where the acts are not owed at the limit.
+/// Behind a start that was armed with `late` the owner holds at nothing and relays nothing, so the fill goes on
+/// and exits as one with no instant.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
     given: &Given,
@@ -340,10 +342,11 @@ pub(crate) fn filling<C: Call>(
         cut: Cell::new(false),
     };
     let at: At<'_> = (dir, base, last);
+    let instant = given.instant.filter(|instant| *instant != Instant::Late);
     let (asked, finished) = (AtomicU64::new(0), AtomicBool::new(false));
     let (asking, done) = (&asked, &finished);
     let half = (exercise.keys / 2).max(1);
-    let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
+    let ask = (instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         *noted.call.borrow_mut() = Some(connect(exercise, pattern, opening)?);
         *noted.under.borrow_mut() = Some((pattern.clone(), opening.session));
@@ -351,10 +354,10 @@ pub(crate) fn filling<C: Call>(
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         let ended = Ended(done);
-        let watcher = (given.instant)
-            .map(|instant| threads.spawn(move || watched(at, instant, (asking, done), out)));
+        let watcher =
+            instant.map(|instant| threads.spawn(move || watched(at, instant, (asking, done), out)));
         let standing = commands::filled(exercise, noting);
-        let behind = match (standing, given.instant) {
+        let behind = match (standing, instant) {
             (0, None) => settled(at, noted.acked.get(), clock),
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
@@ -376,7 +379,7 @@ pub(crate) fn filling<C: Call>(
         Ok(relayed) => relayed,
         Err(why) => return failed(&why),
     };
-    match (given.instant, standing, behind) {
+    match (instant, standing, behind) {
         (None, 0, Err(why)) => failed(&why),
         (None, exit, _) => exit,
         (Some(_), 0, Ok(())) if relayed => 0,
