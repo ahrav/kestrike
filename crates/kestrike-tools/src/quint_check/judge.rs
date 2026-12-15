@@ -98,9 +98,9 @@ patterns! {
     CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
-    COUNTS = r"(?m)^\S+ states generated,.*$";
+    COUNTS = r"(?m)^.*\bstates generated,.*$";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\r?\z";
-    DEPTHS = r"(?m)^The depth of the complete state graph search is.*$";
+    DEPTHS = r"(?m)^.*\bThe depth of the complete state graph search is\b.*$";
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\r?\z";
     LABEL = r"(?m)^State ([^\s:]+): ";
 }

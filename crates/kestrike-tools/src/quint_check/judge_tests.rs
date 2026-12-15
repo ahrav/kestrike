@@ -759,6 +759,14 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
         ),
         (
             "8 states generated, 7 distinct states found, 0 states left on queue.\nwrote /x/9 states generated, 1 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports no explored state"),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\nProgress: 9 states generated, 7 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports no explored state"),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.\nProgress(2): 9 states generated (9 s/min), 7 distinct states found (7 ds/min)",
             Ok([8, 7, 0]),
         ),
         (
@@ -905,6 +913,10 @@ fn the_depth_of_the_search_is_read_from_a_whole_line() {
         (
             "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 5 or more.",
             Err("stray: the search reached depth None, not 5"),
+        ),
+        (
+            "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search island",
+            Ok(()),
         ),
     ] {
         let found = verdict(
