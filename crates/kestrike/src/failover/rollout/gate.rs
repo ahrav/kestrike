@@ -34,8 +34,10 @@
 //!   stale and retired entries of an unrecorded pair only on ticks with a fresh retired or deleted reading of
 //!   that pair. A name can only refuse, so the bound costs admissions alone.
 //! - BOUND: an action carries the active volume of its shard's record at admission ([`Action::volume`]), through
-//!   its retry and through the controller's log into a rebuilt gate. While an unreleased action stands on a shard
-//!   the view omits and that exact `(shard, volume)` is not named, the gate refuses every restart and transfer
+//!   its retry and through the controller's log into a rebuilt gate. [`Gate::rebuild`] refuses a log that holds,
+//!   at the first retry identity of an action with `retry == 0`, a row with `retry > 0` and a volume different
+//!   from that action's ([`RebuildError::Volume`]). While an unreleased action stands on a shard the view omits
+//!   and that exact `(shard, volume)` is not named, the gate refuses every restart and transfer
 //!   [`Reason::Inventory`] ([`Gate::unnamed`]), until a held report names the pair, the view lists the shard, or
 //!   the action ends. A name of another volume of the shard lifts nothing, a spare that a third host reports
 //!   included: the listing is read for the named volumes alone, and the action's owner and standby hold the bound
@@ -911,6 +913,7 @@ pub enum RebuildError {
     Release(u64),
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
+    Volume(ExitOperation),
     /// The log holds more rows than [`MAX_HOSTS`], or its new rows would leave the gate more unverified actions than
     /// that: one per zone host, which no gate's flight reaches. The same bound holds for the listed moves.
     Length,
@@ -1031,7 +1034,9 @@ impl Gate {
     /// # Errors
     ///
     /// The first malformed or conflicting row, a row without its admission report, two rows of one shard with
-    /// different predecessors, a new row past one unverified action per zone host, or a listed move that conflicts
+    /// different predecessors, a row at the first retry identity of an action with `retry == 0` that has
+    /// `retry > 0` and a volume different from that action's, a new row past one unverified action per zone host,
+    /// or a listed move that conflicts
     /// with another listed move or with the standing move of its host; the gate then admits nothing until a rebuild
     /// succeeds.
     pub fn rebuild(
@@ -1170,18 +1175,21 @@ impl Gate {
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
             for at in 0..actions.len() {
                 let parent = &actions[at];
-                if parent.progress != Progress::Unverified || parent.action.retry > 0 {
+                if parent.action.retry > 0 {
                     continue;
                 }
                 let retry = retry_identity(parent.action.id, 1);
-                let replaced = index.get(&retry.bytes()).is_some_and(|&by| {
-                    let action = &actions[by].action;
-                    action.retry == 1
-                        && action.host == parent.action.host
-                        && action.shard == parent.action.shard
-                        && action.volume == parent.action.volume
-                        && action.kind == parent.action.kind
-                });
+                let Some(row) = index.get(&retry.bytes()).map(|&by| &actions[by].action) else {
+                    continue;
+                };
+                if row.retry > 0 && row.volume != parent.action.volume {
+                    return Err(RebuildError::Volume(row.id));
+                }
+                let replaced = parent.progress == Progress::Unverified
+                    && row.retry == 1
+                    && row.host == parent.action.host
+                    && row.shard == parent.action.shard
+                    && row.kind == parent.action.kind;
                 if replaced {
                     actions[at].progress = Progress::Replaced;
                 }

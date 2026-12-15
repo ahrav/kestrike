@@ -1925,6 +1925,35 @@ fn a_fresh_ended_reading_taken_while_the_old_report_is_out_of_the_view_stays_in_
     }
 }
 
+#[test]
+fn a_gate_built_anew_keeps_the_name_an_old_report_gives_of_a_volume_the_earlier_gate_read_deleted()
+{
+    let refused = [Decision::Refused(Reason::Inventory)];
+    for retired in [false, true] {
+        let (gate, mut world) = superseded_by_a_fresh_reading(retired);
+        world.departed.clear();
+        world.later(1);
+        assert!(sixth_reported(&mut world));
+        let kept = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(admitted_pairs(&kept), [(3, 3)], "{retired}");
+        let mut anew = gate_with(2, 2);
+        let first = transfer_of_the_third(&anew, &mut world);
+        assert_eq!(first.decisions, refused, "the first tick, {retired}");
+        tick(&mut anew, &mut world, Vec::new());
+        world.hosts.get_mut(&host(2)).unwrap().reported = false;
+        world.later(1);
+        assert!(!sixth_reported(&mut world));
+        let left = transfer_of_the_third(&anew, &mut world);
+        assert_eq!(left.decisions, refused, "the old report gone, {retired}");
+        let behind = transfer_of_the_third(&gate_with(2, 2), &mut world);
+        assert_eq!(
+            admitted_pairs(&behind),
+            [(3, 3)],
+            "built behind it, {retired}"
+        );
+    }
+}
+
 /// Host 4's fresh entry names the superseded pair while the entry stands. The pair stays superseded once the
 /// entry is gone. A view that lists shard 6 ends the pair: with the shard omitted again, host 2's report names the
 /// volume.
@@ -2136,10 +2165,8 @@ fn a_name_past_the_bound_refuses_every_restart_and_transfer_for_the_gate_s_life(
 }
 
 /// A first gate admits and verifies host 1's restart of shard 1, the canary of release 1, then admits host 2's
-/// restart of shard 6, which names host 4 standby on a volume of its own. Host 1 then gains shard 5, the view
-/// omits shard 6 and no held report lists its volume. Returns the world and the two actions as the controller
-/// logged them.
-fn sixth_restart_logged() -> (World, Vec<Action>) {
+/// restart of shard 6. Shard 6 names host 4 standby on a volume of its own.
+fn sixth_admitted() -> (World, Gate, [Action; 2]) {
     let mut world = World::new();
     world.records.remove(&shard(2));
     world.records.remove(&shard(5));
@@ -2152,13 +2179,73 @@ fn sixth_restart_logged() -> (World, Vec<Action>) {
     world.complete(&canary.admitted[0]);
     let sixth = tick(&mut first, &mut world, Vec::new());
     assert_eq!(admitted_pairs(&sixth), [(2, 6)]);
+    (world, first, [canary.admitted[0], sixth.admitted[0]])
+}
+
+/// Host 1 gains shard 5. The view omits shard 6, and the held reports omit its volume.
+fn omit_sixth(world: &mut World) {
     world.put(shard_record(5, 1, Some(4)));
     world.omitted.push(shard(6));
     world.unreported.push(shard(6));
     world.unlisted.push(shard(6));
     world.later(20);
+    assert!(!sixth_reported(world));
+}
+
+/// The controller's log holds the canary and the restart of shard 6, and the view omits shard 6 ([`omit_sixth`]).
+fn sixth_restart_logged() -> (World, Vec<Action>) {
+    let (mut world, _, log) = sixth_admitted();
+    omit_sixth(&mut world);
+    (world, log.to_vec())
+}
+
+/// The first gate reads the restart of shard 6 resumed in place and admits its retry while the view lists the
+/// shard. The controller's log holds the canary, the restart and the retry, and the view then omits shard 6.
+fn sixth_retry_logged() -> (World, [Action; 3]) {
+    let (mut world, mut first, [canary, restart]) = sixth_admitted();
+    world.later(1);
+    world.entry(6).exit = exit(restart.id, resumed());
+    tick(&mut first, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut first, &mut world, Vec::new()).admitted[0];
+    assert_eq!(
+        (retry.retry, retry.shard, retry.volume),
+        (1, restart.shard, restart.volume)
+    );
+    omit_sixth(&mut world);
+    (world, [canary, restart, retry])
+}
+
+#[test]
+fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted_shard() {
+    use crate::failover::records::VolumeState::Fresh;
+    let (mut world, [canary, restart, retry]) = sixth_retry_logged();
+    let rebound = Action {
+        volume: volume(SIXTH_SPARE),
+        ..retry
+    };
+    for log in [[canary, restart, rebound], [canary, rebound, restart]] {
+        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+        let refused = gate.rebuild(log, [], world.now_us);
+        assert_eq!(refused, Err(RebuildError::Volume(rebound.id)));
+        let command = handoff(&world, 5, 2);
+        let closed = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(closed.decisions, [Decision::Refused(Reason::Rebuilding)]);
+        assert_eq!(closed.admitted, []);
+    }
+    let mut gate = rebuilt(vec![canary, restart, retry], world.now_us);
+    let unreleased: Vec<_> = gate.unreleased().map(|action| action.id).collect();
+    assert_eq!(unreleased, [canary.id, retry.id]);
+    let mut spare = standby_entry(&world.records[&shard(6)]);
+    (spare.volume, spare.volume_state) = (volume(SIXTH_SPARE), Some(Fresh));
+    spare.role = Some(RecordedRole::Unrecorded);
+    world.departed.push((host(3), spare));
+    world.relist = spare_detached;
+    world.later(1);
     assert!(!sixth_reported(&mut world));
-    (world, vec![canary.admitted[0], sixth.admitted[0]])
+    let command = handoff(&world, 5, 3);
+    let beside = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(beside.decisions, [Decision::Refused(Reason::Inventory)]);
 }
 
 fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {

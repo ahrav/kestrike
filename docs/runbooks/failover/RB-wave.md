@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 62 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -47,7 +47,14 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   name beyond them it refuses `inventory` every restart and handoff of the zone for its life, and a new gate,
   of a reopened phase or of a successor, is the way on once every named volume is read retired or deleted, or
   its shard is listed again. Fewer names in the reports are no such condition: a report can drop the entry of
-  a volume that still stands, and a new gate keeps no name of it. The names live in the gate's memory: a new
+  a volume that still stands, and a new gate keeps no name of it. The proof of that condition is the readback
+  of the names the gate keeps, which is `TBD - BLOCKS EXECUTION`: the reports show the entries they hold now, so
+  the reports alone reopen no phase. A new gate keeps no reading of a volume retired or deleted either: where a
+  stale or a retired host's report still lists a volume that only the earlier gate read so, the new gate names
+  that volume on the first tick that holds the report and keeps the name, and where the listing holds no row of
+  the volume it refuses `inventory` every restart and handoff of the zone until the directory lists the shard
+  again or a fresh report reads the volume retired or deleted. The reopen therefore also waits until the loop
+  holds none of those reports. The names live in the gate's memory: a new
   gate holds none, and `Gate::rebuild` restores none. A gate knows one omitted shard
   without a report, the shard of an unreleased action, whose row names the shard and the volume its record
   named active at the admission (BOUND in `failover/rollout/gate.rs`). While such an action stands and no held
@@ -702,7 +709,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   (`MAX_HOSTS`), which refuses every host for the gate's life; a new gate, of a reopened phase or of a
   successor, is the way on once every named volume is read retired or deleted, or its shard is listed again,
   and that reopen is the controller's owner's. Fewer names in the reports are no such condition: a report can
-  drop the entry of a volume that still stands, and a new gate keeps no name of it. Read the report the loop
+  drop the entry of a volume that still stands, and a new gate keeps no name of it. The proof of that condition
+  is the readback of the names the gate keeps, which is `TBD - BLOCKS EXECUTION`: the reports show the entries
+  they hold now, so the reports alone reopen no phase. A new gate keeps no reading of a volume retired or
+  deleted either: where a stale or a retired host's report still lists a volume that only the earlier gate read
+  so, the new gate names that volume on the first tick that holds the report and keeps the name, and where the
+  listing holds no row of the volume it refuses every host until the directory lists the shard again or a fresh
+  report reads the volume retired or deleted. The reopen therefore also waits until the loop holds none of those
+  reports. Read the report the loop
   holds of each of the zone's hosts, fresh or stale, a host the directory
   retired included, for an entry whose
   `entries.shard` the directory's shard list lacks and whose `entries.volume_state` reads neither `retired` nor
