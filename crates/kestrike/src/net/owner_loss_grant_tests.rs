@@ -1636,12 +1636,22 @@ fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
 
 #[test]
 fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_call() {
+    let control =
+        sent_within(usize::MAX, &[]).map(|(consumed, offered, taken, failed, _, next)| {
+            (consumed, offered, taken, failed, next)
+        });
+    let mut departures: Vec<String> = Vec::new();
+    if control != Ok((2, vec![2], 2, 0, Ok(FIRST + 2))) {
+        departures.push(format!(
+            "control: inside the window the transport is offered both frames and takes them: (consumed, offered a call, taken, failed, the session's next sequence) = {control:?}"
+        ));
+    }
     let rows: [(usize, &[Step], Windowed, &str); 4] = [
         (
             usize::MAX,
             &[],
             (2, vec![2], 2, 0, 2, Ok(FIRST + 2)),
-            "control: inside the window the transport is offered both frames, behind one reading ahead of the staging and one ahead of the call",
+            "inside the window the round takes one serving-clock reading ahead of its staging and one ahead of its transport call",
         ),
         (
             1,
@@ -1665,16 +1675,16 @@ fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_cal
              offered, the transport took nothing, one failure is charged and the round returns its pulled frames",
         ),
     ];
-    let departures: Vec<String> = (rows.into_iter())
-        .filter_map(|(within, script, expected, row)| {
+    departures.extend(rows.into_iter().filter_map(
+        |(within, script, expected, row)| {
             let found = sent_within(within, script);
             (found.as_ref() != Ok(&expected)).then(|| {
                 format!(
                     "{row}: (consumed, offered a call, taken, failed, readings, the session's next sequence) = {expected:?}: {found:?}"
                 )
             })
-        })
-        .collect();
+        },
+    ));
     assert!(departures.is_empty(), "{departures:#?}");
 }
 
@@ -1930,7 +1940,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
         ),
         (
-            "control: a frame whose encoding fails gives its sequence back, and the frame of its peer behind it leaves under that sequence",
+            "no loss: a frame whose encoding fails gives its sequence back, and the frame of its peer behind it leaves under that sequence",
             Trial {
                 specs: &failing,
                 ..QUIET
