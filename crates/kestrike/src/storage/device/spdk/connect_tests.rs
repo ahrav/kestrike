@@ -903,7 +903,7 @@ const FIELDS: [Rewrite; 7] = [
     }),
 ];
 
-fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
+pub(super) fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
     let locks = setup
         .host()
         .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));

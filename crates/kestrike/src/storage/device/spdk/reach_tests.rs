@@ -2596,7 +2596,6 @@ fn fresh_crosses(
     assert_eq!((mapped.kind, mapped.pci), (kind, pci), "premise");
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
     let mut attach = |reach: Reach| {
         let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
         let before = calls().len();
@@ -2633,7 +2632,7 @@ fn fresh_crosses(
         !lock_entry(),
         "the fresh attach under {other:?} made no lock entry"
     );
-    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    let held = super::connect_tests::held_device_lock(&setup, bdf);
     assert!(
         lock_entry(),
         "premise: the device lock makes the entry the probe reads"
