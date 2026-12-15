@@ -166,7 +166,11 @@ fn a_configuration_without_one_whole_invariants_line_is_refused() {
         ),
         (
             "INVARIANTS TypeOK\n(* a block *)\n",
-            "the configuration's section on line 1 continues past its line",
+            "the configuration holds a (* block comment",
+        ),
+        (
+            "SPECIFICATION Spec\n(*\nINVARIANTS TypeOK Safety\n*)\n",
+            "the configuration holds a (* block comment",
         ),
     ];
     for (text, reason) in cases {
