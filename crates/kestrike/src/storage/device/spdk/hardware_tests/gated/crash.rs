@@ -14,8 +14,9 @@
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: `check` prints `RESULT` only for a cycle whose interrupted start reached its instant and whose
 //!   reuse covered the recorded ranges or ended at a hit with other bytes, or whose interrupted start was armed
-//!   with `loss` and left its loss record; it then leaves the standing verdict as it reads unless a rule of its
-//!   own fails. A cycle that was given an instant and has no interrupted start is no result.
+//!   with `loss` and left its loss record, with a count of owed acts in that record or in the owner's answer to
+//!   an ask; it then leaves the standing verdict as it reads unless a rule of its own fails. A cycle that was
+//!   given an instant and has no interrupted start is no result.
 //! - MARK-STANDS: `loss` reads the custody mark and writes none: no line of it clears, replaces or unlinks the
 //!   stop mark of an owner whose driver's stop is unproven.
 
@@ -111,8 +112,16 @@ pub(crate) type Timing<'t> = (
     &'t mut dyn FnMut(Duration),
 );
 
-/// A command's clock with the seconds its watch for a record lasts.
-pub(crate) type Limited<'l> = (&'l mut dyn FnMut() -> Option<u64>, u64);
+/// The cycle's last start with what it was armed with, `None` for a start that was given no instant.
+///
+/// # Errors
+///
+/// `last_armed` returns the failure of the start history's read and the refusal of the armed record.
+fn last_armed(dir: &Path, base: &Base) -> Result<(u64, Option<Armed>), String> {
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    Ok((last, Armed::read(dir, base, last)?))
+}
 
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it.
 ///
@@ -325,10 +334,7 @@ pub(crate) fn filling<C: Call>(
     out: &mut (impl Write + Send),
 ) -> i32 {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let armed = last_start(dir)
-        .map_err(|error| format!("the state directory: {:?}", error.kind()))
-        .and_then(|last| Ok((last, Armed::read(dir, base, last)?)));
-    let (last, armed) = match armed {
+    let (last, armed) = match last_armed(dir, base) {
         Ok(armed) => armed,
         Err(why) => return usage(&why),
     };
@@ -431,15 +437,13 @@ impl Interrupted {
         (self.record.as_ref()).map_or(0, |record| record.ranges.len() as u64)
     }
 
-    /// The count of the start's acknowledged acts that a recovery owes: the loss record's for a start that was
-    /// armed with `loss`, sampled on the turn of the loss, and else the count of the owner's record. 0 where that
-    /// record is absent or states no count.
-    fn owed(&self) -> u64 {
-        match self.instant() {
-            Some(Instant::Loss) => (self.loss.as_ref()).and_then(|loss| loss.owed),
-            _ => self.record.as_ref().map(|record| record.owed),
-        }
-        .unwrap_or(0)
+    /// The count of the start's acknowledged acts that a recovery owes, and `None` where no record of the start
+    /// states one. For a start that was armed with `loss` it is the loss record's count, of the turn of the
+    /// loss; where that record states none, and for every other start, it is the count of the owner's record of
+    /// an instant or an ask, which is of an earlier turn of the same session and so no greater.
+    fn owed(&self) -> Option<u64> {
+        let lost = (self.loss.as_ref()).filter(|_| self.instant() == Some(Instant::Loss));
+        (lost.and_then(|loss| loss.owed)).or(self.record.as_ref().map(|record| record.owed))
     }
 }
 
@@ -631,8 +635,9 @@ impl<C: Call> Call for Tap<'_, C> {
 /// device operations of the instant's kind; the reuse record covers fewer ranges than the record names and names
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
 /// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
-/// no refill. A start that was armed with `loss` is judged by its loss record alone: the cycle is no result where
-/// that record is absent, and where it states no count of owed acts.
+/// no refill. A start that was armed with `loss` owes no instant, no range and no stream: its cycle is no result
+/// where the loss record is absent, and where neither that record nor the owner's record of an ask states a
+/// count of owed acts.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -642,15 +647,15 @@ pub(super) fn unreached(
     let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
     let word = instant.word();
     if instant == Instant::Loss {
-        return match &interrupted.loss {
-            None => Some(format!(
+        return match (&interrupted.loss, interrupted.owed()) {
+            (None, _) => Some(format!(
                 "start {start} was armed with {word} and its owner left no loss record"
             )),
-            Some(Lost { owed: None, .. }) => Some(format!(
-                "the loss record of start {start} states no count of owed acts: the turn of the \
-                 loss read no journal"
+            (Some(_), None) => Some(format!(
+                "no record of start {start} states a count of owed acts: the turn of the loss \
+                 read no journal, and the owner answered no ask"
             )),
-            Some(_) => None,
+            (Some(_), Some(_)) => None,
         };
     }
     let Some(record) = &interrupted.record else {
@@ -786,8 +791,8 @@ fn judged(
 /// is another than the report's `missed_fills`: the two are one count taken twice, so a difference is a fault of
 /// the harness's own account. The result reads `check:1` where the reuse record names a hit with other bytes,
 /// whatever the standing verdict reads; where the standing verdict holds and [`misses`] counts a miss that
-/// fails, it reads `check:missed-fill`. [`misses`] counts against [`Interrupted::owed`], which is the loss
-/// record's count for a start that was armed with `loss`.
+/// fails, it reads `check:missed-fill`. [`misses`] counts against [`Interrupted::owed`], the loss record's count
+/// for a start that was armed with `loss`, and against 0 where no record states one.
 pub(super) fn ruled(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -795,7 +800,7 @@ pub(super) fn ruled(
     missed: &BTreeSet<u64>,
     (mut result, mut report): (Value, Value),
 ) -> (Value, Result<Value, String>) {
-    let owed = interrupted.owed();
+    let owed = interrupted.owed().unwrap_or(0);
     let (failing, passing) = misses(ledger, interrupted.session, owed, missed);
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
     let cut = unreached(interrupted, reused, stream, ledger).or_else(|| {
@@ -975,8 +980,8 @@ impl<S: Signals> Units for Killing<'_, '_, S> {
 }
 
 /// The base and the binder of a command that ends a cycle's tenure as the standing stop runs: behind the cell's
-/// guard of the caller and the state path, over the binder of a stop, which admits a state path beside a device
-/// node it cannot read.
+/// guard of the caller and the state path, with the base of a stop, which admits a device node that cannot be
+/// read, and the binder of a stop.
 fn stopping(var: Var<'_>, host: &Host) -> Result<(Base, Box<dyn commands::Owner>), String> {
     let placed = &super::super::cell::inputs::placed;
     let base = Reader(var).stop_base_by(placed)?;
@@ -985,8 +990,8 @@ fn stopping(var: Var<'_>, host: &Host) -> Result<(Base, Box<dyn commands::Owner>
     Ok((base, binder))
 }
 
-/// The words of the custody mark that stands in the cycle's state directory, and `None` where none stands: a
-/// stop mark of this boot, a malformed one, or an unreadable boot id on a host that takes custody early.
+/// The words of the custody mark that stands in the cycle's state directory: a stop mark of this boot, a
+/// malformed one, or an unreadable boot id on a host that takes custody early. `None` where none stands.
 fn standing_mark(base: &Base, (boot, no_iommu): (Option<&str>, bool)) -> Option<String> {
     match marked(&base.state, boot.unwrap_or("")) {
         Err(mark) => Some(mark),
@@ -1054,8 +1059,8 @@ pub(crate) fn kill_run<S: Signals>(
 }
 
 /// `Waiting` stands for the cycle's units inside the standing stop. It lists them as they are and stops none: an
-/// owner whose device is lost ends by itself, and the stop's wait for a unit it asked to end is then the wait for
-/// that end. It notes the count of live units in the last listing.
+/// owner whose device is lost ends by itself, so the stop's wait for a unit that it asked to end is the wait for
+/// that end, and `stop` answers that it ended no unit. It notes the count of live units in the last listing.
 struct Waiting<'w, U> {
     units: U,
     live: &'w Cell<Option<usize>>,
@@ -1069,7 +1074,7 @@ impl<U: Units> Units for Waiting<'_, U> {
     }
 
     fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
-        Ok(Stopped::Ended)
+        Ok(Stopped::Absent)
     }
 }
 
@@ -1112,8 +1117,8 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
     let release =
         |serial: &str, limit| commands::released(&*binder, serial, None, (&mut clock_us, limit));
     let units = Systemd::new(base.limit_s);
-    let limited: Limited<'_> = (&mut clock_us, limit_s);
-    loss_run(&base, units, limited, release, custody, &mut Printed)
+    let clock = &mut clock_us;
+    loss_run(&base, units, clock, limit_s, release, custody, &mut Printed)
 }
 
 /// `loss_run` watches for the loss record of the cycle's last start for `limit_s` seconds, prints it under `LOSS`
@@ -1122,24 +1127,24 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// Behind that wait and ahead of the release it prints `MARK` with the words of the custody mark that stands,
 /// null where none stands. It reads the mark and writes none, and the release prints its line as it ends.
 ///
-/// It exits 2 where the last start was not armed with `loss`, where its armed record is refused and where the
-/// stop exits 2; 1 with no line where no loss record stands inside the limit; 0 where the record names the loss
-/// and the last listing shows no live unit; and 1 otherwise, with each reason told. Neither a mark that stands
-/// nor a release that fails changes the exit: behind a device that is gone the driver's stop is unproven, so the
-/// owner parts with its mark standing and the release is refused.
+/// It exits 2 where the last start was not armed with `loss`, where the start history or the armed record is
+/// refused and where the stop exits 2; 1 with no line where no loss record stands inside the limit or the record
+/// is refused; 0 where the last listing shows no live unit and the stop reached its release, so that the three
+/// lines stand; and 1 otherwise, with each reason told: a unit that stays live, a stop that ended ahead of its
+/// release, or a line that stayed unprinted. Neither a mark that stands nor a release that fails changes the
+/// exit: behind a device that is gone the driver's stop is unproven, so the owner parts with its mark standing
+/// and the release is refused.
 pub(crate) fn loss_run<U: Units>(
     base: &Base,
     units: U,
-    (clock, limit_s): Limited<'_>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_s: u64,
     release: impl FnOnce(&str, u64) -> bool,
     custody: (Option<&str>, bool),
     out: &mut dyn Write,
 ) -> i32 {
     let dir = base.state.as_path();
-    let armed = last_start(dir)
-        .map_err(|error| format!("the state directory: {:?}", error.kind()))
-        .and_then(|last| Ok((last, Armed::read(dir, base, last)?)));
-    let last = match armed {
+    let last = match last_armed(dir, base) {
         Ok((last, Some(armed))) if armed.instant == Instant::Loss => last,
         Ok(_) => {
             let name = Reader::name(instants::INSTANT);
@@ -1165,26 +1170,21 @@ pub(crate) fn loss_run<U: Units>(
         }
     };
     let lined = printed("LOSS", instants::line(&record).trim_end());
+    // `marking` holds whether the `MARK` line was printed, once the standing stop has reached its release.
     let (live, marking) = (Cell::new(None), Cell::new(None));
-    let mark = || {
+    let releasing = |serial: &str, limit: u64| {
         let line = json!({"mark": standing_mark(base, custody)}).to_string();
         marking.set(Some(printed("MARK", &line)));
-    };
-    let releasing = |serial: &str, limit: u64| {
-        mark();
         release(serial, limit)
     };
     let mut waiting = Waiting { units, live: &live };
     if commands::stop_run(base, &mut waiting, clock, releasing, custody) == 2 {
         return 2;
     }
-    if marking.get().is_none() {
-        mark();
-    }
     let cuts = [
-        (record.instant != Instant::Loss).then_some("the record names no loss"),
         (live.get() != Some(0)).then_some("a unit stayed live behind the loss"),
-        (!lined || marking.get() != Some(true)).then_some("a line stayed unprinted"),
+        (marking.get().is_none()).then_some("the stop ended ahead of its release"),
+        (!lined || marking.get() == Some(false)).then_some("a line stayed unprinted"),
     ];
     let cuts: Vec<&str> = cuts.into_iter().flatten().collect();
     for why in &cuts {

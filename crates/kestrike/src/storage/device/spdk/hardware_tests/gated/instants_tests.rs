@@ -40,7 +40,7 @@ fn an_instant_is_one_of_four_words_an_empty_word_is_none_and_another_word_is_ref
         assert_eq!(Instant::parse(word), Some(instant));
         let parks = matches!(instant, Instant::PayloadWrite | Instant::SuffixWrite);
         assert_eq!(instant.held(), parks, "{word}");
-        assert_eq!(instant.relayed(), instant != Instant::Loss, "{word}");
+        assert_eq!(instant.relayed(), word != "loss", "{word}");
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
             (read.instant, read.rounds, read.pace_ms),
@@ -91,8 +91,11 @@ fn a_start_given_loss_hands_its_unit_the_word_alone_and_loss_watches_60_s_where_
         })
     };
     assert_eq!((limit(None), limit(Some(""))), (Ok(60), Ok(60)));
-    assert_eq!(limit(Some("5")), Ok(5));
-    for refused in ["0", "a minute", "-1"] {
+    assert_eq!(
+        (limit(Some("5")), limit(Some("604800"))),
+        (Ok(5), Ok(604_800))
+    );
+    for refused in ["0", "a minute", "-1", "604801", "18446744073710"] {
         let name = "KESTRIKE_CELL_LOSS_LIMIT_S".to_owned();
         assert_eq!(limit(Some(refused)), Err(name), "{refused}");
     }
@@ -151,7 +154,8 @@ struct Parked {
 
 /// `first` runs start 1 under the watch of `instant` while a client fills the pattern and then does as `after`
 /// says. A park ends the tenure as a kill does: no device command executes from then on, and the stop is raised.
-/// From the turn the wire takes `stalled` until it takes a get, no write of a journal block executes.
+/// From the turn the wire takes `stalled` until it takes a get, no write of a journal block executes. A tenure
+/// that was given `loss` loses its device at that get, with the write still held.
 fn first<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
@@ -162,10 +166,12 @@ fn first<T: Send>(
     let acts = acts();
     let held = Held::default();
     held.hook(rig, delta_region(&acts));
+    let loses = instant == Some(Instant::Loss);
     if let Some(stalled) = stalled {
-        let writes = Rc::clone(&held.removals);
+        let (writes, gone) = (Rc::clone(&held.removals), Rc::clone(&held.gone));
         let link: Link = Box::new(move |(request, ended), _| match request {
             Some(request) if request == stalled && ended.is_none() => writes.set(true),
+            Some(request) if request.op == Op::Get && loses => gone.set(true),
             Some(request) if request.op == Op::Get => writes.set(false),
             _ => {}
         });
@@ -207,7 +213,7 @@ fn first<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: match instant {
-                Some(instant) if instant.held() => 200_000,
+                Some(instant) if instant.held() || loses => 200_000,
                 _ => 10_000_000,
             },
             ..Run::of(1)
@@ -354,6 +360,17 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "a start behind an earlier accepted open arms no hold"
     );
     assert_eq!(armed(1, Instant::Streaming), [false; 3]);
+    assert_eq!(armed(1, Instant::Loss), [false; 3], "a loss arms no hold");
+    let asks = |ordinal: u64| {
+        let lost = Some(Instant::Loss);
+        let watch = Watch::of(&dir, &base, (ordinal, KEYS), lost, Box::new(|| ())).unwrap();
+        watch.asks()
+    };
+    assert_eq!(
+        (asks(1), asks(2)),
+        (true, true),
+        "a start behind an earlier accepted open asks for a loss of its own tenure too"
+    );
 }
 
 #[test]
@@ -397,21 +414,225 @@ fn an_act_acknowledged_ahead_of_its_journal_block_s_write_is_owed_once_the_block
 }
 
 #[test]
-fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once() {
-    super::instants::turned(
-        || unreachable!("no watch is installed on this thread"),
-        || unreachable!("no watch asks whether the device is lost"),
+fn a_loss_with_a_journal_block_s_write_outstanding_records_that_write_and_owes_no_act_behind_it() {
+    use super::instants::Lost;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let acts = acts();
+    let last = acts.steps().last().unwrap();
+    let lost = (Some(Instant::Loss), Some(asked(&acts, last)));
+    let (tenured, unwritten, parked) =
+        first(&setup, &mut rig, &mut doubled, lost, |remote, filled| {
+            use super::super::cell::channel::Call;
+            filled?;
+            let unwritten = answered(&dir, 1, ask(&dir, &base, 1)?)?;
+            let read = Request {
+                op: Op::Get,
+                ..asked(&acts, last)
+            };
+            // The owner loses its device on the turn behind this get, so the call ends with the tenure.
+            drop(remote.call(read));
+            Ok::<_, String>(unwritten)
+        });
+    let unwritten = unwritten.unwrap().unwrap();
+    let sent = acts.steps().count() as u64;
+    assert!(
+        unwritten.acked == sent && unwritten.owed < sent,
+        "premise: the last act is acknowledged and its journal block is unwritten: {unwritten:?}"
     );
+    assert_eq!(
+        parked.times.get(),
+        0,
+        "a loss holds at nothing: {tenured:?}"
+    );
+    let record = Lost::read(&dir, &base, 1).unwrap();
+    let record = record.unwrap_or_else(|| panic!("no loss record: {tenured:?}"));
+    assert_eq!(record.exit, "Exit::Rerun(ControllerEvent)", "{record:?}");
+    assert!(
+        record.outstanding.metadata_commands >= 1 && record.outstanding.table_commands >= 1,
+        "the held write of the journal block is outstanding at the loss: {record:?}"
+    );
+    assert_eq!(record.outstanding.payload_writes, 0, "{record:?}");
+    let journal = record
+        .journal
+        .expect("the turn of the loss read the journal");
+    assert!(journal.persisted < journal.head, "{record:?}");
+    assert_eq!(
+        (record.acked, record.owed),
+        (sent, Some(unwritten.owed)),
+        "an act whose journal block is unwritten at the loss is not owed: {record:?}"
+    );
+    assert_eq!(
+        (record.stop.unproven, &tenured.stopped),
+        (true, &Stopped::Unproven(record.stop.cut.clone().unwrap())),
+        "an owner that keeps a command it cannot end parts with an unproven stop: {record:?}"
+    );
+}
+
+/// One turn of a tenure with no act, at which the owner answers `lost` where it is asked for its device's loss.
+fn turn<'t>(
+    storage: &'t crate::storage::Storage<TestPlatform>,
+    dir: &'t Path,
+    publish: &'t dyn Fn(&str, &[u8]) -> std::io::Result<()>,
+    lost: &'t dyn Fn() -> bool,
+) -> super::instants::Turn<'t> {
+    super::instants::Turn {
+        now_us: 0,
+        acts: super::ops::Acts::default(),
+        report: crate::storage::VolumeReport::default(),
+        table_commands: 0,
+        storage,
+        session: 7,
+        dir,
+        publish,
+        lost,
+    }
+}
+
+#[test]
+fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_records_it_once() {
+    use super::instants::{Lost, Stop, exited, stopped, turned};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let pattern = super::commands::counted(&acts());
+    let layout = super::sizing::sized(&shape(), pattern, &super::owner::BOUNDS)
+        .unwrap()
+        .layout;
+    let storage = super::sizing::storage(&shape(), pattern, &layout).unwrap();
+    let (asked, answer) = (Cell::new(0), Cell::new(true));
+    let lost = || {
+        asked.set(asked.get() + 1);
+        answer.get()
+    };
+    let published = RefCell::new(Vec::new());
+    let publish = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        published.borrow_mut().push(record);
+        Ok(())
+    };
+    let watch = |instant: Option<Instant>| {
+        Watch::of(&dir, &base, (1, KEYS), instant, Box::new(|| ())).unwrap()
+    };
+    let others = [
+        Instant::PayloadWrite,
+        Instant::SuffixWrite,
+        Instant::Streaming,
+    ];
+    for instant in others.map(Some).into_iter().chain([None]) {
+        let guard = watching(watch(instant));
+        turned(|| turn(&storage, &dir, &publish, &lost));
+        exited(|| unreachable!("a watch with no sample takes no exit"));
+        stopped(&Stopped::Clean, &publish);
+        drop(guard);
+    }
+    assert_eq!(
+        (asked.get(), published.borrow().len()),
+        (0, 0),
+        "a watch that was given another word, or none, never asks and records nothing"
+    );
+
+    let guard = watching(watch(Some(Instant::Loss)));
+    answer.set(false);
+    turned(|| turn(&storage, &dir, &publish, &lost));
+    exited(|| unreachable!("a turn that read no loss left no sample"));
+    answer.set(true);
+    // The turn of the loss finds the capture mutex held, as a lane's thread can hold it on a cell.
+    (storage.with_suffix(|_| turned(|| turn(&storage, &dir, &publish, &lost)))).unwrap();
+    turned(|| turn(&storage, &dir, &publish, &lost));
+    assert_eq!(
+        asked.get(),
+        2,
+        "one reading a turn until the first that reads a loss, and none behind it"
+    );
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Unproven("halt".to_owned()), &publish);
+    stopped(&Stopped::Clean, &publish);
+    drop(guard);
+
+    let guard = watching(watch(Some(Instant::Loss)));
+    turned(|| turn(&storage, &dir, &publish, &lost));
+    stopped(&Stopped::Clean, &publish);
+    drop(guard);
+    assert_eq!(
+        published.borrow().len(),
+        1,
+        "one record for one loss, and none for a sample whose serving loop gave no exit"
+    );
+
+    let guard = watching(watch(Some(Instant::Loss)));
+    turned(|| turn(&storage, &dir, &publish, &lost));
+    exited(|| "Exit::Stopped".to_owned());
+    stopped(&Stopped::Clean, &publish);
+    drop(guard);
+    let records = published.borrow();
+    let read = |at: usize| {
+        let (name, line) = &records[at];
+        assert_eq!(name, "cell-loss.1");
+        serde_json::from_str::<Lost>(line.trim_end()).unwrap()
+    };
+    let (unread, clean) = (read(0), read(1));
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        (unread.instant, unread.session, unread.exit.as_str()),
+        (Instant::Loss, 7, "Exit::Rerun(ControllerEvent)")
+    );
+    assert_eq!(
+        (unread.journal, unread.owed, &unread.stop),
+        (
+            None,
+            None,
+            &Stop {
+                cut: Some("halt".to_owned()),
+                unproven: true
+            }
+        ),
+        "a turn whose one try of the capture mutex fails states no journal and no owed acts"
+    );
+    assert_eq!(
+        (clean.journal.is_some(), clean.owed, clean.exit.as_str()),
+        (true, Some(0), "Exit::Stopped"),
+        "a turn whose try succeeds reads the journal: {clean:?}"
+    );
+    assert_eq!(
+        clean.stop,
+        Stop {
+            cut: None,
+            unproven: false
+        },
+        "a clean stop has no cut"
+    );
+}
+
+#[test]
+fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once() {
+    super::instants::turned(|| unreachable!("no watch is installed on this thread"));
     super::instants::exited(|| unreachable!("no watch takes the serving loop's exit"));
     super::instants::stopped(&Stopped::Clean, &|_, _| {
         unreachable!("no watch publishes a loss record")
     });
     let source = include_str!("owner.rs");
-    for behind in ["super::instants::exited(", "super::instants::stopped("] {
-        assert_eq!(
-            source.matches(behind).count(),
-            1,
-            "{behind}: once, behind the serving loop's return"
+    let served = source.find("let served = crate::host::serve(").unwrap();
+    let tenured = source
+        .find("match opened(rig, inside, gated, &scope)")
+        .unwrap();
+    let placed = [
+        ("super::instants::exited(", served),
+        ("super::instants::stopped(", tenured),
+    ];
+    for (call, ahead) in placed {
+        assert_eq!(source.matches(call).count(), 1, "{call}: one call");
+        assert!(
+            source.find(call).unwrap() > ahead,
+            "{call}: behind the serving loop's return, or behind the tenure it ran in"
+        );
+    }
+    for path in [include_str!("ops.rs"), include_str!("relay.rs")] {
+        assert!(
+            !path.contains("instants"),
+            "no watch stands on the path of a hit or of a fill"
         );
     }
     let call = "super::instants::turned(";
@@ -419,10 +640,11 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
     let (ahead, behind) = source.split_once(call).unwrap();
     let turn = ahead.rfind("serving.turn(&gated, storage, now)").unwrap();
     assert!(
-        ahead[turn..].lines().count() <= 4,
+        ahead[turn..].lines().count() <= 5,
         "the watch is read directly behind the serving turn"
     );
     assert!(behind.contains("report: owner.volume_report(),"));
+    assert!(behind.contains("lost: &lost,"));
 }
 
 #[test]
