@@ -99,7 +99,10 @@ block: each next line that opens with `| ` and holds `| ` behind each CR, VT,
 FF, U+001C to U+001E, U+0085, U+2028 and U+2029 inside it, one final CR aside.
 An `ID` that holds one of those breaks names no block, and its line is text.
 `rerun` and `reported` of the tools' library tests print each stream of a
-test executable they start again as one block, under the ID of one test. A
+test executable they start again as one block, under the ID of one test,
+and end each block with one empty line, so a line that opens with `| `
+directly behind a block they wrote is no line of it. A block with no such
+empty line behind it takes each next line that opens with `| `. A
 line of a block is read without those prefixes and is framing by the lines
 of `ID`, the test the header names, so the result line and the output
 header of another test the executable ran count as the block's text. A

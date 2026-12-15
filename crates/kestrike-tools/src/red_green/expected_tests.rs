@@ -49,6 +49,10 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         format!("test {TEST} ... FAILED"),
         format!("test {TEST} - should panic ... ok"),
         "FAILED".to_owned(),
+        "FAILED (time limit exceeded)".to_owned(),
+        "FAILED <0.250s>".to_owned(),
+        "FAILED (time limit exceeded) <61.000s>".to_owned(),
+        "\u{1b}[31mFAILED\u{1b}(B\u{1b}[m".to_owned(),
         "test result: FAILED. 0 passed; 1 failed".to_owned(),
         "failures:".to_owned(),
         "successes:".to_owned(),
@@ -98,6 +102,9 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
             format!("\u{1c}{TEST}x"),
             format!("test {TEST}x ... ok"),
             "FAILED here".to_owned(),
+            "FAILED (time limit exceeded) here".to_owned(),
+            "FAILED <0.25s>".to_owned(),
+            "ok".to_owned(),
             "left: OK, right: FAILED".to_owned(),
             "error: failures:".to_owned(),
             "x running 1 test".to_owned(),
@@ -397,6 +404,15 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         bytes(b"\0\xff lost\n\0\n\xff t\xff\n"),
         "a byte outside UTF-8 stands behind an opening and is no white space ahead of the ID"
     );
+    let summarized = unframed(
+        b"test result: child ... trace hash differs\ntest result: FAILED. 0 passed; 1 failed\n",
+        &Text::from("result: child"),
+    );
+    assert_eq!(
+        summarized,
+        Text::from("\0trace hash differs\n\0\n"),
+        "an opening for an ID that begins as a summary line does"
+    );
     let summary = unframed(
         b"test result: \xff\nthread '\xff' panicked at \xff:1:2:\nnote: run with \xff\n",
         &test,
@@ -451,6 +467,11 @@ fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
             "{length}"
         );
     }
+    assert_eq!(
+        (NAMED, NESTED),
+        (4096, 8),
+        "the bounds the help text states"
+    );
     let long = "\u{e9}".repeat(NAMED / 2 + 1);
     assert_eq!(long.len(), 4098, "the bound counts bytes");
     let inside = format!(

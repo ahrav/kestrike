@@ -565,7 +565,8 @@ pub(crate) fn reported(test: &str, stdout: &str, stderr: &str) -> String {
 /// `quoted` writes the block that `red_green::expected` reads as the lines `test` printed in
 /// `stream`: the header of `open` and `test`, then `stream` with a [`QUOTE`] at its start and behind
 /// each of its line breaks, the breaks of [`Text::line_ranges`]. The block holds no `QUOTE` behind a
-/// final LF of `stream`, and one LF more where `stream` holds text and ends in none. Every line of
+/// final LF of `stream`, and one LF more where `stream` holds text and ends in none. One empty
+/// line ends the block. Every other line of
 /// the block that a reader of [`Text::line_ranges`] finds is the header or opens with `QUOTE`, so
 /// the libtest summary of `test` reads as no summary of the test that prints the block.
 ///
@@ -592,6 +593,7 @@ fn quoted(open: &str, test: &str, stream: &str) -> String {
         }
         block.push('\n');
     }
+    block.push('\n');
     block
 }
 
@@ -631,7 +633,7 @@ fn a_quoted_block_gives_the_reproducer_no_summary_line_behind_any_line_break() {
         assert_eq!(
             block,
             format!(
-                "quoted stdout of {CHILD}\n| a child line{ended}| {SUMMARY}{ended}| a last line\n"
+                "quoted stdout of {CHILD}\n| a child line{ended}| {SUMMARY}{ended}| a last line\n\n"
             ),
             "{ended:?}"
         );
@@ -654,7 +656,7 @@ fn a_quoted_block_gives_the_reproducer_no_summary_line_behind_any_line_break() {
     for (stream, lines) in rows {
         assert_eq!(
             quoted(QUOTED[1], CHILD, stream),
-            format!("quoted stderr of {CHILD}\n{lines}"),
+            format!("quoted stderr of {CHILD}\n{lines}\n"),
             "{stream:?}"
         );
     }
@@ -688,14 +690,14 @@ fn red_green_reads_a_quoted_block_as_the_stream_its_test_printed() {
             let block = quoted(QUOTED[0], CHILD, &stream);
             assert_eq!(
                 unframed(block.as_bytes(), &own),
-                Text::join("", [&edge, &kept, &edge]),
+                Text::join("", [&edge, &kept, &edge, &Text::from("\n")]),
                 "{ended:?} {last:?}"
             );
         }
     }
     let lines = Text::from(
         "\0\n\0\nfirst payload line\nsecond payload line\n\n\0\n\0\n\0\n| a line\n\
-         test a::parent_case ... ok\n\0\n\0\n",
+         test a::parent_case ... ok\n\0\n\0\n\n",
     );
     let stream = "running 1 test\nfirst payload line\nsecond payload line\n\n\
                   stack backtrace:\n   0: f\ntest restart::a_child_case ... FAILED\n| a line\n\
@@ -719,21 +721,21 @@ fn the_report_of_a_rerun_keeps_its_two_streams_in_blocks_of_their_own() {
     assert_eq!(
         report,
         format!(
-            "quoted stdout of {CHILD}\n| running 1 test\n| first payload line\n\
-             quoted stderr of {CHILD}\n| second payload line\n| third line\n"
+            "quoted stdout of {CHILD}\n| running 1 test\n| first payload line\n\n\
+             quoted stderr of {CHILD}\n| second payload line\n| third line\n\n"
         )
     );
     let message = format!("the child's case passes:\n{report}");
     assert_eq!(
         unframed(message.as_bytes(), &Text::from("a::parent_case")),
         Text::from(
-            "the child's case passes:\n\0\n\0\nfirst payload line\n\0\n\0\n\
-             second payload line\nthird line\n\0\n"
+            "the child's case passes:\n\0\n\0\nfirst payload line\n\0\n\n\0\n\
+             second payload line\nthird line\n\0\n\n"
         )
     );
     assert_eq!(
         reported(CHILD, "", ""),
-        format!("{}{CHILD}\n{}{CHILD}\n", QUOTED[0], QUOTED[1])
+        format!("{}{CHILD}\n\n{}{CHILD}\n\n", QUOTED[0], QUOTED[1])
     );
 }
 
@@ -763,7 +765,7 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
         let block = quoted(QUOTED[0], CHILD, &stream);
         assert_eq!(
             unframed(block.as_bytes(), &own),
-            Text::join("", [&edge, &kept, &edge]),
+            Text::join("", [&edge, &kept, &edge, &Text::from("\n")]),
             "{ended:?}"
         );
         assert_eq!(
@@ -787,8 +789,9 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
             "quoted stdout of {CHILD}\n| running 1 test\n| the child's case passes:\n\
              | quoted stdout of {INNER}\n| | running 1 test\n| | first payload line\n\
              | | second payload line\n| | test {INNER} ... FAILED\n\
-             | | test result: FAILED. 0 passed; 1 failed\n| quoted stderr of {INNER}\n\
-             | | an inner error line\n| test {CHILD} ... FAILED\nquoted stderr of {CHILD}\n"
+             | | test result: FAILED. 0 passed; 1 failed\n| \n| quoted stderr of {INNER}\n\
+             | | an inner error line\n| \n| test {CHILD} ... FAILED\n\n\
+             quoted stderr of {CHILD}\n\n"
         )
     );
     let kept = unframed(report.as_bytes(), &own);
@@ -796,7 +799,7 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
         kept,
         Text::from(
             "\0\n\0\nthe child's case passes:\n\0\n\0\nfirst payload line\nsecond payload line\n\
-             \0\n\0\n\0\n\0\nan inner error line\n\0\n\0\n\0\n\0\n\0\n"
+             \0\n\0\n\0\n\n\0\nan inner error line\n\0\n\n\0\n\0\n\n\0\n\0\n\n"
         )
     );
     for framing in ["test result:", "an_inner_case", "running 1 test", "quoted"] {
@@ -805,6 +808,13 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
             "{framing:?} in {kept:?}"
         );
     }
+    let stream = format!("{}| second\n", reported(INNER, "", "first\n"));
+    let kept = unframed(reported(CHILD, &stream, "").as_bytes(), &own);
+    assert_eq!(
+        kept,
+        Text::from("\0\n\0\n\0\n\n\0\nfirst\n\0\n\n| second\n\0\n\n\0\n\0\n\n"),
+        "a line of the child behind the inner report keeps its own prefix"
+    );
 }
 
 /// With `RUST_TEST_NOCAPTURE=1` and one test thread, libtest writes the opening of the child's
@@ -904,7 +914,7 @@ fn a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_chil
         assert!(message.contains(&line), "{line:?} in {message}");
     }
     assert!(
-        message.ends_with(&format!("\n{}{child}\n| {ERROR}\n", QUOTED[1])),
+        message.ends_with(&format!("\n{}{child}\n| {ERROR}\n\n", QUOTED[1])),
         "{message}"
     );
     assert_eq!(
@@ -923,7 +933,7 @@ fn a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_chil
         );
     }
     assert!(
-        kept.ends_with(&Text::from(format!("\0\n{ERROR}\n\0\n"))),
+        kept.ends_with(&Text::from(format!("\0\n{ERROR}\n\0\n\n"))),
         "{kept:?}"
     );
 }

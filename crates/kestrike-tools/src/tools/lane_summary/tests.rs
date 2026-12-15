@@ -442,7 +442,7 @@ fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
         stdout.contains("\n| test result: FAILED. 0 passed; 1 failed;"),
         "{report}"
     );
-    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n"), "{report}");
+    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n\n"), "{report}");
     assert_eq!(
         summaries(&Text::from(report.as_str())),
         Vec::<Text>::new(),

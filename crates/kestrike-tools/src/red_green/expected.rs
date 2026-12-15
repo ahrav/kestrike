@@ -106,7 +106,12 @@ fn compiled(shapes: &[&str]) -> Regex {
     classes::compiled_bytes(&format!("(?s-u)^(?:{})$", shapes.join("|")))
 }
 
-static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
+static UNNAMED: LazyLock<Regex> = LazyLock::new(|| {
+    let failed = format!("{STYLED}FAILED( \\(time limit exceeded\\))?{STYLED}{TIMED}{STYLED}");
+    let mut shapes = FRAMING.to_vec();
+    shapes.push(&failed);
+    compiled(&shapes)
+});
 
 /// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
 static RECORDED: LazyLock<Regex> =
