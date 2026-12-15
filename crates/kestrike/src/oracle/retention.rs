@@ -1214,14 +1214,18 @@ impl Member<'_> {
     /// restore `hold`. A hit or an expired lookup of the member that
     /// [`precedes`] orders before the capture is a step of the order: it
     /// needs the member resident and preserves residency. Each order
-    /// places every such lookup that precedes `hold`. A restore that
-    /// [`precedes`] orders after `capture` contributes zero rows toward the
-    /// 128-row limit.
+    /// places every such lookup that precedes `hold`. A removal waits for
+    /// a row when [`precedes`] orders the row before every attempt in at
+    /// least one list of [`Member::awaited`]. Lookups that [`precedes`]
+    /// orders alike against each restore and each removal, and that the
+    /// same removals wait for, share one step of the order. A restore that
+    /// [`precedes`] orders after `capture` contributes zero steps toward the
+    /// 128-step limit.
     ///
     /// # Errors
     ///
     /// `SearchBound` when the search's budget is spent or the order holds
-    /// more than 128 rows.
+    /// more than 128 steps, the capture among them.
     fn supplied_ahead(
         &self,
         hold: &Row,
@@ -1230,39 +1234,63 @@ impl Member<'_> {
     ) -> Result<bool, Inconclusive> {
         let tenure = self.log.tag(capture);
         let limit = ORDER_SEARCH_LIMIT.with(std::cell::Cell::get);
+        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
+        let pick = |range: std::ops::Range<usize>, picked: &dyn Fn(usize) -> bool| {
+            (range.filter(|&at| picked(at))).fold(0_u128, |mask, at| mask | 1 << at)
+        };
         let restores = (self.rows.iter().copied()).filter(|row| {
             row.kind == ActionKind::Restore
                 && row.records_event()
                 && self.names(row)
                 && self.log.tag(row) == tenure
-                && !precedes(self.live, capture, row, tenure, self.log)
+                && !ordered(capture, row)
         });
-        let lookups = (self.live.iter().copied()).filter(|row| {
-            row.kind == ActionKind::Lookup
-                && matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
-                && self.names_hit(row)
-                && self.log.tag(row) == tenure
-                && precedes(self.live, row, capture, tenure, self.log)
-        });
-        let rows: Vec<&Row> = (restores.chain(removals.iter().copied()))
-            .chain(lookups)
-            .chain([capture])
-            .collect();
-        let captured = rows.len() - 1;
-        let restored = (rows.iter())
-            .take_while(|row| row.kind == ActionKind::Restore)
-            .count();
-        let removed = restored + removals.len();
+        let mut rows: Vec<&Row> = restores.collect();
+        let restored = rows.len();
+        rows.extend(removals);
+        let removed = rows.len();
         let Some(held) = (rows[..restored].iter()).position(|row| std::ptr::eq(*row, hold)) else {
             return Ok(false);
         };
-        if rows.len() > u128::BITS as usize {
+        let width = u128::BITS as usize;
+        if removed >= width {
+            return Err(Inconclusive::SearchBound { limit });
+        }
+        let awaited: Vec<Vec<Vec<&Row>>> = (rows.iter())
+            .map(|removal| self.awaited(removal, tenure))
+            .collect();
+        let waits_for = |removal: usize, row: &Row| {
+            (awaited[removal].iter())
+                .any(|attempts| attempts.iter().all(|attempt| ordered(row, attempt)))
+        };
+        let alike = |lookup: &Row| {
+            (
+                pick(0..removed, &|step| ordered(rows[step], lookup)),
+                pick(0..removed, &|step| ordered(lookup, rows[step])),
+                pick(restored..removed, &|removal| waits_for(removal, lookup)),
+            )
+        };
+        let mut classes = std::collections::HashSet::new();
+        let lookups: Vec<&Row> = (self.live.iter().copied())
+            .filter(|row| {
+                row.kind == ActionKind::Lookup
+                    && matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
+                    && self.names_hit(row)
+                    && self.log.tag(row) == tenure
+                    && ordered(row, capture)
+                    && classes.insert(alike(row))
+            })
+            .collect();
+        rows.extend(lookups);
+        rows.push(capture);
+        let captured = rows.len() - 1;
+        if rows.len() > width {
             return Err(Inconclusive::SearchBound { limit });
         }
         let mut before = vec![0_u128; rows.len()];
         for (last, earlier) in before.iter_mut().enumerate() {
             for first in (0..rows.len()).filter(|&first| first != last) {
-                if precedes(self.live, rows[first], rows[last], tenure, self.log) {
+                if ordered(rows[first], rows[last]) {
                     *earlier |= 1 << first;
                 }
             }
@@ -1275,9 +1303,6 @@ impl Member<'_> {
             }
         }
         let follows = |first: usize, last: usize| before[last] >> first & 1 == 1;
-        let pick = |range: std::ops::Range<usize>, picked: &dyn Fn(usize) -> bool| {
-            (range.filter(|&at| picked(at))).fold(0_u128, |mask, at| mask | 1 << at)
-        };
         let published = self.live.iter().any(|row| {
             matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
                 && self.names(row)
@@ -1295,7 +1320,12 @@ impl Member<'_> {
             restore == held || follows(held, restore)
         });
         let waits: Vec<u128> = (0..rows.len())
-            .map(|at| self.awaited(&rows, at, tenure) & (supplying | removing | looked))
+            .map(|at| {
+                let waited = |other: usize| other != at && waits_for(at, rows[other]);
+                let removal = (restored..removed).contains(&at);
+                pick(0..rows.len(), &|other| removal && waited(other))
+                    & (supplying | removing | looked)
+            })
             .collect();
         let (absent, resident): (&[Residency], &[Residency]) = if published {
             (
@@ -1324,10 +1354,10 @@ impl Member<'_> {
         some(all & !behind, removing | ahead, starts)
     }
 
-    fn awaited(&self, rows: &[&Row], at: usize, tenure: Tenure) -> u128 {
-        let eviction = rows[at];
+    fn awaited(&self, removal: &Row, tenure: Tenure) -> Vec<Vec<&Row>> {
+        let eviction = removal;
         if !eviction.is_logical_eviction() {
-            return 0;
+            return Vec::new();
         }
         let key = self.entry.key();
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
@@ -1349,24 +1379,16 @@ impl Member<'_> {
                 && ordered(fill, eviction)
                 && !cleared(fill)
         });
-        current.fold(0_u128, |mask, fill| {
-            let attempts: Vec<&Row> = (self.live.iter().copied())
+        let attempts = current.map(|fill| -> Vec<&Row> {
+            (self.live.iter().copied())
                 .filter(|attempt| {
                     matches!(attempt.kind, ActionKind::Publish | ActionKind::Replace)
                         && attempt.op == fill.op
                         && attempt.label == fill.label
                 })
-                .collect();
-            let ahead = |other: &usize| {
-                *other != at && (attempts.iter()).all(|attempt| ordered(rows[*other], attempt))
-            };
-            if attempts.is_empty() {
-                return mask;
-            }
-            (0..rows.len())
-                .filter(ahead)
-                .fold(mask, |mask, other| mask | 1 << other)
-        })
+                .collect()
+        });
+        attempts.filter(|attempts| !attempts.is_empty()).collect()
     }
 }
 

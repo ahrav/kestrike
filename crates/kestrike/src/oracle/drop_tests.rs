@@ -4432,7 +4432,7 @@ fn restores_behind_the_capture_take_no_width_of_the_order_search() {
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
-fn restored_around_a_lookup(outcome: Outcome) -> (History, OpId) {
+fn restored_around_lookups(outcome: Outcome, lookups: u32) -> (History, OpId) {
     let around = OpId(900);
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
@@ -4444,8 +4444,10 @@ fn restored_around_a_lookup(outcome: Outcome) -> (History, OpId) {
     s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
     s.expire(K, A, 1);
     let first = s.open(around, ActionKind::Restore, K, Some(A));
-    let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
-    s.end_lookup(lookup, outcome, (outcome == Outcome::Expired).then_some(A));
+    for _ in 0..lookups {
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+        s.end_lookup(lookup, outcome, (outcome == Outcome::Expired).then_some(A));
+    }
     s.restore(K, A, OTHER_CUT);
     let expiry = s.begin_expire(K, A, 1);
     s.close(first, None);
@@ -4466,7 +4468,7 @@ fn restored_around_a_lookup(outcome: Outcome) -> (History, OpId) {
 #[test]
 fn an_expired_lookup_orders_the_restore_it_needs_ahead_of_the_last_removal() {
     let around = |outcome: Outcome| {
-        let (served, hit) = restored_around_a_lookup(outcome);
+        let (served, hit) = restored_around_lookups(outcome, 1);
         let rows: Vec<_> = served.rows().iter().collect();
         let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
         let restores: Vec<_> = (rows.iter())
@@ -4501,6 +4503,156 @@ fn an_expired_lookup_orders_the_restore_it_needs_ahead_of_the_last_removal() {
     assert!(revived_at(&served, hit), "{:?}", check(&served));
     let held = check(&around(MISSING).0);
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+fn restored_behind_hits(restores: u32, hits: u32) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    for _ in 0..restores {
+        s.restore(K, A, OTHER_CUT);
+    }
+    for _ in 0..hits {
+        s.lookup(K, HIT, Some(A));
+    }
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+fn evicted_behind_two_hits_beside_a_fill() -> (History, OpId) {
+    let around = OpId(900);
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let fill = s.fill(K, B, BODY);
+    let eviction = s.begin_evict(K, A);
+    s.ended(K, A, VisibilityCause::GraceEnd);
+    let outer = s.open(around, ActionKind::Restore, K, Some(A));
+    let mut publication = s.open(fill, ActionKind::Publish, K, Some(B));
+    publication.set_clock(ClockSample::Seconds(2));
+    let unordered = s.begin_lookup(K, ClockSample::Seconds(2));
+    let ahead = s.begin_lookup(K, ClockSample::Seconds(1));
+    let unordered = s.end_lookup(unordered, HIT, Some(A));
+    let ahead = s.end_lookup(ahead, HIT, Some(A));
+    s.deliver(unordered, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    s.deliver(ahead, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    s.close(publication, Some(Outcome::Acknowledged));
+    s.close(outer, None);
+    s.close(eviction, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == around) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+/// The order search uses one step for the lookups that the same restores and removals precede and follow and
+/// that the same evictions wait for.
+#[test]
+fn lookups_ordered_alike_against_the_restores_and_removals_take_one_step_of_the_order_search() {
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let judged = |(served, hit): (History, OpId)| {
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let lookups = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Lookup && log.tag(row) == T1_SECOND)
+            .count();
+        let retained = super::retention::judge_retention(&rows, &log, &mut Activations::default());
+        let wide = rows.len() > super::bounds::HISTORY_BOUND;
+        let judged = retained.map_err(|failed| (failed.rule, failed.op));
+        (judged, hit, lookups, wide)
+    };
+    let mut unexpected = Vec::new();
+    for hits in [0, 124, 125, 130] {
+        let (held, _, lookups, wide) = judged(restored_behind_hits(1, hits));
+        assert_eq!((lookups, wide), (hits as usize, hits > 0));
+        if held != Ok(None) {
+            unexpected.push(format!("{hits} hits behind a restore: {held:?}"));
+        }
+    }
+    let (spent, _, lookups, wide) = judged(restored_behind_hits(u128::BITS, 1));
+    assert_eq!((lookups, wide), (1, true));
+    let limit = super::bounds::SEARCH_BOUND;
+    if spent != Ok(Some(Inconclusive::SearchBound { limit })) {
+        unexpected.push(format!("a hit behind 128 restores: {spent:?}"));
+    }
+    for expired in [1, 130] {
+        let (ended, hit, lookups, wide) =
+            judged(restored_around_lookups(Outcome::Expired, expired));
+        assert_eq!((lookups, wide), (expired as usize, expired > 1));
+        if ended != Err((revived, hit)) {
+            unexpected.push(format!(
+                "{expired} expired lookups inside a restore: {ended:?}"
+            ));
+        }
+    }
+    let (held, _, lookups, wide) = judged(restored_around_lookups(MISSING, 130));
+    assert_eq!((lookups, wide), (130, true));
+    if held != Ok(None) {
+        unexpected.push(format!("130 misses inside a restore: {held:?}"));
+    }
+    let (served, hit) = evicted_behind_two_hits_beside_a_fill();
+    {
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let hits: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Lookup && log.tag(row) == T1_SECOND)
+            .collect();
+        let [unordered, ahead] = hits[..] else {
+            panic!("two hits in the capturing tenure: {hits:?}");
+        };
+        let publication = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let outer = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore && row.invoked.is_some())
+            .expect("the restore around the hits");
+        let fill = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.op == publication.op)
+            .expect("the fill of the other label");
+        assert_eq!((unordered.sample(), ahead.sample()), (Some(2), Some(1)));
+        assert_eq!(publication.sample(), Some(2));
+        assert!(publication.invoked < unordered.invoked && unordered.invoked < ahead.invoked);
+        assert!(unordered.responded < ahead.responded);
+        assert!(ahead.responded < publication.responded);
+        assert!(fill.responded < eviction.invoked && eviction.invoked < outer.invoked);
+        assert!(outer.invoked < publication.invoked && publication.responded < outer.responded);
+        assert!(outer.responded < eviction.responded);
+    }
+    if !revived_at(&served, hit) {
+        unexpected.push(format!(
+            "a hit the eviction waits for beside one it does not wait for: {:?}",
+            check(&served)
+        ));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
