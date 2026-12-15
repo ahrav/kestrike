@@ -1008,6 +1008,68 @@ fn a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retireme
     assert!(*media.borrow() == before, "the media is unchanged");
 }
 
+#[test]
+fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_and_writes_nothing() {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::takeover::tests::{c_host, with_c};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::{OneBlock, root_formats};
+    let media = {
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        warm_volume().1
+    };
+    let [Some(a), Some(b)] = root_formats(&media, IO_UNIT as u32) else {
+        panic!("premise: the volume written on the sealed area holds two sealed roots");
+    };
+    assert_eq!(a, b, "premise: one format");
+    media.borrow_mut()[..IO_UNIT].fill(0);
+    assert_eq!(
+        root_formats(&media, IO_UNIT as u32),
+        [None, Some(b)],
+        "premise: slot B alone holds a sealed root"
+    );
+    let version: [u8; 2] = media.borrow()[IO_UNIT + 8..IO_UNIT + 10]
+        .try_into()
+        .expect("two bytes");
+    assert_eq!(
+        version,
+        crate::storage::RECOVERY_SEALED_VERSION.to_le_bytes(),
+        "premise: slot B's root records the sealed version"
+    );
+    assert_eq!(
+        facts(BUFFER as u32).block_write,
+        BlockWrite::Atomic,
+        "premise: the restart reads the media under the atomic verdict"
+    );
+    let record = crate::failover::records::ShardRecord {
+        standby: Some(c_host()),
+        ..crate::failover::restart::tests::shard_record(4)
+    };
+    assert_eq!(record.checkpoint, None, "the attach starts cold");
+    let volume = VolumeRecord {
+        layout: crate::storage::warm_sim::layout(),
+        ..with_c()
+    };
+    let store = crate::failover::restart::tests::store(record, volume);
+    let before = media.borrow().clone();
+    let (exit, target, outcome, writes) = restart_over(&store, &media);
+    assert_eq!(
+        outcome,
+        Some(MetadataOutcome::ForeignFormat {
+            slot: crate::storage::Slot::B,
+            version: crate::storage::RECOVERY_SEALED_VERSION,
+        }),
+        "the cold probe refuses the root of another format at slot B"
+    );
+    assert_eq!(
+        exit,
+        Exit::Retire(target),
+        "a stored-format refusal requests the retirement"
+    );
+    assert_eq!(writes, 0, "the device accepts no write");
+    assert!(*media.borrow() == before, "the media is unchanged");
+}
+
 /// The control of STORED-FORMAT-RETIRES: a cold restart over a volume this build formatted whose two roots' version
 /// fields are damaged reads `Unsupported`, which shows no other format, and holds at the tenure's `(g, owner, E)`
 /// with no retirement request and no write.

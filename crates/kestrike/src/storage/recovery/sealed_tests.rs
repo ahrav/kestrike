@@ -620,12 +620,12 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
     let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
         .expect("the area admits the prefix");
     assert_eq!(wider.layout().unit, 8192);
-    let first = |len: usize| {
+    let first = |len: usize, unit: u32| {
         let mut first = vec![0u8; len];
-        first[..16].copy_from_slice(&recording(16_384)[..16]);
+        first[..16].copy_from_slice(&recording(unit)[..16]);
         first
     };
-    let begun = || match Wide::candidate(2).feed(crc, &wider, &first(8192)) {
+    let begun = || match Wide::candidate(2).feed(crc, &wider, &first(8192, 16_384)) {
         Probe::Read(wide) => wide,
         fed => panic!("the candidate at block 2 begins no fold under its area: {fed:?}"),
     };
@@ -649,6 +649,45 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
             "a continuation of {len} bytes panicked with {message:?}"
         );
     }
+    let fed = Wide::candidate(2).feed(crc, &sealed, &first(4096, 8192));
+    let Probe::Read(wide) = fed else {
+        panic!(
+            "block 2 of the 4,096-byte area: the header that records the fed area's offset begins no fold: {fed:?}"
+        );
+    };
+    assert_eq!((wide.unit(), wide.block()), (Some(8192), 3));
+    let refused = [
+        (
+            "byte 8,192 of the 4,096-byte area under a header of 16,384",
+            &sealed,
+            2,
+            16_384,
+        ),
+        (
+            "byte 2^31 of the 4,096-byte area, above the bytes a fold admits",
+            &sealed,
+            1 << 19,
+            1 << 31,
+        ),
+        (
+            "byte 2^32 of the 8,192-byte area, past 32 bits",
+            &wider,
+            1 << 19,
+            1 << 31,
+        ),
+    ];
+    assert!(
+        (1u32 << 31) > super::block::WIDER_READ && (1u64 << 19) * 8192 > u64::from(u32::MAX),
+        "premise: byte 2^31 lies above the bytes a fold admits and byte 2^32 past 32 bits"
+    );
+    for (case, under, block, recorded) in refused {
+        let fed =
+            Wide::candidate(block).feed(crc, under, &first(under.layout().unit as usize, recorded));
+        assert!(
+            matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+            "{case}: {fed:?}"
+        );
+    }
     for under in [&sealed, &wider] {
         let unit = u64::from(under.layout().unit);
         let block = ((1u64 << 32) + 16_384) / unit;
@@ -657,7 +696,7 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
             offset > u64::from(u32::MAX) && offset as u32 == 16_384,
             "premise: block {block} under a unit of {unit} lies past 32 bits at the low bits of 16,384"
         );
-        let bytes = first(under.layout().unit as usize);
+        let bytes = first(under.layout().unit as usize, 16_384);
         let fed = Wide::candidate(block).feed(crc, under, &bytes);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
@@ -759,7 +798,7 @@ fn a_fold_begins_over_no_first_piece_of_another_length_than_the_layout_unit() {
 }
 
 #[test]
-fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_reads_invalid() {
+fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
     let first = recording(8192);
     let fed = Wide::candidate(2).feed(crc, &sealed, &first);
@@ -772,10 +811,16 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_reads_inva
     let mut double = first.clone();
     double.resize(8192, 0);
     for other in [&first[..4095], &longer[..], &double[..]] {
-        let fed = Wide::candidate(2).feed(crc, &sealed, other);
+        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Wide::candidate(2).feed(crc, &sealed, other)
+        }));
+        let message = match fed {
+            Err(panic) => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
+            Ok(fed) => panic!("a first block of {} bytes returned {fed:?}", other.len()),
+        };
         assert!(
-            matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
-            "a first block of {} bytes: {fed:?}",
+            message.contains("a first block is one area unit"),
+            "a first block of {} bytes panicked with {message:?}",
             other.len()
         );
     }

@@ -219,7 +219,7 @@ pub(crate) struct Wide {
 }
 
 impl Wide {
-    /// Slot B's byte offset equals the longer layout's unit. On the first block, [`feed`](Self::feed) expects the root to record `block * area.layout().unit` and returns `Invalid` before starting a fold if the product exceeds `u32::MAX`.
+    /// A slot B candidate at area block `block`. [`feed`](Self::feed) computes the candidate's byte offset, `block * area.layout().unit`, from the area supplied with the first block; the root there must record that offset as its unit, and an offset past `u32::MAX` reads `Invalid` before a fold begins.
     pub(crate) fn candidate(block: u64) -> Self {
         Self {
             fold: None,
@@ -237,11 +237,20 @@ impl Wide {
         self.fold.as_ref().map(Fold::unit)
     }
 
-    /// The caller supplies the bytes from [`block`](Self::block) in `area`. For a candidate's first block, `feed` expects the recorded unit to equal `block * area.layout().unit`. It returns `Invalid` if the product exceeds `u32::MAX` or [`Fold::begin`] rejects the block.
+    /// The caller supplies the bytes from [`block`](Self::block) in `area`. For a candidate's first block, the recorded unit must equal `block * area.layout().unit`. `feed` returns `Probe::Decoded(Err(Undecodable::Invalid))` if the product exceeds `u32::MAX` or [`Fold::begin`] returns `None`.
+    ///
+    /// # Panics
+    ///
+    /// When a candidate's first block differs in length from `area.layout().unit`.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
         let folded = match self.fold {
             Some(fold) => fold.piece(bytes),
             None => {
+                assert_eq!(
+                    bytes.len(),
+                    area.layout().unit as usize,
+                    "a first block is one area unit"
+                );
                 let unit = (self.next.checked_mul(u64::from(area.layout().unit)))
                     .and_then(|offset| u32::try_from(offset).ok());
                 let begun = unit.and_then(|unit| {
