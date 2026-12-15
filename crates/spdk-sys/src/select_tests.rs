@@ -944,6 +944,8 @@ enum Listing {
     Entry,
     /// On `ls` failure, the build stops and reports PREFIX with this error text.
     Failed(&'static str),
+    /// The lookup of PREFIX ends at this entry of the scratch root: the build stops and reports both paths.
+    Unresolved(&'static str),
 }
 
 /// `measure` hashes every archive under `PREFIX/lib`, so an empty starting PREFIX keeps earlier installs'
@@ -955,8 +957,12 @@ enum Listing {
 /// The build reports the PREFIX path and the `ls` error for a self-referential link.
 /// If mode 0300 prevents `ls` from reading PREFIX, the build reports the permission error.
 /// If `ls` reads the mode 0300 PREFIX, as under root, it lists `lib` and the build reports PREFIX as occupied.
+/// The build reports a PREFIX whose path runs through a self-referential link or an executable file.
+/// If mode 0600 denies the search of a directory, the build reports a PREFIX under that directory.
+/// If the user searches the mode 0600 directory, as root does, the build reaches `git clone`.
 #[test]
-fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_failed_listing() {
+fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_failed_listing_or_lookup()
+ {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let root = crate::generators_tests::scratch("install-prefix");
     let stub = root.join("stub");
@@ -974,6 +980,8 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
     let closed = root.join("mode-0300");
     std::fs::create_dir_all(closed.join("lib")).unwrap();
     std::fs::write(closed.join("lib/librte_net_stale.a"), "!<arch>\n").unwrap();
+    let unsearched = root.join("mode-0600");
+    std::fs::create_dir(&unsearched).unwrap();
     let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
     // The stub's `git clone` fails, so a build that reaches it exits nonzero as a refused build does.
     let built = |prefix: &Path| {
@@ -1011,6 +1019,11 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
                     ": {error}); the controlled build installs into a PREFIX it lists as empty"
                 ),
             ],
+            Listing::Unresolved(ancestor) => std::vec![std::format!(
+                "install.sh: {prefix} cannot be looked up: {} stands in its path and is no directory this \
+                 user can search",
+                root.join(ancestor).display()
+            )],
         };
         assert!(!reached, "{prefix}: the refused build reached git clone");
         for part in refusal {
@@ -1028,6 +1041,11 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
             "link-to-itself",
             Listing::Failed("Too many levels of symbolic links"),
         ),
+        (
+            "link-to-itself/under",
+            Listing::Unresolved("link-to-itself"),
+        ),
+        ("stub/git/under", Listing::Unresolved("stub/git")),
     ] {
         let prefix = root.join(name);
         judged(&prefix, listing, built(&prefix));
@@ -1052,6 +1070,82 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
         std::fs::read_to_string(closed.join("lib/librte_net_stale.a")).unwrap(),
         "!<arch>\n"
     );
+    let under = unsearched.join("under");
+    std::fs::set_permissions(&unsearched, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listing = match std::fs::symlink_metadata(&under) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Listing::Empty,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            Listing::Unresolved("mode-0600")
+        }
+        other => std::panic!("{}: {other:?}", under.display()),
+    };
+    let build = built(&under);
+    std::fs::set_permissions(&unsearched, std::fs::Permissions::from_mode(0o700)).unwrap();
+    judged(&under, listing, build);
+    assert!(std::fs::read_dir(&unsearched).unwrap().next().is_none());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// `native/install.sh build` stops before `git clone` when the path of MIDR_EL1 runs through a
+/// self-referential link or an executable file, and reports the register's path with that entry.
+/// A register that is a self-referential link exists, so the build reports the failed read.
+#[test]
+fn the_build_stops_before_it_clones_when_the_lookup_or_the_read_of_midr_el1_fails() {
+    let root = crate::generators_tests::scratch("install-register");
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    executable(&stub, "git", "touch \"$(dirname \"$0\")/cloned\"\nexit 1\n");
+    std::os::unix::fs::symlink("link-to-itself", root.join("link-to-itself")).unwrap();
+    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
+    let unresolved = |name: &str, ancestor: &str| {
+        std::format!(
+            "install.sh: {} cannot be looked up: {} stands in its path and is no directory this user can \
+             search",
+            root.join(name).display(),
+            root.join(ancestor).display()
+        )
+    };
+    for (name, reason) in [
+        (
+            "link-to-itself/midr_el1",
+            unresolved("link-to-itself/midr_el1", "link-to-itself"),
+        ),
+        (
+            "stub/git/midr_el1",
+            unresolved("stub/git/midr_el1", "stub/git"),
+        ),
+        (
+            "link-to-itself",
+            std::format!(
+                "install.sh: reading {} failed",
+                root.join("link-to-itself").display()
+            ),
+        ),
+    ] {
+        let prefix = root.join("prefix");
+        let output = Command::new("bash")
+            .args([
+                "-c",
+                r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
+            ])
+            .arg(script())
+            .arg(root.join(name))
+            .arg(&prefix)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}: {stderr}");
+        assert!(stderr.contains(&reason), "{name}: {stderr}");
+        assert!(
+            read_if_present(&stub.join("cloned")).is_none(),
+            "{name}: the refused build reached git clone"
+        );
+        assert!(
+            !prefix.exists(),
+            "{name}: the refused build made its prefix"
+        );
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 

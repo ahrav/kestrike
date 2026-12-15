@@ -15,6 +15,9 @@
 # lineage measures this build's archives alone.
 # `build` lists an existing PREFIX before it clones, and refuses one whose
 # listing fails or shows an entry.
+# If both `-e` and `-L` fail for PREFIX or MIDR_EL1, `build` treats the path
+# as absent when the nearest existing ancestor is a directory the build user
+# can search. Under any other ancestor `build` stops before it clones.
 #
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
@@ -97,6 +100,16 @@ absolute() {
   done
 }
 
+# `absent` returns 1 for an existing entry, including a dangling symlink. If both entry tests fail, `absent`
+# returns 0 when the nearest existing ancestor is a searchable directory and calls `die` otherwise.
+absent() {
+  local dir=$1
+  [ ! -e "$1" ] && [ ! -L "$1" ] || return 1
+  until dir=$(dirname -- "$dir"); [ -e "$dir" ] || [ -L "$dir" ]; do :; done
+  [ -d "$dir" ] && [ -x "$dir" ] \
+    || die "$1 cannot be looked up: $dir stands in its path and is no directory this user can search"
+}
+
 patches() {
   (shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
     | sha256sum | cut -c1-64
@@ -104,7 +117,7 @@ patches() {
 
 dpdk_platform() {
   local midr
-  [ -e "$MIDR_EL1" ] || return 0
+  ! absent "$MIDR_EL1" || return 0
   # The format check maps NUL to SOH, because Bash drops NUL bytes from a command substitution.
   midr=$(tr '\0' '\1' < "$MIDR_EL1") || die "reading $MIDR_EL1 failed"
   [[ $midr =~ ^0x[0123456789abcdefABCDEF]{1,16}$ ]] \
@@ -252,7 +265,7 @@ build() (
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
   # `build` can infer that PREFIX is empty from an empty listing only when `ls` succeeds. `ls -q` writes a line feed
   # of a name as `?`, so a name made of line feeds survives the command substitution.
-  if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+  if ! absent "$prefix"; then
     entries=$(ls -Aq -- "$prefix" 2>&1) \
       || die "$prefix cannot be listed (${entries:-ls exited $?}); the controlled build installs into a PREFIX it lists as empty"
     [ -z "$entries" ] || die "$prefix is occupied; the controlled build installs into an empty PREFIX"
