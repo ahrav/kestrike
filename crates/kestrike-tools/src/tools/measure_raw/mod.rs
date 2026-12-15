@@ -1,3 +1,9 @@
+//! `measure-raw` measures a cell in raw mode.
+//!
+//! ```sh
+//! bash scripts/tool.sh measure-raw
+//! ```
+
 pub const NAME: &str = "measure-raw";
 
 #[cfg(all(
