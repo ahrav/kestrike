@@ -304,18 +304,24 @@ fn a_read_leaves_no_descriptor_open() {
 fn an_open_with_a_flag_outside_the_admitted_set_is_refused_ahead_of_the_call() {
     let scratch = Scratch::new("register-flags");
     let directory = fs::File::open(&scratch.0).unwrap();
-    for flags in [
+    let mut refused = vec![
         libc::O_CREAT,
         libc::O_CREAT | libc::O_DIRECTORY,
         libc::O_WRONLY,
         libc::O_TRUNC,
-    ] {
+    ];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    refused.extend([libc::O_TMPFILE, libc::O_TMPFILE | libc::O_WRONLY]);
+    for flags in refused {
         let refused = open_at(Some(&directory), c"made", flags).unwrap_err();
         assert_eq!(
             refused.kind(),
             std::io::ErrorKind::InvalidInput,
             "{flags:#o}"
         );
+        // An error of the system call carries the call's `errno`, and `EINVAL` has the kind
+        // `InvalidInput` too.
+        assert_eq!(refused.raw_os_error(), None, "{flags:#o}");
     }
     assert!(fs::symlink_metadata(scratch.0.join("made")).is_err());
 
