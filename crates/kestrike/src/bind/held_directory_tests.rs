@@ -6,8 +6,15 @@ use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::time::Duration;
 
-use super::held_directory::HeldDirectory;
+use super::configfs_pin_tests::{
+    MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
+};
+use super::fixture::not_run;
+use super::held_directory::{HeldDirectory, Place};
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(&std::env::temp_dir(), &format!("held-{name}"), 0o700)
@@ -75,6 +82,89 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
 }
 
 #[test]
+fn the_parent_is_the_directory_above_the_held_one_where_it_stands_and_the_root_is_its_own() {
+    let dir = scratch("parent");
+    let (first, second) = (dir.join("first"), dir.join("second"));
+    fs::create_dir_all(first.join("held")).unwrap();
+    fs::create_dir(&second).unwrap();
+    let held = HeldDirectory::open(&first.join("held")).unwrap();
+    let above = |directory: &Path| {
+        let parent = held.parent().unwrap();
+        parent.is(&fs::metadata(directory).unwrap()).unwrap()
+    };
+    let before = (above(&first), above(&second));
+    fs::rename(first.join("held"), second.join("held")).unwrap();
+    let after = (above(&first), above(&second));
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let own = root
+        .parent()
+        .unwrap()
+        .is(&root.metadata().unwrap())
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (before, after, own),
+        ((true, false), (false, true), true),
+        "(the parent is (`first`, `second`) before the held directory moves, the same behind its move, the \
+         root's parent is the root)"
+    );
+}
+
+#[test]
+fn a_place_is_the_directory_s_device_and_inode_with_the_id_of_its_mount() {
+    use std::os::unix::fs::MetadataExt;
+    fn listed(held: &HeldDirectory) -> u64 {
+        let info = held
+            .anchored()
+            .to_str()
+            .unwrap()
+            .replace("/fd/", "/fdinfo/");
+        let info = fs::read_to_string(info).unwrap();
+        let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:\t"));
+        id.unwrap().parse().unwrap()
+    }
+    let dir = scratch("place");
+    fs::create_dir(dir.join("held")).unwrap();
+    let held = HeldDirectory::open(&dir.join("held")).unwrap();
+    let other = HeldDirectory::open(Path::new("/proc")).unwrap();
+    let (place, above, elsewhere) = (
+        held.place().unwrap(),
+        held.parent().unwrap().place().unwrap(),
+        other.place().unwrap(),
+    );
+    let meta = fs::metadata(dir.join("held")).unwrap();
+    let listed = (listed(&held), listed(&other));
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let own = root.parent().unwrap().place().unwrap() == root.place().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_ne!(
+        listed.0, listed.1,
+        "the premise: the kernel lists the scratch directory and `/proc` on two mounts"
+    );
+    let twin = Place {
+        mount: place.mount ^ 1,
+        ..place
+    };
+    assert_ne!(
+        place, twin,
+        "two places of one device and inode whose mount IDs differ"
+    );
+    assert_eq!(
+        (
+            (place.dev, place.ino),
+            (place.mount, elsewhere.mount),
+            place.mount == above.mount,
+            place == above,
+            own
+        ),
+        ((meta.dev(), meta.ino()), listed, true, false, true),
+        "((the place's device and inode), (its mount ID, the mount ID of `/proc`'s place) against the IDs \
+         the kernel lists for the two descriptors, it shares its parent's mount ID, it equals its parent's \
+         place, the root's place equals its parent's)"
+    );
+}
+
+#[test]
 fn a_path_that_continues_past_its_last_name_or_has_none_holds_no_directory() {
     let dir = scratch("containing");
     fs::write(dir.join("record"), b"kept").unwrap();
@@ -134,5 +224,179 @@ fn a_record_write_under_a_name_that_is_no_single_component_touches_no_staging_en
     assert_eq!(
         seen, expected,
         "(name, the write, (the sentinel's bytes, its inode))"
+    );
+}
+
+#[test]
+fn a_place_is_taken_only_from_an_answer_that_holds_the_mount_id_and_the_inode() {
+    let answer = |mask: u32| {
+        // SAFETY: `statx` is a record of plain integers, for which zero is a valid value.
+        let mut found: libc::statx = unsafe { std::mem::zeroed() };
+        (found.stx_mask, found.stx_mnt_id, found.stx_ino) = (mask, 7, 9);
+        (found.stx_dev_major, found.stx_dev_minor) = (8, 1);
+        Place::read(&found).map_err(|error| error.kind())
+    };
+    let whole = libc::STATX_MNT_ID | libc::STATX_INO;
+    let read = [
+        0,
+        libc::STATX_INO,
+        libc::STATX_MNT_ID,
+        libc::STATX_BASIC_STATS,
+        whole,
+        whole | libc::STATX_BASIC_STATS,
+    ]
+    .map(answer);
+    let place = Place {
+        mount: 7,
+        dev: libc::makedev(8, 1),
+        ino: 9,
+    };
+    let refused = Err(ErrorKind::Unsupported);
+    assert_eq!(
+        read,
+        [refused, refused, refused, refused, Ok(place), Ok(place)],
+        "the place read from an answer whose mask holds (nothing, the inode alone, the mount ID alone, the \
+         basic fields, which hold the inode and no mount ID, both, both among the basic fields)"
+    );
+}
+
+fn statx_error(path: &Path, flags: libc::c_int) -> Option<i32> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: `path` is NUL-terminated and outlives the call, and `found` is writable for one `statx` record.
+    let result = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            flags,
+            libc::STATX_INO,
+            found.as_mut_ptr(),
+        )
+    };
+    (result != 0).then(|| std::io::Error::last_os_error().raw_os_error().unwrap())
+}
+
+/// Installs a seccomp filter that returns `EIO` for every `statx` of the calling thread whose flags lack
+/// `AT_STATX_DONT_SYNC`. The filter lasts for the thread's life.
+fn fail_a_statx_without_dont_sync() {
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    // `seccomp_data` holds the system call's number in its first word and the call's third argument, the
+    // `statx` flags, in the 64-bit word at offset 32, low half first on a little-endian target.
+    let flags = if cfg!(target_endian = "big") { 36 } else { 32 };
+    let filter = [
+        statement(load, 0, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            0,
+            3,
+            libc::SYS_statx as u32,
+        ),
+        statement(load, 0, 0, flags),
+        statement(
+            libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K,
+            1,
+            0,
+            libc::AT_STATX_DONT_SYNC as u32,
+        ),
+        statement(
+            libc::BPF_RET,
+            0,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::EIO as u32,
+        ),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    crate::seccomp::install(&filter, 0);
+}
+
+/// A dedicated child isolates filter installation from the test runner.
+#[test]
+fn a_place_is_read_by_a_statx_that_carries_dont_sync() {
+    crate::exact_child::run(
+        "bind::held_directory_tests::a_place_is_read_by_a_statx_that_carries_dont_sync",
+        CHILD_DEADLINE,
+        || {
+            let dir = scratch("dont-sync");
+            let held = HeldDirectory::open(&dir).unwrap();
+            let unfiltered = held.place().map_err(|error| error.raw_os_error());
+            let filtered = std::thread::scope(|scope| {
+                let filtered = scope.spawn(|| {
+                    fail_a_statx_without_dont_sync();
+                    (
+                        statx_error(&dir, 0),
+                        statx_error(&dir, libc::AT_STATX_DONT_SYNC),
+                        held.place().map_err(|error| error.raw_os_error()),
+                    )
+                });
+                filtered.join().unwrap()
+            });
+            fs::remove_dir_all(&dir).unwrap();
+            assert!(unfiltered.is_ok(), "premise: {unfiltered:?}");
+            assert_eq!(
+                filtered,
+                (Some(libc::EIO), None, unfiltered),
+                "under the filter: (the premise, a statx with no flag fails, the premise, a statx with \
+                 `AT_STATX_DONT_SYNC` passes, the place)"
+            );
+        },
+    );
+}
+
+const ANOTHER_FILE: i32 = 20;
+const ONE_MOUNT: i32 = 21;
+const EQUAL_PLACES: i32 = 22;
+
+fn bound_places(first: &Path, second: &Path) -> i32 {
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    if let Err(code) = mount_code(first, second, c"", libc::MS_BIND) {
+        return code;
+    }
+    let [first, second] =
+        [first, second].map(|path| HeldDirectory::open(path).unwrap().place().unwrap());
+    if (first.dev, first.ino) != (second.dev, second.ino) {
+        ANOTHER_FILE
+    } else if first.mount == second.mount {
+        ONE_MOUNT
+    } else if first == second {
+        EQUAL_PLACES
+    } else {
+        0
+    }
+}
+
+#[test]
+fn a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode() {
+    crate::exact_child::run(
+        "bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode",
+        CHILD_DEADLINE,
+        || {
+            let dir = scratch("bound");
+            let (first, second) = (dir.join("first"), dir.join("second"));
+            fs::create_dir(&first).unwrap();
+            fs::create_dir(&second).unwrap();
+            let outcome = in_a_copy(|| bound_places(&first, &second));
+            fs::remove_dir_all(&dir).unwrap();
+            match outcome {
+                0 => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                MOUNT_FAILED => {
+                    panic!("premise: the bind fails with an error other than a refusal")
+                }
+                ANOTHER_FILE => panic!("premise: the bind has the device and inode of its source"),
+                ONE_MOUNT => panic!("the places of the two paths carry one mount ID"),
+                EQUAL_PLACES => {
+                    panic!("two places of one device and inode on two mounts are equal")
+                }
+                code => panic!("the copy exited {code}"),
+            }
+        },
     );
 }
