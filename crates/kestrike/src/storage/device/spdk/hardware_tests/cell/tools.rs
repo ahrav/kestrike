@@ -1,4 +1,4 @@
-//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. A separate thread reads each run's output, so the command's thread reads its clock and kills the tool while a read of the pipe stays blocked. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default.
+//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. A separate thread reads each run's output, so the command's thread reads its clock and kills the tool while a read of the pipe stays blocked. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default. [`Pinned`] holds the judge's copy of the targets file, a second sealed memory file whose digest, read back through the sealed descriptor, is the run's `targets_sha256`.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -151,9 +151,7 @@ pub(crate) fn imaged(
     if image.read_exact_at(&mut magic, 0).is_err() || &magic != b"\x7fELF" {
         return Err(Unpinned::File);
     }
-    let sha256 = (image.seek(SeekFrom::Start(0)))
-        .and_then(|_| sha256_through(&image))
-        .map_err(step("read"))?;
+    let sha256 = sha256_at(&image, meta.len()).map_err(step("read"))?;
     Ok((image, sha256))
 }
 
@@ -210,21 +208,45 @@ impl Tools {
     }
 }
 
-/// `Pinned` holds a copy of an input file's bytes in an anonymous memory file whose seals refuse every write, growth and shrinking through any descriptor. A reader of [`Pinned::path`] therefore reads the copied bytes while the `Pinned` lives, whatever is written at the input's own path.
-pub(crate) struct Pinned(File);
+/// `Pinned` keeps a sealed copy of the bytes it is given readable through [`Pinned::path`] for its lifetime. Its SHA-256 digest covers the bytes read back from that copy.
+pub(crate) struct Pinned {
+    copy: File,
+    sha256: String,
+}
 
 impl Pinned {
     pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
-        let mut image = memory_file(anonymous)?;
-        image.write_all(bytes)?;
-        sealed(&image)?;
-        Ok(Self(image))
+        Self::written(memory_file(anonymous)?, bytes)
+    }
+
+    /// `copy` must admit seals. `written` writes at `copy`'s current offset, or at its end in append mode. Appending to a nonempty `copy` makes its length exceed `bytes.len()`, so [`Pinned::sealed_as`] returns `InvalidData`.
+    pub(crate) fn written(mut copy: File, bytes: &[u8]) -> io::Result<Self> {
+        copy.write_all(bytes)?;
+        Self::sealed_as(copy, bytes)
+    }
+
+    /// `sealed_as` seals `copy` and returns `InvalidData` before reading its contents if its length differs from `bytes.len()`. For equal lengths, it hashes the sealed copy at explicit offsets from 0 to its checked length, whatever offset another handle of the open file sets. A SHA-256 mismatch returns `InvalidData`; on success, `Pinned` keeps the sealed copy and its checked digest.
+    pub(crate) fn sealed_as(copy: File, bytes: &[u8]) -> io::Result<Self> {
+        sealed(&copy)?;
+        let length = copy.metadata()?.len();
+        if u64::try_from(bytes.len()).ok() != Some(length) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let sha256 = sha256_at(&copy, length)?;
+        if sha256 != sha256_of(bytes) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self { copy, sha256 })
     }
 
     /// The copy's path under this process's number in `/proc`, which a child of this process opens after its `execve` closed the descriptor.
     pub(crate) fn path(&self) -> PathBuf {
-        let (process, descriptor) = (std::process::id(), self.0.as_raw_fd());
+        let (process, descriptor) = (std::process::id(), self.copy.as_raw_fd());
         PathBuf::from(format!("/proc/{process}/fd/{descriptor}"))
+    }
+
+    pub(crate) fn sha256(&self) -> &str {
+        &self.sha256
     }
 }
 
@@ -276,6 +298,32 @@ pub(crate) fn sha256_through(file: &File) -> io::Result<String> {
     match sha256_within(file, u64::MAX, &mut || true)? {
         Hashed::Whole(digest) => Ok(digest),
         Hashed::Longer | Hashed::Late => Err(io::ErrorKind::FileTooLarge.into()),
+    }
+}
+
+/// `sha256_at` hashes the first `length` bytes of `file` at explicit offsets starting at 0 and keeps the file offset that its handles share. A premature end of the file returns `UnexpectedEof`. When `length` is 0, `sha256_at` probes a read at offset 0: a read error propagates, and a successful probe yields the empty input's digest.
+fn sha256_at(file: &File, length: u64) -> io::Result<String> {
+    sha256_read_at(|block, at| file.read_at(block, at), length)
+}
+
+/// `sha256_read_at` implements [`sha256_at`] using `read` as a positional reader. It retries `Interrupted` even when `length` is 0. Before `length`, a zero-byte read yields `UnexpectedEof`; after a positive short read, hashing resumes at the next unread byte.
+pub(crate) fn sha256_read_at(
+    mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+    length: u64,
+) -> io::Result<String> {
+    let (mut hasher, mut block, mut at) = (Sha256::new(), vec![0; BLOCK], 0);
+    loop {
+        let most = usize::try_from(length - at).map_or(BLOCK, |left| left.min(BLOCK));
+        let taken = match read(&mut block[..most.max(1)], at) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(0) if at < length => return Err(io::ErrorKind::UnexpectedEof.into()),
+            taken => taken?.min(most),
+        };
+        hasher.update(&block[..taken]);
+        at += taken as u64;
+        if at >= length {
+            return Ok(hex(&hasher.finalize()));
+        }
     }
 }
 
