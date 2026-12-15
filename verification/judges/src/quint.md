@@ -79,10 +79,15 @@ the tool's sha256. A `PATH` that is not UTF-8 is refused. The receipt records th
 each, the file that `quint`'s link names for `quint`. Where `JUDGE_NODE` names a `node`, the
 judge puts its directory first on the `PATH` of every phase, the probes included, and the
 command in the receipt holds that `PATH`. Each Quint phase writes its streams straight into its
-evidence files (`Sink::File`), since Node.js drops queued pipe output at `process.exit`.
+evidence files (`Sink::File`), since Node.js drops queued pipe output at `process.exit`. A
+process that `quint` starts and that moves to another process group can write into those files
+after the phase ends: the judge decides on the bytes it reads at the phase's end, a replay reads
+the files as they stand then, and the receipt holds no digest of them. That is a stated limit of
+the Quint lane, as the crate's README states for every `Sink::File` phase.
 
 ## Receipt inputs
 
 The sha256 of the case module, of every tracked `.qnt` file under `quint/`, and of
-`verification/quint/package-lock.json`. The case module the plan reads must stand among the
-copy's inputs with the same sha256, so an untracked or changed case module is refused.
+`verification/quint/package-lock.json`. Each file the declaration check reads, the case module
+and every model it imports, must stand among the copy's inputs with the sha256 of the bytes the
+check read, so an untracked or changed case module or model is refused.
