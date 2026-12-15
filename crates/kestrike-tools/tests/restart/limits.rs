@@ -109,7 +109,7 @@ fn restarted(case: &str) -> Command {
 /// [`WINDOW`], fails unless that run passes and claims its start, and returns `false`. A case
 /// runs its body behind `alone` so that no other test thread forks while the body's child holds
 /// its pipes.
-fn alone(case: &str, at: &str) -> bool {
+pub(crate) fn alone(case: &str, at: &str) -> bool {
     if started_again(at).is_some() {
         return true;
     }

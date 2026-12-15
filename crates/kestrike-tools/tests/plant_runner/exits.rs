@@ -1009,6 +1009,10 @@ fn ended(child: &mut std::process::Child, what: &str) -> std::process::ExitStatu
     }
 }
 
+const REFUSED: &str =
+    "plant_runner::exits::a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup";
+const REFUSED_AT: &str = "KESTRIKE_TOOLS_PLANT_RUNNER_REFUSED_LINE";
+
 /// A standard error that refuses the first progress line ends the run after its cleanup: exit 4, each
 /// plant's worktree removed and unlisted, and no score. The line is that of `p-stale`, whose patch
 /// does not apply; `p-miss`, whose patch applies, waits for its proof, and the run starts no proof
@@ -1017,6 +1021,9 @@ fn ended(child: &mut std::process::Child, what: &str) -> std::process::ExitStatu
 /// and the write that is refused is a progress line's.
 #[test]
 fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
+    if !crate::restart::alone(REFUSED, REFUSED_AT) {
+        return;
+    }
     let mut fx = Fixture::new();
     let (arrived, gate) = (fx.scratch.join("arrived"), fx.scratch.join("gate"));
     let (name, path) = fx.git_shim(

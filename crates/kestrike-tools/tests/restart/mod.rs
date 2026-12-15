@@ -43,6 +43,8 @@ pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
 #[cfg(target_os = "linux")]
 pub(crate) use holder::Holder;
 #[cfg(target_os = "linux")]
+pub(crate) use limits::alone;
+#[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
     without_token, without_token_under, without_token_with, wrapper_starts_its_role,
