@@ -163,8 +163,8 @@ to this rule: `DIR` is a new directory outside the committed fixtures, every
 ancestor of `DIR` is writable by the maintainer alone, and the run's umask,
 such as 022, leaves the tree the writer creates writable by its owner alone.
 A default POSIX ACL on the directory under which the writer creates that
-tree is inherited by the tree in place of the umask, so the maintainer gives
-`DIR` a parent with no default ACL.
+tree is inherited by the tree in place of the umask, so the nearest existing
+ancestor of `DIR` holds no default ACL.
 Give `QUINT` as an absolute path: the writer starts Quint inside each work
 directory, so a relative path resolves from there, and so does each relative
 or empty entry of `PATH` that a bare name is searched through. For each

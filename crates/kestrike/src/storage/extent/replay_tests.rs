@@ -3,11 +3,13 @@
 //! Each model step executes a production reservation or return. Replay checks the outcome and allocated start against the recorded event, reservation length against requested units, and maximal free runs, indexed runs, and drop count against model state. The allocator's `check` runs after every step.
 //! A reservation's outcome is `Indexed` when a run the index held before the call holds the reservation and `Fallback` otherwise, and a return's is `Joined` when a free unit bordered the extent before the call and `Alone` otherwise; both read the allocator's tables before the call.
 //!
-//! The model's `held` set is the replay's premise: it returns only extents the trace reserved, or extents the model refuses. Its `misplaced` history stays inside the model, where `safety` checks it as each trace is generated.
+//! For each return with a recorded outcome other than `NotHeld`, the replay must remove the matching `(start, length)` from `reserved` or fail. During trace generation, the model's `safety` check examines its `misplaced` history.
 //! Visits, budgets, the ledger's terms and the placeable count are outside the model; the replay funds each reservation with the allocator's own bound, leaves visits to the allocator's debug bounds and the ledger and placeable count to `check`.
 //!
 //! `bash scripts/tool.sh extent_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: four directed recipes and six traces of twenty-four steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! The replay is evidence for exactly the schedules these traces record.
+//!
+//! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
 
 use std::collections::BTreeSet;
 
@@ -127,6 +129,20 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 /// # Errors
 ///
 /// A trace that fails to parse or whose model digest or length is wrong; otherwise the first step whose action name, outcome, placed start, returned length, free runs, indexed runs or drop count differ from the model's state, named with its index.
+///
+/// A trace number that `plain` cannot take as a `u64` fails the trace as `fixture number` before any state replays.
+///
+/// `replay` requires state 0 to record `init`, each recorded length to fit a `u32`, and each return's start and length to sum within `u64` and to pass `ExtentLocator::new`; on failure the error names the state.
+///
+/// `someReserve` and `someRelease` draw lengths from `1..=3`, and `someRelease` draws starts from `0..=8`; for a step of the model's own `step` with a value outside its draw, `replay` reports the state index and the value.
+///
+/// A return whose recorded outcome is other than `NotHeld` fails at its state when its start and length match no extent of `reserved`.
+///
+/// A state whose free units hold `u64::MAX` fails as `model free units overflow`, the error of `free_runs`.
+///
+/// # Panics
+///
+/// `replay` panics if a field read by `n` is missing or has a non-integer value, if `as_u64` returns `None` for a model free unit, or if the allocator's `check` finds one of its module's invariants broken.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -156,6 +172,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     )
     .map_err(|error| format!("{error:?}"))?;
     let mut reached = Vec::new();
+    // `reserved` stores the `(start, length)` of each extent the replay still holds.
+    let mut reserved: BTreeSet<(u64, u32)> = BTreeSet::new();
     for (i, state) in states.iter().enumerate() {
         let model = &state[STATE];
         let ev = &model["ev"];
@@ -175,9 +193,14 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         let (start, len) = (n(ev, "start"), n(ev, "len"));
         let length = u32::try_from(len)
             .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
-        if drawn.is_some() && act == "reserve" && !(1..=3).contains(&len) {
+        if drawn.is_some() && matches!(act, "reserve" | "release") && !(1..=3).contains(&len) {
             return Err(format!(
-                "reserve at {i}: the model's step draws no length {len}"
+                "{act} at {i}: the model's step draws no length {len}"
+            ));
+        }
+        if drawn.is_some() && act == "release" && start > UNITS {
+            return Err(format!(
+                "release at {i}: the model's step draws no start {start}"
             ));
         }
         let outcome: String = match act {
@@ -201,28 +224,38 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                     Ok((_, held)) if held != units => {
                         return Err(format!("reserve at {i}: len {held}"));
                     }
-                    Ok(_) if indexed => "Indexed".into(),
-                    Ok(_) => "Fallback".into(),
+                    Ok(extent) => {
+                        reserved.insert(extent);
+                        if indexed { "Indexed" } else { "Fallback" }.into()
+                    }
                     Err(ExtentRefusal::NoFit { .. }) => "NoFit".into(),
                     Err(error) => return Err(format!("reserve at {i}: {error:?}")),
                 }
             }
-            "release" if driver == Driver::ReturnDropped && res != "NotHeld" => res.into(),
             "release" => {
                 let end = start.checked_add(len).ok_or_else(|| {
                     format!("release at {i}: start {start} plus length {len} overflows")
                 })?;
                 let locator = ExtentLocator::new(start, length)
                     .map_err(|error| format!("release at {i}: {error:?}"))?;
-                let free = allocator.free_set();
-                let bordered = free
-                    .iter()
-                    .any(|run| run.0 + run.1 == start || run.0 == end);
-                match allocator.release(locator, HeldPhase::Reserved, 0) {
-                    Ok(()) if bordered => "Joined".into(),
-                    Ok(()) => "Alone".into(),
-                    Err(ExtentStateError::NotHeld) => "NotHeld".into(),
-                    Err(error) => return Err(format!("release at {i}: {error:?}")),
+                if res != "NotHeld" && !reserved.remove(&(start, length)) {
+                    return Err(format!(
+                        "release at {i}: the replay reserved no extent at {start} of length {len}"
+                    ));
+                }
+                if driver == Driver::ReturnDropped && res != "NotHeld" {
+                    res.into()
+                } else {
+                    let free = allocator.free_set();
+                    let bordered = free
+                        .iter()
+                        .any(|run| run.0 + run.1 == start || run.0 == end);
+                    match allocator.release(locator, HeldPhase::Reserved, 0) {
+                        Ok(()) if bordered => "Joined".into(),
+                        Ok(()) => "Alone".into(),
+                        Err(ExtentStateError::NotHeld) => "NotHeld".into(),
+                        Err(error) => return Err(format!("release at {i}: {error:?}")),
+                    }
                 }
             }
             action => return Err(format!("action {i}: unknown action {action}")),
@@ -512,5 +545,36 @@ fn negative_control_a_seeded_reservation_outside_the_models_draw_fails_at_its_st
     assert_eq!(
         longer,
         Err("reserve at 6: the model's step draws no length 4".into())
+    );
+}
+
+#[test]
+fn negative_control_a_seeded_return_outside_the_models_draw_fails_at_its_state() {
+    // State 1 of step_a records a `someRelease` of start 1 and length 2 with the outcome `NotHeld`.
+    let release = |field: &str, value: u64| {
+        edited("step_a", Driver::Faithful, |trace| {
+            trace["states"][1][STATE]["ev"][field] =
+                serde_json::json!({ "#bigint": value.to_string() });
+        })
+    };
+    assert_eq!(
+        release("len", 4),
+        Err("release at 1: the model's step draws no length 4".into())
+    );
+    assert_eq!(
+        release("start", 9),
+        Err("release at 1: the model's step draws no start 9".into())
+    );
+}
+
+#[test]
+fn negative_control_a_return_of_an_extent_the_replay_never_reserved_fails_at_its_state() {
+    // State 7 of fullIndexDrop records a return of start 0 and length 1 with the outcome `Alone`.
+    let joined = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        trace["states"][7][STATE]["ev"]["len"] = serde_json::json!({ "#bigint": "2" });
+    });
+    assert_eq!(
+        joined,
+        Err("release at 7: the replay reserved no extent at 0 of length 2".into())
     );
 }

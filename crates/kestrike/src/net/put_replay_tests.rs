@@ -8,7 +8,9 @@
 //! commands, or a successor upload of the same key from peer 0 and its one
 //! write's terminal. The replay holds every write command at its submission
 //! and ends it only at the model's terminal step, as written or as a device
-//! error. After every step it requires the PUT frames the owner sent each
+//! error. Each trace starts on a fresh scene, which stands for state 0: the
+//! result `reached` labels state 0 `init`, and the checks start at state 1.
+//! After every step the replay requires the replies' projection (each reply's kind, a READY's grant, an ACK's base, an error's status) of what the owner sent each
 //! peer, the owner's live upload count, the device's outstanding commands and
 //! the key's visibility to match the model state. At the DATA where the
 //! model submits both ranges, the replay attributes the upload's two write
@@ -19,6 +21,8 @@
 //! model published. Range 0 of the model is the write that carries the
 //! record's header, the command at the lower device offset, and range 1 the
 //! other; the replay requires the submission order the model records.
+//!
+//! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
 //!
 //! The model's revoked upload ends `Contended` at a new fragment only when
 //! the fragment extends the cumulative base, which is when the owner hands
@@ -44,6 +48,12 @@ const MODEL: &[u8] = include_bytes!("../../../../quint/put.qnt");
 const STATE: &str = "putCase::put::st";
 /// The key every trace uploads.
 const NAME: u8 = 5;
+/// The states `quint/put.qnt` gives a range in `ws`.
+const RANGE_STATES: [&str; 4] = ["none", "submitted", "written", "failed"];
+/// The values of the model's `stage`.
+const STAGES: [&str; 5] = ["idle", "authority", "ready", "draining", "ended"];
+/// The values of the model's `succ`.
+const SUCCESSORS: [&str; 4] = ["none", "writing", "published", "failed"];
 
 macro_rules! fixtures {
     ($($name:literal),* $(,)?) => {
@@ -108,13 +118,57 @@ fn n(v: &Value, key: &str) -> u64 {
 }
 
 /// The model's `ws`: the state of ranges 0 and 1.
-fn ranges(model: &Value) -> [&str; 2] {
-    let rows = model["ws"]["#map"].as_array().unwrap();
-    let mut states = [""; 2];
+///
+/// # Errors
+///
+/// `ws` must hold an ITF map with one `[key, state]` pair for each of the two keys, 0 and 1, and each `state` must belong to [`RANGE_STATES`]. On failure, the error names `ws` and the malformed value, row or key, or the missing or repeated key.
+fn ranges(model: &Value) -> Result<[&str; 2], String> {
+    let rows = model["ws"]["#map"]
+        .as_array()
+        .ok_or_else(|| format!("ws {}", model["ws"]))?;
+    let mut states = [None; 2];
     for row in rows {
-        states[row[0].as_u64().unwrap() as usize] = row[1].as_str().unwrap();
+        let Some([key, state]) = row.as_array().map(Vec::as_slice) else {
+            return Err(format!("ws row {row}"));
+        };
+        let range = key
+            .as_u64()
+            .filter(|range| *range < 2)
+            .ok_or_else(|| format!("ws key {key}"))?;
+        let state = state
+            .as_str()
+            .filter(|state| RANGE_STATES.contains(state))
+            .ok_or_else(|| format!("ws state {state}"))?;
+        if states[range as usize].replace(state).is_some() {
+            return Err(format!("ws key {range} repeated"));
+        }
     }
-    states
+    match states {
+        [Some(zero), Some(one)] => Ok([zero, one]),
+        [None, _] => Err("ws key 0 missing".into()),
+        [_, None] => Err("ws key 1 missing".into()),
+    }
+}
+
+/// `one_of` requires `model[key]` to be a string in `values`. On failure, the error includes `key` and `model[key]`.
+fn one_of<'m>(model: &'m Value, key: &str, values: &[&str]) -> Result<&'m str, String> {
+    model[key]
+        .as_str()
+        .filter(|text| values.contains(text))
+        .ok_or_else(|| format!("{key} {}", model[key]))
+}
+
+/// The model's `published`: 0 for no upload, 1 for the upload and 2 for its successor.
+///
+/// # Errors
+///
+/// `published` requires an integer in `0..=2`. On failure, the error includes the field and the value.
+fn published_of(model: &Value) -> Result<u64, String> {
+    let published = &model["published"];
+    published
+        .as_u64()
+        .filter(|published| *published <= 2)
+        .ok_or_else(|| format!("published {published}"))
 }
 
 /// The DATA frame of fragment `index` of `object` from `peer`.
@@ -308,7 +362,7 @@ impl Replay {
                 }
                 Self::deliver(scene, 1, &header, &body);
                 let new = self.accepted(scene);
-                let submits = ranges(before) == ["none"; 2] && ranges(model) == ["submitted"; 2];
+                let submits = ranges(before)? == ["none"; 2] && ranges(model)? == ["submitted"; 2];
                 match new[..] {
                     [] if !submits => {}
                     // The model's order is range 1, then range 0: the header's
@@ -426,6 +480,16 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 /// outstanding device commands, delivered range commands or visibility
 /// differ from the model's state, each named with its index; or `read back` when the bytes the key holds at the trace's end are
 /// another upload's than the one the model published.
+///
+/// `replay` requires each number of the trace to be a `#bigint` object of one member whose text parses as a `u64`, or a JSON integer in `u64`; `plain` returns `fixture number` for every other number, before any state replays.
+///
+/// From state 1 on, `replay` requires each event's `ok` to be a boolean, the fragment number of a DATA or a differing DATA and the range number of a terminal to be 0 or 1, and each terminal, of the upload or of its successor, to end a write command the device has yet to deliver; on failure the error names the state.
+///
+/// Starting at state 1, `replay` requires `ws` to map ranges 0 and 1 exactly once each to members of [`RANGE_STATES`], `stage` to belong to [`STAGES`], `succ` to belong to [`SUCCESSORS`], and `published` to be an integer in `0..=2`. Validation errors identify the state index.
+///
+/// # Panics
+///
+/// `replay` panics if an event's `arg` does not yield a `u64`, its `reply` is not a string, or its `reply` is `ACK` and its `base` does not yield a `u64`.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -462,6 +526,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         };
         let idle = scene.control.outstanding();
         let mut reached = vec![("init".to_owned(), String::new())];
+        let mut published = 0;
         let run = (|| {
             for (i, state) in states.iter().enumerate().skip(1) {
                 let model = &state[STATE];
@@ -479,18 +544,17 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if frames != replies(ev) {
                     return Err(format!("{act} at {i}: frames {frames:?}"));
                 }
-                let stage = model["stage"].as_str().ok_or("stage")?;
-                let writing = model["succ"] == "writing";
+                let at = |error: String| format!("{error} at {i}");
+                let stage = one_of(model, "stage", &STAGES).map_err(at)?;
+                let writing = one_of(model, "succ", &SUCCESSORS).map_err(at)? == "writing";
                 let live = u32::from(matches!(stage, "authority" | "ready" | "draining"))
                     + u32::from(writing);
                 if scene.live() != live {
                     return Err(format!("live at {i}: {}", scene.live()));
                 }
-                let outstanding = ranges(model)
-                    .iter()
-                    .filter(|state| **state == "submitted")
-                    .count()
-                    + usize::from(writing);
+                let ws = ranges(model).map_err(at)?;
+                let outstanding =
+                    ws.iter().filter(|state| **state == "submitted").count() + usize::from(writing);
                 if scene.control.outstanding() != idle + outstanding {
                     return Err(format!(
                         "outstanding at {i}: {}",
@@ -498,7 +562,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                     ));
                 }
                 let delivered = delivered(&scene);
-                for (range, state) in ranges(model).iter().enumerate() {
+                for (range, state) in ws.iter().enumerate() {
                     let Some(token) = replay.writes[range] else {
                         continue;
                     };
@@ -508,12 +572,12 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                         return Err(format!("range {range} at {i}: {found}"));
                     }
                 }
-                if scene.visible(NAME) != (n(model, "published") != 0) {
+                published = published_of(model).map_err(at)?;
+                if scene.visible(NAME) != (published != 0) {
                     return Err(format!("visible at {i}: {}", scene.visible(NAME)));
                 }
                 reached.push((act.to_owned(), ev["reply"].as_str().unwrap().to_owned()));
             }
-            let published = n(&states[states.len() - 1][STATE], "published");
             if published != 0 {
                 if replay.raw_peer_0 {
                     scene.reopen(0);
@@ -717,6 +781,47 @@ fn negative_control_an_altered_trace_fails_at_the_altered_state() {
     assert_eq!(
         edited(&|trace| trace["#meta"]["put"]["recipe"][8] = "terminal(0, false)".into()),
         "action 9: recipe"
+    );
+}
+
+#[test]
+fn negative_control_a_value_outside_the_models_fails_by_its_field() {
+    // In `successor` state 9, `stage` is `ended`, `succ` is `published`, `published` is 2, and `ws` maps keys 0 and 1 to `written`.
+    let edited = |edit: &dyn Fn(&mut Value)| {
+        let mut trace: Value = serde_json::from_str(fixture("successor")).unwrap();
+        edit(&mut trace["states"][9][STATE]);
+        replay(&trace.to_string(), Driver::Faithful)
+    };
+    let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+    assert_eq!(
+        edited(&|state| state["ws"]["#map"][1][0] = number(2)),
+        Err("ws key 2 at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| {
+            state["ws"]["#map"].as_array_mut().unwrap().pop();
+        }),
+        Err("ws key 1 missing at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| state["ws"]["#map"][1][0] = number(0)),
+        Err("ws key 0 repeated at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| state["ws"]["#map"][0][1] = "done".into()),
+        Err(r#"ws state "done" at 9"#.into())
+    );
+    assert_eq!(
+        edited(&|state| state["published"] = number(3)),
+        Err("published 3 at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| state["stage"] = "closed".into()),
+        Err(r#"stage "closed" at 9"#.into())
+    );
+    assert_eq!(
+        edited(&|state| state["succ"] = "stored".into()),
+        Err(r#"succ "stored" at 9"#.into())
     );
 }
 

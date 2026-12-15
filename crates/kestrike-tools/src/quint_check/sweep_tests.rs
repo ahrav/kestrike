@@ -1,15 +1,18 @@
 //! Frozen cases supplement the family recordings at the run table boundary.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::case_tests::{array, fields, object, pairs, text};
 use super::{Case, DISPATCH, RUN_TABLE, names_tests, recorded_tests};
 use crate::json::{self, Value};
+use crate::ownership::{Opened, open_regular};
+use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
@@ -27,15 +30,42 @@ pub(super) fn frozen_blob(path: &str) -> &'static str {
     &BLOBS[path]
 }
 
+/// `source_blob` hashes the bytes of `path` under `top` from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular. It rejects FIFOs, directories, sockets and devices before reading. For an absent `.py` path, it returns the blob id from `BLOBS` if present; otherwise it returns `Err("{path}: absent")`.
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
-    match fs::read(top.join(path)) {
-        Ok(bytes) => Ok(blob_id::<sha1::Sha1>(&bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && path.ends_with(".py") => BLOBS
-            .get(path)
-            .cloned()
-            .ok_or_else(|| format!("{path}: {error}")),
-        Err(error) => Err(format!("{path}: {error}")),
-    }
+    let file = match open_regular(&top.join(path)) {
+        Ok(Opened::File(file)) => file,
+        Ok(Opened::Absent) if path.ends_with(".py") => {
+            return BLOBS
+                .get(path)
+                .cloned()
+                .ok_or_else(|| format!("{path}: absent"));
+        }
+        Ok(Opened::Absent) => return Err(format!("{path}: absent")),
+        Ok(Opened::Other) => return Err(format!("{path}: not a regular file")),
+        Err(error) => return Err(format!("{path}: {}", error.error())),
+    };
+    let mut bytes = Vec::new();
+    (&file)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{path}: {error}"))?;
+    Ok(blob_id::<sha1::Sha1>(&bytes))
+}
+
+#[test]
+fn a_source_that_is_a_fifo_fails_before_its_read() {
+    let scratch = Scratch::new("source-blob-fifo");
+    fs::write(scratch.0.join("model.qnt"), b"module m {}\n").unwrap();
+    assert_eq!(
+        source_blob(&scratch.0, "model.qnt"),
+        Ok(blob_id::<sha1::Sha1>(b"module m {}\n"))
+    );
+    let fifo = CString::new(scratch.0.join("fifo.qnt").as_os_str().as_bytes()).unwrap();
+    // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which keeps no pointer.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    assert_eq!(
+        source_blob(&scratch.0, "fifo.qnt"),
+        Err("fifo.qnt: not a regular file".into())
+    );
 }
 
 #[test]
