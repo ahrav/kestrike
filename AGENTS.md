@@ -67,6 +67,23 @@ block device.
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
+- Before pushing a change to a verification ledger or the formal ledger, to
+  the list of ledgers `verification/ledgers.txt`, or to an obligation record,
+  a model or a runner file that a ledger's entry names, run
+  `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
+  `--ledger` it reads each ledger the list names, one path a line, and none
+  while the list is empty; `--ledger <path>`, once for each, names the
+  ledgers it reads in the list's place, as for a ledger the list lacks yet.
+  `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
+  ledger hold. The pointer rule refuses, by name, an entry whose link to a
+  record of `verification/obligations.json` does not resolve, a held status
+  of a lane-backed formal property without its bounds, its record file and
+  its check at a commit the head reaches, a ledger the base holds and the
+  head lacks, and a line the base's list holds and the head's lacks. The
+  hosted admission step runs `admit` with a base and no `--ledger` on every
+  pull request of this repository and every push to `main`, so it reads the
+  listed ledgers. The pre-push hook starts the admission for no change to a
+  ledger or to the list alone, so run it yourself.
 - Before pushing changes to `verification/verus/inventory.json` or any source
   file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the

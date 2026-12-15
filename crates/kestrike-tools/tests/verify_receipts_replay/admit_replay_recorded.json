@@ -821,7 +821,7 @@
     "tool": {
      "code": 0,
      "stderr": "",
-     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base\n",
+     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base --ledger\n\nadmit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\ncheckout's top, and refuses an entry whose link to a record of verification/obligations.json\ndoes not resolve. A verification ledger holds rows, each with the judge that names its record;\na formal ledger holds targets and properties, a property naming its record in intent.ref. A\nfile of another form is refused by name. With no --ledger, admit reads each ledger that a line\nof verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n--base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\nbase of REF and HEAD.\n",
      "written": {}
     }
    }

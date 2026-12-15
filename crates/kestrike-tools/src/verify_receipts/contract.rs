@@ -162,13 +162,17 @@ pub struct Base {
 /// `git_read` starts `git -C <top> <args>` through [`git::spawned`] in `environ` without the
 /// `GIT_PLACES` variables, with piped standard output and standard error and the caller's standard
 /// input, waits for it once and returns its standard output when it exits 0, and `None` for any
-/// other end.
+/// other end. The pointer rule reads each commit through it.
 ///
 /// # Errors
 ///
 /// `git_read` returns the crash `git <first argument> cannot run: <error>` when the start or the
 /// wait for the output fails.
-fn git_read(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Option<Vec<u8>>, Crash> {
+pub(super) fn git_read(
+    top: &Path,
+    environ: &Environ,
+    args: &[&OsStr],
+) -> Result<Option<Vec<u8>>, Crash> {
     let mut given = environ.clone();
     for name in GIT_PLACES {
         remove(&mut given, name);
@@ -206,7 +210,7 @@ fn oversize() -> String {
 /// `listed_blob` returns the object id from a base-tree entry for a regular file of at most
 /// [`READ_LIMIT`] bytes. Its error is the reason the file is unreadable. A symbolic link's blob
 /// stores the target path.
-fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
+pub(super) fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
     if !entry.regular {
         return Err("it is no regular file".to_owned());
     }
@@ -219,7 +223,7 @@ fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
 
 /// `held_json` reads `held`, the bytes of a file of a base's tree, as UTF-8 through
 /// [`strict_json`] with the [`READ_LIMIT`] bound. Its error is the reason the file is unreadable.
-fn held_json(held: &[u8]) -> Result<Value, String> {
+pub(super) fn held_json(held: &[u8]) -> Result<Value, String> {
     if held.len() as u64 > READ_LIMIT {
         return Err(oversize());
     }
@@ -364,10 +368,12 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
 }
 
 /// `Compared` holds the refusals of [`contract_command`], the report members `contract_base` and
-/// `contract_changes`, and [`UNCOMPARED`] as the notice when the call had no base.
+/// `contract_changes`, the merge base compared when the call had a base, and [`UNCOMPARED`] as the
+/// notice when it had none.
 pub struct Compared {
     pub refusals: Vec<Refusal>,
     pub extra: Object,
+    pub commit: Option<String>,
     pub notice: Option<&'static str>,
 }
 
@@ -396,6 +402,7 @@ pub fn contract_command(
         return Ok(Compared {
             refusals: Vec::new(),
             extra,
+            commit: None,
             notice: Some(UNCOMPARED),
         });
     };
@@ -413,11 +420,12 @@ pub fn contract_command(
             Value::Object(row)
         })
         .collect();
-    extra.insert("contract_base", Value::String(base.commit));
+    extra.insert("contract_base", Value::String(base.commit.clone()));
     extra.insert("contract_changes", Value::Array(changes));
     Ok(Compared {
         refusals,
         extra,
+        commit: Some(base.commit.to_string()),
         notice: None,
     })
 }

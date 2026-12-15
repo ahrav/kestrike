@@ -1,9 +1,10 @@
 //! `admit` judges the obligation catalog, the atomic-site census, the intake register, the control
-//! ratchet and, with a base, the catalog's contract against that base, and prints one report. The
-//! catalog's admission and the census also stand ahead of every credit.
+//! ratchet, with a base the catalog's contract against that base, and the ledgers the pointer rule
+//! reads, and prints one report. The catalog's admission and the census also stand ahead of every
+//! credit.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -370,6 +371,7 @@ pub(super) fn crashed(command: &str, fault: &Fault, mut notices: String) -> Outp
 fn judged(
     top: &Path,
     base: Option<&OsStr>,
+    ledgers: &[OsString],
     environ: &Environ,
     notices: &mut String,
 ) -> Result<Output, Fault> {
@@ -396,6 +398,12 @@ fn judged(
         notices.push_str(notice);
         notices.push('\n');
     }
+    let pointed =
+        super::pointer::judgment(top, environ, catalog, ledgers, compared.commit.as_deref())?;
+    for notice in &pointed.notices {
+        notices.push_str(notice);
+        notices.push('\n');
+    }
     let joined = saved_join_only(top, catalog, &checkout.fuzz)?;
     if !joined.is_empty() {
         notices.push_str(&format!(
@@ -407,6 +415,7 @@ fn judged(
     refusals.extend(intake);
     refusals.extend(ratchet);
     refusals.extend(compared.refusals);
+    refusals.extend(pointed.refusals);
     let mut extra = Object::new();
     let records = members(catalog)?
         .get("records")
@@ -422,17 +431,27 @@ fn judged(
     for (key, value) in opened.into_members().chain(compared.extra.into_members()) {
         extra.insert(key, value);
     }
+    if !pointed.read.is_empty() {
+        extra.insert("ledgers", Value::Array(pointed.read));
+    }
     let mut output = Output::emit("admit", refusals, extra);
     output.stderr.insert_str(0, notices);
     Ok(output)
 }
 
-/// `admit` is the command `admit [--base REF]`: the report of [`Checkout::admission`], the intake
-/// register, the control ratchet and the contract against `base`, with exit 0 where none of them
-/// refuses and 1 where one does, or the crash report with exit 2 for a fault.
-pub(super) fn admit(top: &Path, base: Option<&OsStr>, environ: &Environ) -> Output {
+/// `admit` is the command `admit [--base REF] [--ledger PATH]...`: the report of
+/// [`Checkout::admission`], the intake register, the control ratchet, the contract against `base`
+/// and the pointer rule over `ledgers` or the listed ledgers, with exit 0 where none of them
+/// refuses and 1 where one does, or the crash report with exit 2 for a fault. The report holds
+/// the member `ledgers`, the paths read, where the pointer rule read a ledger.
+pub(super) fn admit(
+    top: &Path,
+    base: Option<&OsStr>,
+    ledgers: &[OsString],
+    environ: &Environ,
+) -> Output {
     let mut notices = String::new();
-    judged(top, base, environ, &mut notices)
+    judged(top, base, ledgers, environ, &mut notices)
         .unwrap_or_else(|fault| crashed("admit", &fault, notices))
 }
 

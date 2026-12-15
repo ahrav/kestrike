@@ -211,7 +211,7 @@ fn linked(path: &Path) -> std::io::Result<bool> {
 /// (`Component::Normal`). It rejects a member where a directory of its name below `root` is a
 /// symbolic link, before any write or removal for that member. A file, a link or a directory
 /// replaces a symbolic link at its own path, leaving the link's target unchanged.
-fn plant(root: &Path, files: &Object) -> Result<(), String> {
+pub(super) fn plant(root: &Path, files: &Object) -> Result<(), String> {
     for (name, value) in files.iter() {
         let name = name.to_str().ok_or("a planted name holds a surrogate")?;
         let parts: Vec<_> = Path::new(name).components().collect();
@@ -305,12 +305,31 @@ fn snapshot(root: &Path) -> Tree {
     tree
 }
 
+/// `git` runs `git -C <top> <words>` under [`AUTHOR`] and the caller's `PATH` alone and returns
+/// its standard output, so a commit's id is a function of the files it holds.
+pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
+    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
+    let mut git = Command::new("git");
+    git.arg("-C").arg(top).args(words);
+    git.env_clear().env("PATH", &search).envs(AUTHOR);
+    let run = git
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
+    if !run.status.success() {
+        let said = String::from_utf8_lossy(&run.stderr);
+        return Err(format!(
+            "git {} ended with {}: {said}",
+            words[0], run.status
+        ));
+    }
+    Ok(run.stdout)
+}
+
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
 /// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
-/// and starts from an empty template. Each Git command runs under [`AUTHOR`] and the caller's
-/// `PATH` alone, so the commit's id is a function of the files.
+/// and starts from an empty template.
 fn committed(top: &Path) -> Result<(), String> {
-    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
     for words in [
         &[
             "init",
@@ -324,20 +343,7 @@ fn committed(top: &Path) -> Result<(), String> {
         &["commit", "-q", "-m", "the base"],
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
     ] {
-        let mut git = Command::new("git");
-        git.arg("-C").arg(top).args(words);
-        git.env_clear().env("PATH", &search).envs(AUTHOR);
-        let run = git
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
-        if !run.status.success() {
-            let said = String::from_utf8_lossy(&run.stderr);
-            return Err(format!(
-                "git {} ended with {}: {said}",
-                words[0], run.status
-            ));
-        }
+        git(top, words)?;
     }
     Ok(())
 }

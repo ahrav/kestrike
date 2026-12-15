@@ -1,0 +1,274 @@
+//! The ledgers the pointer rule reads for one `admit`, as one value: the paths the command names
+//! with `--ledger` or, where it names none, the paths the list file [`LIST`] holds, one a line.
+//! [`read`] alone decides the set, so a change of who names the ledgers changes this function
+//! and no rule that reads them. The list is read closed: a listed path that is missing or is no
+//! ledger is refused by name, and a path the base's list holds stays listed.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+
+use super::contract::held_json;
+use super::fault::Fault;
+use super::pointer_links::text;
+use super::pointer_sides::{Side, Tree, plain};
+use super::report::Refusal;
+use crate::json::{Object, Text, Value};
+
+/// The list file's place: each line is the path of one ledger, below the checkout's top.
+pub(super) const LIST: &str = "verification/ledgers.txt";
+/// A `--ledger` value that names no file of the tree or of the base.
+const ARGUMENT: &str = "ledger-argument";
+/// A named or listed file that is no ledger, or whose entries cannot be read by id.
+const FILE: &str = "ledger-file";
+/// A ledger the base holds and the head lacks.
+const DELETED: &str = "ledger-deleted";
+/// A list that is malformed, names a missing path or drops a path the base's list holds.
+const LISTED: &str = "ledger-list";
+const NO_LEDGER: &str = "it is no ledger: a verification ledger holds rows, and a formal ledger holds targets and properties";
+const NO_PATH: &str = "is no path below the checkout's top: parts joined by `/`, none of them empty, `.` or `..`, and no white space or control character";
+const NO_FILE: &str = "is no regular file below the top of the tree";
+const NO_TEXT: &str =
+    "--ledger names a path that is no UTF-8, shown with its unread bytes replaced";
+const GONE: &str = "the base holds this ledger and the head holds no file there";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// A document with `rows`: the ledger of a verification contract.
+    Verification,
+    /// A document with `targets` and `properties`: the formal ledger.
+    Formal,
+}
+
+impl Kind {
+    /// The member whose entries the rule judges.
+    pub(super) fn member(self) -> &'static str {
+        match self {
+            Self::Verification => "rows",
+            Self::Formal => "properties",
+        }
+    }
+
+    /// The word a refusal names such an entry by.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Verification => "row",
+            Self::Formal => "property",
+        }
+    }
+}
+
+/// One ledger of the set: its path below the checkout's top and its document at the head.
+pub(super) struct Ledger {
+    pub path: String,
+    pub kind: Kind,
+    pub doc: Value,
+}
+
+/// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`.
+fn refusal(code: &'static str, record: &str, ledger: &str, reason: &str) -> Refusal {
+    Refusal {
+        code,
+        record: Value::String(Text::from(record)),
+        reason: Text::from(format!("{ledger}: {reason}")),
+    }
+}
+
+/// `refused` is a refusal that names the ledger or the list at `path` as its record.
+pub(super) fn refused(code: &'static str, path: &str, reason: &str) -> Refusal {
+    refusal(code, path, path, reason)
+}
+
+impl Ledger {
+    /// `beside` is the path of `name` in the ledger's directory.
+    pub(super) fn beside(&self, name: &str) -> String {
+        match self.path.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/{name}"),
+            None => name.to_owned(),
+        }
+    }
+
+    /// `refused` is a refusal of the entry `id` of the member the rule judges; the entry's id is
+    /// the refusal's record.
+    pub(super) fn refused(&self, code: &'static str, id: &str, reason: &str) -> Refusal {
+        let word = self.kind.word();
+        refusal(code, id, &self.path, &format!("{word} {id}: {reason}"))
+    }
+}
+
+/// `entries` lends each object of the array `member` of `doc` that holds a text `id`, under
+/// that id and in the array's order.
+pub(super) fn entries<'a>(doc: &'a Value, member: &str) -> Vec<(&'a str, &'a Object)> {
+    let held = match doc {
+        Value::Object(doc) => doc.get(member),
+        _ => None,
+    };
+    let Some(Value::Array(held)) = held else {
+        return Vec::new();
+    };
+    let entry = |entry: &'a Value| match entry {
+        Value::Object(entry) => Some((text(entry, "id")?, entry)),
+        _ => None,
+    };
+    held.iter().filter_map(entry).collect()
+}
+
+/// `entry` is the entry of `member` in `doc` whose id is `id`.
+pub(super) fn entry<'a>(doc: &'a Value, member: &str, id: &str) -> Option<&'a Object> {
+    let found = entries(doc, member)
+        .into_iter()
+        .find(|(held, _)| *held == id);
+    found.map(|(_, entry)| entry)
+}
+
+/// `document` reads a ledger's bytes through [`held_json`]: strict JSON that holds `rows` alone
+/// of the members `rows`, `targets` and `properties`, or the other two alone, each an array of
+/// objects with a text `id`. The document holds an id once, across its members as a formal
+/// ledger's schema asks, so that an entry read by its id is the one entry of that id, and an id
+/// holds a character and no control character, so that a refusal or a notice that names it is
+/// one line.
+fn document(bytes: &[u8]) -> Result<(Kind, Value), String> {
+    let doc = held_json(bytes).map_err(|reason| format!("it is no strict JSON: {reason}"))?;
+    let member = |name: &str| match &doc {
+        Value::Object(doc) => doc.get(name),
+        _ => None,
+    };
+    let held = |name: &str| member(name).is_some();
+    let (kind, members): (_, &[&str]) = match (held("rows"), held("targets"), held("properties")) {
+        (true, false, false) => (Kind::Verification, &["rows"]),
+        (false, true, true) => (Kind::Formal, &["targets", "properties"]),
+        _ => return Err(NO_LEDGER.into()),
+    };
+    let mut ids = HashSet::new();
+    for name in members {
+        let read = entries(&doc, name);
+        if !matches!(member(name), Some(Value::Array(held)) if held.len() == read.len()) {
+            return Err(format!(
+                "its {name} are no array of objects with a text id each"
+            ));
+        }
+        let odd = |(id, _): &&(&str, &Object)| id.is_empty() || id.contains(char::is_control);
+        if let Some((id, _)) = read.iter().find(odd) {
+            return Err(format!(
+                "its entries hold the id {id:?}, empty or with a control character"
+            ));
+        }
+        if let Some((id, _)) = read.iter().find(|(id, _)| !ids.insert(id.to_string())) {
+            return Err(format!("its entries hold the id {id} twice"));
+        }
+    }
+    Ok((kind, doc))
+}
+
+/// `held` reads the ledger at `path` of `side` through [`document`], with its kind, and returns
+/// `None` where the side holds no ledger there.
+pub(super) fn held(side: &Side, path: &str) -> Result<Option<(Kind, Value)>, Fault> {
+    Ok(side.file(path)?.and_then(|bytes| document(&bytes).ok()))
+}
+
+/// `lines` reads a list file's bytes: each line is one [`plain`] path, ended by a line feed and
+/// held once.
+fn lines(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let text = str::from_utf8(bytes).map_err(|error| format!("it is no UTF-8: {error}"))?;
+    if !(text.is_empty() || text.ends_with('\n')) {
+        return Err("its last line ends with no line feed".into());
+    }
+    let mut paths = Vec::new();
+    for line in text.split_terminator('\n') {
+        if !plain(line) {
+            return Err(format!("its line {line:?} {NO_PATH}"));
+        }
+        if paths.iter().any(|held| held == line) {
+            return Err(format!("it names {line} twice"));
+        }
+        paths.push(line.to_owned());
+    }
+    Ok(paths)
+}
+
+/// `listed` returns the paths of the head's list file, and none where the tree holds no list.
+/// It refuses a list that is no regular file or that [`lines`] cannot read, and reads no ledger
+/// from it. With a base it refuses each path the base's list names that the head's list lacks,
+/// so that a listed ledger leaves the list by no change the admission passes; the base's list is
+/// held by each of its lines that is a path, whatever the form of its other lines.
+fn listed(
+    tree: &Tree,
+    base: Option<&Side>,
+    refusals: &mut Vec<Refusal>,
+) -> Result<Vec<String>, Fault> {
+    let read = match tree.side.file(LIST)? {
+        Some(bytes) => lines(&bytes),
+        None if tree.holds(LIST) => Err("it is no regular file of the tree".into()),
+        None => Ok(Vec::new()),
+    };
+    let head = match read {
+        Ok(paths) => paths,
+        Err(reason) => {
+            refusals.push(refused(LISTED, LIST, &reason));
+            return Ok(Vec::new());
+        }
+    };
+    let before = match base {
+        Some(base) => base.file(LIST)?,
+        None => None,
+    };
+    let before = String::from_utf8_lossy(before.as_deref().unwrap_or_default());
+    for path in before.lines().filter(|path| plain(path)) {
+        if !head.iter().any(|held| held == path) {
+            let reason = format!("the base's list names {path} and the head's does not");
+            refusals.push(refused(LISTED, LIST, &reason));
+        }
+    }
+    Ok(head)
+}
+
+/// `read` decides the set of ledgers and reads each at the head: the paths of `named`, the
+/// command's `--ledger` values, or the list's where `named` is empty, each once. A path the head
+/// lacks is refused as a deleted ledger where `base` holds a ledger there, as a listed path that
+/// is missing where the list names it, and as an argument otherwise, as is a value that is no
+/// UTF-8. It returns the ledgers read and adds the refusals of reading them to `refusals`.
+pub(super) fn read(
+    tree: &Tree,
+    base: Option<&Side>,
+    named: &[OsString],
+    refusals: &mut Vec<Refusal>,
+) -> Result<Vec<Ledger>, Fault> {
+    let listing = named.is_empty();
+    let mut paths = if listing {
+        listed(tree, base, refusals)?
+    } else {
+        Vec::new()
+    };
+    for path in named {
+        match path.to_str() {
+            Some(path) => paths.push(path.to_owned()),
+            None => refusals.push(refused(ARGUMENT, &path.to_string_lossy(), NO_TEXT)),
+        }
+    }
+    let mut taken = HashSet::new();
+    paths.retain(|path| taken.insert(path.clone()));
+    let mut ledgers = Vec::new();
+    for path in paths {
+        let found = tree.side.file(&path)?;
+        let deleted = match base {
+            Some(base) if found.is_none() => held(base, &path)?.is_some(),
+            _ => false,
+        };
+        let (code, reason) = match found.as_deref().map(document) {
+            Some(Ok((kind, doc))) => {
+                ledgers.push(Ledger { path, kind, doc });
+                continue;
+            }
+            Some(Err(reason)) => (FILE, reason),
+            None if deleted => (DELETED, GONE.into()),
+            None if listing => (LISTED, format!("{LIST} names it, and it {NO_FILE}")),
+            None if !plain(&path) => (ARGUMENT, format!("--ledger names it, and it {NO_PATH}")),
+            None if base.is_none() => (ARGUMENT, format!("--ledger names it, and it {NO_FILE}")),
+            None => (
+                ARGUMENT,
+                format!("--ledger names it, and it {NO_FILE} and no ledger of the base"),
+            ),
+        };
+        refusals.push(refused(code, &path, &reason));
+    }
+    Ok(ledgers)
+}
