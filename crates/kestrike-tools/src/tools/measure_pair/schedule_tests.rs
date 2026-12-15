@@ -6,7 +6,7 @@ use super::super::driven;
 use super::super::fixtures::{Desk, WORKLOAD, counted, driver, member, rows, text, with, workload};
 use super::super::rows::lines;
 use super::super::run::in_flight;
-use super::{OFF_TIME, SHORT, UNANSWERED, held};
+use super::{OFF_TIME, SHORT, UNANSWERED, UNFILLED, held};
 use crate::heap;
 use crate::measure::workload::Workload;
 
@@ -42,11 +42,22 @@ fn instant(lines: &[String], at: usize, stamp: u64) -> Vec<String> {
     edited(lines, |lines| lines[at] = row)
 }
 
+/// `lines` with each count of `changes` in the closing line changed by its amount.
+fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
+    let last = lines.len() - 1;
+    for (count, by) in changes {
+        let changed = |held: u64| held.checked_add_signed(*by).expect("a count");
+        lines[last] = counted(&lines[last], count, changed);
+    }
+    lines
+}
+
 /// Each refusal of the driver's form has a file that differs from the fixture in that one point
 /// alone: the header's kind, digest and seed; the order and the count of the load rows; a steady
 /// GET's key, its intended send and the count of the steady GETs, one short and one over; a
 /// fill's place behind its miss, its key, its intended send and its first attempt against that
-/// miss's end; the order of the saturation rows in the section's second pass; a row's bytes in
+/// miss's end; a miss with no fill row behind it, ahead of another GET and as the phase's last
+/// row; the order of the saturation rows in the section's second pass; a row's bytes in
 /// each phase; the requests in flight in each closed loop; the saturation phase's span; a hit's
 /// compared bytes; each count of the closing line; and the closing line itself. A closed loop is
 /// also refused for a request that starts and ends at one stamp while `concurrency` others span
@@ -69,6 +80,25 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         true => steady.end - 2..steady.end,
         false => steady.end - 1..steady.end,
     };
+    let unfilled = [("fills", -1), ("read_back", -1)];
+    // The fixture with a miss as its last steady row: its last fill left out, or its last hit
+    // read as a miss, with the closing counts of the rows that stay.
+    let ends_missed = match last.len() {
+        2 => closed(
+            edited(&base, |lines| drop(lines.remove(steady.end - 1))),
+            &unfilled,
+        ),
+        _ => {
+            let hit = &base[steady.end - 1];
+            let compared: i64 = member(hit, 7).parse().expect("a hit's compared");
+            let missed = with(&with(hit, 6, "\"miss\""), 7, "null");
+            closed(
+                edited(&base, |lines| lines[steady.end - 1] = missed),
+                &[("hits", -1), ("compared_bytes", -compared)],
+            )
+        }
+    };
+    let last_get = last.start;
     let headed = |from: &str, to: &str| {
         assert!(base[0].contains(from), "the header holds {from}");
         edited(&base, |lines| lines[0] = lines[0].replace(from, to))
@@ -127,8 +157,13 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (
             edited(&base, |lines| lines.swap(fill, fill + 1)),
-            row(fill + 1, UNANSWERED),
+            row(miss, UNFILLED),
         ),
+        (
+            closed(edited(&base, |lines| drop(lines.remove(fill))), &unfilled),
+            row(miss, UNFILLED),
+        ),
+        (ends_missed, row(last_get, UNFILLED)),
         (raised(&base, fill, 4, 1), row(fill, UNANSWERED)),
         (raised(&base, fill, 0, 1), row(fill, UNANSWERED)),
         (

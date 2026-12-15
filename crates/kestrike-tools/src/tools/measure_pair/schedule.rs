@@ -5,13 +5,14 @@
 //! workload's. The `load` rows are the load section of the tape of that workload and seed, in
 //! order. The `steady` GET rows are the first `requests_per_second * steady_s` rows of the open
 //! section, each intended at the phase's `begin_us` plus its offset; a fill stands directly
-//! behind a miss of its key and intended time and is first tried at or behind that miss's end.
-//! The `saturation` rows follow the saturation section in order, from its start again where it
-//! ends. Every row's `bytes` is the body size of its key's class, and every hit's `compared` the
-//! metadata and body size of that class. Neither closed-loop phase holds more than `concurrency`
-//! requests in flight, the saturation phase spans `saturation_s` seconds or more, and the closing
-//! line holds the counts the rows give: the hit rows, the sum of their `compared`, the
-//! acknowledged fill rows and, as `read_back`, the acknowledged fills of the steady phase.
+//! behind a miss of its key and intended time and is first tried at or behind that miss's end,
+//! and each miss holds a fill row directly behind it, acknowledged or not. The `saturation` rows
+//! follow the saturation section in order, from its start again where it ends. Every row's
+//! `bytes` is the body size of its key's class, and every hit's `compared` the metadata and body
+//! size of that class. Neither closed-loop phase holds more than `concurrency` requests in
+//! flight, the saturation phase spans `saturation_s` seconds or more, and the closing line holds
+//! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
+//! rows and, as `read_back`, the acknowledged fills of the steady phase.
 
 use super::driven::{Closing, Driven, Entry, Span};
 use super::run::in_flight;
@@ -25,6 +26,11 @@ const OFF_TIME: &str = "is intended off its tape row's offset";
 /// The refusal of a steady fill with no miss of its key and intended send directly ahead of it
 /// that ended by the fill's first attempt.
 const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
+
+/// The refusal of a steady miss with no fill row directly behind it. A driver answers each steady
+/// miss with a fill and writes the fill's row whatever its outcome, so a file that leaves one out
+/// holds other fills than the run made.
+const UNFILLED: &str = "is a miss with no fill directly behind it";
 
 /// The refusal of a steady phase with fewer GET rows than the tape gives it.
 const SHORT: &str = "the steady phase ends ahead of the open rows the tape gives it";
@@ -103,6 +109,9 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             let answered = missed.take().filter(answers);
             answered.ok_or_else(|| refuse(steady, at, UNANSWERED))?.1
         } else {
+            if missed.is_some() {
+                return Err(refuse(steady, at - 1, UNFILLED));
+            }
             let what = "is a GET behind the last open row the tape gives the steady phase";
             let step = steps.next().ok_or_else(|| refuse(steady, at, what))?;
             if row.key != step.key {
@@ -115,6 +124,9 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             step.class
         };
         sized(row, class).map_err(|what| refuse(steady, at, what))?;
+    }
+    if missed.is_some() {
+        return Err(refuse(steady, steady.entries.len() - 1, UNFILLED));
     }
 
     let cycled = tape.saturation.iter().cycle();

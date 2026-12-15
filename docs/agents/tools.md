@@ -2889,7 +2889,9 @@ then builds the tape of the workload file and the header's seed again with `meas
 refuses a file that differs from it: a header of another kind, digest or seed; load rows other than
 the tape's load section; steady GET rows other than the first `requests_per_second * steady_s` rows of
 the open section, each intended at the phase's `begin_us` plus its offset; a fill with no miss of its
-key and intended send directly ahead of it; saturation rows that leave the saturation section's order,
+key and intended send directly ahead of it; a steady miss with no fill row directly behind it, since a
+driver writes the row of each fill whatever its outcome; saturation rows that leave the saturation
+section's order,
 which starts again where the section ends; a row whose `bytes` is not the body size of its key's
 class; a hit whose `compared` is not the metadata and body size of its class; more than `concurrency`
 requests in flight in `load` or in `saturation`; a saturation phase shorter than `saturation_s`; and a
