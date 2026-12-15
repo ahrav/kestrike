@@ -6,7 +6,8 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::envelope::{
-    console_gaps, lineage_gaps, namespace_ids, qualification_gaps, required_controls,
+    console_gaps, lineage_gaps, lineage_gaps_with, namespace_ids, qualification_gaps,
+    required_controls,
 };
 use crate::guest_binder::CONSOLE_BYTES;
 use crate::json::{self, Object, Value};
@@ -291,6 +292,55 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
         );
     }
     assert_eq!(gaps(&top.0, r#""outside""#, "null"), none);
+
+    // A name that reaches the record through a directory alias is no entry of the installs, and a
+    // link beside the record that names it is refused by the read.
+    symlink(&installs, top.0.join("alias")).unwrap();
+    symlink("built", installs.join("near")).unwrap();
+    assert_eq!(
+        fs::read(top.0.join("alias/built")).unwrap(),
+        recorded.as_bytes()
+    );
+    assert_eq!(
+        fs::read(installs.join("near")).unwrap(),
+        recorded.as_bytes()
+    );
+    assert_eq!(
+        gaps(&top.0, r#""alias/built""#, &format!(r#""{digest}""#)),
+        stray(r#""alias/built""#)
+    );
+    let judged = |install: &str, step: &dyn Fn()| {
+        let envelope = format!(r#"{{"install": {install}, "native": {{"lineage": "{digest}"}}}}"#);
+        let Value::Object(envelope) = parsed(&envelope) else {
+            panic!("the envelope is an object");
+        };
+        lineage_gaps_with(&envelope, &top.0, step).map_err(|fault| fault.to_string())
+    };
+    // A link that takes the place of the installs between the checks by name and the read is
+    // refused by the read, which walks each component from the top level.
+    let swapped = Scratch::new("lineage-swapped");
+    fs::write(swapped.0.join("built"), recorded).unwrap();
+    let swap = || {
+        fs::rename(&installs, top.0.join("kept")).unwrap();
+        symlink(&swapped.0, &installs).unwrap();
+    };
+    assert_eq!(
+        judged(&quoted("built"), &swap),
+        Err(format!(
+            "OSError: {}: '{INSTALLS}' is a symbolic link",
+            installs.join("built").display()
+        ))
+    );
+    fs::remove_file(&installs).unwrap();
+    fs::rename(top.0.join("kept"), &installs).unwrap();
+    assert_eq!(judged(&quoted("built"), &|| {}), Ok(Vec::new()));
+    assert_eq!(
+        judged(&quoted("near"), &|| {}),
+        Err(format!(
+            "OSError: {}: '{INSTALLS}/near' is a symbolic link",
+            installs.join("near").display()
+        ))
+    );
 
     let moved = Scratch::new("lineage-moved");
     let generated = moved.0.join(INSTALLS).parent().unwrap().to_owned();

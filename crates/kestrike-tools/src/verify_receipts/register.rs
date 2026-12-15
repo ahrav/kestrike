@@ -164,12 +164,30 @@ pub(super) fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mo
     Ok(unsafe { status.assume_init() }.st_mode & libc::S_IFMT)
 }
 
+/// The flags [`open_at`] takes from its caller. `openat` reads a mode argument for none of them.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ADMITTED: libc::c_int = libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_PATH;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const ADMITTED: libc::c_int = libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_NOCTTY;
+
 /// `open_at` opens `name` with `O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC` and `flags`. It resolves
 /// relative names from `parent` when supplied and from the working directory otherwise.
+///
+/// # Errors
+///
+/// `open_at` returns an `InvalidInput` error, ahead of the system call, for `flags` that hold a
+/// bit outside [`ADMITTED`], and the system's error for a failed open.
 pub(super) fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    if flags & !ADMITTED != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the open takes a flag outside its admitted set",
+        ));
+    }
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags;
     // SAFETY: `name` is a NUL-terminated string live for the call, and the borrow of `parent` keeps
-    // its descriptor open across it.
+    // its descriptor open across it. Every flag of `ADMITTED` and of this function's own opens an
+    // existing entry, so `openat` reads no mode argument.
     let descriptor = unsafe { libc::openat(anchor(parent), name.as_ptr(), flags) };
     if descriptor < 0 {
         return Err(io::Error::last_os_error());

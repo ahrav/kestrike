@@ -1,8 +1,8 @@
 //! Each case plants an entry the reader refuses beside one it reads, so a reader that follows a
 //! link below its root, or leaves the root by a name, fails here.
 
-use std::fs;
-use std::os::unix::fs::symlink;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::evidence::{opened, read_once};
@@ -158,9 +158,61 @@ fn a_name_with_no_entry_reads_as_absent_and_the_root_is_opened_as_spelled() {
         )
     );
 
+    assert_eq!(
+        refused(&tree, "held\0.txt"),
+        format!(
+            "OSError: the name holds a NUL byte: '{}/held\\x00.txt'",
+            tree.display()
+        )
+    );
+
     symlink("tree", planted.0.0.join("alias")).unwrap();
     let alias = planted.0.0.join("alias");
     assert_eq!(read_once(&alias, "held.txt", LIMIT).unwrap(), b"inside");
     assert_eq!(read_once(&tree, "held.txt", LIMIT).unwrap(), b"inside");
     assert!(opened(&tree, "plain/held.txt").unwrap().is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_search_only_directory_is_walked_and_one_without_search_is_a_fault() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let planted = Planted::new("evidence-modes");
+    let tree = planted.tree();
+    let name = "plain/held.txt";
+    let set = |folder: &Path, mode: u32| {
+        fs::set_permissions(folder, Permissions::from_mode(mode)).unwrap();
+    };
+    for folder in [tree.clone(), tree.join("plain")] {
+        set(&folder, 0o300);
+        let listed = fs::read_dir(&folder).map(|_| ());
+        let by_path = fs::read(tree.join(name));
+        let read = read_once(&tree, name, LIMIT);
+        let open = opened(&tree, name).map(|file| file.is_some());
+        set(&folder, 0o600);
+        let unsearched = (
+            read_once(&tree, name, LIMIT).map_err(|fault| fault.class()),
+            opened(&tree, name)
+                .map(|file| file.is_some())
+                .map_err(|fault| fault.class()),
+        );
+        set(&folder, 0o700);
+        assert!(
+            listed.is_err(),
+            "{}: the listing is denied",
+            folder.display()
+        );
+        assert_eq!(by_path.unwrap(), b"nested", "{}", folder.display());
+        assert_eq!(read.unwrap(), b"nested", "{}", folder.display());
+        assert_eq!(open, Ok(true), "{}", folder.display());
+        assert_eq!(
+            unsearched,
+            (Err("PermissionError"), Err("PermissionError")),
+            "{}",
+            folder.display()
+        );
+    }
 }

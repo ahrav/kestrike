@@ -1,8 +1,9 @@
 //! A rule selects a file by its name below a root directory that the caller supplies, and reads
 //! it once. The reader opens the root as the caller spells it and then each component of the name
-//! on the descriptor of the directory above it, with no link followed, so the file it reads
-//! stands inside the root's tree and the bytes a rule judges are those of that one read. A
-//! component that is a symbolic link is a fault that names it.
+//! on the descriptor of the directory above it, with no link followed. The bytes a rule judges
+//! are those of that one read, and the file stands inside the root's tree while no writer renames
+//! a directory of that tree during the read: the caller keeps every other writer out of the tree.
+//! A component that is a symbolic link is a fault that names it.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -20,6 +21,14 @@ pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
     spelled(&evidence.join(name))
 }
 
+/// The flags of the open of the root and of each directory below it. On Linux `O_PATH` gives a
+/// descriptor for lookups alone, so a directory needs search permission, as in a path lookup.
+/// On other targets the directory is opened for reading and needs read permission as well.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const FOLDER: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const FOLDER: libc::c_int = libc::O_DIRECTORY;
+
 enum Unopened {
     /// The symbolic link's path below the root.
     Linked(PathBuf),
@@ -34,6 +43,7 @@ enum Unopened {
 ///
 /// `O_NOFOLLOW` fails the open of a link with `ELOOP`. With `O_DIRECTORY` Linux fails it with
 /// `ENOTDIR`, as it fails the open of a file, and the entry's own status then tells the two apart.
+/// A status read that fails is the error `entry` returns.
 fn entry(
     folder: &File,
     part: &OsStr,
@@ -50,7 +60,9 @@ fn entry(
     };
     let linked = match error.raw_os_error() {
         Some(libc::ELOOP) => true,
-        Some(libc::ENOTDIR) => kind_at(Some(folder), &name).is_ok_and(|kind| kind == libc::S_IFLNK),
+        Some(libc::ENOTDIR) => {
+            kind_at(Some(folder), &name).map_err(Unopened::System)? == libc::S_IFLNK
+        }
         _ => false,
     };
     Err(if linked {
@@ -62,10 +74,13 @@ fn entry(
 
 /// `open` opens the file that `name` names below the directory `root`. It opens `root` in the
 /// form of [`spelled`], links followed, and then each component of `name` through [`entry`]: a
-/// directory with `O_DIRECTORY`, and the file with `O_NONBLOCK`, which makes the open of a FIFO
+/// directory with [`FOLDER`], and the file with `O_NONBLOCK`, which makes the open of a FIFO
 /// return at once, and `O_NOCTTY`, which keeps a terminal from becoming the process's controlling
-/// terminal. Every open below `root` carries `O_NOFOLLOW`, so the file is an entry of `root`'s own
-/// tree. A `.` component names the directory it stands in.
+/// terminal. Every open below `root` carries `O_NOFOLLOW`, so the walk follows no link below
+/// `root`. A `.` component names the directory it stands in.
+///
+/// The file is an entry of `root`'s own tree while no writer renames a directory of that tree
+/// during the walk: a held directory keeps resolving its entries after a rename moves it.
 fn open(root: &Path, name: &Path) -> Result<File, Unopened> {
     let mut parts = Vec::new();
     for part in name.components() {
@@ -80,13 +95,13 @@ fn open(root: &Path, name: &Path) -> Result<File, Unopened> {
     };
     let mut folder = File::options()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY)
+        .custom_flags(FOLDER)
         .open(spelled(root))
         .map_err(Unopened::System)?;
     let mut reached = PathBuf::new();
     for part in folders {
         reached.push(part);
-        folder = entry(&folder, part, libc::O_DIRECTORY, &reached)?;
+        folder = entry(&folder, part, FOLDER, &reached)?;
     }
     reached.push(last);
     entry(&folder, last, libc::O_NONBLOCK | libc::O_NOCTTY, &reached)

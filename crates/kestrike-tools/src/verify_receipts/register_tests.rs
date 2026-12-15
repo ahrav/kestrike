@@ -4,7 +4,7 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use super::register::{Files, REGISTER_BYTES, register_rows, strict_json};
+use super::register::{Files, REGISTER_BYTES, open_at, register_rows, strict_json};
 use crate::json::Text;
 use crate::paths::tests::Scratch;
 
@@ -298,4 +298,29 @@ fn a_read_leaves_no_descriptor_open() {
     let (rows, exclusions, refused) = read(&directory);
     assert_eq!((rows.len(), exclusions.len(), refused.len()), (1, 1, 3));
     assert_eq!(crate::paths::tests::held_beneath(&scratch.0), 0);
+}
+
+#[test]
+fn an_open_with_a_flag_outside_the_admitted_set_is_refused_ahead_of_the_call() {
+    let scratch = Scratch::new("register-flags");
+    let directory = fs::File::open(&scratch.0).unwrap();
+    for flags in [
+        libc::O_CREAT,
+        libc::O_CREAT | libc::O_DIRECTORY,
+        libc::O_WRONLY,
+        libc::O_TRUNC,
+    ] {
+        let refused = open_at(Some(&directory), c"made", flags).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{flags:#o}"
+        );
+    }
+    assert!(fs::symlink_metadata(scratch.0.join("made")).is_err());
+
+    fs::write(scratch.0.join("made"), ROW).unwrap();
+    fs::create_dir(scratch.0.join("held")).unwrap();
+    assert!(open_at(Some(&directory), c"made", libc::O_NONBLOCK | libc::O_NOCTTY).is_ok());
+    assert!(open_at(Some(&directory), c"held", libc::O_DIRECTORY).is_ok());
 }

@@ -14,7 +14,7 @@ use std::path::Path;
 
 use super::evidence::{named, opened, read_once, read_open};
 use super::fault::Fault;
-use super::shared::{READ_LIMIT, dict_of};
+use super::shared::{READ_LIMIT, dict_of, spelled};
 use super::values::{key, member, members, said};
 use crate::guest_binder::{
     self, CONSOLE_BYTES, REPORT_BOUND, console_entries, console_exit, console_lines, console_ready,
@@ -334,16 +334,27 @@ pub fn basis_gaps(
 /// does. An envelope with no `native.lineage`, or a null one, gives no gap. The record is the
 /// name joined to the resolved `top` and resolved, and it must be a regular file directly under
 /// [`INSTALLS`] of that top level, which must resolve to itself, so a link on the way moves no
-/// record out of the checkout. The record is read once: the lines and the digest are of the same
-/// bytes.
+/// record out of the checkout. The name as the envelope spells it, below the top level, must be
+/// an entry of [`INSTALLS`], and the read walks that name from the resolved top with no link
+/// followed. The record is read once: the lines and the digest are of the same bytes.
 ///
 /// # Errors
 ///
 /// `lineage_gaps` returns a `ValueError` fault for an `install` whose text holds a NUL or cannot
 /// be encoded as a path, a system fault where `top`, the directory or the record cannot be
-/// resolved, the fault of `read_once` for the record, and a `UnicodeDecodeError` fault for a
-/// record that is no UTF-8.
+/// resolved, the fault of `read_once` for the record, which names a symbolic link at a component
+/// of the spelled name, and a `UnicodeDecodeError` fault for a record that is no UTF-8.
 pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
+    lineage_gaps_with(envelope, top, || {})
+}
+
+/// `lineage_gaps_with` judges as [`lineage_gaps`] does and runs `step` once, between the checks
+/// of the record by name and the read.
+pub(super) fn lineage_gaps_with(
+    envelope: &Object,
+    top: &Path,
+    step: impl FnOnce(),
+) -> Result<Vec<Text>, Fault> {
     let native = dict_of(get(envelope, "native"));
     let lineage = get(&native, "lineage");
     if matches!(lineage, Value::Null) {
@@ -360,20 +371,30 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
             )
         })?;
     let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
-    let installs = resolved(top)?.join(INSTALLS);
-    let record = resolved(&resolved(top)?.join(name))?;
+    let root = resolved(top)?;
+    let installs = root.join(INSTALLS);
+    let record = resolved(&root.join(&name))?;
     let committed = resolved(&installs)? == installs
         && record.parent() == Some(installs.as_path())
         && std::fs::metadata(&record).is_ok_and(|entry| entry.is_file());
-    let Some(entry) = record.file_name().filter(|_| committed) else {
+    // The name the envelope spells, below the top level, is the name the read walks, so the read
+    // refuses a link at each of its components and reaches the record by no alias.
+    let named_as = spelled(Path::new(&name));
+    let below = named_as
+        .strip_prefix(&root)
+        .or_else(|_| named_as.strip_prefix(spelled(top)))
+        .unwrap_or(&named_as);
+    let direct = committed && below.parent() == Some(Path::new(INSTALLS));
+    if !direct {
         return Ok(vec![text!(
             "the envelope names install ",
             shown(install),
             ", no committed record under ",
             *INSTALLS
         )]);
-    };
-    let bytes = read_once(&installs, entry, READ_LIMIT)?;
+    }
+    step();
+    let bytes = read_once(&root, below, READ_LIMIT)?;
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;

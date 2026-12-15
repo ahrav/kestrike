@@ -212,7 +212,7 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
 
 /// `bound` holds where `name` names a regular file below `holder`, with no link at a component of
 /// `name`, whose bytes `read_once` reads within [`READ_LIMIT`] and whose SHA-256 is the text
-/// `digest`.
+/// `digest`. The caller keeps every other writer out of `holder`'s tree during the read.
 fn bound(holder: &Path, name: &OsStr, digest: &Value) -> bool {
     read_once(holder, name, READ_LIMIT)
         .is_ok_and(|bytes| is_text(digest, &python::hexdigest(&bytes)))
