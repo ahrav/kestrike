@@ -69,6 +69,10 @@ const PRUNING: [&str; 7] = [
     "CHECK_DEADLOCK",
 ];
 
+/// `configuration` refuses each section of `CHECKS`, since TLC runs each one as a check beside
+/// the row's conjunct.
+const CHECKS: [&str; 4] = ["POSTCONDITION", "POSTCONDITIONS", "_POSSIBLE", "_PERIODIC"];
+
 /// The model and the conjunct of one TLC row, both checked against the declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selectors {
@@ -148,7 +152,8 @@ impl Selectors {
     }
 
     /// `prepare` derives `tla/<Model>.<NAME>.judge.cfg` from the copy's `tla/<Model>.cfg`. It
-    /// requires `tla/` to be a directory and rejects symbolic links among its immediate entries.
+    /// requires `tla/` to be a directory that holds regular files alone, and it rejects entries
+    /// whose names end in `.class` or `.jar`.
     pub fn prepare(&self, tree: &Path) -> Judged<()> {
         let dir = tree.join("tla");
         let fail = |error: std::io::Error| refuse(format!("{}: {error}", dir.display()));
@@ -161,9 +166,10 @@ impl Selectors {
             let name = entry.file_name();
             let named = name.to_string_lossy();
             let java = named.ends_with(".class") || named.ends_with(".jar");
-            if java || (!kind.is_file() && !kind.is_dir()) {
+            if java || !kind.is_file() {
                 return Err(refuse(format!(
-                    "the copy's tla/{named} is a link, a Java class or jar, or no regular file"
+                    "the copy's tla/{named} is a directory, a link, a Java class or jar, or no \
+                     regular file"
                 )));
             }
         }
@@ -252,11 +258,29 @@ fn tokens<'a>(lines: &[&'a str]) -> Judged<Vec<Token<'a>>> {
                 }
                 at += 1;
             } else if word(byte) {
-                while bytes.get(at).copied().is_some_and(word) {
-                    at += 1;
+                let split = [b"WF_", b"SF_"]
+                    .iter()
+                    .any(|prefix| bytes[at..].starts_with(*prefix));
+                if split {
+                    at += 3;
+                } else {
+                    while bytes.get(at).copied().is_some_and(word) {
+                        at += 1;
+                    }
                 }
             } else {
-                at += text[at..].chars().next().map_or(1, char::len_utf8);
+                let width = text[at..].chars().next().map_or(1, char::len_utf8);
+                let next = bytes.get(at + width).copied();
+                let operator = byte == b'\\' && next.is_some_and(|b| b.is_ascii_alphanumeric());
+                let subscript = next == Some(b'_')
+                    && (byte == b']' || byte == b'>' || text[at..].starts_with('\u{27e9}'));
+                if operator || subscript {
+                    return Err(refuse(format!(
+                        "the configuration's line {} holds a token that TLC splits inside a word",
+                        line + 1
+                    )));
+                }
+                at += width;
             }
             if found.len() == TOKENS {
                 return Err(refuse(format!(
@@ -325,6 +349,11 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
         if PRUNING.contains(&keyword) {
             return Err(refuse(format!(
                 "the configuration holds a {keyword} section, which changes the search TLC runs"
+            )));
+        }
+        if CHECKS.contains(&keyword) {
+            return Err(refuse(format!(
+                "the configuration holds a {keyword} section, a check beside the row's conjunct"
             )));
         }
         heads[token.line] = Some(keyword);
