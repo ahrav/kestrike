@@ -3962,6 +3962,57 @@ fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
     assert!(matches!(unsearched, Verdict::Pass(_)), "{unsearched:?}");
     let again = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
     assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
+    let (searched, _) = restored_across_an_expiry_ahead_of_a_cold_start(false);
+    let (lost, cold) = restored_across_an_expiry_ahead_of_a_cold_start(true);
+    limit(1);
+    let alone = check(&searched);
+    let unsearched = check_within(&searched, Geometry::GOLDEN, &mut SearchBudget::new(0));
+    let violated = check(&lost);
+    limit(default);
+    assert!(
+        matches!(alone, Verdict::Inconclusive(reason) if reason == spent),
+        "{alone:?}"
+    );
+    let key_search = Inconclusive::SearchBound { limit: 0 };
+    assert!(
+        matches!(unsearched, Verdict::Inconclusive(reason) if reason == key_search),
+        "{unsearched:?}"
+    );
+    let Verdict::Violation(failed) = violated else {
+        panic!("a cold start behind the spent search: {violated:?}");
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, COLD, cold)
+    );
+    let held = check(&searched);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+fn restored_across_an_expiry_ahead_of_a_cold_start(cold: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let last = if cold {
+        s.activate(RECOVERED, Some(T1_FOURTH), None)
+    } else {
+        hit
+    };
+    (s.finish(), last)
 }
 
 fn restored_behind_overlapping_restores(overlapping: u32, again: bool) -> (History, OpId) {
