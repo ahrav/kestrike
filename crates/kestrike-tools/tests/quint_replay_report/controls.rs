@@ -9,7 +9,7 @@ use regex::Regex;
 use super::state::{Run, State};
 use super::{
     CLEAN, FAMILIES, Family, MEMBERS, OVER, PYTHON, RUNNER, STEP, array, checked, member, object,
-    parsed, probes, replay, string, text,
+    over_of, parsed, probes, replay, string, swept, text,
 };
 
 /// `changed` is `document` with `change` applied to its head and its rows.
@@ -238,6 +238,14 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
             format!("the rows were recorded under another Python than {PYTHON}")
         );
         assert_eq!(head("recorder", " "), "recorded.recorder is empty");
+        let marked = format!("# {CLEAN}\n");
+        let cut = format!("{}'over'\n", text(recorded, "recorder").unwrap());
+        for other in [marked, cut] {
+            assert_eq!(
+                head("recorder", &other),
+                "recorded.recorder is another text than the family's recorder"
+            );
+        }
         for key in ["quint", "java", "launcher"] {
             let body = format!("{}true\n", text(recorded, key).unwrap());
             assert_eq!(
@@ -372,6 +380,32 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused() {
         refusal(family, &writing),
         "recorded.recorder writes a member over"
     );
+}
+
+#[test]
+fn the_sweep_recording_s_over_is_read_once_and_a_recording_without_one_is_refused() {
+    let first = swept().expect("the sweep recording holds its over");
+    let second = swept().expect("the sweep recording holds its over");
+    assert!(std::ptr::eq(first, second));
+    for (recording, sentence) in [
+        ("[]", "the sweep recording is no JSON object"),
+        (
+            "{\"recorded\": 1, \"recorded\": 2}",
+            "the sweep recording is no JSON object",
+        ),
+        ("{}", "the sweep recording holds no head"),
+        ("{\"recorded\": []}", "the sweep recording holds no head"),
+        (
+            "{\"recorded\": {}}",
+            "the sweep recording's head holds no over",
+        ),
+        (
+            "{\"recorded\": {\"over\": []}}",
+            "the sweep recording's head holds no over",
+        ),
+    ] {
+        assert_eq!(over_of(recording), Err(sentence.into()), "{recording}");
+    }
 }
 
 /// `reports` is the member `reports` of the row labelled `label`.

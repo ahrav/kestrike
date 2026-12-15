@@ -19,9 +19,11 @@ mod state;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::red_green::tree::blob_id;
 
 use state::State;
@@ -34,6 +36,8 @@ const RECORDED: &str = "57a616d90502a5e3190b1b9ce86f0e464dc7a792";
 const FROZEN: &str = "89124748728a9a149164b043544583082d89f2f3";
 const OVER: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const PYTHON: &str = "3.9.25";
+const RECORDER: &str = "e488fa5f19571f5b12a2fad06a333a9815b9264384c79fd831033272c932d99d";
+const OVER_RECORDER: &str = "4a4b8011480cdd1e2c6ab918199bbb0ba10beb7ac0e39204a6a7b4425964c3b5";
 /// [`overlay`] requires `over.step` to be `STEP`.
 const STEP: &str = "step 6 of command";
 /// [`overlay`] requires the recorder's text to hold `CLEAN`, its check of a clean checkout.
@@ -76,6 +80,7 @@ struct Family {
     rows: usize,
     recorded: &'static str,
     over: Option<&'static str>,
+    recorder: &'static str,
 }
 
 const FAMILIES: [Family; 4] = [
@@ -86,6 +91,7 @@ const FAMILIES: [Family; 4] = [
         rows: 89,
         recorded: RECORDED,
         over: None,
+        recorder: RECORDER,
     },
     Family {
         name: "saturation",
@@ -94,6 +100,7 @@ const FAMILIES: [Family; 4] = [
         rows: 54,
         recorded: RECORDED,
         over: None,
+        recorder: RECORDER,
     },
     Family {
         name: "watermark",
@@ -102,6 +109,7 @@ const FAMILIES: [Family; 4] = [
         rows: 177,
         recorded: FROZEN,
         over: Some(OVER),
+        recorder: OVER_RECORDER,
     },
     Family {
         name: "window",
@@ -110,6 +118,7 @@ const FAMILIES: [Family; 4] = [
         rows: 96,
         recorded: RECORDED,
         over: None,
+        recorder: RECORDER,
     },
 ];
 
@@ -380,7 +389,10 @@ fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), St
         ));
     }
     if family.over.is_some() {
-        overlay(family, head, &swept())?;
+        overlay(family, head, swept()?)?;
+    }
+    if hexdigest(text(head, "recorder")?.as_bytes()) != family.recorder {
+        return Err("recorded.recorder is another text than the family's recorder".into());
     }
     Ok(())
 }
@@ -487,18 +499,22 @@ fn overlay(family: &Family, head: &Object, sweep: &Object) -> Result<(), String>
     Ok(())
 }
 
-/// `swept` returns the `over` of the sweep recording's head.
-fn swept() -> Object {
-    let Ok(Value::Object(mut whole)) = json::parse_unique(SWEEP) else {
-        panic!("the sweep recording is no JSON object");
+fn over_of(recording: &str) -> Result<Object, String> {
+    let Ok(Value::Object(mut whole)) = json::parse_unique(recording) else {
+        return Err("the sweep recording is no JSON object".into());
     };
     let Some(Value::Object(mut head)) = whole.remove("recorded") else {
-        panic!("the sweep recording holds no head");
+        return Err("the sweep recording holds no head".into());
     };
-    let Some(Value::Object(over)) = head.remove("over") else {
-        panic!("the sweep recording's head holds no over");
-    };
-    over
+    match head.remove("over") {
+        Some(Value::Object(over)) => Ok(over),
+        _ => Err("the sweep recording's head holds no over".into()),
+    }
+}
+
+pub(crate) fn swept() -> Result<&'static Object, String> {
+    static OVER: LazyLock<Result<Object, String>> = LazyLock::new(|| over_of(SWEEP));
+    OVER.as_ref().map_err(String::clone)
 }
 
 /// `checked` reads `document` as the family's corpus.
