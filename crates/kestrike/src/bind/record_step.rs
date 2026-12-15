@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{self, Write};
 
 /// One filesystem call of [`Mappings::write`](super::Mappings::write) or
-/// a mappings record removal. The write unlinks a
+/// [`Mappings::discard`](super::Mappings::discard). The write unlinks a
 /// stale temporary file, best effort, creates the temporary file
 /// exclusively, writes it, syncs it, renames it onto the record's path, and
 /// opens and syncs the directory holding that path. The removal unlinks the
