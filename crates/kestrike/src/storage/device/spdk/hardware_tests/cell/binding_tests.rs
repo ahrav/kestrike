@@ -8439,6 +8439,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         assert_eq!(release.matches("let lock").count(), 1);
         assert_eq!(release.matches("lock.0.state_dir()").count(), 1);
         assert_eq!(release.matches("state_dir").count(), 3);
+        assert_eq!(release.matches("lock.0.").count(), 1);
         assert_eq!(release.matches("handing(").count(), 1);
         assert_eq!(release.matches("drop(").count(), 0);
         assert_eq!(source.matches(".release(&[])").count(), 1);
@@ -8474,8 +8475,8 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         }
         assert_eq!(helpers.matches("held_state(lock)").count(), 1);
         assert_eq!(helpers.matches("state_dir").count(), 0);
-        let reads = helpers.matches("lock.0.mappings()").count();
-        assert_eq!(helpers.matches("lock.0.").count(), reads);
+        assert_eq!(helpers.matches("lock.0.mappings()").count(), 2);
+        assert_eq!(helpers.matches("lock.0.").count(), 2);
         assert_eq!(helpers.matches(".join(HANDOFF)").count(), 3);
         assert_eq!(
             helpers
@@ -8790,7 +8791,7 @@ fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_loc
     assert_eq!(bound.overrides(), overrides);
 }
 
-/// After the state-path check, `release` clears, creates, and writes the handoff, removes the record, and checks the stop mark relative to the locked directory. Replacing the path preserves the replacement directory's entries and contents. If the directory sync after unlink returns `EIO`, `release` reports a mappings failure; only `bind.lock` remains in the locked directory. If a symlink replaces the path, `release` rejects the request when the locked directory contains a stop mark.
+/// After the state-path check, `release` reads the stop mark, clears, creates and writes the handoff, and removes the record in the locked directory. Replacing the path preserves the replacement directory's entries and contents. If the directory sync after unlink returns `EIO`, `release` reports a mappings failure; only `bind.lock` remains in the locked directory. If a symlink replaces the path, `release` rejects the request when the locked directory contains a stop mark.
 #[test]
 fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_the_locked_directory()
  {
@@ -8899,22 +8900,24 @@ fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_
     let bound = Bound::on("nvme");
     let (_, boot) = bound.mappings.pair();
     bound.other_at(&bound.state.join(HANDOFF));
-    let stale = PermissionsExt::from_mode(0o700);
-    std::fs::set_permissions(bound.state.join(HANDOFF), stale).unwrap();
+    let clearable = PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(bound.state.join(HANDOFF), clearable).unwrap();
     let (state, aside) = (bound.state.clone(), bound.state.with_file_name("aside"));
     let planted = bound.scratch.path().join("planted");
     super::owner_tests::private(&planted);
     std::fs::write(planted.join("cell-unstopped"), boot).unwrap();
     let other = bound.other_at(&planted.join(HANDOFF));
     let (moved, placed) = (aside.clone(), planted.clone());
-    let at_the_clear = move |reached: Handing| {
+    let ahead_of_the_clear = move |reached: Handing| {
         if reached == Handing::Checked && !moved.exists() {
             std::fs::rename(&state, &moved).unwrap();
             std::fs::rename(&placed, &state).unwrap();
         }
     };
     let binder = bound.binder();
-    let released = handing(at_the_clear, || freed(|| binder.release(SERIAL, None)));
+    let released = handing(ahead_of_the_clear, || {
+        freed(|| binder.release(SERIAL, None))
+    });
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(
         listing(&aside),
@@ -8926,6 +8929,7 @@ fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_
     assert_eq!(at_the_path, kept, "the directory at the path");
     let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
     assert_eq!(copy, other, "the copy planted at the path");
+    assert_eq!(listing(&bound.state.join(HANDOFF)), names(&["mappings"]));
     let mark = std::fs::read(bound.state.join("cell-unstopped")).unwrap();
     assert_eq!(mark, boot.as_bytes(), "the mark planted at the path");
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
