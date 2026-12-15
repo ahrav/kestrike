@@ -181,6 +181,8 @@ mod entry_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod envelope_tests;
 #[cfg(test)]
+mod evidence_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod fuzz_tests;

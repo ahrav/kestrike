@@ -642,7 +642,8 @@ pub(crate) fn last_read(control: &SimControl) -> Option<CommandToken> {
     })
 }
 
-/// Write tokens the device accepted, in submission order.
+/// `write_tokens` returns the write tokens of the events that `control`'s bounded log retains, in submission order.
+/// [`SimControl::evicted`] gives the index of the first retained event.
 pub(crate) fn write_tokens(control: &SimControl) -> Vec<CommandToken> {
     writes_logged_from(control, control.evicted())
 }

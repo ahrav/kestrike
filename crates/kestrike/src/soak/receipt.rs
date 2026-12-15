@@ -31,7 +31,7 @@
 //!   `open_receipt` clears `O_NONBLOCK` after a successful open, so receipt writes use blocking mode. A character
 //!   device's driver receives `O_NONBLOCK` at open.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -365,7 +365,7 @@ fn placed(
         None => false,
     };
     let within = listed
-        || match store(state).map_err(store_lookup)? {
+        || match store(state, &[]).map_err(store_lookup)? {
             Some(store) => store.is(&own).map_err(store_lookup)?,
             None => false,
         };
@@ -394,18 +394,28 @@ fn resolved(
     placed(&directory, name, state, scanned)
 }
 
-/// `store` returns a held directory for [`STORE_DIR`] under `state`, or `None` on `NotFound`.
+/// `store` returns a held directory for [`STORE_DIR`] under `state`. `listed` holds the names that a listing of
+/// `state` returned and that match [`STORE_DIR`] when ASCII case is ignored; a case-folding directory resolves each
+/// of them to the store. Where the lookup of [`STORE_DIR`] finds no entry, `store` looks up each name of `listed`
+/// and returns `None` when each one names an entry.
 ///
 /// # Errors
 ///
-/// `store` returns `NotADirectory` for a symlink or a file at that path and propagates other lookup errors.
-fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
+/// `store` returns `NotADirectory` for a symlink or a file at that path and propagates other lookup errors. Where
+/// the lookup of [`STORE_DIR`] finds no entry, `store` propagates the first failed lookup of a name of `listed`,
+/// `NotFound` included.
+fn store(state: &HeldDirectory, listed: &[OsString]) -> io::Result<Option<HeldDirectory>> {
     match state.subdirectory(OsStr::new(STORE_DIR)) {
         Ok(store) => Ok(Some(store)),
         Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
             Err(io::ErrorKind::NotADirectory.into())
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            for name in listed {
+                state.link_metadata(name)?;
+            }
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }
@@ -420,7 +430,9 @@ fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
 /// `alias` returns an error if the receipt aliases a state record, listing the state directory fails, [`store`]
 /// returns an error, listing the store directory fails, reading a fixed record's metadata fails with an error other
 /// than `NotFound`, or reading the metadata of a fixed record, a staging file or a digested name the state listing
-/// returned, or of a name the store listing returned, fails, `NotFound` included.
+/// returned, or of a name the store listing returned, fails, `NotFound` included. `alias` also returns an error if
+/// the state listing returned a name that matches [`STORE_DIR`] when ASCII case is ignored, the lookup of
+/// [`STORE_DIR`] then finds no entry, and the lookup of that name fails, `NotFound` included.
 fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
     let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, listed: bool| match directory
@@ -450,6 +462,11 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     if let Some(pause) = BEHIND_STATE_LISTING.take() {
         pause();
     }
+    let listed: Vec<OsString> = names
+        .iter()
+        .filter(|name| name.as_bytes().eq_ignore_ascii_case(STORE_DIR.as_bytes()))
+        .cloned()
+        .collect();
     for name in names {
         if listed_record(name.as_bytes()) && same(state, shown, &name, true)? {
             return Err(format!(
@@ -458,7 +475,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
             ));
         }
     }
-    let Some(store) = store(state).map_err(store_lookup)? else {
+    let Some(store) = store(state, &listed).map_err(store_lookup)? else {
         return Ok(None);
     };
     let names = store.names().map_err(store_lookup)?;
@@ -481,7 +498,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
 /// to be absent if `alias` returned `None`. A stand-in directory present at that name through the scan and this
 /// lookup passes, and the store client resolves the name again when it opens the store.
 fn still_store(state: &OwnerLock, scanned: Option<&HeldDirectory>) -> Result<(), String> {
-    let standing = store(state.directory()).map_err(store_lookup)?;
+    let standing = store(state.directory(), &[]).map_err(store_lookup)?;
     let listed = match (scanned, standing) {
         (Some(scanned), Some(standing)) => {
             let standing = standing.metadata().map_err(store_lookup)?;

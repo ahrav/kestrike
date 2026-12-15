@@ -1176,6 +1176,242 @@ fn a_fifo_in_the_store_is_refused_by_its_opened_parent_where_the_store_leaves_it
     );
 }
 
+/// `BEHIND_STATE_LISTING` renames the store directory after the state listing returns the store's name, so the
+/// alias scan's lookup of that name finds no entry. The receipt's path runs through a descriptor of the store and
+/// reaches the shard record after the rename.
+#[test]
+fn a_store_record_is_refused_where_the_store_leaves_its_name_between_the_state_listing_and_its_lookup()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-store-leaves-listing");
+    let store = state.join(STORE_DIR);
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let record = store.join("shard-0");
+    fs::write(&record, b"a shard record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&store).unwrap();
+    let receipt = held.anchored().join("shard-0");
+    let away = state.with_extension("store-away");
+    let (at, moved) = (store.clone(), away.clone());
+    BEHIND_STATE_LISTING.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = BEHIND_STATE_LISTING.take().is_none();
+    if ran {
+        fs::rename(&away, &store).unwrap();
+    }
+    let kept = fs::read(&record).ok();
+    drop(held);
+    drop(lock);
+    remove(&state);
+    assert!(
+        ran,
+        "premise: the store stood at its name through the state listing and left it behind the listing"
+    );
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        refused,
+        Some(format!("receipt: the {STORE_DIR} directory: {missing}")),
+        "a listed store name whose lookup finds no entry refuses the receipt"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(&b"a shard record"[..]),
+        "the store record keeps its bytes"
+    );
+}
+
+/// A case-folding directory resolves ASCII case variants of [`STORE_DIR`] to the same entry, so a state listing
+/// there can return the store as `Soak-Store`. `BEHIND_STATE_LISTING` renames the entry at that spelling after the
+/// listing returns it, so the lookups of [`STORE_DIR`] and of the spelling find no entry. The receipt's path runs
+/// through a descriptor of the renamed directory and reaches its file after the rename.
+#[test]
+fn a_receipt_is_refused_where_a_store_spelling_in_another_case_leaves_its_name_between_the_state_listing_and_its_lookup()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-store-case-leaves-listing");
+    let spelled = state.join("Soak-Store");
+    fs::DirBuilder::new().mode(0o700).create(&spelled).unwrap();
+    let record = spelled.join("shard-0");
+    fs::write(&record, b"a shard record").unwrap();
+    let apart = fs::symlink_metadata(state.join(STORE_DIR))
+        .err()
+        .map(|error| error.kind());
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&spelled).unwrap();
+    let receipt = held.anchored().join("shard-0");
+    let away = state.with_extension("store-away");
+    let (at, moved) = (spelled.clone(), away.clone());
+    BEHIND_STATE_LISTING.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = BEHIND_STATE_LISTING.take().is_none();
+    if ran {
+        fs::rename(&away, &spelled).unwrap();
+    }
+    let kept = fs::read(&record).ok();
+    drop(held);
+    drop(lock);
+    fs::remove_file(&record).unwrap();
+    fs::remove_dir(&spelled).unwrap();
+    remove(&state);
+    assert_eq!(
+        apart,
+        Some(std::io::ErrorKind::NotFound),
+        "premise: the scratch directory tells the spellings apart"
+    );
+    assert!(
+        ran,
+        "premise: the spelling stood through the state listing and left its name behind the listing"
+    );
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        refused,
+        Some(format!("receipt: the {STORE_DIR} directory: {missing}")),
+        "a listed spelling of the store's name whose lookup finds no entry refuses the receipt"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(&b"a shard record"[..]),
+        "the file behind the spelling keeps its bytes"
+    );
+}
+
+#[test]
+fn a_receipt_link_pointed_at_another_outside_file_behind_the_last_store_check_is_refused_and_both_files_keep_their_bytes()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-link-repointed");
+    let outside = state.with_extension("receipts");
+    fs::DirBuilder::new().mode(0o700).create(&outside).unwrap();
+    let (first, second) = (outside.join("first"), outside.join("second"));
+    fs::write(&first, b"the first file").unwrap();
+    fs::write(&second, b"the second file").unwrap();
+    let receipt = outside.join("receipt");
+    std::os::unix::fs::symlink(&first, &receipt).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (link, target) = (receipt.clone(), second.clone());
+    BEHIND_STILL_STORE.set(Some(Box::new(move || {
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+    })));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = BEHIND_STILL_STORE.take().is_none();
+    let kept = [&first, &second].map(|path| fs::read(path).ok());
+    drop(lock);
+    for entry in [&receipt, &first, &second] {
+        fs::remove_file(entry).unwrap();
+    }
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    assert!(
+        ran,
+        "premise: the link pointed at the second file behind the last store check"
+    );
+    assert_eq!(
+        refused.as_deref(),
+        Some("receipt: the receipt's path names another entry than the one opened"),
+        "the resolved path's entry is another file than the opened one"
+    );
+    assert_eq!(
+        kept,
+        [
+            Some(b"the first file".to_vec()),
+            Some(b"the second file".to_vec())
+        ],
+        "the opened file and the link's later target keep their bytes"
+    );
+}
+
+#[test]
+fn a_receipt_in_a_directory_that_takes_the_store_s_name_behind_the_last_store_check_is_refused_and_keeps_its_bytes()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-store-renamed-in");
+    let store = state.join(STORE_DIR);
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("shard-0"), b"a shard record").unwrap();
+    let next = state.with_extension("store-next");
+    fs::DirBuilder::new().mode(0o700).create(&next).unwrap();
+    fs::write(next.join("shard-0"), b"another shard record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&next).unwrap();
+    let receipt = held.anchored().join("shard-0");
+    let away = state.with_extension("store-away");
+    let (at, moved, taken) = (store.clone(), away.clone(), next.clone());
+    BEHIND_STILL_STORE.set(Some(Box::new(move || {
+        fs::rename(&at, &moved).unwrap();
+        fs::rename(&taken, &at).unwrap();
+    })));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = BEHIND_STILL_STORE.take().is_none();
+    if ran {
+        fs::rename(&store, &next).unwrap();
+        fs::rename(&away, &store).unwrap();
+    }
+    let kept = [next.join("shard-0"), store.join("shard-0")].map(|path| fs::read(path).ok());
+    drop(held);
+    drop(lock);
+    fs::remove_file(next.join("shard-0")).unwrap();
+    fs::remove_dir(&next).unwrap();
+    remove(&state);
+    assert!(
+        ran,
+        "premise: the receipt's directory took the store's name behind the last store check"
+    );
+    assert_eq!(
+        refused,
+        Some(format!(
+            "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/shard-0 record"
+        )),
+        "the directory that the store's name reaches at the placement check refuses a receipt opened in it"
+    );
+    assert_eq!(
+        kept,
+        [
+            Some(b"another shard record".to_vec()),
+            Some(b"a shard record".to_vec())
+        ],
+        "the receipt and the scanned store's record keep their bytes"
+    );
+}
+
+#[test]
+fn a_fifo_at_a_reserved_name_in_the_locked_directory_is_refused_by_its_opened_parent() {
+    let state = state("receipt-reserved-fifo");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let aside = state.with_extension("fifo-aside");
+    let mut results = Vec::new();
+    for (name, listed) in [("Soak-Store", false), (MAPPINGS_NAME, true)] {
+        let fifo = state.join(name);
+        make_fifo(&fifo);
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        if listed {
+            let (at, moved) = (fifo.clone(), aside.clone());
+            BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+            let (at, moved) = (fifo.clone(), aside.clone());
+            BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+        }
+        let refused = open_receipt(&fifo, &lock).err();
+        let ran = BEHIND_OPEN.take().is_none() && BEHIND_ALIAS.take().is_none();
+        drop(reader);
+        fs::remove_file(&fifo).unwrap();
+        results.push((name, refused, ran));
+    }
+    drop(lock);
+    remove(&state);
+    for (name, refused, ran) in results {
+        assert!(ran, "{name}: premise: each armed hook ran");
+        assert_eq!(
+            refused,
+            Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+            "{name}: the opened parent and the reserved name refuse the FIFO"
+        );
+    }
+}
+
 #[test]
 fn a_dangling_link_at_a_listed_fixed_name_refuses_a_receipt_that_an_absent_fixed_name_lets_open() {
     let state = state("receipt-fixed-dangling");
