@@ -9676,7 +9676,8 @@ fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_
     re_pointed_at_the_write();
     re_pointed_at_the_unlink_with_its_sync_failing();
     re_pointed_to_a_link_ahead_of_the_mark();
-    re_pointed_ahead_of_the_clear();
+    re_pointed_ahead_of_the_clear(true);
+    re_pointed_ahead_of_the_clear(false);
     re_pointed_at_a_refused_write();
     re_pointed_at_a_failed_unlink();
     re_pointed_at_a_failed_unlink_of_an_unread_copy();
@@ -9823,10 +9824,12 @@ fn re_pointed_to_a_link_ahead_of_the_mark() {
     assert_eq!(bound.overrides(), devices);
 }
 
-fn re_pointed_ahead_of_the_clear() {
+fn re_pointed_ahead_of_the_clear(stale: bool) {
     let bound = Bound::on("nvme");
     let (_, boot) = bound.mappings.pair();
-    clearable(&bound, &bound.state.join(HANDOFF));
+    if stale {
+        clearable(&bound, &bound.state.join(HANDOFF));
+    }
     let aside = bound.state.with_file_name("aside");
     let planted = bound.scratch.path().join("planted");
     super::owner_tests::private(&planted);
@@ -9845,10 +9848,10 @@ fn re_pointed_ahead_of_the_clear() {
     let released = handing(ahead_of_the_clear, || {
         freed(|| binder.release(SERIAL, None))
     });
-    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded), "stale {stale}");
     let at_the_path = listing(&bound.state);
     let kept = names(&[HANDOFF, "cell-unstopped", "mappings"]);
-    assert_eq!(at_the_path, kept, "the directory at the path");
+    assert_eq!(at_the_path, kept, "at the path, stale {stale}");
     assert_eq!(
         bound.record(),
         Some(record),
