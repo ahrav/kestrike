@@ -1,0 +1,17 @@
+[package]
+name = "kestrike-judges"
+version = "0.1.0"
+edition = "2024"
+description = "The library of the verification contract's judges: a phase runner under a deadline, libtest's verdict, the ledger's row and the receipt."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ahrav/kestrike"
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_json = "1.0.157"
+sha2 = "0.10.9"
+
+# Cargo builds and resolves the judges as a workspace of their own, with their own lock.
+[workspace]
