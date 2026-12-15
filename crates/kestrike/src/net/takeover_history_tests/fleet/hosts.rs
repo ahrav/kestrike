@@ -2267,6 +2267,12 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// version itself names: a tenure publishes under its own session, and a version another tenure commits keeps the
 /// checkpoint it read.
 ///
+/// A flip writes the first version of a higher generation's run with an empty checkpoint field
+/// (`failover::flip::flipped`), so a run that follows a lower generation fails when its first version names a
+/// checkpoint. `drop_of` recognizes a pair only while every version ahead of the pair carries the pair's
+/// generation or a lower one, so each admitted clear stands in a run of the highest generation the shard's
+/// history has reached.
+///
 /// A history of a shard the report holds no row of reads no activation and no capture. Both are read by the
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
 /// `Report::credit` judges the duty-exit rule first, and a host run's credit needs both.
@@ -3435,6 +3441,8 @@ pub(super) fn fallback_witnesses(
 }
 
 /// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
+/// `drop_of` also requires each record of `ahead`, the versions committed before `named` in the same history row,
+/// to carry `cleared`'s generation or a lower one.
 fn drop_of<'d>(
     (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
     (ahead, named, cleared): (&[ShardRecord], &ShardRecord, &ShardRecord),
