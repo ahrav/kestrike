@@ -766,6 +766,11 @@ fn negative_control_an_altered_trace_fails_at_the_altered_state() {
         edited(&|trace| trace["states"][5]["mbt::actionTaken"] = "cancel".into()),
         "action 5: the event names another action"
     );
+    // The second frame list carries the successor's replies.
+    assert_eq!(
+        edited(&|trace| trace["states"][7][STATE]["ev"]["reply"] = "DeviceError".into()),
+        r#"sterminal at 7: frames [[], ["RESULT"]]"#
+    );
     assert_eq!(
         edited(&|trace| trace["#meta"]["put"]["model_sha256"] = "0".into()),
         "fixture model digest"
@@ -830,6 +835,18 @@ fn negative_control_a_value_outside_the_models_fails_by_its_field() {
         }),
         Err("ws key 0 repeated at 9".into())
     );
+    // A repeated key fails whatever state its second row names.
+    assert_eq!(
+        edited(&|state| {
+            let row = serde_json::json!([number(0), "failed"]);
+            state["ws"]["#map"].as_array_mut().unwrap().push(row);
+        }),
+        Err("ws key 0 repeated at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| state["ws"]["#map"][1][0] = "1".into()),
+        Err(r#"ws key "1" at 9"#.into())
+    );
     assert_eq!(
         edited(&|state| {
             state["ws"]["#map"][0] = serde_json::json!([number(0), "written", number(0)]);
@@ -859,6 +876,61 @@ fn negative_control_a_value_outside_the_models_fails_by_its_field() {
     assert_eq!(
         edited(&|state| state["succ"] = "stored".into()),
         Err(r#"succ "stored" at 9"#.into())
+    );
+    // `ws` state names, `stage` names, and `succ` names are case-sensitive.
+    for (state, error) in [
+        (Value::Null, "ws state null at 9"),
+        ("Written".into(), r#"ws state "Written" at 9"#),
+    ] {
+        assert_eq!(
+            edited(&|model| model["ws"]["#map"][0][1] = state.clone()),
+            Err(error.into())
+        );
+    }
+    for (field, value, error) in [
+        ("published", Value::Null, "published null at 9"),
+        ("stage", Value::Null, "stage null at 9"),
+        ("stage", "Ended".into(), r#"stage "Ended" at 9"#),
+        ("succ", Value::Null, "succ null at 9"),
+        ("succ", "Published".into(), r#"succ "Published" at 9"#),
+    ] {
+        assert_eq!(
+            edited(&|model| model[field] = value.clone()),
+            Err(error.into())
+        );
+    }
+}
+
+/// The read back checks the publication recorded in the final model state.
+#[test]
+fn negative_control_a_last_state_that_records_the_successors_publication_fails_at_the_read_back() {
+    let mut trace: Value = serde_json::from_str(fixture("published")).unwrap();
+    let published = &mut trace["states"][7][STATE]["published"];
+    assert_eq!(*published, serde_json::json!({ "#bigint": "1" }));
+    *published = serde_json::json!({ "#bigint": "2" });
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("read back".into())
+    );
+}
+
+/// Replay requires `ConflictingData` when a DATA supplies a different body for fragment 1 while the gap remains open.
+#[test]
+fn a_differing_data_for_a_fragment_held_behind_a_gap_ends_the_upload() {
+    let mut trace: Value = serde_json::from_str(fixture("step_a")).unwrap();
+    let state = &mut trace["states"][5];
+    assert_eq!(state[STATE]["ev"]["act"], "cancel");
+    state["mbt::actionTaken"] = "differ".into();
+    let model = &mut state[STATE];
+    model["ev"]["act"] = "differ".into();
+    model["ev"]["arg"] = serde_json::json!({ "#bigint": "1" });
+    model["ev"]["reply"] = "ConflictingData".into();
+    model["conflict"] = true.into();
+    model["cancelled"] = "".into();
+    let reached = replay(&trace.to_string(), Driver::Faithful).unwrap();
+    assert_eq!(
+        reached.last(),
+        Some(&("differ".to_owned(), "ConflictingData".to_owned()))
     );
 }
 
