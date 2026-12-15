@@ -27,8 +27,9 @@ thread_local! {
     static CRASH_AT: Cell<Option<crate::failover::planned::State>> = const { Cell::new(None) };
     static BOUND: std::cell::RefCell<Vec<Binding>> = const { std::cell::RefCell::new(Vec::new()) };
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
-    /// The seed and the cycle before whose tenure [`handoff_cycles`] flips one object of its expected set.
-    static FLIPPED: Cell<Option<(u64, usize)>> = const { Cell::new(None) };
+    /// The seed, the cycle and the object of a control's flip: before that tenure [`handoff_cycles`] puts the object
+    /// of its expected set back to the warm volume's.
+    static FLIP_AT: Cell<Option<(u64, usize, u8)>> = const { Cell::new(None) };
     static ENROLLMENT_UNREAD: Cell<bool> = const { Cell::new(false) };
     static BOUNDARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// A test's one-shot step at the withdrawal boundary, run after the emission sample.
@@ -1441,8 +1442,9 @@ fn a_running_roll_reads_roll_due_and_roll_active_and_the_restarted_tenure_clears
 /// designation names the other host standby when the record names none. Every tenure first serves exactly the
 /// objects the earlier tenures acknowledged and answers missing for every other key; a transfer leaves the record
 /// naming the target owner at `E + 1` with no standby, and a restart keeps the owner and the standby. A control's
-/// [`FLIPPED`] flips one object of that expectation before the tenure it names. Returns one line per seed and a
-/// summary line, or the first mismatch with its seed and cycle.
+/// [`FLIP_AT`] puts one object of that expectation back to the warm volume's before the tenure it names: a warm
+/// object is kept with its warm bytes, and any other is dropped. Returns one line per seed and a summary line, or
+/// the first mismatch with its seed and cycle.
 pub(crate) fn handoff_cycles(
     seeds: std::ops::RangeInclusive<u64>,
     cycles: usize,
@@ -1480,8 +1482,12 @@ pub(crate) fn handoff_cycles(
                 [Trigger::Transfer, Trigger::Requested][draw]
             });
             super::roll_tests::reset();
-            if FLIPPED.with(Cell::get) == Some((seed, at)) {
-                super::step_tests::flip_changed(&mut held);
+            let flip = FLIP_AT.with(Cell::get);
+            if let Some((_, _, n)) = flip.filter(|&(s, c, _)| (s, c) == (seed, at)) {
+                match warm_objects().remove(&n) {
+                    Some(warm) => held.insert(n, warm),
+                    None => held.remove(&n),
+                };
             }
             let (next, _, _) = run_cycle_as(
                 (owner, registry.clone()),
@@ -1549,20 +1555,40 @@ const PINNED: [&str; 3] = [
     "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 32; removals 32; checks 96",
 ];
 
-/// Control for the cycles' serve comparison: the earlier tenures of seed 2 invalidated object 1 and filled it again,
-/// and the expectation planted before cycle 2 drops it. The cycle function returns that seed and cycle with the
-/// comparison's mismatch for the object, the fill's bytes served against none held.
+/// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
+/// objects 1 to 4, filled object 1 again and filled object 8. The plant puts one object of the expectation back to
+/// the warm volume's, and the cycle function returns that seed and cycle with the comparison's mismatch for the
+/// object, in its three forms: the refill of object 1 served against its warm bytes held, object 3 missing against
+/// its warm bytes held, and the fill of object 8 served against none held.
 #[test]
 fn control_a_flipped_expectation_fails_the_cycles_serve_comparison_with_its_seed_and_cycle() {
-    let failure = with_cell(&FLIPPED, Some((2, 2)), || {
-        crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
-    })
-    .expect_err("the flipped expectation differs from what the tenure serves");
-    assert!(
-        failure.starts_with("seed 2 cycle 2: object 1: served Some("),
-        "{failure}"
-    );
-    assert!(failure.ends_with("), held None"), "{failure}");
+    let cases = [
+        (
+            1,
+            "seed 2 cycle 2: object 1: served Some([1, 0, 0, 0, 165, ",
+            "held Some([1, 0, 0, 0, 1, ",
+        ),
+        (
+            3,
+            "seed 2 cycle 2: object 3: served None, ",
+            "held Some([3, 0, 0, 0, 3, ",
+        ),
+        (
+            8,
+            "seed 2 cycle 2: object 8: served Some([8, 0, 0, 0, 165, ",
+            "held None",
+        ),
+    ];
+    for (object, opens, holds) in cases {
+        let failure = with_cell(&FLIP_AT, Some((2, 2, object)), || {
+            crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
+        })
+        .expect_err("the flipped expectation differs from what the tenure serves");
+        assert!(
+            failure.starts_with(opens) && failure.contains(holds),
+            "{failure}"
+        );
+    }
 }
 
 /// Control for the cycles' cut check: under the driver's switch that reopens admission at the withdrawal, the cycle
