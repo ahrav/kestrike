@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::super::PATIENCE;
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
+use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{Scene, fill, judged_under};
 use super::super::cell::ledger::{Book, Header, Ledger};
 use super::super::cell::measure::{Stopped, clock_us};
@@ -875,7 +876,7 @@ fn a_tenure_ends_clean_and_counts_as_served_only_behind_an_accepted_open_whose_r
         (Opened::Cold, None, Recorded::Written, true),
         (Opened::Refused, None, Recorded::Written, false),
         (Opened::Warm, Some("socket"), Recorded::Written, false),
-        (Opened::Warm, None, Recorded::Removed, false),
+        (Opened::Warm, None, Recorded::Unresolved, false),
         (Opened::Cold, None, Recorded::Unresolved, false),
     ];
     for (open, ended, record, clean) in rows {
@@ -934,12 +935,12 @@ fn a_tenure_whose_drain_latches_ahead_of_its_open_record_binds_no_socket_and_run
         }
         clock_us()
     };
-    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
         let open = name == "cell-open.1";
         if open && !requested.swap(true, Ordering::AcqRel) {
             waited(&latching);
         }
-        let written = state::publish(dir, name, bytes);
+        let written = put(dir, name, bytes, form);
         if open {
             published.store(true, Ordering::Release);
         }
@@ -1135,27 +1136,29 @@ fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed
     let base = based(&setup.state);
     let confirmed = super::super::cell::units::ready_record(&base, 2, &"ab".repeat(32));
     let line = confirmed.clone();
-    let synced = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        if bytes != line.as_bytes() {
-            return state::publish(dir, name, bytes);
-        }
-        SCRIPT.set(Some(Script {
-            outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
-            reached: Vec::new(),
-            observe: Box::new(|_| {}),
-        }));
-        let published = state::publish(dir, name, bytes);
-        let reached = SCRIPT
-            .take()
-            .expect("the script this publisher set")
-            .reached;
-        assert_eq!(
-            reached.last(),
-            Some(&(RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)))),
-            "premise: the confirmed line's directory sync fails"
-        );
-        published
-    });
+    let synced = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            if bytes != line.as_bytes() {
+                return put(dir, name, bytes, form);
+            }
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            let published = put(dir, name, bytes, form);
+            let reached = SCRIPT
+                .take()
+                .expect("the script this publisher set")
+                .reached;
+            assert_eq!(
+                reached.last(),
+                Some(&(RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)))),
+                "premise: the confirmed line's directory sync fails"
+            );
+            published
+        },
+    );
     let (finished, stopped, stands) = readied(&setup, synced);
     let notes = finished.unwrap();
     assert!(
@@ -1167,7 +1170,7 @@ fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed
 
     let setup = owner_setup();
     let refused = Box::new(
-        |_: &std::path::Path, _: &str, _: &[u8]| -> std::io::Result<()> {
+        |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
             Err(std::io::ErrorKind::Other.into())
         },
     );
@@ -1189,27 +1192,29 @@ fn a_confirmed_line_read_behind_an_untyped_publish_error_confirms_nothing_and_st
         let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
         let inodes = Arc::new(std::sync::Mutex::new(None));
         let (line, planted) = (confirmed.clone(), Arc::clone(&inodes));
-        let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-            if bytes != line.as_bytes() {
-                return state::publish(dir, name, bytes);
-            }
-            let inode = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.ino());
-            let (at_name, beside) = (dir.join(name), dir.join("another-writer"));
-            let pending = inode(&at_name)?;
-            let refusal = match row {
-                "the writer's own file" => {
-                    state::publish(dir, name, bytes)?;
-                    std::io::ErrorKind::Other
+        let publish = Box::new(
+            move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+                if bytes != line.as_bytes() {
+                    return put(dir, name, bytes, form);
                 }
-                _ => {
-                    std::fs::write(&beside, bytes)?;
-                    std::fs::rename(&beside, &at_name)?;
-                    std::io::ErrorKind::StorageFull
-                }
-            };
-            *planted.lock().unwrap() = Some((pending, inode(&at_name)?));
-            Err(refusal.into())
-        });
+                let inode = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.ino());
+                let (at_name, beside) = (dir.join(name), dir.join("another-writer"));
+                let pending = inode(&at_name)?;
+                let refusal = match row {
+                    "the writer's own file" => {
+                        put(dir, name, bytes, form)?;
+                        std::io::ErrorKind::Other
+                    }
+                    _ => {
+                        std::fs::write(&beside, bytes)?;
+                        std::fs::rename(&beside, &at_name)?;
+                        std::io::ErrorKind::StorageFull
+                    }
+                };
+                *planted.lock().unwrap() = Some((pending, inode(&at_name)?));
+                Err(refusal.into())
+            },
+        );
         let stop = Arc::new(AtomicBool::new(false));
         let held = std::fs::File::open(&dir);
         let started =
@@ -1253,7 +1258,7 @@ fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_en
     let setup = owner_setup();
     state::publish(&setup.state, &name, foreign.as_bytes()).unwrap();
     let unwritten = Box::new(
-        |_: &std::path::Path, _: &str, _: &[u8]| -> std::io::Result<()> {
+        |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
             Err(std::io::ErrorKind::Interrupted.into())
         },
     );
@@ -1267,8 +1272,8 @@ fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_en
 
     let setup = owner_setup();
     let unsynced = Box::new(
-        |dir: &std::path::Path, name: &str, bytes: &[u8]| -> std::io::Result<()> {
-            state::publish(dir, name, bytes)?;
+        |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| -> std::io::Result<()> {
+            put(dir, name, bytes, form)?;
             Err(std::io::ErrorKind::Other.into())
         },
     );
@@ -1284,10 +1289,12 @@ fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
     let digest = "ab".repeat(32);
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
-    let blocking = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
-        state::publish(dir, name, bytes)
-    });
+    let blocking = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            put(dir, name, bytes, form)
+        },
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let begun = std::time::Instant::now();
     let started = super::commands::Readying::start(
@@ -1329,7 +1336,7 @@ fn the_ready_record_s_writer_writes_in_the_directory_it_is_handed_and_a_failed_o
     let digest = "ab".repeat(32);
     let stop = Arc::new(AtomicBool::new(false));
     let held = std::fs::File::open(&setup.state);
-    let publish = Box::new(state::publish);
+    let publish = Box::new(put);
     let started =
         super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
     assert_eq!(started.finished(), Ok(Vec::new()));
@@ -1346,7 +1353,7 @@ fn the_ready_record_s_writer_writes_in_the_directory_it_is_handed_and_a_failed_o
     let stop = Arc::new(AtomicBool::new(false));
     let unopened = Err(std::io::ErrorKind::NotFound.into());
     let unwritten = Box::new(
-        |_: &std::path::Path, _: &str, _: &[u8]| -> std::io::Result<()> {
+        |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
             panic!("a writer with no directory writes nothing")
         },
     );
@@ -1372,14 +1379,48 @@ fn holding(
     let (release, held) = std::sync::mpsc::channel::<()>();
     let (enter, entered) = std::sync::mpsc::channel::<()>();
     let (held, enter) = (std::sync::Mutex::new(held), std::sync::Mutex::new(enter));
-    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        if bytes == held_line.as_bytes() {
-            let _ = enter.lock().unwrap().send(());
-            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
-        }
-        state::publish(dir, name, bytes)
-    });
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            if bytes == held_line.as_bytes() {
+                let _ = enter.lock().unwrap().send(());
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            }
+            put(dir, name, bytes, form)
+        },
+    );
     (publish, entered, release)
+}
+
+#[test]
+fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    use super::super::cell::commands::end_published;
+    use super::super::cell::exercise::{Ended, end_status};
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(pending);
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = super::commands::Readying::start(
+        std::fs::File::open(&dir),
+        (&base, 2, &digest),
+        publish,
+        Arc::clone(&stop),
+    );
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    writer.withdraw();
+    let (sent, result) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let reported = writer.reported();
+        assert!(reported.is_err(), "the ready writer is held");
+        let exit = end_published(&base, 2, Ended::Failed);
+        let status = end_status(&base.state, 2, &base);
+        sent.send((exit, status)).unwrap();
+    });
+    let observed = result.recv_timeout(Duration::from_secs(10));
+    drop(release);
+    owner.join().unwrap();
+    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
 }
 
 #[test]
@@ -1396,10 +1437,12 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     let digest = "ab".repeat(32);
     let ended = Arc::new(AtomicBool::new(false));
     let slow = Slow(Arc::clone(&ended));
-    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        let _ = &slow;
-        state::publish(dir, name, bytes)
-    });
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &slow;
+            put(dir, name, bytes, form)
+        },
+    );
     let held = std::fs::File::open(&setup.state);
     let stop = Arc::new(AtomicBool::new(false));
     let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
@@ -1492,21 +1535,23 @@ fn a_writer_withdrawn_inside_its_pending_write_refuses_where_another_file_holds_
     let (held, enter) = (std::sync::Mutex::new(held), std::sync::Mutex::new(enter));
     let inodes = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (own, other, seen) = (pending.clone(), confirmed.clone(), Arc::clone(&inodes));
-    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        state::publish(dir, name, bytes)?;
-        let inode =
-            |dir: &std::path::Path| std::fs::metadata(dir.join(name)).map(|meta| meta.ino());
-        seen.lock().unwrap().push((bytes.to_vec(), inode(dir)?));
-        if bytes == own.as_bytes() {
-            let _ = enter.lock().unwrap().send(());
-            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
-            state::publish(dir, name, other.as_bytes())?;
-            seen.lock()
-                .unwrap()
-                .push((other.as_bytes().to_vec(), inode(dir)?));
-        }
-        Ok(())
-    });
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            put(dir, name, bytes, form)?;
+            let inode =
+                |dir: &std::path::Path| std::fs::metadata(dir.join(name)).map(|meta| meta.ino());
+            seen.lock().unwrap().push((bytes.to_vec(), inode(dir)?));
+            if bytes == own.as_bytes() {
+                let _ = enter.lock().unwrap().send(());
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                state::publish(dir, name, other.as_bytes())?;
+                seen.lock()
+                    .unwrap()
+                    .push((other.as_bytes().to_vec(), inode(dir)?));
+            }
+            Ok(())
+        },
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let held = std::fs::File::open(&dir);
     let started =
@@ -1555,12 +1600,14 @@ fn a_writer_withdrawn_behind_its_admission_publishes_its_own_confirmed_record() 
     })));
     let inodes = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = Arc::clone(&inodes);
-    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        state::publish(dir, name, bytes)?;
-        let inode = std::fs::metadata(dir.join(name))?.ino();
-        seen.lock().unwrap().push((bytes.to_vec(), inode));
-        Ok(())
-    });
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            put(dir, name, bytes, form)?;
+            let inode = std::fs::metadata(dir.join(name))?.ino();
+            seen.lock().unwrap().push((bytes.to_vec(), inode));
+            Ok(())
+        },
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let held = std::fs::File::open(&dir);
     let started =
@@ -1612,10 +1659,12 @@ fn a_writer_withdrawn_ahead_of_its_first_publish_leaves_the_ready_name_untouched
     })));
     let published = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&published);
-    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        seen.store(true, Ordering::Release);
-        state::publish(dir, name, bytes)
-    });
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            seen.store(true, Ordering::Release);
+            put(dir, name, bytes, form)
+        },
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let held = std::fs::File::open(&dir);
     let started =
@@ -1762,6 +1811,10 @@ mod custody {
             Vec::new()
         }
 
+        fn read_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+
         fn recorded_serial(&self) -> Result<Option<String>, String> {
             Ok(None)
         }
@@ -1779,7 +1832,7 @@ mod custody {
             Err("the watched binder answers its release with no node to read".to_owned())
         }
 
-        fn parts_by_read(&self) -> bool {
+        fn waits_behind_its_bind(&self) -> bool {
             false
         }
     }
@@ -1922,7 +1975,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
         assert_eq!(body.matches(text).count(), 1, "{text}");
         body.find(text).unwrap()
     };
-    let waited = at("Readying::finished");
+    let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
 }

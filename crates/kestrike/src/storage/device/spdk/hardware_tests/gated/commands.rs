@@ -7,19 +7,18 @@ use super::super::cell::binding::{
     Binder, HeldLog, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
 use super::super::cell::commands::{
-    self, Hand, Kind, Owner, Var, held_last, open_published, own_euid, refusal, relinquished,
+    self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
 use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{
-    Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
+    Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
-use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
@@ -60,6 +59,10 @@ impl Reads for Cased {
 
     fn resolved(&self, serial: &str) -> Result<Resolved, String> {
         Reads::resolved(&self.0, serial)
+    }
+
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        Reads::located(&self.0, serial)
     }
 }
 
@@ -120,6 +123,10 @@ impl Owner for Cased {
         Owner::passed(&self.0)
     }
 
+    fn read_names(&self) -> Vec<String> {
+        Owner::read_names(&self.0)
+    }
+
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         Owner::recorded_serial(&self.0)
     }
@@ -135,8 +142,8 @@ impl Owner for Cased {
         Owner::release_within(&self.0, lock, serial, whole, left, ahead)
     }
 
-    fn parts_by_read(&self) -> bool {
-        Owner::parts_by_read(&self.0)
+    fn waits_behind_its_bind(&self) -> bool {
+        Owner::waits_behind_its_bind(&self.0)
     }
 }
 
@@ -278,7 +285,7 @@ fn tenure(
     records: &Records<'_>,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
+    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
     let hand = Hand {
         base,
         ordinal,
@@ -287,8 +294,9 @@ fn tenure(
         early: no_iommu_allowed(),
         clock: &clock_us,
         read: &kernel_node,
+        wait: &super::super::cell::measure::read_within,
         stop_asked: &Serving::requested,
-        pause: &std::thread::sleep,
+        pause: &super::super::cell::measure::pause_node,
     };
     let binding = (binder.host().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
@@ -350,7 +358,7 @@ fn tenure(
             return;
         };
         let published = (base, ordinal, workload_sha256);
-        let publish = Box::new(state::publish);
+        let publish = Box::new(commands::put);
         let started = Readying::start(held, published, publish, Arc::clone(&stop));
         *readying.borrow_mut() = Some(started);
     };
@@ -400,7 +408,7 @@ fn tenure(
         ticks_ns: &ticks,
         clock_us: &clock_us,
         timed: &timed,
-        publish: &state::publish,
+        publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
     let tenured = super::owner::tenure(&mut rig, &mut direct, gated);
@@ -428,7 +436,7 @@ fn tenure(
     let clean = stopped == Stopped::Clean;
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
-    let readied = (readying.into_inner()).map(Readying::finished);
+    let readied = (readying.into_inner()).map(Readying::reported);
     let served = tenure_served(&tenured, clean, readied.as_ref());
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
@@ -441,7 +449,7 @@ fn tenure(
     parted && served
 }
 
-pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + Send>;
+pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
 
 #[cfg(test)]
 thread_local! {
@@ -457,6 +465,7 @@ thread_local! {
 
 pub(crate) struct Readying {
     done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
+    #[cfg(test)]
     writer: Option<std::thread::JoinHandle<()>>,
     unstarted: Option<Vec<String>>,
     confirmed: Arc<AtomicBool>,
@@ -501,11 +510,11 @@ impl Readying {
                 let mut notes = Vec::new();
                 let published = (&base, ordinal, digest.as_str());
                 let admitted = std::cell::Cell::new(false);
-                let mut guarded = |dir: &Path, name: &str, bytes: &[u8]| {
+                let mut guarded = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
                     if !admitted.get() && withdrawn.load(Ordering::Acquire) {
                         return Err(commands::withdrawal());
                     }
-                    publish(dir, name, bytes)
+                    publish(dir, name, bytes, form)
                 };
                 let mut admission = || {
                     let granted = !withdrawn.load(Ordering::Acquire);
@@ -522,16 +531,18 @@ impl Readying {
                     commands::ready_confirmed(&within, published, writer, &mut notes)
                 };
                 let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
-                match written {
-                    Ok(true) => readied.store(true, Ordering::Release),
-                    Ok(false) | Err(_) => raised.store(true, Ordering::Release),
-                }
+                let confirmed = matches!(written, Ok(true));
                 let result = match written {
                     Ok(true) => Ok(notes),
                     Ok(false) => Err(notes),
                     Err(_) => Err(vec!["the ready record's writer panicked".to_owned()]),
                 };
                 drop(report.send(result));
+                if confirmed {
+                    readied.store(true, Ordering::Release);
+                } else {
+                    raised.store(true, Ordering::Release);
+                }
             }
         };
         let spawned = (held.map_err(|error| format!("the ready record: {:?}", error.kind())))
@@ -547,8 +558,11 @@ impl Readying {
                 (None, Some(vec![why]))
             }
         };
+        #[cfg(not(test))]
+        drop(writer);
         Self {
             done,
+            #[cfg(test)]
             writer,
             unstarted,
             confirmed,
@@ -565,8 +579,20 @@ impl Readying {
         self.cancelled.store(true, Ordering::Release);
     }
 
+    pub(crate) fn reported(self) -> Result<Vec<String>, Vec<String>> {
+        if let Some(notes) = self.unstarted {
+            return Err(notes);
+        }
+        self.done.try_recv().unwrap_or_else(|error| {
+            Err(vec![format!(
+                "the ready record's writer has no answer: {error}"
+            )])
+        })
+    }
+
     /// `finished` returns `unstarted` notes immediately as an error. Otherwise, it waits until the writer
     /// answers or the channel disconnects, then joins the writer's thread.
+    #[cfg(test)]
     pub(crate) fn finished(self) -> Result<Vec<String>, Vec<String>> {
         if let Some(notes) = self.unstarted {
             return Err(notes);

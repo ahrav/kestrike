@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
@@ -14,8 +14,8 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
-    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Untenured, command, marked, shown_attribute,
-    shown_directory,
+    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Unlocated, Untenured, command, located_by,
+    marked, unlisted,
 };
 use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
@@ -253,105 +253,23 @@ impl Local {
     }
 
     /// `sighted` resolves the stated serial and returns `Ok` when the controller is the stated one and sits at the address, namespace and geometry of `record`. An `Err` holds the read's answer and whether a later read can answer otherwise while the kernel driver lists the recorded function's controller. Such a listing gives these answers: no controller of the serial, a controller with no namespace, another namespace or geometry at the recorded address, and an answer that left an attribute unread (`unread`) while the listing holds an entry without it (`unlisted`). Every other answer states what the listing holds and stays as it is at a later read: a model or a PCI pair read as another kind's, more than one namespace, a second controller of the serial, another address, a listing that cannot be read whole, and an attribute that stays unread where every entry holds it. For that last answer `sighted` resolves the serial a second time behind `unlisted`, since an entry can gain the attribute between the resolver's read and that look: the same answer again, with every entry still holding the attribute at a second look, stays, and any other answer is the read's.
-    fn sighted(&self, record: &Recorded) -> Result<(), (String, bool)> {
-        let located = || self.located(record.serial());
-        sighted_by(record, located, |name| self.unlisted(name, record.bdf()))
+    fn sighted(&self, record: &Recorded, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
+        let located = || {
+            let read = self.located(record.serial());
+            tests::after_resolution();
+            read
+        };
+        sighted_by(
+            record,
+            located,
+            |name| self.unlisted(name, record.bdf(), ahead),
+            ahead,
+        )
     }
 
     /// Whether the listing holds an entry without what an answer left unread, by the name `unread` gives it: a controller without its `serial` while no controller holds a serial that cannot be read, the controller at `bdf` without its `model`, a namespace of that controller without its `nsid`, `size` or `queue/logical_block_size`, or the function at `bdf` without its `vendor` or `device`. The kernel driver adds an entry ahead of its attributes, so such an answer changes at a later read. An attribute that every such entry holds is unreadable or malformed where it stands, and so is a controller's function link or its own listing, which stand with its entry. An entry counts as one without the attribute only where its directory is on the mount of the host's sysfs root; an entry whose own read fails counts as one that holds it.
-    fn unlisted(&self, name: &str, bdf: &str) -> bool {
-        let sys = self.host().sys();
-        let without = |entry: &Path, attribute: &str| {
-            let dir = fs::canonicalize(entry);
-            let on_sys = dir.is_ok_and(|dir| shown_directory(sys, &dir).is_ok());
-            let read = fs::symlink_metadata(entry.join(attribute));
-            on_sys && read.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        };
-        let listed = |dir: &Path| -> Vec<PathBuf> {
-            let entries = fs::read_dir(dir).into_iter().flatten();
-            entries.flatten().map(|entry| entry.path()).collect()
-        };
-        let at_record = |controller: &PathBuf| {
-            let function = fs::canonicalize(controller.join("device")).ok();
-            function.as_deref().and_then(Path::file_name) == Some(bdf.as_ref())
-        };
-        let text = |entry: &Path| Some(entry.file_name()?.to_str()?.to_owned());
-        let namespaces = |controller: PathBuf| {
-            let prefix = text(&controller).map(|name| format!("{name}n"));
-            let named = move |entry: &PathBuf| {
-                let id = text(entry).zip(prefix.as_ref()).and_then(|(name, prefix)| {
-                    name.strip_prefix(prefix.as_str()).map(str::to_owned)
-                });
-                id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-            };
-            listed(&controller).into_iter().filter(named)
-        };
-        let controllers = listed(&sys.join("class/nvme")).into_iter();
-        match name {
-            "serial" => {
-                let controllers: Vec<PathBuf> = controllers.collect();
-                let unreadable = |entry: &PathBuf| {
-                    !without(entry, name) && shown_attribute(sys, &entry.join(name)).is_none()
-                };
-                controllers.iter().any(|entry| without(entry, name))
-                    && !controllers.iter().any(unreadable)
-            }
-            MODEL => controllers
-                .filter(at_record)
-                .any(|entry| without(&entry, name)),
-            "nsid" | "size" | "queue/logical_block_size" => controllers
-                .filter(at_record)
-                .flat_map(namespaces)
-                .any(|entry| without(&entry, name)),
-            PAIR => {
-                let function = self.host().0.pci(bdf);
-                without(&function, "vendor") || without(&function, "device")
-            }
-            _ => false,
-        }
-    }
-
-    /// `located` resolves `serial` to the controller of the stated kind, PCI pair and serial.
-    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
-        if serial != self.stated.serial {
-            let why = format!("the serial {serial:?} is not the stated one");
-            return Err(Unlocated::Stated(why));
-        }
-        let controller =
-            (self.host().0.resolve(&self.stated.request())).map_err(Unlocated::Identity)?;
-        let stated = (
-            self.stated.kind,
-            self.stated.pci,
-            self.stated.serial.as_str(),
-        );
-        match (controller.kind, controller.pci, controller.serial.as_str()) == stated {
-            true => Ok(Resolved(controller)),
-            false => {
-                let why = "the controller's kind, PCI pair or serial is not the stated one";
-                Err(Unlocated::Stated(why.to_owned()))
-            }
-        }
-    }
-}
-
-/// Why `Local::located` found no controller: the resolver's answer, or a serial or controller that is not the stated one.
-enum Unlocated {
-    Identity(IdentityError),
-    Stated(String),
-}
-
-/// The name `unread` gives a controller's model that the resolver could not read.
-const MODEL: &str = "model";
-/// The name `unread` gives a function's PCI pair that the resolver could not read.
-const PAIR: &str = "vendor and device";
-
-/// What an answer of the identity's read left unread: the attribute of an `Attribute` answer, `MODEL` for a model with no reading, `PAIR` for a PCI pair with no reading. `None` for an answer that states a reading.
-fn unread(error: &IdentityError) -> Option<&'static str> {
-    match error {
-        IdentityError::Attribute(name) => Some(name),
-        IdentityError::KindModel { read: None, .. } => Some(MODEL),
-        IdentityError::KindPci { read: None, .. } => Some(PAIR),
-        _ => None,
+    fn unlisted(&self, name: &str, bdf: &str, ahead: Ahead<'_>) -> bool {
+        unlisted(self.host(), name, bdf, ahead)
     }
 }
 
@@ -360,27 +278,18 @@ fn sighted_by(
     record: &Recorded,
     located: impl Fn() -> Result<Resolved, Unlocated>,
     unlisted: impl Fn(&str) -> bool,
+    ahead: Ahead<'_>,
 ) -> Result<(), (String, bool)> {
-    let mut read = located();
-    let mut held = false;
-    if let Err(Unlocated::Identity(error)) = &read
-        && unread(error).is_some_and(|name| !unlisted(name))
-    {
-        let again = located();
-        let same = matches!(&again, Err(Unlocated::Identity(same)) if same == error);
-        held = same && unread(error).is_some_and(|name| !unlisted(name));
-        read = again;
+    if !ahead() {
+        return Err((
+            "the read's window ended ahead of resolution".to_owned(),
+            false,
+        ));
     }
-    let listing = |error: &IdentityError| match error {
-        IdentityError::NotFound | IdentityError::Namespaces(0) => true,
-        error => unread(error).is_some() && !held,
-    };
-    match read {
-        Ok(live) if live.sits_at(record) => Ok(()),
-        Ok(live) if live.bdf() != record.bdf() => Err(("another address".to_owned(), false)),
-        Ok(_) => Err(("another namespace or geometry".to_owned(), true)),
-        Err(Unlocated::Identity(error)) => Err((format!("{error:?}"), listing(&error))),
-        Err(Unlocated::Stated(why)) => Err((why, false)),
+    match located_by(located, unlisted, ahead)? {
+        live if live.sits_at(record) => Ok(()),
+        live if live.bdf() != record.bdf() => Err(("another address".to_owned(), false)),
+        _ => Err(("another namespace or geometry".to_owned(), true)),
     }
 }
 
@@ -414,10 +323,33 @@ impl Reads for Local {
     }
 
     fn resolved(&self, serial: &str) -> Result<Resolved, String> {
-        self.located(serial).map_err(|unlocated| match unlocated {
-            Unlocated::Identity(error) => format!("{error:?}"),
-            Unlocated::Stated(why) => why,
-        })
+        (self.located(serial)).map_err(|unlocated| unlocated.answer)
+    }
+
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        let stays = |answer: String| Unlocated {
+            answer,
+            absent: false,
+            unread: None,
+        };
+        if serial != self.stated.serial {
+            let why = format!("the serial {serial:?} is not the stated one");
+            return Err(stays(why));
+        }
+        let controller =
+            (self.host().0.resolve(&self.stated.request())).map_err(super::unlocated)?;
+        let stated = (
+            self.stated.kind,
+            self.stated.pci,
+            self.stated.serial.as_str(),
+        );
+        match (controller.kind, controller.pci, controller.serial.as_str()) == stated {
+            true => Ok(Resolved(controller)),
+            false => {
+                let why = "the controller's kind, PCI pair or serial is not the stated one";
+                Err(stays(why.to_owned()))
+            }
+        }
     }
 }
 
@@ -497,6 +429,10 @@ impl Owner for Local {
         [Some(volume), serial].into_iter().flatten().collect()
     }
 
+    fn read_names(&self) -> Vec<String> {
+        vec![Reader::name(VOLUME), Reader::name(SERIAL)]
+    }
+
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         let recorded = self.recorded()?;
         Ok(recorded.map(|nvme| nvme.serial().to_owned()))
@@ -559,6 +495,11 @@ impl Local {
         let (record, admitted) =
             (self.admitted_record(&lock, (&instance, &boot), serial, whole))
                 .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
+        if left.absolute().is_some_and(|deadline| {
+            !super::super::measure::inside((deadline.clock)(), deadline.end)
+        }) {
+            return Err(format!("release: {ENDED}"));
+        }
         let live = match self.host().0.resolve(&self.stated.request()) {
             Err(IdentityError::NotFound) => None,
             found => Some(found.map_err(|error| format!("release: the stated serial: {error:?}"))?),
@@ -613,10 +554,21 @@ struct Restoring<'r, K> {
     kernel: K,
     left: Left<'r>,
     ahead: Ahead<'r>,
-    window: Cell<Option<(Instant, Duration)>>,
+    window: Cell<Option<RestoreWindow>>,
     bound: Cell<bool>,
     unbound: Cell<bool>,
-    began: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum RestoreWindow {
+    Caller {
+        opened: u64,
+        end: u64,
+    },
+    Kernel {
+        opened: Instant,
+        end: Option<Instant>,
+    },
 }
 
 impl<'r, K: Kernel> Restoring<'r, K> {
@@ -630,7 +582,6 @@ impl<'r, K: Kernel> Restoring<'r, K> {
             window: Cell::new(None),
             bound: Cell::new(false),
             unbound: Cell::new(false),
-            began: Cell::new(false),
         }
     }
 
@@ -638,14 +589,47 @@ impl<'r, K: Kernel> Restoring<'r, K> {
         Self { ahead, ..self }
     }
 
-    /// The wait's one window: the kernel seam's reading at the first poll behind `self`'s own bind, and the time the caller had left at that reading. Every later wait of the release counts on the same window.
-    fn window(&self) -> (Instant, Duration) {
+    fn window(&self) -> RestoreWindow {
         let opened = || {
-            let window = (self.kernel.now(), (self.left)());
+            let window = match self.left.absolute() {
+                Some(deadline) => {
+                    let end = deadline.reserved_end();
+                    let opened = (deadline.clock)().unwrap_or(end);
+                    RestoreWindow::Caller { opened, end }
+                }
+                None => {
+                    let opened = self.kernel.now();
+                    let end = opened.checked_add(self.left.remaining());
+                    RestoreWindow::Kernel { opened, end }
+                }
+            };
             self.window.set(Some(window));
             window
         };
         self.window.get().unwrap_or_else(opened)
+    }
+
+    fn spent(&self) -> (Duration, Duration) {
+        match self.window() {
+            RestoreWindow::Caller { opened, end } => {
+                let now = self.left.absolute().and_then(|deadline| (deadline.clock)());
+                (
+                    Duration::from_micros(end.saturating_sub(opened)),
+                    Duration::from_micros(now.unwrap_or(end).saturating_sub(opened)),
+                )
+            }
+            RestoreWindow::Kernel { opened, end } => (
+                end.map_or(Duration::ZERO, |end| end.saturating_duration_since(opened)),
+                self.kernel.now().saturating_duration_since(opened),
+            ),
+        }
+    }
+
+    fn ahead(&self) -> bool {
+        match self.left.absolute() {
+            Some(deadline) => super::super::measure::inside((deadline.clock)(), deadline.end),
+            None => (self.ahead)(),
+        }
     }
 }
 
@@ -668,26 +652,32 @@ fn past((within, waited): (Duration, Duration), last: &str) -> String {
 }
 
 impl<K: Kernel> Restoring<'_, K> {
-    /// `shown` checks once if the function was already bound to `KERNEL_DRIVER`. After its own bind, `shown` retries while `sighted` reports that the driver is still listing the controller or namespace. Between attempts, `shown` waits for the shorter of `NODE_POLL` and the remaining window. Success requires `sighted` to match the serial to the recorded address, namespace, and geometry, followed by a driver-link read showing `KERNEL_DRIVER`. `shown` starts a retry only where the clock reads strictly before the window's end.
+    /// Where `self` found the function on `KERNEL_DRIVER`, `shown` reads once. After its own bind, `shown` retries while `sighted` reports that the driver is still listing the controller or namespace. Between attempts, `shown` waits for the shorter of `NODE_POLL` and the remaining window. Success requires `sighted` to match the serial to the recorded address, namespace, and geometry, followed by a driver-link read showing `KERNEL_DRIVER`. `shown` starts a retry only where the clock reads strictly before the window's end, and a retry's match counts only where the clock behind it reads before that end.
     ///
     /// # Errors
     ///
     /// The refusal's words: `UNLINKED` where the link left the kernel driver, else `UNSHOWN` with the last read's answer, and with the window's length where it passed.
     fn shown(&self) -> Result<(), String> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
-        let spent = |(opened, within): (Instant, Duration)| {
-            (within, self.kernel.now().saturating_duration_since(opened))
-        };
         let mut retry = false;
         loop {
-            let sighted = self.local.sighted(self.record);
+            let first = Cell::new(true);
+            let ahead = || {
+                self.ahead()
+                    && (first.replace(false) && !retry || !self.bound.get() || {
+                        let (within, waited) = self.spent();
+                        waited < within
+                    })
+            };
+            let sighted = self.local.sighted(self.record, &ahead);
+            self.unended()?;
             if host.0.driver_link(bdf).flatten().as_deref() != Some(KERNEL_DRIVER) {
                 return Err(UNLINKED.to_owned());
             }
             let (answer, listing) = match sighted {
                 Ok(()) if !retry => return Ok(()),
                 Ok(()) => {
-                    let (within, waited) = spent(self.window());
+                    let (within, waited) = self.spent();
                     return match waited < within {
                         true => Ok(()),
                         false => Err(past((within, waited), LATE_SHOWN)),
@@ -697,17 +687,17 @@ impl<K: Kernel> Restoring<'_, K> {
             };
             let last = format!("the last read answered {answer}");
             if !(self.bound.get() && listing) {
-                let late = retry.then(|| spent(self.window()));
+                let late = retry.then(|| self.spent());
                 return match late.filter(|(within, waited)| waited >= within) {
                     Some(late) => Err(past(late, &last)),
                     None => Err(format!("{UNSHOWN}: the read answered {answer}")),
                 };
             }
-            let (within, waited) = spent(self.window());
+            let (within, waited) = self.spent();
             if waited < within {
                 self.kernel.settle((within - waited).min(NODE_POLL));
             }
-            let (within, waited) = spent(self.window());
+            let (within, waited) = self.spent();
             if waited >= within {
                 return Err(past((within, waited), &last));
             }
@@ -718,13 +708,17 @@ impl<K: Kernel> Restoring<'_, K> {
     /// `restored` forwards one of the guard's own writes behind a refused override, and names the write where the kernel refuses it.
     fn restored(&self, what: &str, path: &Path, value: &str) -> Result<(), String> {
         let failed = |error: io::Error| format!("the guard's write of {what} failed: {error}");
+        self.unended()?;
         self.kernel.write(path, value).map_err(failed)
     }
 
     fn unended(&self) -> Result<(), String> {
-        match !self.bound.get() || (self.ahead)() {
-            true => Ok(()),
-            false => Err(ENDED_BOUND.to_owned()),
+        if self.ahead() {
+            Ok(())
+        } else if self.bound.get() {
+            Err(ENDED_BOUND.to_owned())
+        } else {
+            Err(ENDED.to_owned())
         }
     }
 
@@ -799,16 +793,18 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             let why = self.unfit((path, saved), &link, &controls[1]);
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
-        if !(self.began.get() || (self.ahead)()) {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, ENDED));
-        }
+        self.unended()
+            .map_err(|why| io::Error::new(io::ErrorKind::TimedOut, why))?;
         if overrides && on_kernel {
             let unshown = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
             self.shown().map_err(unshown)?;
-            self.unended().map_err(unshown)?;
+            self.unended()
+                .map_err(|why| io::Error::new(io::ErrorKind::TimedOut, why))?;
         }
-        self.began.set(true);
-        self.kernel.write(path, value)?;
+        match tests::control_write(path, value) {
+            Some(result) => result?,
+            None => self.kernel.write(path, value)?,
+        }
         if path == host.0.bind_file(KERNEL_DRIVER) && value == bdf {
             self.bound.set(true);
         }
@@ -868,10 +864,12 @@ fn owned(var: Var<'_>, binder: Binder, word: Option<&str>) -> Result<Box<dyn Own
     Local::worded(var, binder, word).map(|local| Box::new(local) as Box<dyn Owner>)
 }
 
+fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
+    Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
+}
+
 fn measure_command(var: Var<'_>) -> i32 {
-    command(var, &|binder| {
-        Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
-    })
+    command(var, &|binder| measuring(var, binder))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -909,23 +907,19 @@ fill and check have one case for every kind, the case that text names, and read 
 variables.";
 
 const PARTING: &str = "\
-Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
-unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner's
-release behind its stop also waits for the device, until 100 ms ahead of that end, and the owner reads the
-returned block node until that end in place of the shared text's whole limit. The owner
-admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
-comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the
-end. The end has no time left where the owner reads the stop request first ahead of its serve or behind it,
-and is unread where the clock cannot be read. Where that end has passed or is unread at the owner's check
-ahead of its release, the owner makes no device step, keeps the record for this entry's stop case,
-storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1. Where the end passes
-during a release that returns its record, the record is gone and the owner exits 1 with the block node unread.
-An open or read of the block node that the kernel still holds at that end stays on a thread of its own: the
-owner stops waiting for it, and its process lasts until the kernel returns it, which can be past the unit's
-stop timeout, while the service manager can list the unit as failed.
+Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text
+states: it waits for the device until 100 ms ahead of that end. The owner admits its release ahead of that end
+alone and refuses an answer of the release that comes at or behind it. A write of the release in flight at
+that end can return after the end. The owner attempts to publish status 1 if the write returns before
+the service manager ends it. Where that end has passed or is unread at the owner's check ahead of its
+release, the owner makes no device step, keeps the record for this entry's stop case,
+storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and
+exits 1. Where the end passes during a release that returns its record, the record is gone and the owner
+attempts to publish status 1 and exits 1 with the block node unread.
 An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
-release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
-one whole limit.";
+release's wait, or with none where the unit's stop is already requested. The block node must answer a
+whole read before a separate limit ends. Resolution runs on the caller; an in-flight resolution can
+outlast that limit. The caller stops waiting for an in-flight node open or read at the limit.";
 
 fn note(case: &str) -> String {
     let note = NOTE.replace("<case>", case);

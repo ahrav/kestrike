@@ -17,7 +17,7 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::marked;
+use super::measure::{CONTROLLERS, MODEL_OR_PAIR, Unlocated, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
@@ -155,6 +155,27 @@ impl Host {
         (self.0.resolve(serial))
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
+    }
+
+    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {
+        let expected = self.0.controller_identity();
+        Some((expected.model, expected.pci))
+    }
+
+    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.0.resolve(serial).map(Resolved).map_err(|error| {
+            let unread = match &error {
+                IdentityError::NotFound => Some(CONTROLLERS),
+                IdentityError::NotEbs => Some(MODEL_OR_PAIR),
+                IdentityError::Attribute(name) => Some(*name),
+                _ => None,
+            };
+            Unlocated {
+                answer: format!("{error:?}"),
+                absent: matches!(error, IdentityError::Namespaces(0)),
+                unread: unread.map(str::to_owned),
+            }
+        })
     }
 
     fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
@@ -1015,6 +1036,10 @@ impl Resolved {
 
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+pub(crate) fn eio_on(_dir: &Path) -> Scripted {
+    Scripted::Errno(libc::EIO)
+}
+
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
@@ -1316,6 +1341,10 @@ macro_rules! head_form {
 }
 pub(crate) use head_form;
 
+pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
+    (crate::net::serving::Serving::start(Duration::MAX), None)
+}
+
 pub(crate) enum HeldLog {}
 
 impl HeldLog {
@@ -1326,4 +1355,6 @@ impl HeldLog {
     pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {
         None
     }
+
+    pub(crate) fn aside() {}
 }
