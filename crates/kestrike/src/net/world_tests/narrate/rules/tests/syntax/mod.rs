@@ -39,6 +39,7 @@ impl fmt::Display for Place {
     }
 }
 
+/// An event's source place, the index of its owner in `File::owners`, and its inline modules.
 #[derive(Clone)]
 struct Site {
     place: Place,
@@ -72,6 +73,7 @@ struct Bound {
     changed: AtomicBool,
 }
 
+/// An entry of `File::functions`, which the first index of `Value::Parameter` names.
 struct Function {
     name: String,
     site: Site,
@@ -82,6 +84,7 @@ struct Function {
     returns: Vec<(Site, Value)>,
 }
 
+/// `local` is the callable a local binding names; `shadowed` marks a callee a rule binding hides.
 struct Call {
     path: Vec<String>,
     args: Vec<Value>,
@@ -93,32 +96,44 @@ struct Call {
 
 /// One fact of a source file that rule attribution reads.
 enum Event {
+    /// A site that raises a rule, with the `Value` its rule resolves from.
     Sink(Value),
+    /// A constant declaration; `value` holds its initializer where that is a cooked string literal.
     Const {
         name: String,
         value: Option<String>,
         local: bool,
         string_type: bool,
     },
+    /// A call, whose arguments can reach a helper's rule parameter.
     Call(Call),
+    /// A path in value position, with the local callable it names.
     Reference(Vec<String>, Option<usize>),
+    /// `HistoryName` records the final segment of a path.
     HistoryName(String),
+    /// The value of a cooked string literal.
     Text(String),
+    /// The words and possible constant names of a token stream the walk leaves unparsed.
     Opaque {
         name: String,
         words: BTreeSet<String>,
+        /// The constant names the tokens can declare.
         constants: BTreeSet<String>,
+        /// Whether the tokens spell a rule sink.
         sink: bool,
     },
+    /// The scanner records the failure message at the failing span.
     Error(String),
 }
 
+/// The item `Site::owner` indexes; `words` counts each word in that item's source.
 #[derive(Default)]
 struct Owner {
     candidate: Option<String>,
     words: BTreeMap<String, usize>,
 }
 
+/// Under `owners[0]`, each function, constant or static of inherited visibility opens an owner.
 struct File {
     path: String,
     found: Vec<(Site, Event)>,

@@ -1,3 +1,6 @@
+//! A node's attributes determine whether the rule scan includes the node.
+//! A module declaration's `path` attribute names its source file.
+//!
 //! Unknown configuration predicates keep code in the rule scan.
 
 use syn::ext::IdentExt;
