@@ -25,9 +25,11 @@
 //!   sequence and object bytes at the send, and the responder answers under the header it received, with the
 //!   answer's kind.
 //! - FLOW: a header also holds its slot where the transport reads a request's wire slot, so an exchange's
-//!   datagrams leave from the source port the transport gives that slot, in both directions, and the exchanges of
-//!   a part spread over the host's source ports as the requests of the cache's slots do. An exchange stays on one
-//!   flow, as a request of the cache no longer than the transport's stripe does.
+//!   datagrams leave from the source port the transport gives that slot, in both directions. An exchange takes
+//!   the lowest free slot, as a request of the cache does, so a part at depth `d` runs on the slots below `d` and
+//!   spreads over the host's source ports as the cache's requests at that depth do. An exchange stays on one
+//!   flow, as a request of the cache of at most [`STRIPE`] DATA datagrams does, and the pinger refuses a plan
+//!   with a longer object.
 //! - SPAN: a row's `start_us` is the clock read at the send of its request, and its `end_us` the clock read
 //!   behind the receive that returned the exchange's last datagram. A request the transport or the slots cannot
 //!   take waits and keeps its intended send. An exchange that is not complete [`LOST_US`] after its send is a row
@@ -43,17 +45,23 @@
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
 //! tape's order, a key of the population as a hit and a key above it as a fill. A rate part holds its depth in
 //! flight for `saturation_s`, hits over the saturation section's keys and fills over the load section's, and
-//! holds its rows in the order they started, each intended at its start. It starts no exchange at or behind
-//! `saturation_s` from its begin, and its `end_us` is read behind the end of the last exchange in flight, a lost
-//! one included, so the depth holds over the first `saturation_s` of the part alone.
+//! holds its rows in the order they started, each intended at its start. It starts an exchange only on a turn
+//! whose first clock read stands below `saturation_s` from its begin, a row's `start_us` being a later read of
+//! that turn, and its `end_us` is read behind the end of the last exchange in flight, a lost one included, so
+//! the depth holds over the first `saturation_s` of the part alone.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+// The expansion of `dataplane!` names, at its call site, `Arc`, `ArenaRegistration`, `DmaPolicy`,
+// `EngineBudget`, `Host`, `PacketMempool`, `PacketPool`, `RECEIVE`, `RESERVE`, `Unexpected`, `arena`,
+// `attach_port`, `check_page_edges`, `check_report`, `environment` and `start_port`, so the items below hold
+// them beside the names the file's own text uses.
 use super::{over, release, route};
 use crate::bind::{Host, private_state_dir};
 use crate::native::{ArenaRegistration, DmaPolicy, PacketMempool, attach_port, start_port};
@@ -76,6 +84,9 @@ const SLOTS: u32 = 1024;
 const LOST_US: u64 = 1_000_000;
 /// The slots one turn's loss scan reads at most.
 const SCAN: u32 = 16;
+/// The DATA datagrams of one stripe of the transport: the cache's request of a longer object changes its source
+/// port from stripe to stripe, which a raw exchange on one port would not follow.
+const STRIPE: u32 = 64;
 /// The rows a rate part reserves for each second it runs.
 const ROWS_PER_SECOND: u64 = 300_000;
 /// The longest payload of a DATA datagram.
@@ -152,6 +163,7 @@ impl Plan {
             metadata_bytes: numbers(1)?,
             population_objects: number(2)?,
             concurrency: {
+                // Line 4, `volume_gib`, is read for its form alone.
                 number(3)?;
                 number(4)?
             },
@@ -488,9 +500,9 @@ struct Pinger<'e, 'p, 'a, D> {
     end: &'e mut End<'p, 'a, D>,
     /// Each class's object bytes, body and metadata.
     totals: Vec<u32>,
-    free: Vec<u32>,
-    /// The slots the pinger has taken so far, the slots below this number, and the next of them the loss scan
-    /// reads.
+    /// The free slots, the lowest on top.
+    free: BinaryHeap<Reverse<u32>>,
+    /// One above the highest slot the part has taken, and the next slot below it the loss scan reads.
     used: u32,
     scan: u32,
     rows: Vec<Stamp>,
@@ -514,7 +526,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         Ok(Self {
             end,
             totals,
-            free: (0..SLOTS).rev().collect(),
+            free: (0..SLOTS).map(Reverse).collect(),
             used: 0,
             scan: 0,
             rows: stamps,
@@ -523,16 +535,16 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         })
     }
 
-    /// Sends the request of one exchange from a free slot and opens its row, or returns `false` with nothing
-    /// sent while no slot is free, the transport takes no datagram or the rows' storage is full. The clock is
-    /// read at the send.
+    /// Sends the request of one exchange from the lowest free slot and opens its row, or returns `false` with
+    /// nothing sent while no slot is free, the transport takes no datagram or the rows' storage is full. The
+    /// clock is read at the send.
     ///
     /// # Panics
     ///
     /// When the transport fails the send.
     fn start(&mut self, fill: bool, class: usize, clock: &impl Fn() -> u64) -> bool {
         let room = self.rows.len() < self.rows.capacity();
-        let Some(&slot) = self.free.last().filter(|_| room) else {
+        let Some(&Reverse(slot)) = self.free.peek().filter(|_| room) else {
             return false;
         };
         let (total, sequence) = (self.totals[class], self.sequence.wrapping_add(1));
@@ -562,9 +574,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         };
         self.sequence = sequence;
         self.free.pop();
-        // The free slots leave in the order of their numbers until one returns, so the taken slots are the
-        // lowest numbers.
-        self.used = self.used.max(SLOTS - self.free.len() as u32);
+        self.used = self.used.max(slot + 1);
         self.rows.push(Stamp {
             start_us,
             span_us: 0,
@@ -583,7 +593,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         let row = &mut self.rows[run.row];
         row.span_us = u32::try_from(end_us - row.start_us).unwrap_or(u32::MAX);
         row.lost = lost;
-        self.free.push(slot);
+        self.free.push(Reverse(slot));
         self.live -= 1;
     }
 
@@ -649,6 +659,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// any other as a fill. Returns the part's begin and end, with the rows in `self.rows` in the tape's order.
     fn open(&mut self, population: u64, rows: &[Request], clock: &impl Fn() -> u64) -> (u64, u64) {
         self.rows.clear();
+        (self.used, self.scan) = (0, 0);
         let begin_us = clock();
         let mut next = 0;
         while next < rows.len() || self.live > 0 {
@@ -679,6 +690,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         clock: &impl Fn() -> u64,
     ) -> (u64, u64) {
         self.rows.clear();
+        (self.used, self.scan) = (0, 0);
         let begin_us = clock();
         loop {
             let now_us = clock();
@@ -727,19 +739,13 @@ fn part(
     writeln!(out, "{{\"part\":\"{name}\",\"end_us\":{end_us}}}")
 }
 
-/// Runs the five parts in the file's order from `end` and writes the samples file to `out`, each part's rows
-/// behind the part.
+/// Each class's object bytes, body and metadata, of a plan the tape's rows fit.
 ///
 /// # Errors
 ///
-/// A class whose object is empty or above `u32` bytes, a tape with an empty section or a row of no class, no
-/// memory for the rows, a rate part that filled the storage of its rows, and a failed write to `out`.
-fn run<'a, D: Datagrams<'a>>(
-    end: &mut End<'_, 'a, D>,
-    (plan, tape, commit): (&Plan, &Tape, &str),
-    clock: &impl Fn() -> u64,
-    out: &mut impl Write,
-) -> Result<(), String> {
+/// A class whose object is empty, above `u32` bytes or longer than [`STRIPE`] DATA datagrams, and a tape with an
+/// empty section or a row of no class of the plan.
+fn totals(plan: &Plan, tape: &Tape) -> Result<Vec<u32>, String> {
     let sizes = plan.object_bytes.iter().zip(&plan.metadata_bytes);
     let totals = sizes
         .map(|(body, metadata)| {
@@ -748,6 +754,11 @@ fn run<'a, D: Datagrams<'a>>(
         })
         .collect::<Option<Vec<u32>>>()
         .ok_or("a class's object is empty or above u32 bytes")?;
+    if totals.iter().any(|total| datagrams(*total) > STRIPE) {
+        return Err(format!(
+            "a class's object takes more than the {STRIPE} DATA datagrams of one stripe"
+        ));
+    }
     let rows = tape.load.iter().chain(&tape.open).chain(&tape.saturation);
     if tape.load.is_empty()
         || tape.saturation.is_empty()
@@ -755,6 +766,23 @@ fn run<'a, D: Datagrams<'a>>(
     {
         return Err("the tape holds an empty section or a row of no class of the plan".to_owned());
     }
+    Ok(totals)
+}
+
+/// Runs the five parts in the file's order from `end` and writes the samples file to `out`, each part's rows
+/// behind the part.
+///
+/// # Errors
+///
+/// What [`totals`] refuses, no memory for the rows, a rate part that filled the storage of its rows, and a
+/// failed write to `out`.
+fn run<'a, D: Datagrams<'a>>(
+    end: &mut End<'_, 'a, D>,
+    (plan, tape, commit): (&Plan, &Tape, &str),
+    clock: &impl Fn() -> u64,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let totals = totals(plan, tape)?;
     let counts: Vec<String> = totals
         .iter()
         .map(|total| datagrams(*total).to_string())
@@ -795,6 +823,31 @@ fn run<'a, D: Datagrams<'a>>(
 fn names_a_commit(commit: &str) -> bool {
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     commit.len() == 40 && commit.bytes().all(digit)
+}
+
+/// Checks the samples path ahead of the port's start: an absolute path with no entry, in a directory that root
+/// and the running user alone can write, so no other user can replace an entry on the path before the file's
+/// creation.
+///
+/// # Errors
+///
+/// The sentence of the first check the path fails.
+fn placed(samples: &Path) -> Result<(), String> {
+    if !samples.is_absolute() {
+        return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
+    }
+    let parent = samples.parent().unwrap_or(samples);
+    // SAFETY: reads the effective user ID.
+    let private = private_state_dir(parent, unsafe { libc::geteuid() });
+    if let Err(shared) = private {
+        return Err(format!(
+            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
+        ));
+    }
+    match samples.symlink_metadata() {
+        Ok(_) => Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned()),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Creates the samples file at `path` for its owner alone. The open fails for an existing entry, a link at the
@@ -842,9 +895,9 @@ fn the_owner_answers_prepared_datagrams() {
 }
 
 /// The pinger of the raw wire: against the responder, the tape's open section and the four rate parts run from
-/// prepared buffers, and the samples file holds a row for each exchange. The case reads its inputs and checks the
-/// samples path, a path with no entry in a directory no other user can write, before it brings its port up, and
-/// creates the samples file once the port is started.
+/// prepared buffers, and the samples file holds a row for each exchange. The case reads its inputs, refuses a
+/// plan and a tape the run would refuse and checks the samples path, a path with no entry in a directory no
+/// other user can write, before it brings its port up, and creates the samples file once the port is started.
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the responder's readiness line and the KESTRIKE_RAW_* values of the module's text"]
 fn the_client_times_prepared_datagrams() {
@@ -865,22 +918,8 @@ fn the_client_times_prepared_datagrams() {
     );
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
-    assert!(
-        samples.is_absolute(),
-        "KESTRIKE_RAW_SAMPLES is an absolute path"
-    );
-    let parent = samples.parent().unwrap_or(samples);
-    // SAFETY: reads the effective user ID.
-    let private = private_state_dir(parent, unsafe { libc::geteuid() });
-    if let Err(shared) = private {
-        panic!(
-            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
-        );
-    }
-    assert!(
-        samples.symlink_metadata().is_err(),
-        "KESTRIKE_RAW_SAMPLES names a path that holds an entry"
-    );
+    placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
+    totals(&plan, &tape).unwrap_or_else(|reason| panic!("{reason}"));
     let (mappings, _lock) = mappings();
     dataplane!(mappings, env, arena, registration, view, pools, port);
     let stations = route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]);

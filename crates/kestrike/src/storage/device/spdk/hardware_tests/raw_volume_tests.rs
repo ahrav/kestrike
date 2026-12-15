@@ -7,7 +7,7 @@ use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
     PLAN, Plan, Request, Rig, Shape, Stamp, Tape, arena, created, length, names_a_commit, part,
-    read_start, run, write_start,
+    placed, read_start, run, write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, DeviceGeometry, Disk, PoolKind, SpdkDisk};
@@ -310,6 +310,12 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
     );
     let above = Shape::of(&read, &rows, geometry(1 << 20, 8)).unwrap();
     assert_eq!(above.transfer, 256 << 10, "the buffer bounds a command");
+    let wider = DeviceGeometry {
+        capacity: 2 * GIB,
+        ..geometry(256 << 10, 8)
+    };
+    let wider = Shape::of(&read, &rows, wider).unwrap();
+    assert_eq!(wider.span, GIB, "the plan's span of a wider device");
     let split = Shape::of(&read, &rows, geometry(128 << 10, 8)).unwrap();
     assert_eq!((split.transfer, split.large_commands), (128 << 10, 2));
     assert_eq!(
@@ -778,6 +784,54 @@ fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
     rig.open(4, &[row(0, 0, 0)], &stepped());
 }
 
+/// SPAN: the minute of patience runs from the last completion. Two reads start together; the first completes
+/// 59.9 seconds behind its submit and the second 59.9 seconds behind that, each inside its minute, so the part
+/// ends with both rows complete.
+#[test]
+fn the_minute_of_patience_runs_from_the_last_completion() {
+    let (arena, mut disk) = scripted("patient", 256 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    SCRIPT.with_borrow_mut(|script| {
+        script.finished.extend([0; 59_900]);
+        script.finished.push_back(1);
+        script.finished.extend([0; 59_900]);
+    });
+    rig.open(4, &[row(0, 0, 0), row(0, 3, 0)], &stepped());
+    let rows: Vec<_> = rig
+        .rows
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.failed))
+        .collect();
+    assert_eq!(
+        rows,
+        [(2000, 59_902_000, false), (3000, 119_803_000, false)]
+    );
+}
+
+/// The samples path is refused where it is relative, where its directory is one others can write, at that
+/// directory, and where it holds an entry.
+#[test]
+fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let relative = placed(std::path::Path::new("volume.samples"));
+    assert_eq!(
+        relative.unwrap_err(),
+        "KESTRIKE_RAW_SAMPLES is no absolute path"
+    );
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-placed", 0o700);
+    let held = dir.join("held.samples");
+    std::fs::write(&held, "kept").unwrap();
+    assert!(placed(&held).is_err(), "a path that holds an entry");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = placed(&dir.join("volume.samples")).unwrap_err();
+    let shared = format!(
+        "KESTRIKE_RAW_SAMPLES lies under {dir:?}, which is unread or another user can write"
+    );
+    assert_eq!(refused, shared);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The samples file is created only where no entry stands: a second creation and a link at the path are refused
 /// and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
 #[test]
@@ -804,11 +858,12 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     }
 }
 
-/// The `use` items of `text` that open with `crate` or `super`, each with its whitespace dropped.
+/// The `use` items of `text` that open with `crate` or `super`, at any depth, each with its whitespace dropped.
 fn crate_uses(text: &str) -> Vec<String> {
     let (mut items, mut item) = (Vec::new(), String::new());
     for line in text.lines() {
-        let opens = line.starts_with("use crate::") || line.starts_with("use super::");
+        let begun = line.trim_start();
+        let opens = begun.starts_with("use crate::") || begun.starts_with("use super::");
         if item.is_empty() && !opens {
             continue;
         }
@@ -833,10 +888,10 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, SpdkConfig, completion_is_durable};
 ";
     assert_eq!(crate_uses(text), crate_uses(named));
-    let code = text.lines().filter(|line| {
-        let line = line.trim_start();
-        !line.starts_with("//") && !line.starts_with("use ")
-    });
+    // An item of the file's top level opens its line; an indented `use` is read as code.
+    let code = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//") && !line.starts_with("use "));
     for line in code {
         let reaches = ["crate::", "super::", "::*"];
         assert!(
