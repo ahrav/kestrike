@@ -504,7 +504,9 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         report.evidence.histories[beside].1[at].checkpoint = Some(republished);
         report.evidence.captures[beside].push((republished, 0, Some(landed)));
         if misfiled {
-            report.evidence.histories[beside].1[0].shard = faulted;
+            for record in &mut report.evidence.histories[beside].1 {
+                record.shard = faulted;
+            }
         }
         report
     };
@@ -519,7 +521,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
             checkpoint,
             format!("shard {}", neighbour.get())
         )),
-        "a capture read through a history row that holds another shard's record, beside the admitted drop"
+        "a capture read through a history row whose records are another shard's, beside the admitted drop"
     );
     let other = neighbour;
     let mut misfiled = legal.clone();
@@ -528,6 +530,13 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         hosts::checkpoint_outcome(&misfiled),
         unpublished,
         "a drop read through a history row that holds another shard's record"
+    );
+    let mut misfiled_behind = legal.clone();
+    misfiled_behind.evidence.histories[FAULTED].1[last].shard = other;
+    assert_eq!(
+        hosts::checkpoint_outcome(&misfiled_behind),
+        unpublished,
+        "a drop read through a history row whose last record is another shard's"
     );
     for (name, landed) in [
         ("no capture row", None),
@@ -1342,7 +1351,28 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
     split_and_stored.evidence.shard_versions[beside]
         .1
         .push(version);
+    let faulted = legal.evidence.histories[FAULTED].0;
+    assert_ne!(faulted, *next);
+    let mut misfiled = legal.clone();
+    let foreign = ShardRecord {
+        shard: faulted,
+        ..named
+    };
+    misfiled.evidence.histories[beside].1.push(foreign);
+    misfiled.evidence.shard_versions[beside].1.push(version);
+    let mut repeated = legal.clone();
+    repeated.evidence.histories[beside].1.push(named);
+    repeated.evidence.shard_versions[beside].1.push(version);
+    assert_eq!(
+        hosts::checkpoint_outcome(&repeated),
+        None,
+        "the next shard's last record again under its own id, with its store version"
+    );
     let reports = [
+        (
+            "the next shard's last record again under the faulted shard's id, in the next shard's history row with its store version",
+            &misfiled,
+        ),
         (
             "the next shard's unrecorded clear, appended to its history row",
             &appended,

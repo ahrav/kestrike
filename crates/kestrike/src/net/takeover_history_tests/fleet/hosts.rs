@@ -2256,7 +2256,8 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// tenure of the shard activated, at or before the tenure the version itself names. Each pair of versions that
 /// `drop_of` recognizes, in any generation's run, is an admitted clear, and the shard's recorded drops number the
 /// admitted clears of each of its history rows. A history row admits a clear when [`paired`] returns store
-/// versions for that row. The rule fails a shard if two history rows that name it hold different records or if a
+/// versions for that row. The rule fails a shard if two history rows that name it hold different records, if a
+/// history row that names it holds records of two shard ids, or if a
 /// version that names a checkpoint immediately precedes a lower-generation version with a different checkpoint
 /// field. From an
 /// admitted clear on,
@@ -2284,6 +2285,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
     let histories = &report.evidence.histories;
     for (shard, versions) in histories.iter() {
         let split = (histories.iter()).any(|(of, other)| of == shard && other != versions);
+        let mixed = (versions.windows(2)).any(|pair| pair[0].shard != pair[1].shard);
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
         let validated = paired(report, shard.get()).map(|(_, stored)| stored);
@@ -2366,7 +2368,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         });
         let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
         let clears: usize = admitted.iter().map(Vec::len).sum();
-        if split || fell || changed || receipts != clears {
+        if split || mixed || fell || changed || receipts != clears {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
         }
