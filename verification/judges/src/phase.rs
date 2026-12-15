@@ -522,7 +522,14 @@ fn masked() {
 }
 
 fn capture(from: &mut impl Read, mut to: &File, limit: u64) -> io::Result<()> {
-    let kept = io::copy(&mut from.by_ref().take(limit + 1), &mut to)?;
+    let mut bounded = from.by_ref().take(limit + 1);
+    loop {
+        match io::copy(&mut bounded, &mut to) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            copied => break copied.map(drop)?,
+        }
+    }
+    let kept = limit + 1 - bounded.limit();
     if kept > limit {
         return Err(io::Error::other(format!("more than {limit} bytes")));
     }
@@ -668,9 +675,11 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
             if marked != 0 {
                 return Err(io::Error::last_os_error());
             }
-            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
             let _ = (&argv, &envp);
-            let mut denied = false;
+            let (mut denied, mut last) = (false, libc::ENOENT);
             for path in &paths {
                 libc::execve(
                     path.as_ptr(),
@@ -680,12 +689,15 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
                 let error = io::Error::last_os_error();
                 match error.raw_os_error() {
                     Some(libc::EACCES) => denied = true,
-                    Some(errno) if NEXT.contains(&errno) => {}
+                    Some(errno) if NEXT.contains(&errno) => last = errno,
                     _ => return Err(error),
                 }
             }
-            let errno = if denied { libc::EACCES } else { libc::ENOENT };
-            Err(io::Error::from_raw_os_error(errno))
+            Err(io::Error::from_raw_os_error(if denied {
+                libc::EACCES
+            } else {
+                last
+            }))
         });
     }
     command
@@ -744,11 +756,11 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
         written(status, &sent.line(), seams.record)?;
         Ok(Some(sent))
     };
+    unlimited()?;
     if let Some(sent) = stop(&status)? {
         return Ok(sent);
     }
     grouped(seams.signal)?;
-    unlimited()?;
     let out = create(&file(dir, name, "out"))?;
     let mut err = create(&file(dir, name, "err"))?;
     let pgid = create(&file(dir, name, "pgid"))?;
