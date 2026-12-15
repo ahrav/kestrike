@@ -18,6 +18,13 @@
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
 //!
+//! Line 1 reaches [`read`] behind the command's reading of it, which picks the file's form
+//! with `measure::reader` and refuses, as no JSON object, a first line that opens with a byte
+//! order mark, repeats a key or holds a whole number above 2^64 - 1. The judge's `parse`,
+//! which reads the header and every line here, drops one such mark and keeps a repeated key's
+//! last value, so the judge's binder takes a header in those two spellings and this command
+//! does not.
+//!
 //! A line holds no count of compared bytes: the cell gives a GET the stratum `hit` only behind
 //! its own comparison of every returned byte with the record it generates.
 

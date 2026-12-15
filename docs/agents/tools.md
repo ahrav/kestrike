@@ -2882,7 +2882,11 @@ gate's module is built; on another system it exits 2 with `measure-pair: error: 
 
 The first line of the samples file names its form. In either form line 1 holds at most 65,536 bytes
 ahead of its line feed and every other line at most 4,096, and a longer line is refused ahead of its
-parse, line 1 ahead of the form's reading. An object whose `form` is 2 is a measuring driver's
+parse, line 1 ahead of the form's reading. The command reads line 1 with `measure::reader` to pick
+the form and refuses, as no JSON object, a first line that opens with a byte order mark, repeats a key
+or holds a whole number above 2^64 - 1; the hit gate judge's `parse`, which then reads the hit gate's
+header and lines, drops one such mark and keeps a repeated key's last value, so the judge takes a
+header in those two spellings and this tool does not. An object whose `form` is 2 is a measuring driver's
 file: a header, the phases `load`, `steady` and `saturation`, each between its opening and its closing
 line, with rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]`, and
 a closing line of four counts. `read` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
