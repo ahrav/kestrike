@@ -21,8 +21,6 @@
 # where the spelling holds an empty component, `.` or `..`.
 # The installed headers embed the prefix spelling passed to configure, so that spelling affects the recorded
 # header digest.
-# Before recording build inputs, `build` requires `prefix` and the pre-clone path `resolved` to
-# name the same directory.
 # `build` needs rustup and the pinned stable toolchain, with which
 # scripts/tool.sh builds the tool under target/tools as the user who runs
 # `build`.
@@ -60,6 +58,7 @@
 # lineage, so run it before `record` when the headers change; `record` refuses
 # a record whose header digest is other than the install's. An install without
 # build.txt carries no controlled build, and `record` refuses it.
+# `build.txt` must contain the exact line `Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT` with both pins expanded.
 #
 # `measure` writes DIR/native-archives.txt, the `sha256sum` listing of
 # LIBDIR's libspdk_*.a and librte_*.a in the C locale, and
@@ -100,10 +99,23 @@ CONFIGURE=(--without-shared --disable-tests --disable-unit-tests --disable-examp
 MAKE_VARIABLES=(DPDKBUILD_FLAGS=-Denable_driver_sdk=true
   "DPDK_DRIVERS=bus bus/pci bus/vdev mempool/ring net/ena power/acpi power/amd_pstate power/cppc power/intel_pstate power/intel_uncore power/kvm_vm")
 MIDR_EL1=/sys/devices/system/cpu/cpu0/regs/identification/midr_el1
+KEPT=(PATH HOME TMPDIR CC CFLAGS LDFLAGS)
 
 die() {
   echo "install.sh: $*" >&2
   exit 1
+}
+
+cleared() {
+  local name kept=()
+  for name in "${KEPT[@]}"; do
+    [ -z "${!name+set}" ] || kept+=("$name=${!name}")
+  done
+  command env -i "${kept[@]}" "$@"
+}
+
+identity() {
+  stat -L -c '%d %i' -- "$1"
 }
 
 # The script runs from crates/spdk-sys, so a relative path argument would resolve against that directory.
@@ -205,6 +217,8 @@ record() (
   [ "$sources" -eq 1 ] || die "$build names its Source $sources times; the controlled build writes one"
   source=$(grep '^Source: ' "$build")
   [[ $source == "Source: "?* ]] || die "$build names an empty Source"
+  [ "$source" = "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" ] \
+    || die "$build names \`$source\`, not the pinned SPDK $SPDK_COMMIT and DPDK $DPDK_COMMIT"
   pc=$prefix/lib/pkgconfig
   target=$(uname -m)-unknown-linux-gnu
   read -r -a cflags <<<"$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
@@ -221,13 +235,16 @@ record() (
   [[ " $libs " != *" -lasan "* ]] || sanitizer=address
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
+  [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   recorded=$(grep -m1 '^Target: ' "$install")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record
   # whose Header digest is this install's.
-  headers=$(command env -u BASH_ENV native/header-digest.sh "$includedir" "${cflags[@]}")
+  headers=$(cleared native/header-digest.sh "$includedir" "${cflags[@]}")
+  [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
+    || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
   recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
@@ -246,7 +263,7 @@ record() (
 )
 
 build() (
-  local spelled=$1 resolved prefix part tree spdk dpdk option variable variables=()
+  local spelled=$1 answer resolved of judged prefix part tree stage spdk dpdk option variable variables=() name here
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -255,13 +272,17 @@ build() (
       --prefix=*|--libdir=*) die "the configure option $option moves the installation away from PREFIX" ;;
     esac
   done
+  umask 022
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
   # Noninteractive Bash sources BASH_ENV before running the script, so stdout from BASH_ENV becomes part of the
   # captured tool answer.
-  resolved=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install prefix "$spelled") || exit
+  answer=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install prefix "$spelled") || exit
   part=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install arm-part "$MIDR_EL1") || exit
-  [[ $resolved == /* && $resolved != *[!$LISTED]* ]] \
-    || die "native-install prefix answered \`$resolved\`, which is no absolute path of the bytes $LISTED"
+  resolved=${answer%%$'\n'*}
+  [[ $resolved == /* && $resolved != *[!$LISTED]* \
+    && ${answer#"$resolved"} =~ ^$'\n'(directory|parent)\ ([0123456789]+\ [0123456789]+)$ ]] \
+    || die "native-install prefix answered \`$answer\`, which is no absolute path of the bytes $LISTED with the judged directory's device and inode on a second line"
+  of=${BASH_REMATCH[1]} judged=${BASH_REMATCH[2]}
   [[ -z $part || $part =~ ^0x[0123456789abcdef]{2}\ 0x[0123456789abcdef]{3}$ ]] \
     || die "native-install arm-part answered \`$part\`, which is neither empty nor a pair as \`$NEOVERSE_V3\`"
   # The installed headers embed the prefix spelling passed to configure, so that spelling affects the recorded
@@ -286,25 +307,41 @@ build() (
   for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
     git -C "$tree/spdk" apply --index "$PWD/native/$patch"
   done
-  # Inherited destination variables can redirect SPDK's install, and inherited Make settings can change how Make
-  # evaluates the build.
-  (unset DESTDIR bindir libdir includedir MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKEFILES "${!CONFIG_@}" \
-      || die "a destination or Make variable of the environment does not unset"
-    cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
-    && make install)
-  mkdir -p "$prefix/share/spdk-sys"
-  # Before recording build inputs, `prefix` must still name the directory that `resolved` identified before
-  # cloning.
-  [ "$prefix" -ef "$resolved" ] \
-    || die "$prefix no longer names $resolved, the directory the build judged before its clone"
-  { printf 'configure %s\n' "${CONFIGURE[@]}" "--prefix=$prefix" "$@"
-    printf 'make %s\n' "${variables[@]}"
-    printf 'cc %s\n' "$(${CC:-cc} --version | head -n 1)"
-    printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
-    [ "$resolved" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$resolved"; } \
-    > "$prefix/share/spdk-sys/build-inputs.txt"
-  { echo "Source: SPDK $spdk DPDK $dpdk"
-    measure "$prefix/lib" "$prefix/include" "$tree"; } > "$prefix/share/spdk-sys/build.txt"
+  stage=$tree/stage$prefix
+  mkdir -p "$stage"
+  (cd "$tree/spdk" && cleared ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
+    && cleared make -j"$(nproc)" "${variables[@]}" && cleared make install "DESTDIR=$tree/stage")
+  (
+    if [ "$of" = parent ]; then
+      name=${resolved##*/}
+      cd -P -- "${resolved%/*}/" && [ "$(identity .)" = "$judged" ] \
+        || die "${resolved%/*}/ is no longer the directory the build judged before its clone"
+      mkdir -- "$name" || die "$resolved named no entry before the clone, and the build cannot make it"
+      here=$(stat -c '%d %i' -- "$name") && cd -P -- "$name" && [ "$(identity .)" = "$here" ] \
+        || die "$resolved is no longer the directory the build made"
+    else
+      here=$judged
+      cd -P -- "$resolved" && [ "$(identity .)" = "$here" ] \
+        || die "$resolved is no longer the directory the build judged before its clone"
+    fi
+    (shopt -s nullglob dotglob; set -- *; [ $# -eq 0 ]) \
+      || die "$resolved holds an entry made after the build judged it empty"
+    [ "$(identity "$prefix")" = "$here" ] \
+      || die "$prefix no longer names $resolved, the directory the build judged before its clone"
+    cp -a -- "$stage/." .
+    [ "$(identity "$prefix")" = "$here" ] \
+      || die "$prefix no longer names $resolved, the directory the build judged before its clone"
+    mkdir -p share/spdk-sys
+    { printf 'configure %s\n' "${CONFIGURE[@]}" "--prefix=$prefix" "$@"
+      printf 'make %s\n' "${variables[@]}"
+      printf 'cc %s\n' "$(cleared ${CC:-cc} --version | head -n 1)"
+      printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
+      [ "$resolved" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$resolved"; } \
+      > share/spdk-sys/build-inputs.txt
+    { echo "Source: SPDK $spdk DPDK $dpdk"
+      measure lib include "$tree"; } > "$tree/build.txt"
+    cp -- "$tree/build.txt" share/spdk-sys/build.txt
+  )
   record "$prefix"
 )
 

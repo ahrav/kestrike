@@ -173,7 +173,8 @@ fn the_install_script_holds_the_byte_list_of_the_tool() {
 }
 
 #[test]
-fn prefix_prints_the_resolved_path_and_refuses_with_one_line_at_exit_1() {
+fn prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1() {
+    use std::os::unix::fs::MetadataExt;
     let case = Case::new();
     let root = &case.0;
     fs::write(root.join("entry"), "").unwrap();
@@ -189,8 +190,34 @@ fn prefix_prints_the_resolved_path_and_refuses_with_one_line_at_exit_1() {
         );
         return;
     }
-    let printed = format!("{}/absent\n", root.display());
+    let numbers = |directory: &Path| {
+        let found = fs::metadata(directory).unwrap();
+        format!("{} {}", found.dev(), found.ino())
+    };
+    let printed = format!("{}/absent\nparent {}\n", root.display(), numbers(root));
     assert_eq!((code, stdout, stderr), (Some(0), printed, String::new()));
+    let empty = root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let printed = format!("{}\ndirectory {}\n", empty.display(), numbers(&empty));
+    let words = [OsStr::new("prefix"), empty.as_os_str()];
+    assert_eq!(ran(&words), (Some(0), printed, String::new()));
+    let stat = Command::new("stat")
+        .args(["-L", "-c", "%d %i", "--"])
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&stat.stdout),
+        format!("{}\n", numbers(&empty))
+    );
+    fs::remove_dir(&empty).unwrap();
+    let through = format!("/proc/self/root{}/absent", root.display());
+    let line = format!(
+        "native-install: {through} passes through /proc, a name the kernel resolves for each \
+         process on its own; name PREFIX by a path every process of the build resolves alike\n"
+    );
+    let words = [OsStr::new("prefix"), OsStr::new(&through)];
+    assert_eq!(ran(&words), (Some(1), String::new(), line));
     let line = format!(
         "native-install: {} is occupied; the controlled build installs into an empty PREFIX\n",
         root.display()

@@ -432,32 +432,38 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
     }
 }
 
-/// The stand-in `make install` copies `STUB_INSTALL` into `STUB_PREFIX`, and any other `make`
-/// call exits 0.
+/// `build` starts `configure` and `make` under a cleared environment, so the stand-in
+/// `make install` finds the lane's `staged` directory beside its own and copies it under the
+/// `DESTDIR` of its command line, at the prefix `configure` kept. Any other `make` call exits 0.
 const MAKE: &str = concat!(
     "#!/usr/bin/env bash\n",
-    "[ \"$1\" != install ] || { mkdir -p \"$STUB_PREFIX\" && cp -a \"$STUB_INSTALL\"/. \"$STUB_PREFIX\"/; }\n",
+    "[ \"$1\" = install ] || exit 0\n",
+    "into=${2#DESTDIR=}$(cat configured)\n",
+    "mkdir -p \"$into\" && cp -a \"$(dirname \"$0\")/../staged\"/. \"$into\"/\n",
 );
 
 /// The stand-in `configure` exits 1 unless its tree holds `isa-l/autogen.sh` and
-/// `isa-l-crypto/autogen.sh`.
+/// `isa-l-crypto/autogen.sh`, and keeps its `--prefix`, as SPDK's keeps it for the install.
 const CONFIGURE: &str = concat!(
     "#!/bin/sh\nfor module in isa-l isa-l-crypto; do\n",
     "  [ -f \"$module/autogen.sh\" ] || { echo \"$module is required but was not found\" >&2; exit 1; }\n",
     "done\n",
+    "for word; do case $word in --prefix=*) echo \"${word#--prefix=}\" > configured ;; esac; done\n",
 );
+
+/// `script_pin` returns the commit the install script assigns to `name`.
+fn script_pin(name: &str) -> String {
+    let script = read(&top().join(INSTALL));
+    let pattern = Regex::new(&format!(r"(?m)^{name}=(\w+)$")).expect("the pattern compiles");
+    let found = pattern.captures(&script);
+    found.unwrap_or_else(|| panic!("the install script sets {name}"))[1].to_owned()
+}
 
 /// `build_stand_ins` writes the stand-ins of `git` and `make` into the lane's `bin/` and returns
 /// the SPDK and DPDK commits the install script pins, which the `git` stand-in prints. Its clone
 /// installs `configure` into the tree.
 fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String) {
-    let script = read(&top().join(INSTALL));
-    let commit = |name: &str| {
-        let pattern = Regex::new(&format!(r"(?m)^{name}=(\w+)$")).expect("the pattern compiles");
-        let found = pattern.captures(&script);
-        found.unwrap_or_else(|| panic!("the install script sets {name}"))[1].to_owned()
-    };
-    let (spdk, dpdk) = (commit("SPDK_COMMIT"), commit("DPDK_COMMIT"));
+    let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
     let file = lane.path("configure");
     written(&file, configure);
     // On `submodule update` with no module named the stand-in writes all three markers, so a build
@@ -480,6 +486,20 @@ fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String)
     executable(&lane.bin().join("git"), &git);
     executable(&lane.bin().join("make"), make);
     (spdk, dpdk)
+}
+
+/// The variables a Bash script sets for itself under an empty environment.
+const SHELL_SET: [&str; 4] = ["OLDPWD", "PWD", "SHLVL", "_"];
+
+/// The names of the install script's `KEPT`, the variables `configure`, `make`, the compiler
+/// probe and the header digest start under.
+fn kept_variables() -> Vec<String> {
+    let script = read(&top().join(INSTALL));
+    let kept = Regex::new(r"(?m)^KEPT=\(([A-Z_ ]+)\)$").expect("the pattern compiles");
+    let kept = kept
+        .captures(&script)
+        .expect("the install script sets KEPT");
+    kept[1].split(' ').map(str::to_owned).collect()
 }
 
 /// The tool refuses a PREFIX that holds a byte outside [`LISTED`], as spelled or as resolved.
@@ -540,8 +560,6 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
             .arg("--target-arch=stub")
             .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
             .env("TMPDIR", &scratch)
-            .env("STUB_INSTALL", &staged)
-            .env("STUB_PREFIX", &install)
             .envs(env.iter().copied());
         lane.run(command)
     };
@@ -624,13 +642,14 @@ const KEEPING_CONFIGURE: &str = concat!(
     "for word; do case $word in --prefix=*) echo \"${word#--prefix=}\" > configured ;; esac; done\n",
 );
 
-/// The stand-in `make install` copies `STUB_INSTALL` into `STUB_PREFIX` and writes a header that
-/// holds the configured prefix, as the installed `rte_build_config.h` does.
+/// The stand-in `make install` copies the lane's `staged` directory as [`MAKE`] does and writes a
+/// header that holds the configured prefix, as the installed `rte_build_config.h` does.
 const PREFIXED_MAKE: &str = concat!(
     "#!/usr/bin/env bash\n",
     "[ \"$1\" = install ] || exit 0\n",
-    "mkdir -p \"$STUB_PREFIX\" && cp -a \"$STUB_INSTALL\"/. \"$STUB_PREFIX\"/ ",
-    "&& cp configured \"$STUB_PREFIX/include/prefix.h\"\n",
+    "into=${2#DESTDIR=}$(cat configured)\n",
+    "mkdir -p \"$into\" && cp -a \"$(dirname \"$0\")/../staged\"/. \"$into\"/ ",
+    "&& cp configured \"$into/include/prefix.h\"\n",
 );
 
 /// A record's header digest covers a header that holds the prefix `configure` got. A PREFIX that
@@ -678,9 +697,7 @@ fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling
         .arg("build")
         .arg(&link)
         .env("SPDK_PKG_CONFIG_PATH", link.join("lib/pkgconfig"))
-        .env("TMPDIR", &scratch)
-        .env("STUB_INSTALL", &staged)
-        .env("STUB_PREFIX", &link);
+        .env("TMPDIR", &scratch);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert_eq!(read(&install.join("include/prefix.h")), spelled);
@@ -764,12 +781,25 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         measure.replacen(&archive[..64], &flipped(archive), 1),
         measure.replacen(&inputs[..64], &flipped(inputs), 1),
     ];
+    let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
+    let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     for other in others {
         assert_ne!(other, measure, "the row changes the measurement");
-        written(&build, format!("Source: SPDK a DPDK b\n{other}"));
+        written(&build, format!("{source}{other}"));
         refused_keeping("measures other than its controlled build");
     }
-    written(&build, format!("Source: SPDK a DPDK b\n{measure}"));
+    for unpinned in [
+        "Source: SPDK a DPDK b\n".to_owned(),
+        source.replace(&dpdk, &"0".repeat(40)),
+        source.replace(&spdk, &"0".repeat(40)),
+        source.replace(" DPDK ", "  DPDK "),
+    ] {
+        assert_ne!(unpinned, source, "the row changes the Source line");
+        written(&build, format!("{unpinned}{measure}"));
+        let reason = format!("not the pinned SPDK {spdk} and DPDK {dpdk}");
+        refused_keeping(&reason);
+    }
+    written(&build, format!("{source}{measure}"));
     let digest = "1".repeat(64);
     written(
         &record,
@@ -786,10 +816,65 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         "the refused record lost its lineage: {kept}"
     );
     written(&record, format!("{head}{old}{gone}"));
+    // `record` truncates the record it rewrites, so it takes a regular file of the checkout alone.
+    let aside = krate.join("src/generated/aside");
+    fs::rename(&record, &aside).unwrap_or_else(|error| panic!("{}: {error}", aside.display()));
+    linked(&aside, &record);
+    let before = bytes(&aside);
+    refused(
+        &run(),
+        "is a link; record rewrites a regular file of this checkout",
+    );
+    assert!(
+        bytes(&aside) == before,
+        "the refusal wrote through the link"
+    );
+    removed(&record);
+    fs::rename(&aside, &record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+    // The stand-in digest lists the variables it starts under and then answers by `ANSWER`.
+    let digest_script = krate.join("native/header-digest.sh");
+    let reached = lane.path("digest-environment");
+    let startup = lane.path("startup.sh");
+    written(&startup, "[[ $0 != */header-digest.sh ]] || echo startup\n");
+    let listing = format!(
+        "#!/usr/bin/env bash\ncompgen -e > {}\necho \"${{ANSWER-{HEADER_DIGEST}}}\"\n",
+        shell_word(&reached)
+    );
+    executable(&digest_script, &listing);
+    let mut command = lane.command("bash");
+    command
+        .arg(&script)
+        .arg("record")
+        .arg(&install)
+        .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
+        .env("ANSWER", "0")
+        .env("CPATH", lane.path("elsewhere"))
+        .env("BASH_ENV", &startup);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let kept = kept_variables();
+    let reached: Vec<String> = read(&reached).lines().map(str::to_owned).collect();
+    let outside: Vec<&String> = reached
+        .iter()
+        .filter(|name| !kept.contains(name) && !SHELL_SET.contains(&name.as_str()))
+        .collect();
+    assert!(
+        outside.is_empty() && reached.iter().any(|name| name == "PATH"),
+        "the header digest started under {outside:?} beside the script's KEPT: {reached:?}"
+    );
+    written(&record, format!("{head}{old}{gone}"));
+    let upper = "A".repeat(64);
+    for answer in ["", "2222", upper.as_str()] {
+        let script = format!("#!/usr/bin/env bash\necho '{answer}'\n");
+        executable(&digest_script, &script);
+        refused_keeping("which is no SHA-256 digest");
+    }
+    let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
+    executable(&digest_script, &digest);
     let step = run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let rewritten = read(&record);
-    assert_eq!(rewritten, format!("{head}Source: SPDK a DPDK b\n{measure}"));
+    assert_eq!(rewritten, format!("{head}{source}{measure}"));
     let digest = hexdigest(&bytes(&install.join("lib/librte_eal.a")));
     let line = format!("Archive: {digest}  librte_eal.a\n");
     assert!(rewritten.contains(&line), "{rewritten}");

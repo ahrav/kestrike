@@ -323,9 +323,18 @@ struct Digest {
 }
 
 impl Digest {
+    /// The build script restricts the inherited environment so it can compare the digest script's
+    /// output with the recorded digest.
+    const KEPT: [&'static str; 3] = ["PATH", "HOME", "TMPDIR"];
+
     fn start<'a>(script: &'static str, args: impl IntoIterator<Item = &'a str>) -> Self {
+        let kept = Self::KEPT
+            .iter()
+            .filter_map(|name| env::var_os(name).map(|value| (name, value)));
         Command::new(script)
             .args(args)
+            .env_clear()
+            .envs(kept)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

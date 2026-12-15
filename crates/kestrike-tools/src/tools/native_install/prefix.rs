@@ -1,10 +1,16 @@
 //! `prefix PREFIX` checks the directory a controlled native build installs into against the
-//! rules below and prints its path: PREFIX with each link, `.`, `..` and repeated slash resolved.
+//! rules below and prints two lines.
+//! The first line prints PREFIX with links, `.`, `..` and repeated slashes resolved.
+//! The second line prints `directory DEVICE INODE` for an existing PREFIX and `parent DEVICE INODE`
+//! for a PREFIX that names no entry.
+//! DEVICE and INODE are the decimal numbers that `stat -c '%d %i'` prints for that directory.
 //!
 //! - PREFIX is absolute, and each byte of PREFIX and of the resolved path stands in [`LISTED`]:
 //!   the build hands the path to `sed` and Make, which read `#`, `&`, `\` and `$` as syntax.
 //! - PREFIX as spelled and the resolved path, or the parent of each where PREFIX is absent, must
 //!   resolve to the same device and inode, and their mount IDs must match when `statx` reports them.
+//! - `prefix` rejects PREFIX if any step of path or link resolution reaches a root in
+//!   [`PER_PROCESS`] or one of its descendants.
 //! - An existing PREFIX must resolve to an empty directory that the real user can search and
 //!   write.
 //! - An absent PREFIX must end in a name other than `.` and `..`, and its parent must resolve to
@@ -14,6 +20,7 @@
 //! `prefix` checks each path using the filesystem state at the time of its lookup, and checks
 //! PREFIX alone: the configure options and the environment of the build belong to its caller.
 
+use std::collections::VecDeque;
 use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io;
@@ -22,8 +29,33 @@ use std::path::{Path, PathBuf};
 
 use crate::fis_controller::writable_and_searchable;
 use crate::tools::json_field::document::Stop;
+use crate::tools::pre_push_checks::statx;
 
 pub const LISTED: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-";
+
+/// The kernel resolves a name under these roots for the process that asks.
+/// On Linux `/dev/stdin`, `/dev/stdout` and `/dev/stderr` are links into `/proc/self`.
+pub const PER_PROCESS: [&str; 2] = ["/proc", "/dev/fd"];
+
+/// The kernel follows at most 40 links in one lookup.
+const LINKS: usize = 40;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Admitted {
+    /// PREFIX with links, `.`, `..` and repeated slashes resolved.
+    pub path: PathBuf,
+    /// `directory` where `identity` is that of PREFIX's directory.
+    /// `parent` where PREFIX names no entry and `identity` is that of its parent.
+    pub of: &'static str,
+    pub identity: Identity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    /// The device number in the form `stat -c %d` prints.
+    pub device: u64,
+    pub inode: u64,
+}
 
 /// `shown` escapes `path` so that a refusal stays one line of ASCII.
 fn shown(path: &[u8]) -> String {
@@ -71,49 +103,39 @@ fn empty<T>(
     }
 }
 
-/// `view` returns the device, the inode and the mount of the entry the kernel reaches by `path`,
-/// links followed. The mount is `None` on a kernel whose `statx` reports none.
-fn view(path: &Path) -> io::Result<(u32, u32, u64, Option<u64>)> {
-    let name = CString::new(path.as_os_str().as_bytes())?;
-    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
-    let mask = libc::STATX_INO | libc::STATX_MNT_ID;
-    type Word = libc::c_long;
-    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `found` is writable
-    // for one `statx`. The arguments are long words for `syscall`; the kernel's `statx` reads
-    // five.
-    let read = unsafe {
-        libc::syscall(
-            libc::SYS_statx,
-            Word::from(libc::AT_FDCWD),
-            name.as_ptr() as usize as Word,
-            0 as Word,
-            mask as Word,
-            found.as_mut_ptr() as usize as Word,
-        )
-    };
-    if read != 0 {
-        return Err(io::Error::last_os_error());
+/// The mount ID is `None` when the answer's mask lacks `STATX_MNT_ID`.
+///
+/// # Errors
+///
+/// `read` fails when the answer's mask lacks `STATX_INO`.
+fn read(found: &libc::statx) -> io::Result<(Identity, Option<u64>)> {
+    if found.stx_mask & libc::STATX_INO == 0 {
+        return Err(io::Error::other("the kernel's statx answered no inode"));
     }
-    // SAFETY: the zeroed bytes are a valid `statx`, and a call that returned 0 wrote the mask and
-    // each field the mask names.
-    let found = unsafe { found.assume_init() };
     let mount = (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id);
-    Ok((
-        found.stx_dev_major,
-        found.stx_dev_minor,
-        found.stx_ino,
-        mount,
-    ))
+    let identity = Identity {
+        device: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+        inode: found.stx_ino,
+    };
+    Ok((identity, mount))
+}
+
+/// `view` follows links in `path`.
+fn view(path: &Path) -> io::Result<(Identity, Option<u64>)> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    let mask = libc::STATX_INO | libc::STATX_MNT_ID;
+    read(&statx(libc::AT_FDCWD, Some(&name), 0, mask)?)
 }
 
 /// `canonicalize` resolves link text, but the kernel follows `/proc/<pid>/root` into the named
 /// process's filesystem view, so `spelled` can name another directory than `real`, or the same
 /// one through another mount.
-fn same(spelled: &Path, real: &Path, named: &str) -> Result<(), String> {
+fn same(spelled: &Path, real: &Path, named: &str) -> Result<Identity, String> {
     let seen =
         |path: &Path| view(path).map_err(|error| format!("{named} cannot be looked up: {error}"));
-    if seen(spelled)? == seen(real)? {
-        return Ok(());
+    let (by_spelling, by_text) = (seen(spelled)?, seen(real)?);
+    if by_spelling == by_text {
+        return Ok(by_text.0);
     }
     Err(format!(
         "{named} names another directory than {}, the path its links resolve to by their text; \
@@ -122,9 +144,58 @@ fn same(spelled: &Path, real: &Path, named: &str) -> Result<(), String> {
     ))
 }
 
+fn names(path: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    path.split(|byte| *byte == b'/')
+        .filter(|name| !matches!(*name, b"" | b"."))
+}
+
+/// `shared` walks the absolute path `spelled` name by name and replaces each link with its text.
+/// It refuses a walk that reaches an entry of [`PER_PROCESS`] or one of its descendants.
+/// The caller has resolved `spelled`, or its parent when the last name is absent.
+fn shared(spelled: &[u8], named: &str) -> Result<(), String> {
+    let mut rest: VecDeque<Vec<u8>> = names(spelled).map(<[u8]>::to_vec).collect();
+    let mut at = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(name) = rest.pop_front() {
+        if name == b".." {
+            at.pop();
+            continue;
+        }
+        at.push(OsStr::from_bytes(&name));
+        if PER_PROCESS.iter().any(|root| at.starts_with(root)) {
+            return Err(format!(
+                "{named} passes through {}, a name the kernel resolves for each process on its \
+                 own; name PREFIX by a path every process of the build resolves alike",
+                shown(at.as_os_str().as_bytes())
+            ));
+        }
+        let target = match fs::read_link(&at) {
+            Ok(target) => target,
+            // `read_link` fails with `EINVAL` for an entry that is no link.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && rest.is_empty() => continue,
+            Err(error) => return Err(format!("{named} cannot be looked up: {error}")),
+        };
+        links += 1;
+        if links > LINKS {
+            return Err(format!("{named} passes through more than {LINKS} links"));
+        }
+        let text = target.as_os_str().as_bytes();
+        if text.starts_with(b"/") {
+            at = PathBuf::from("/");
+        } else {
+            at.pop();
+        }
+        for name in names(text).rev() {
+            rest.push_front(name.to_vec());
+        }
+    }
+    Ok(())
+}
+
 /// `absent` judges a PREFIX whose lookup failed with `ENOENT`. `spelled` starts with `/`, so the
 /// parent is the text ahead of its last slash, or `/` where that slash is the first byte.
-fn absent(spelled: &[u8], named: &str) -> Result<PathBuf, String> {
+fn absent(spelled: &[u8], named: &str) -> Result<Admitted, String> {
     let cut = spelled.iter().rposition(|byte| *byte == b'/').unwrap_or(0);
     let (parent, name) = (&spelled[..cut.max(1)], &spelled[cut + 1..]);
     if matches!(name, b"" | b"." | b"..") {
@@ -146,7 +217,8 @@ fn absent(spelled: &[u8], named: &str) -> Result<PathBuf, String> {
         bytes,
         &format!("{named} resolves to {}, which", shown(bytes)),
     )?;
-    same(parent, &real, named)?;
+    let identity = same(parent, &real, named)?;
+    shared(spelled, named)?;
     if !writable_and_searchable(real.as_os_str()) {
         return Err(format!(
             "{named} names no entry, and its parent {} is no directory this user can search and \
@@ -154,13 +226,17 @@ fn absent(spelled: &[u8], named: &str) -> Result<PathBuf, String> {
             real.display()
         ));
     }
-    Ok(resolved)
+    Ok(Admitted {
+        path: resolved,
+        of: "parent",
+        identity,
+    })
 }
 
 /// # Errors
 ///
 /// `resolved` reports the first failed PREFIX check.
-pub fn resolved(prefix: &OsStr) -> Result<PathBuf, String> {
+pub fn resolved(prefix: &OsStr) -> Result<Admitted, String> {
     let spelled = prefix.as_bytes();
     let named = shown(spelled);
     if !spelled.starts_with(b"/") {
@@ -186,7 +262,8 @@ pub fn resolved(prefix: &OsStr) -> Result<PathBuf, String> {
     let bytes = real.as_os_str().as_bytes();
     let real_named = shown(bytes);
     listed(bytes, &format!("{named} resolves to {real_named}, which"))?;
-    same(path, &real, &named)?;
+    let identity = same(path, &real, &named)?;
+    shared(spelled, &named)?;
     empty(&real_named, fs::read_dir(&real))?;
     if !writable_and_searchable(real.as_os_str()) {
         return Err(format!(
@@ -194,12 +271,21 @@ pub fn resolved(prefix: &OsStr) -> Result<PathBuf, String> {
              installs into it"
         ));
     }
-    Ok(real)
+    Ok(Admitted {
+        path: real,
+        of: "directory",
+        identity,
+    })
 }
 
 pub fn judged(prefix: &OsStr) -> Result<String, Stop> {
     match resolved(prefix) {
-        Ok(path) => Ok(format!("{}\n", path.display())),
+        Ok(Admitted { path, of, identity }) => Ok(format!(
+            "{}\n{of} {} {}\n",
+            path.display(),
+            identity.device,
+            identity.inode
+        )),
         Err(reason) => Err(Stop::refused(reason)),
     }
 }

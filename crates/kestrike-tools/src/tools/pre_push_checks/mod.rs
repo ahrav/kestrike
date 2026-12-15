@@ -120,6 +120,9 @@ mod lock;
 mod place;
 mod worktree;
 
+#[cfg(target_os = "linux")]
+pub(crate) use worktree::statx;
+
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd};

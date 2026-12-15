@@ -2,10 +2,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{LISTED, empty, judged, resolved};
+use super::{LISTED, PER_PROCESS, empty, judged, read, resolved};
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 
@@ -57,7 +57,7 @@ fn in_list(path: &Path) -> bool {
 fn judge(root: &Path, name: &str, answer: &Answer) {
     let prefix = root.join(name);
     let shown = prefix.as_os_str().as_bytes().escape_ascii().to_string();
-    let got = resolved(prefix.as_os_str());
+    let got = resolved(prefix.as_os_str()).map(|admitted| admitted.path);
     if !in_list(root) {
         let reason = got.expect_err("a PREFIX under a root outside the byte list is refused");
         let tail = format!("stand in `{LISTED}`");
@@ -246,8 +246,8 @@ fn an_absent_prefix_under_the_root_directory_has_the_root_directory_as_its_paren
         "{prefix} names no entry, and its parent / is no directory this user can search and write"
     );
     match resolved(prefix.as_ref()) {
-        Ok(path) => {
-            assert_eq!(path, Path::new(prefix));
+        Ok(admitted) => {
+            assert_eq!(admitted.path, Path::new(prefix));
             assert!(
                 fs::read_dir("/root").is_ok(),
                 "a user that cannot list /root writes the root directory"
@@ -345,9 +345,94 @@ fn the_word_prints_the_resolved_path_and_a_line_feed_and_refuses_at_exit_1() {
         return;
     }
     let spelled = root.join("empty/./absent");
-    let printed = format!("{}/empty/absent\n", root.display());
+    let numbers = |directory: &Path| {
+        let found = fs::metadata(directory).unwrap();
+        format!("{} {}", found.dev(), found.ino())
+    };
+    let printed = format!(
+        "{}/empty/absent\nparent {}\n",
+        root.display(),
+        numbers(&root.join("empty"))
+    );
     assert_eq!(judged(spelled.as_os_str()), Ok(printed));
+    symlink("empty", root.join("link")).unwrap();
+    let printed = format!(
+        "{}/empty\ndirectory {}\n",
+        root.display(),
+        numbers(&root.join("empty"))
+    );
+    assert_eq!(judged(root.join("link").as_os_str()), Ok(printed));
+    assert_ne!(numbers(&root.join("empty")), numbers(root));
     let file = root.join("file");
     let reason = format!("{} {NO_DIRECTORY}", file.display());
     assert_eq!(judged(file.as_os_str()), Err(Stop::refused(reason)));
+}
+
+/// Each process of a build resolves `/proc/self` and `/dev/fd` on its own, so one spelling under
+/// them names one directory to the tool and another to `configure` or `make`.
+#[test]
+fn a_prefix_is_refused_where_its_walk_reaches_a_name_the_kernel_resolves_per_process() {
+    let scratch = Scratch::new("prefix-per-process");
+    let root = &scratch.0;
+    fs::create_dir(root.join("empty")).unwrap();
+    if !in_list(root) {
+        return;
+    }
+    let shown = root.display();
+    symlink("/proc/self/root", root.join("link-to-view")).unwrap();
+    symlink("link-to-view", root.join("link-to-link")).unwrap();
+    symlink(
+        format!("/dev/fd/../root{shown}/empty"),
+        root.join("link-by-fd"),
+    )
+    .unwrap();
+    let held = fs::File::open(root.join("empty")).unwrap();
+    let descriptor = std::os::fd::AsRawFd::as_raw_fd(&held);
+    let pid = std::process::id();
+    assert_eq!(PER_PROCESS, ["/proc", "/dev/fd"]);
+    for (spelled, through) in [
+        (format!("/proc/self/root{shown}/empty"), "/proc"),
+        (format!("/proc/self/root{shown}/absent"), "/proc"),
+        (format!("/proc/{pid}/root{shown}/empty"), "/proc"),
+        (format!("/proc/thread-self/root{shown}/empty"), "/proc"),
+        (format!("/proc/self/fd/{descriptor}"), "/proc"),
+        (format!("/proc/self/fd/{descriptor}/absent"), "/proc"),
+        (format!("/dev/fd/{descriptor}"), "/dev/fd"),
+        (format!("/dev/fd/{descriptor}/absent"), "/dev/fd"),
+        (
+            format!("{shown}/../../../../../../../../proc/self/root{shown}/empty"),
+            "/proc",
+        ),
+        (format!("{shown}/link-to-view{shown}/empty"), "/proc"),
+        (format!("{shown}/link-to-link{shown}/absent"), "/proc"),
+        (format!("{shown}/link-by-fd"), "/dev/fd"),
+    ] {
+        let reason = resolved(spelled.as_ref()).expect_err(&spelled);
+        let expected = format!(
+            "{spelled} passes through {through}, a name the kernel resolves for each process on \
+             its own; name PREFIX by a path every process of the build resolves alike"
+        );
+        assert_eq!(reason, expected);
+    }
+    assert!(fs::read_dir(root.join("empty")).unwrap().next().is_none());
+    assert!(!root.join("absent").exists());
+}
+
+/// The kernel fills the fields its answer's mask names. An answer without `STATX_INO` holds no
+/// inode to compare, and one without `STATX_MNT_ID` holds no mount.
+#[test]
+fn a_statx_answer_without_the_inode_is_a_failed_read() {
+    // SAFETY: all-zero bytes are valid for the integer fields of `statx`.
+    let mut found: libc::statx = unsafe { std::mem::zeroed() };
+    (found.stx_dev_major, found.stx_dev_minor) = (8, 1);
+    (found.stx_ino, found.stx_mnt_id) = (7, 9);
+    found.stx_mask = libc::STATX_MNT_ID | libc::STATX_MODE;
+    let error = read(&found).expect_err("the answer names no inode");
+    assert_eq!(error.to_string(), "the kernel's statx answered no inode");
+    found.stx_mask = libc::STATX_INO;
+    let (identity, mount) = read(&found).unwrap();
+    assert_eq!((identity.device, identity.inode), (libc::makedev(8, 1), 7));
+    assert_eq!(mount, None);
+    found.stx_mask = libc::STATX_INO | libc::STATX_MNT_ID;
+    assert_eq!(read(&found).unwrap().1, Some(9));
 }

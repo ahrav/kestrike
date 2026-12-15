@@ -13,14 +13,30 @@ unset CDPATH
 cd "$(dirname "$0")"
 includedir=$1
 shift
-list=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' | grep "^$includedir/" | sort -u)
-mapfile -t headers <<<"$list"
+physical=$(cd -P -- "$includedir" && pwd) \
+  || { echo "header-digest.sh: $includedir is no directory this user can enter" >&2; exit 1; }
+kept=("PATH=${PATH-}")
+[ -z "${HOME+set}" ] || kept+=("HOME=$HOME")
+[ -z "${TMPDIR+set}" ] || kept+=("TMPDIR=$TMPDIR")
+list=$(env -i "${kept[@]}" cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n')
+relative=()
+while IFS= read -r name; do
+  case $name in
+    "$includedir"/*) relative+=("${name#"$includedir"/}") ;;
+    "$physical"/*) relative+=("${name#"$physical"/}") ;;
+  esac
+done <<<"$list"
+[ "${#relative[@]}" -gt 0 ] || {
+  echo "header-digest.sh: the compiler names no header of native/bindings.h under $includedir or $physical" >&2
+  exit 1
+}
+mapfile -t headers < <(printf '%s\n' "${relative[@]}" | sort -u)
 names=$(mktemp -d)
 trap 'rm -rf "$names"' EXIT
 files=()
 for i in "${!headers[@]}"; do
-  printf '%s\0' "${headers[i]#"$includedir"/}" >"$names/$i"
-  files+=("$names/$i" "${headers[i]}")
+  printf '%s\0' "${headers[i]}" >"$names/$i"
+  files+=("$names/$i" "$includedir/${headers[i]}")
 done
 sum=$(cat "${files[@]}" | sha256sum)
 echo "${sum%% *}"

@@ -1945,10 +1945,28 @@ fn mount_id_with(
     }
 }
 
+// `syscall` takes each argument as a `c_long`, and `statx` passes it two pointers that way.
+#[cfg(target_os = "linux")]
+const _: () = assert!(
+    size_of::<libc::c_long>() >= size_of::<*const libc::c_char>(),
+    "this target's c_long is narrower than a pointer, so `syscall` would get a cut address"
+);
+
+// The x32 kernel reads 64-bit argument registers, and an x32 `c_long` holds 32 bits.
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "32"
+))]
+compile_error!(
+    "the tools pass pointers to `syscall` as `c_long` words, which x32 makes narrower than the \
+     kernel's argument registers"
+);
+
 /// `statx` calls the kernel's `statx` for `name` at the descriptor `dir`, which the caller holds
 /// open across the call or gives as `AT_FDCWD`.
 #[cfg(target_os = "linux")]
-fn statx(
+pub(crate) fn statx(
     dir: libc::c_int,
     name: Option<&CStr>,
     flags: libc::c_int,
