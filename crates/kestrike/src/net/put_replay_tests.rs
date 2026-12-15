@@ -10,6 +10,7 @@
 //! and ends it only at the model's terminal step, as written or as a device
 //! error. Each trace starts on a fresh scene, which stands for state 0: the
 //! result `reached` labels state 0 `init`, and the checks start at state 1.
+//! State 0 must record `published` 0, the model's initial value.
 //! After every step the replay requires the replies' projection (each reply's kind, a READY's grant, an ACK's base, an error's status) of what the owner sent each
 //! peer, the owner's live upload count, the device's outstanding commands and
 //! the key's visibility to match the model state. At the DATA where the
@@ -486,6 +487,8 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 ///
 /// From state 1 on, `replay` requires each event's `ok` to be a boolean, the fragment number of a DATA or a differing DATA and the range number of a terminal to be 0 or 1, and each terminal, of the upload or of its successor, to end a write command the device has yet to deliver; on failure the error names the state.
 ///
+/// `replay` requires state 0 to record `published` 0, the value the model's `init` gives; otherwise the error names the value and state 0.
+///
 /// Starting at state 1, `replay` requires `ws` to map ranges 0 and 1 exactly once each to members of [`RANGE_STATES`], `stage` to belong to [`STAGES`], `succ` to belong to [`SUCCESSORS`], and `published` to be an integer in `0..=2`. Validation errors identify the state index.
 ///
 /// # Panics
@@ -513,6 +516,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         .ok_or("fixture recipe")?;
     if !recipe.is_empty() && recipe.len() + 1 != states.len() {
         return Err("fixture recipe length".into());
+    }
+    let initial = &states[0][STATE]["published"];
+    if initial.as_u64() != Some(0) {
+        return Err(format!("published {initial} at 0"));
     }
     let result = RefCell::new(None);
     scene(&PRINCIPALS, |mut scene| {
@@ -852,6 +859,31 @@ fn negative_control_a_value_outside_the_models_fails_by_its_field() {
         edited(&|state| state["succ"] = "stored".into()),
         Err(r#"succ "stored" at 9"#.into())
     );
+}
+
+#[test]
+fn negative_control_a_first_state_with_another_publication_fails_at_state_0() {
+    // State 0 must record `published` as 0, the model's initial value.
+    let first = |published: Option<Value>| {
+        let mut trace: Value = serde_json::from_str(fixture("successor")).unwrap();
+        trace["states"].as_array_mut().unwrap().truncate(1);
+        trace["#meta"]["put"]["steps"] = 0.into();
+        trace["#meta"]["put"]["recipe"] = serde_json::json!([]);
+        let state = trace["states"][0][STATE].as_object_mut().unwrap();
+        match published {
+            Some(value) => state.insert("published".into(), value),
+            None => state.remove("published"),
+        };
+        replay(&trace.to_string(), Driver::Faithful)
+    };
+    let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+    assert_eq!(
+        first(Some(number(0))),
+        Ok(vec![("init".to_owned(), String::new())])
+    );
+    assert_eq!(first(Some(number(1))), Err("published 1 at 0".into()));
+    assert_eq!(first(Some(number(3))), Err("published 3 at 0".into()));
+    assert_eq!(first(None), Err("published null at 0".into()));
 }
 
 #[test]
