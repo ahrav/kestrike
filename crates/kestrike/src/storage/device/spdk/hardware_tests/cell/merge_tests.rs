@@ -5043,6 +5043,7 @@ fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_tak
 fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
     let merged = golden_merged();
     assert_eq!(merged["executable_sha256"], EXECUTABLE);
+    let mut unshaped = shaped_merged();
     let other = "1".repeat(64);
     let mut record = merged.clone();
     record["executable_sha256"] = other.as_str().into();
@@ -5052,17 +5053,25 @@ fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
     let named = format!(
         "KESTRIKE_CELL_STATE: its cell-record is of another executable ({other}) than the one that runs the merge ({EXECUTABLE}), and the merge removes the files of its own build alone"
     );
-    assert_eq!(super::merge::unmarked(pair.run.path(), &built), Err(named));
+    let unmarked = super::merge::unmarked;
+    assert_eq!(unmarked(pair.run.path(), &built), Err(named.clone()));
+    unshaped["executable_sha256"] = other.as_str().into();
+    unshaped["shape"]["table_depth"] = 193.into();
+    let text = format!("{unshaped}\n");
+    let name = "another executable beside a shape the merging build refuses";
+    refused_keeping(&pair, &text, b"earlier samples\n", name);
+    assert_eq!(unmarked(pair.run.path(), &built), Err(named), "{name}");
+    unshaped["executable_sha256"] = EXECUTABLE.into();
+    let text = format!("{unshaped}\n");
+    refused_keeping(&pair, &text, b"earlier samples\n", "a shape the merging build refuses");
+    state::publish(pair.run.path(), RECORD, format!("{record}\n").as_bytes()).unwrap();
     let unread = || Err("the executable that runs the merge: PermissionDenied".to_owned());
     let failed = format!(
         "KESTRIKE_CELL_STATE: its cell-record is of the executable {other}, and the executable that runs the merge: PermissionDenied"
     );
-    assert_eq!(
-        super::merge::unmarked(pair.run.path(), &unread),
-        Err(failed)
-    );
+    assert_eq!(unmarked(pair.run.path(), &unread), Err(failed));
     state::publish(pair.run.path(), RECORD, earlier_record().as_bytes()).unwrap();
-    assert_eq!(super::merge::unmarked(pair.run.path(), &unread), Ok(()));
+    assert_eq!(unmarked(pair.run.path(), &unread), Ok(()));
     drop(pair);
     cleared_over(&merged, "the merge's own executable");
 }

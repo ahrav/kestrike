@@ -1739,24 +1739,30 @@ pub(crate) fn unmarked(
     let Some(earlier) = read_text(state, RECORD).map_err(stated)? else {
         return Ok(());
     };
-    let merged = canonical(Some(earlier), RECORD).ok();
-    let merged = merged.and_then(|record| Merged::deserialize(&record).ok());
-    let Some(merged) = merged.filter(Merged::written) else {
-        return Err(stated(format!(
+    let foreign = || {
+        stated(format!(
             "its {RECORD} is no record of a merge, and the merge removes an earlier merge's files alone"
-        )));
+        ))
     };
-    let Some(stated_by) = merged.executable_sha256 else {
-        return Ok(());
-    };
-    match built() {
-        Ok(built) if built == stated_by => Ok(()),
-        Ok(built) => Err(stated(format!(
-            "its {RECORD} is of another executable ({stated_by}) than the one that runs the merge ({built}), and the merge removes the files of its own build alone"
-        ))),
-        Err(why) => Err(stated(format!(
-            "its {RECORD} is of the executable {stated_by}, and {why}"
-        ))),
+    let record = written(Some(earlier), RECORD).map_err(|_| foreign())?;
+    // When `executable_sha256` is a 64-digit hex string, `unmarked` requires a matching executable digest before
+    // interpreting the record as `Merged`.
+    if let Some(stated_by) = record["executable_sha256"].as_str().filter(|text| hex(text, 64)) {
+        match built() {
+            Ok(built) if built == stated_by => {}
+            Ok(built) => return Err(stated(format!(
+                "its {RECORD} is of another executable ({stated_by}) than the one that runs the merge ({built}), and the merge removes the files of its own build alone"
+            ))),
+            Err(why) => return Err(stated(format!(
+                "its {RECORD} is of the executable {stated_by}, and {why}"
+            ))),
+        }
+    }
+    let merged = of_form(record, RECORD).ok();
+    let merged = merged.and_then(|record| Merged::deserialize(&record).ok());
+    match merged.filter(Merged::written) {
+        Some(_) => Ok(()),
+        None => Err(foreign()),
     }
 }
 
