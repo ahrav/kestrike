@@ -22,11 +22,16 @@
 //! ```
 //!
 //! Both gate types resolve by those paths in a default build, so each block
-//! above fails on the constructor it names and on no unresolved path:
+//! above fails on the constructor it names and on no unresolved path. The
+//! block below compiles its two lines on 64-bit Linux alone, the one target
+//! on which this package depends on `kestrike`:
 //!
 //! ```
+//! # #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+//! # {
 //! let _ = core::mem::size_of::<kestrike::host::HostGate>();
 //! let _ = core::mem::size_of::<kestrike::failover::reconcile::StandbyGate>();
+//! # }
 //! ```
 
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
