@@ -330,35 +330,48 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
 }
 
 /// A header that plans more requests than one run of the cell plans is refused by that count
-/// ahead of its lines, also where the workload file's rate and `steady_s` give the same count:
-/// at 1,000,000 a second for 8 seconds the header's 8,000,000 requests agree with the workload
-/// file and pass the cell's limit of 4,194,304. A plan of exactly the limit passes the header,
-/// so a file that holds that header and no line is refused by its count of lines.
+/// ahead of its lines, also where the workload file's rate and `steady_s` give the same count.
+/// At 838,861 a second for 5 seconds the header's 4,194,305 requests agree with the workload
+/// file and stand one above the cell's limit of 4,194,304, the smallest count above it; at
+/// 1,000,000 a second for 8 seconds its 8,000,000 do. A plan of exactly the limit, 524,288 a
+/// second for 8 seconds, passes the header, so a file that holds that header and no line is
+/// refused by its count of lines. With `--record` each refusal is the same and leaves no entry
+/// at the record's path.
 #[test]
 fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
     let desk = Desk::new();
-    let header = |rate: u64| {
-        let planned = format!("\"requests\":{}", rate * 8);
+    let record = desk.path("record.json");
+    let recorded = ["--record", record.to_str().expect("UTF-8")];
+    let header = |rate: u64, steady_s: u64| {
+        let planned = format!("\"requests\":{}", rate * steady_s);
         let header = gate()[0].replace("\"rate\":400", &format!("\"rate\":{rate}"));
         vec![header.replace("\"requests\":3200", &planned)]
     };
-    for (rate, reason) in [
-        (
-            1_000_000,
-            "the header's requests are above 4194304, the most one run of the cell plans",
-        ),
+    let above = "the header's requests are above 4194304, the most one run of the cell plans";
+    for (rate, steady_s, reason) in [
+        (838_861, 5, above),
+        (1_000_000, 8, above),
         (
             524_288,
+            8,
             "the file holds 0 samples where its header plans 4194304",
         ),
     ] {
         let paced = format!("\"requests_per_second\": {rate}");
+        let lasting = format!("\"steady_s\": {steady_s}");
         desk.put(
             "workload.json",
-            &WORKLOAD.replace("\"requests_per_second\": 400", &paced),
+            &WORKLOAD
+                .replace("\"requests_per_second\": 400", &paced)
+                .replace("\"steady_s\": 8", &lasting),
         );
-        let ended = desk.lines(&header(rate), &[]);
+        let ended = desk.lines(&header(rate, steady_s), &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+        assert_eq!(desk.lines(&header(rate, steady_s), &recorded), ended);
+        assert!(
+            !record.exists(),
+            "{reason}: a refused file creates no record"
+        );
     }
 }
