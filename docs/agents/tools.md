@@ -957,8 +957,10 @@ number of the host's pages, since the kernel counts whole pages under an address
 adds less than one page. A reduced start loses its reduction rounded up to whole pages. The
 image's read (`Image::read`) returns each refusal by name, among them a listing whose `LOAD`
 segments overlap or descend, whose first segment holds
-no file bytes, or whose file type is not `DYN`, and the case
-`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` plants
+no file bytes, whose file type is not `DYN`, or whose program-header lines differ in number from
+the count the listing announces. The cases
+`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` and
+`a_listing_cut_short_of_its_announced_program_headers_is_refused` plant
 each refusal the read returns. The witness case
 `chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
 prints the image's two extents and both bases as its first line under `--nocapture`.
