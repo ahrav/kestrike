@@ -196,11 +196,11 @@ struct Tool {
 /// The state of a tool's process, as the runner's last open and wait left
 /// it.
 enum Process {
-    /// The tool's PID file descriptor, opened ahead of a wait that found
-    /// the tool running.
+    /// The PID file descriptor opened for the tool's PID, ahead of a wait
+    /// by PID that found a running child at that PID.
     Confirmed(OwnedFd),
-    /// The open's error, for a cause other than `ESRCH`, where the wait
-    /// behind it found the tool running.
+    /// `Refused` retains a non-`ESRCH` error from `pidfd` when the
+    /// subsequent wait by PID finds a running child at the tool's PID.
     Refused(io::Error),
     /// `Unwaited` retains the wait error for subsequent wait calls. The
     /// runner's signals and waits for the tool end here.
@@ -308,7 +308,8 @@ fn nonblocking(fd: RawFd) -> io::Result<()> {
 impl Running {
     /// `child`, spawned just now: reads the deadline's start instant, then
     /// opens a PID file descriptor for the tool's PID and waits once without
-    /// blocking. A wait that finds the tool running confirms the descriptor.
+    /// blocking. The runner confirms the descriptor if that wait by PID
+    /// finds a running child at that PID.
     pub(crate) fn new(child: Child) -> Self {
         let started = Instant::now();
         let process = confirm(&child);
