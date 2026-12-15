@@ -823,7 +823,8 @@ const CYCLE_TURNS: u64 = 15_000;
 pub(super) type Held = std::collections::BTreeMap<u8, Vec<u8>>;
 
 /// Judges the GET of object `n`, which ended `outcome` with `bytes`, against `held`: `Err` names the object with
-/// what was served and what `held` holds for it, or the GET's ending when it neither completed nor answered missing.
+/// what was served and what `held` holds for it, the GET's ending when it neither completed nor answered missing, or
+/// the count of the bytes an answer of missing surfaced: a missing answer serves no byte.
 pub(super) fn judged(
     held: &Held,
     (n, outcome, bytes): (u8, Fetched, Vec<u8>),
@@ -831,7 +832,13 @@ pub(super) fn judged(
     let wanted = held.get(&n);
     let got = match outcome {
         Fetched::Complete => Some(bytes),
-        Fetched::Missing => None,
+        Fetched::Missing if bytes.is_empty() => None,
+        Fetched::Missing => {
+            let surfaced = bytes.len();
+            return Err(format!(
+                "object {n}: answered missing after {surfaced} bytes"
+            ));
+        }
         other => return Err(format!("object {n}: the GET ended {other:?}")),
     };
     match got.as_ref() == wanted {

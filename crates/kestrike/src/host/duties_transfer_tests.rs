@@ -4456,7 +4456,7 @@ struct HeldAtStop {
 }
 
 /// The unknown replies [`held_at_the_stop`] arms for the page writes behind the entry's first: more writes than a
-/// drain issues, one view period apart, before it stops mutations.
+/// drain issues, a view period or more apart, before it stops mutations.
 const LATER_PAGE_WRITES: usize = 8;
 
 /// The outgoing tenure of the held-INVALIDATE history: the owner's tenure of the warm volume, with the standby
@@ -4595,8 +4595,9 @@ struct Succeeded {
 
 /// The successor of the held-INVALIDATE history: the standby's restart and warm load over the volume and the
 /// reservation table `left` holds, with the replay's exclusion as production runs it or, without `excluding`, under
-/// the replay's plant `NoExclusion`, set around the tenure, whose load alone replays. The tenure answers one GET of
-/// each of the seeded cycles' keys and ends; it issues no FILL and no INVALIDATE.
+/// the replay's plant `NoExclusion`, set around the tenure, whose load alone replays. The tenure is sent one GET of
+/// each of the seeded cycles' keys, in order, and ends once the last is answered; one that ends earlier leaves the
+/// answers it gave. It issues no FILL and no INVALIDATE.
 fn succeeded(left: &HeldAtStop, excluding: bool) -> Succeeded {
     use super::capture_tests::GetRun;
     use super::step_tests::{KEYS, NEVER, step_duties_for};
@@ -4642,14 +4643,15 @@ fn premise<T: PartialEq + std::fmt::Debug>(name: &str, read: T, wanted: T) -> Re
     }
 }
 
-/// One cell of the held-INVALIDATE history, on one thread with the recovery helpers inline: the outgoing tenure of
+/// One cell of the held-INVALIDATE history, driven by one thread with the recovery helpers inline, each tenure's
+/// warm load joining the scoped workers of its shares that hold work before it goes on: the outgoing tenure of
 /// [`held_at_the_stop`], whose coverage write applied when `committed`, then the successor of [`succeeded`], with
 /// the replay's exclusion as production runs it when `excluding`. The successor's serve is judged first, key by key
 /// against `expected` as the seeded cycles judge theirs, and the readings of both tenures after it, so a break in
-/// what the successor serves fails by that serve. Two failures stand around the serve: an outgoing tenure whose
-/// record does not name the standby owner landed no transfer and runs no successor, and a successor that ended
-/// before every GET was answered fails by the count of its answers once those it gave were judged. `Err` holds the
-/// first failure.
+/// what the successor serves fails by that serve. Three failures stand around the serve: an outgoing tenure whose
+/// record does not name the standby owner landed no transfer and runs no successor, one that admitted no INVALIDATE
+/// held none and runs no successor, and a successor that ended before every GET was answered fails by the count of
+/// its answers once those it gave were judged. `Err` holds the first failure.
 fn held_invalidate_cell(
     committed: bool,
     excluding: bool,
@@ -4665,6 +4667,14 @@ fn held_invalidate_cell(
                 "no transfer landed: the outgoing tenure ended {exit:?}, its exit resumed {resumed:?} and the \
                  record names {owner:?} owner"
             ));
+        }
+        // With no INVALIDATE admitted the key's object stays resident, so a served key would show no excluder.
+        if left.removed.is_none() {
+            return Err(
+                "no INVALIDATE was admitted: no turn of the fills-stopped stage found the drain's capture pass \
+                 under way"
+                    .to_owned(),
+            );
         }
         let after = succeeded(&left, excluding);
         Ok((left, after))
