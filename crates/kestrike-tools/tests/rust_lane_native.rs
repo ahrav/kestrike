@@ -1,4 +1,5 @@
-//! Cases of the native install script `crates/spdk-sys/native/install.sh` and of the lineage check
+//! Cases of the native install script `crates/spdk-sys/native/install.sh`, of the header digest
+//! script `crates/spdk-sys/native/header-digest.sh` and of the lineage check
 //! of the lane's `preflight`. Each case builds a stand-in install under a [`Lane`]'s scratch
 //! directory. A start of the install script's `measure` takes the test process's own environment
 //! through [`bounded`], and so do `cc`, `ar` and `uname`, except that `measure`, `cc` and `ar` get
@@ -10,7 +11,9 @@
 //! lane's `preflight` starts. In the lineage, build and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
 //! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare and both
-//! scripts split its flags on whitespace.
+//! scripts split its flags on whitespace. The cases over relocatable installs hold each install's
+//! path to the same rule in [`relocatable_install`]; the `cc -M` of the digest script takes the core
+//! `-march=native` there, which the host's `cc` reads.
 
 #![cfg(target_os = "linux")]
 
@@ -40,6 +43,7 @@ const HEADER_DIGEST: &str = "222222222222222222222222222222222222222222222222222
 const PREFLIGHT: Duration = Duration::from_secs(120);
 
 const INSTALL: &str = "crates/spdk-sys/native/install.sh";
+const DIGEST: &str = "crates/spdk-sys/native/header-digest.sh";
 const PATCHES: &str = "crates/spdk-sys/native/patches";
 const SCRIPT: &str = "scripts/rust-lane.sh";
 const ARCHIVES: [&str; 2] = ["libspdk_nvme.a", "librte_eal.a"];
@@ -136,11 +140,10 @@ fn stub_record(krate: &Path, machine: &str) -> PathBuf {
     ))
 }
 
-/// `measured` runs `bash <script> measure` over `lane.path("install")` into `lane.dir()`, in the
+/// `measured` runs `bash <script> measure` over `install` into `lane.dir()`, in the
 /// test process's environment without `BASH_ENV`, with `env` and `TMPDIR` naming
 /// `lane.path("tmp")` laid over it, under [`LIMIT`].
-fn measured(lane: &Lane, script: &Path, env: &[(&str, &str)]) -> Run {
-    let install = lane.path("install");
+fn measured(lane: &Lane, install: &Path, script: &Path, env: &[(&str, &str)]) -> Run {
     let mut command = Command::new("bash");
     command
         .arg(script)
@@ -159,16 +162,15 @@ fn measured(lane: &Lane, script: &Path, env: &[(&str, &str)]) -> Run {
     }
 }
 
-/// `lineage_of` runs [`measured`] in the test process's environment with `TMPDIR` naming
-/// `lane.path("tmp")`, panics unless `measure` exits 0, and returns its standard output.
-fn lineage_of(lane: &Lane, script: &Path) -> String {
-    let step = measured(lane, script, &[]);
+/// `lineage_of` runs [`measured`] over `install` in the test process's environment with `TMPDIR`
+/// naming `lane.path("tmp")`, panics unless `measure` exits 0, and returns its standard output.
+fn lineage_of(lane: &Lane, install: &Path, script: &Path) -> String {
+    let step = measured(lane, install, script, &[]);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     step.stdout
 }
 
-fn stand_in_install(lane: &Lane, archives: &[&str]) {
-    let install = lane.path("install");
+fn stand_in_install(lane: &Lane, install: &Path, archives: &[&str]) {
     let root = install.join("include");
     let lib = install.join("lib");
     made(&root.join("spdk"));
@@ -230,7 +232,10 @@ fn stand_in_pkg_config(lane: &Lane) {
     executable(&lane.bin().join("pkg-config"), &stub);
 }
 
-fn scratch_crate(lane: &Lane) -> PathBuf {
+/// `bare_crate` makes the scratch crate `crates/spdk-sys` of the lane: a copy of the checkout's
+/// install script, a link to the checkout's launcher and an empty `src/generated/installs`. Its
+/// caller puts `native/header-digest.sh` in place.
+fn bare_crate(lane: &Lane) -> PathBuf {
     let krate = lane.path("crates/spdk-sys");
     made(&krate.join("native"));
     copied(&top().join(INSTALL), &krate.join("native/install.sh"));
@@ -239,9 +244,16 @@ fn scratch_crate(lane: &Lane) -> PathBuf {
         &top().join("scripts/tool.sh"),
         &lane.path("scripts/tool.sh"),
     );
+    made(&krate.join("src/generated/installs"));
+    krate
+}
+
+/// `scratch_crate` is [`bare_crate`] with a stand-in digest script that prints [`HEADER_DIGEST`]
+/// for every install.
+fn scratch_crate(lane: &Lane) -> PathBuf {
+    let krate = bare_crate(lane);
     let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
     executable(&krate.join("native/header-digest.sh"), &digest);
-    made(&krate.join("src/generated/installs"));
     krate
 }
 
@@ -358,9 +370,10 @@ fn refused(step: &Run, reason: &str) {
 #[test]
 fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measure() {
     let lane = Lane::new();
-    stand_in_install(&lane, &ARCHIVES);
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
     stand_in_pkg_config(&lane);
-    recorded_inputs(&lane.path("install"));
+    recorded_inputs(&install);
     let machine = machine();
     let (step, _, evidence) = preflight_in(&lane, &machine, "", None);
     let native = kept(&evidence.join("native.txt"), &step, "unrecorded");
@@ -369,11 +382,11 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
     let summary = lane.read("summary.md");
     let line = "- install record crates/spdk-sys/src/generated/installs/stub lineage unrecorded";
     assert!(summary.contains(line), "{summary}");
-    let measure = lineage_of(&lane, &top().join(INSTALL));
+    let measure = lineage_of(&lane, &install, &top().join(INSTALL));
     let spdk = pin(&lane, "SPDK_COMMIT");
     let dpdk = pin(&lane, "DPDK_COMMIT");
     let lineage = format!("Source: SPDK {spdk} DPDK {dpdk}\n{measure}");
-    let inputs = bytes(&lane.path("install/share/spdk-sys/build-inputs.txt"));
+    let inputs = bytes(&install.join("share/spdk-sys/build-inputs.txt"));
     let line = format!("Build inputs: {}\n", hexdigest(&inputs));
     assert!(measure.contains(&line), "{measure}");
     let (step, record, evidence) = preflight_in(&lane, &machine, &lineage, None);
@@ -456,9 +469,9 @@ const CONFIGURE: &str = concat!(
 #[test]
 fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     let lane = Lane::new();
-    stand_in_install(&lane, &ARCHIVES);
-    stand_in_pkg_config(&lane);
     let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
+    stand_in_pkg_config(&lane);
     let staged = lane.path("staged");
     // `install.sh build` takes a prefix that is absent or empty; the stand-in `make install` copies
     // the staged files into it.
@@ -599,7 +612,8 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
 #[test]
 fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     let lane = Lane::new();
-    stand_in_install(&lane, &ARCHIVES);
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
     stand_in_pkg_config(&lane);
     let krate = scratch_crate(&lane);
     let machine = machine();
@@ -608,7 +622,6 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     let old = "Source: SPDK old DPDK old\n";
     let gone = format!("Archive: {}  libgone.a\n", "9".repeat(64));
     written(&record, format!("{head}{old}{gone}"));
-    let install = lane.path("install");
     let script = krate.join("native/install.sh");
     let run = || {
         let mut command = lane.command("bash");
@@ -635,7 +648,7 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     recorded_inputs(&install);
     let made_inputs = !absent(&share);
     assert!(made_inputs, "recorded_inputs made no {}", share.display());
-    let measure = lineage_of(&lane, &script);
+    let measure = lineage_of(&lane, &install, &script);
     let build = install.join("share/spdk-sys/build.txt");
     let archive = measure
         .split("Archive: ")
@@ -709,8 +722,9 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
     ];
     let rte = ["librte_eal.a", "librte_ring.a", "librte_Bus_pci.a"];
     let isal = ["libisal.a", "libisal_crypto.a"];
-    stand_in_install(&lane, &[&spdk[..], &rte[..], &isal[..]].concat());
-    let lib = lane.path("install/lib");
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &[&spdk[..], &rte[..], &isal[..]].concat());
+    let lib = install.join("lib");
     let listed = || {
         let mut names: Vec<String> = entries(&lib)
             .into_iter()
@@ -733,7 +747,7 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
         );
     }
     let script = top().join(INSTALL);
-    let step = measured(&lane, &script, &[("LC_ALL", "en_US.UTF-8")]);
+    let step = measured(&lane, &install, &script, &[("LC_ALL", "en_US.UTF-8")]);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let digest: BTreeMap<String, String> = listed()
         .into_iter()
@@ -784,8 +798,8 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
 #[test]
 fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let lane = Lane::new();
-    stand_in_install(&lane, &ARCHIVES);
     let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
     recorded_inputs(&install);
     let inputs = install.join("share/spdk-sys/build-inputs.txt");
     let whole = read(&inputs);
@@ -828,7 +842,7 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let script = top().join(INSTALL);
     for (name, text, expected) in rows {
         written(&inputs, &text);
-        let step = measured(&lane, &script, &[]);
+        let step = measured(&lane, &install, &script, &[]);
         assert_eq!(step.code, Some(0), "{name}: {}", step.stderr);
         let value = expected.map_or_else(|| hexdigest(text.as_bytes()), str::to_owned);
         let line = format!("\nBuild inputs: {value}\n");
@@ -839,7 +853,7 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
         );
     }
     fs::remove_file(&inputs).unwrap_or_else(|error| panic!("{}: {error}", inputs.display()));
-    let step = measured(&lane, &script, &[]);
+    let step = measured(&lane, &install, &script, &[]);
     let line = "\nBuild inputs: unrecorded\n";
     assert!(step.stdout.contains(line), "{}", step.stdout);
     let hook = lane.path("no-trap.sh");
@@ -849,11 +863,234 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let none: Vec<OsString> = Vec::new();
     assert_eq!(entries(&tmp), none, "the lane's tmp holds an earlier tree");
     let untrapped = [("BASH_ENV", "$STUB_HOOK"), ("STUB_HOOK", hook)];
-    let step = measured(&lane, &script, &untrapped);
+    let step = measured(&lane, &install, &script, &untrapped);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let left = entries(&tmp);
     assert!(
         !left.is_empty(),
         "the untrapped measure left no tree in the lane's tmp"
+    );
+}
+
+/// The flags the relocatable `pkg-config` prints behind an install's include root: the forced
+/// include the pinned DPDK's metadata names, and a core the host's `cc` reads, since the digest
+/// script hands the flags to `cc -M`.
+const RELOCATABLE_FLAGS: &str = "-include rte_config.h -march=native";
+
+/// The `Source` line [`relocatable_install`] writes into an install's `build.txt`.
+const SOURCE: &str = "Source: SPDK a DPDK b\n";
+
+/// `build_config` is the text of a relocatable install's `rte_build_config.h`: `RTE_MACHINE`,
+/// which `measure` reads, the one line of the pinned DPDK's installed header that holds the
+/// install's prefix, `RTE_EAL_PMD_PATH`, and then `rest`.
+fn build_config(prefix: &str, rest: &str) -> String {
+    format!(
+        "#define RTE_MACHINE stub\n#define RTE_EAL_PMD_PATH \"{prefix}/lib/dpdk/pmds-25.1\"\n{rest}"
+    )
+}
+
+/// `shown` is `install` as text. It panics unless that path is a shell word that needs no
+/// quoting, since the relocatable `pkg-config` prints it bare.
+fn shown(install: &Path) -> String {
+    let shown = install.display().to_string();
+    assert_eq!(
+        shell_word(install),
+        shown,
+        "the relocatable pkg-config prints this install path unquoted, and the install script splits its flags on whitespace"
+    );
+    shown
+}
+
+/// `relocatable_pkg_config` writes `pkg-config` into the lane's `bin/`. It answers for the
+/// install whose `lib/pkgconfig` `PKG_CONFIG_LIBDIR` names: the include root `<install>/include`,
+/// the flags that open with it, and as the DPDK prefix the value of `STUB_DPDK_PREFIX`, or the
+/// install's path where that variable is unset. It exits 1 on every other query.
+fn relocatable_pkg_config(lane: &Lane) {
+    let stub = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "install=${{PKG_CONFIG_LIBDIR%/lib/pkgconfig}}\n",
+            "case \" $* \" in\n",
+            "  *' --variable=prefix libdpdk '*) echo \"${{STUB_DPDK_PREFIX-$install}}\" ;;\n",
+            "  *' --variable=includedir libdpdk '*) echo \"$install/include\" ;;\n",
+            "  *' --cflags '*) echo \"-I$install/include {flags}\" ;;\n",
+            "  *' --static --libs libdpdk '*) echo \"-L$install/lib -l:librte_eal.a -lm\" ;;\n",
+            "  *) exit 1 ;;\nesac\n",
+        ),
+        flags = RELOCATABLE_FLAGS,
+    );
+    executable(&lane.bin().join("pkg-config"), &stub);
+}
+
+/// `relocatable_install` builds a stand-in install at `install` that the scratch crate's
+/// `install.sh record` reads as a controlled build: the files of [`stand_in_install`], an
+/// `rte_config.h` that includes `rte_build_config.h` as the installed one does, `config` as
+/// `rte_build_config.h`, the build inputs, and a `build.txt` of [`SOURCE`] and the install's own
+/// measurement.
+fn relocatable_install(lane: &Lane, krate: &Path, install: &Path, config: &str) {
+    shown(install);
+    stand_in_install(lane, install, &ARCHIVES);
+    let root = install.join("include");
+    written(
+        &root.join("rte_config.h"),
+        "#include <rte_build_config.h>\n",
+    );
+    written(&root.join("rte_build_config.h"), config);
+    recorded_inputs(install);
+    let measure = lineage_of(lane, install, &krate.join("native/install.sh"));
+    written(
+        &install.join("share/spdk-sys/build.txt"),
+        format!("{SOURCE}{measure}"),
+    );
+}
+
+/// `digest_crate` is [`bare_crate`] with a copy of the checkout's digest script and a
+/// `native/bindings.h` that includes `spdk/version.h`. With the forced `rte_config.h` the
+/// digest's header set of a relocatable install is `rte_build_config.h`, `rte_config.h` and
+/// `spdk/version.h`.
+fn digest_crate(lane: &Lane) -> PathBuf {
+    let krate = bare_crate(lane);
+    copied(&top().join(DIGEST), &krate.join("native/header-digest.sh"));
+    written(
+        &krate.join("native/bindings.h"),
+        "#include <spdk/version.h>\n",
+    );
+    krate
+}
+
+/// `digested` starts the scratch crate's digest script over `install` with the flags the
+/// relocatable `pkg-config` prints for it, behind `--prefixes` and the two prefixes where
+/// `prefixes` is `Some`.
+fn digested(lane: &Lane, krate: &Path, prefixes: Option<[&str; 2]>, install: &Path) -> Run {
+    let root = install.join("include");
+    let mut command = lane.command("bash");
+    command.arg(krate.join("native/header-digest.sh"));
+    if let Some(prefixes) = prefixes {
+        command.arg("--prefixes").args(prefixes);
+    }
+    command
+        .arg(&root)
+        .arg(format!("-I{}", root.display()))
+        .args(RELOCATABLE_FLAGS.split(' '));
+    lane.run(command)
+}
+
+/// `digest` is the digest [`digested`] prints. It panics unless the script exits 0 and prints 64
+/// hexadecimal digits.
+#[track_caller]
+fn digest(lane: &Lane, krate: &Path, prefixes: Option<[&str; 2]>, install: &Path) -> String {
+    let step = digested(lane, krate, prefixes, install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let digest = step.stdout.trim_end().to_owned();
+    let hexadecimal = digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit());
+    assert!(hexadecimal, "the digest script printed {:?}", step.stdout);
+    digest
+}
+
+/// `relocatable_head` is the head of a relocatable install's record taken at the include root
+/// `root` with the header digest `digest`.
+fn relocatable_head(machine: &str, root: &str, digest: &str) -> String {
+    format!(
+        "Target: {machine}-unknown-linux-gnu. Flags: -I{root} {RELOCATABLE_FLAGS} -Inative\n\
+         Header digest: {digest}\nOutput: o\n"
+    )
+}
+
+/// `recorded` runs the scratch crate's `install.sh record` over `install` in the lane's
+/// environment.
+fn recorded(lane: &Lane, krate: &Path, install: &Path) -> Run {
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("record")
+        .arg(install);
+    lane.run(command)
+}
+
+/// Two relocatable installs of one lane whose headers differ in the prefix each
+/// `rte_build_config.h` names and in nothing else, and the record taken of the first.
+struct Relocated {
+    krate: PathBuf,
+    record: PathBuf,
+    /// The record's head: the first install's target line and `digest`.
+    head: String,
+    /// The raw digest of the first install's headers.
+    digest: String,
+    first: PathBuf,
+    second: PathBuf,
+}
+
+/// `relocated` builds the two installs of a [`Relocated`] under `first` and `second` of the lane
+/// and takes the record's head from the first, by the digest script's call without prefixes. It
+/// writes no record file.
+fn relocated(lane: &Lane, krate: PathBuf) -> Relocated {
+    relocatable_pkg_config(lane);
+    let (first, second) = (lane.path("first"), lane.path("second"));
+    for install in [&first, &second] {
+        let config = build_config(&shown(install), "#define RTE_CACHE_LINE_SIZE 64\n");
+        relocatable_install(lane, &krate, install, &config);
+    }
+    let machine = machine();
+    let digest = digest(lane, &krate, None, &first);
+    let root = shown(&first.join("include"));
+    let head = relocatable_head(&machine, &root, &digest);
+    let record = krate.join(format!(
+        "src/generated/installs/{machine}-unknown-linux-gnu-native"
+    ));
+    Relocated {
+        krate,
+        record,
+        head,
+        digest,
+        first,
+        second,
+    }
+}
+
+impl Relocated {
+    /// `records_at_both_prefixes` runs `install.sh record` over the first install and then over
+    /// the second, each against the first's record without a lineage. It panics unless each run
+    /// exits 0 and leaves the record as its head and that install's `build.txt`.
+    fn records_at_both_prefixes(&self, lane: &Lane) {
+        let installs = [
+            (&self.first, "the record's own prefix"),
+            (&self.second, "the second prefix"),
+        ];
+        for (install, place) in installs {
+            written(&self.record, &self.head);
+            let step = recorded(lane, &self.krate, install);
+            assert_eq!(
+                step.code,
+                Some(0),
+                "install.sh record refused the install at {place}: {}",
+                step.stderr
+            );
+            let build = read(&install.join("share/spdk-sys/build.txt"));
+            assert_eq!(read(&self.record), format!("{}{build}", self.head));
+        }
+    }
+}
+
+/// Two installs whose headers differ in their prefix alone have one header digest. The raw bytes
+/// of the two digest otherwise, since each `rte_build_config.h` names its own prefix.
+/// `install.sh record` accepts each of them against the record taken at the first prefix and
+/// writes that install's lineage, and the digest script prints the record's digest for the second
+/// install where the call names the second's prefix as the install's and the first's as the
+/// record's.
+#[test]
+fn two_installs_that_differ_in_their_prefix_alone_digest_alike_and_record() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let raw = digest(&lane, &pair.krate, None, &pair.second);
+    assert_ne!(
+        raw, pair.digest,
+        "the two installs' raw headers digest alike, so they name no prefix"
+    );
+    pair.records_at_both_prefixes(&lane);
+    let (first, second) = (shown(&pair.first), shown(&pair.second));
+    let alike = digest(&lane, &pair.krate, Some([&second, &first]), &pair.second);
+    assert_eq!(
+        alike, pair.digest,
+        "the second install digests otherwise with the first's prefix as the record's"
     );
 }
