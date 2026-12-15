@@ -16,36 +16,47 @@ use crate::{Judged, refuse};
 /// [`read`] accepts files up to this size in bytes.
 pub const READ_LIMIT: u64 = 64 << 20;
 
-fn bounded(path: &Path, opened: io::Result<File>) -> Judged<Vec<u8>> {
+/// [`json`], [`row`] and [`pins`] accept documents up to this size in bytes.
+pub const DOCUMENT_LIMIT: u64 = 16 << 20;
+
+fn bounded(path: &Path, opened: io::Result<File>, limit: u64) -> Judged<Vec<u8>> {
     let shown = path.display();
     let fail = |error: io::Error| match error.raw_os_error() {
-        Some(libc::ELOOP) => refuse(format!("{shown} passes through a symbolic link")),
+        Some(libc::ELOOP) => refuse(format!(
+            "{shown} passes through a magic link or too many symbolic links"
+        )),
         _ => refuse(format!("{shown}: {error}")),
     };
     let mut file = opened.map_err(fail)?;
-    if !file.metadata().map_err(fail)?.is_file() {
+    let meta = file.metadata().map_err(fail)?;
+    if !meta.is_file() {
         return Err(refuse(format!("{shown} is no regular file")));
     }
-    let mut bytes = Vec::new();
+    let over = || refuse(format!("{shown} holds more than {limit} bytes"));
+    if meta.len() > limit {
+        return Err(over());
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).map_err(|_| over())?);
     file.by_ref()
-        .take(READ_LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(fail)?;
-    if bytes.len() as u64 > READ_LIMIT {
-        return Err(refuse(format!(
-            "{shown} holds more than {READ_LIMIT} bytes"
-        )));
+    if bytes.len() as u64 > limit {
+        return Err(over());
     }
     Ok(bytes)
 }
 
 /// Reads a regular file of at most [`READ_LIMIT`] bytes and follows symbolic links.
 pub fn read(path: &Path) -> Judged<Vec<u8>> {
-    let mut options = File::options();
-    bounded(
-        path,
-        options.read(true).custom_flags(libc::O_NONBLOCK).open(path),
-    )
+    bounded(path, opened(path), READ_LIMIT)
+}
+
+fn opened(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
 }
 
 /// A checkout's root directory, held open so that each contract file resolves beneath it.
@@ -78,16 +89,19 @@ fn beneath(root: &Root, relative: &Path) -> io::Result<File> {
     let name = CString::new(relative.as_os_str().as_bytes())?;
     // SAFETY: `open_how` admits an all-zero bit pattern.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) as u64;
+    how.flags = (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC) as u64;
     how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS;
-    // SAFETY: `name` is a NUL-terminated path, and `how` is a live `open_how` of the size passed.
+    // SAFETY: `name` is a NUL-terminated path and `how` a live `open_how` of the size passed;
+    // the call passes six words of C's `long`, of which the kernel reads the first four.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_openat2,
-            root.dir.as_raw_fd(),
-            name.as_ptr(),
-            &how,
-            std::mem::size_of::<libc::open_how>(),
+            libc::c_long::from(root.dir.as_raw_fd()),
+            name.as_ptr() as libc::c_long,
+            &raw const how as libc::c_long,
+            std::mem::size_of::<libc::open_how>() as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
         )
     };
     if fd < 0 {
@@ -109,7 +123,7 @@ fn contract(root: &Root, relative: &str) -> Judged<(PathBuf, Vec<u8>)> {
                 root.path.display()
             )));
         }
-        opened => bounded(&path, opened)?,
+        opened => bounded(&path, opened, DOCUMENT_LIMIT)?,
     };
     Ok((path, bytes))
 }
@@ -194,7 +208,7 @@ fn strict(path: &Path, bytes: &[u8]) -> Judged<Value> {
 }
 
 pub fn json(path: &Path) -> Judged<Value> {
-    strict(path, &read(path)?)
+    strict(path, &bounded(path, opened(path), DOCUMENT_LIMIT)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,8 +287,11 @@ fn uncommented(line: &str) -> &str {
     let bytes = line.as_bytes();
     let opens = (0..bytes.len())
         .find(|&at| bytes[at] == b'#' && (at == 0 || matches!(bytes[at - 1], b' ' | b'\t')));
-    line[..opens.unwrap_or(line.len())].trim_end()
+    line[..opens.unwrap_or(line.len())].trim_end_matches([' ', '\t'])
 }
+
+/// `BREAKS` covers characters that YAML or readers may interpret as line endings.
+const BREAKS: [char; 6] = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
 fn plain(key: &str) -> bool {
     !key.is_empty()
@@ -291,12 +308,15 @@ pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<Str
     let (project, bytes) = contract(root, relative)?;
     let text = utf8(&project, bytes)?;
     let shown = project.display();
-    let mut found = BTreeMap::new();
+    let (mut names, mut pins) = (Vec::new(), BTreeMap::new());
     let (mut lists, mut inside, mut indent) = (0, false, None);
-    for (number, line) in text.lines().enumerate() {
+    for (number, line) in text.split('\n').enumerate() {
         let at = |why: &str| refuse(format!("{shown}:{}: {why}", number + 1));
+        if line.contains(BREAKS) {
+            return Err(at("a line break other than a line feed"));
+        }
         let content = uncommented(line);
-        if content.trim().is_empty() {
+        if content.trim_start_matches([' ', '\t']).is_empty() {
             continue;
         }
         let lead = line.len() - line.trim_start_matches(' ').len();
@@ -328,26 +348,35 @@ pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<Str
             return Err(at("a tools item at another indentation"));
         }
         indent = Some(lead);
+        if content.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t')) {
+            return Err(at(
+                "a tools item holds a space character other than a space or a tab",
+            ));
+        }
         let mut words = content.split_ascii_whitespace();
         let item = (words.next(), words.next(), words.next(), words.next());
         let (Some("-"), Some(name), Some(version), None) = item else {
             return Err(at("a tools item is not `- <name> <version>`"));
         };
-        if found.insert(name.to_owned(), version.to_owned()).is_some() {
-            return Err(at("a repeated tools item"));
+        names.push(name);
+        if wanted.contains(&name) {
+            pins.insert(name.to_owned(), version.to_owned());
         }
     }
     if lists != 1 {
         return Err(refuse(format!("{shown} holds no tools list")));
     }
-    let mut pins = BTreeMap::new();
-    for name in wanted {
-        let version = found
-            .remove(*name)
-            .ok_or_else(|| refuse(format!("{shown} pins no version of {name}")))?;
-        pins.insert(name.to_string(), version);
+    names.sort_unstable();
+    if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(refuse(format!(
+            "{shown} holds a repeated tools item {}",
+            pair[0]
+        )));
     }
-    Ok(pins)
+    match wanted.iter().find(|name| !pins.contains_key(**name)) {
+        Some(name) => Err(refuse(format!("{shown} pins no version of {name}"))),
+        None => Ok(pins),
+    }
 }
 
 #[cfg(test)]

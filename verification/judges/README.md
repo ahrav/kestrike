@@ -22,9 +22,14 @@ file, each item `- <name> <version>` at the first item's indentation, and
 refuses a top-level line that is no `<key>:` entry with a plain key of ASCII
 letters, digits, `_`, `-` and `.`, an indentation of another character than
 a space, a `tools` key with a value, a second `tools:` list, a repeated
-tool, another item form and a wanted tool with no pin. A `#` opens a comment
-at a line's start or after a space or a tab. A read refuses what is no
-regular file, a FIFO included, and a file of more than 64 MiB.
+tool, another item form, a tools item with a space character other than a
+space or a tab, a line break other than a line feed (a carriage return, a
+vertical tab, a form feed, U+0085, U+2028 and U+2029) and a wanted tool with
+no pin. A `#` opens a comment at a line's start or after a space or a tab,
+and a line's end loses its spaces and tabs alone. A read refuses what is no
+regular file, a FIFO included, and a file of more than 64 MiB; `ledger::row`,
+`ledger::pins` and `ledger::json` refuse a document of more than 16 MiB
+before they decode it, which bounds the tree a JSON decode builds.
 
 ## Checks
 
