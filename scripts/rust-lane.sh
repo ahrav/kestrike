@@ -12,12 +12,11 @@ set -Eeuo pipefail
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
 # If `BASH_ENV` or `ENV` is readonly, `unset` fails and the lane exits with status 2.
-unset BASH_ENV ENV || {
+unset -n BASH_ENV ENV && unset -v BASH_ENV ENV || {
   printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2
   exit 2
 }
-unset -n KESTRIKE_MEASURE_INSTALL_RUN && unset -v KESTRIKE_MEASURE_INSTALL_RUN &&
-  [[ -z ${KESTRIKE_MEASURE_INSTALL_RUN+set} ]] || {
+unset -n KESTRIKE_MEASURE_INSTALL_RUN && unset -v KESTRIKE_MEASURE_INSTALL_RUN || {
   printf 'rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane starts would take its install tick\n' >&2
   exit 2
 }

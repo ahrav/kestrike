@@ -70,6 +70,15 @@ const PASS: Duration = Duration::from_millis(10);
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
+if [ -n "${STUB_WATCH:-}" ]; then
+  for watched in $STUB_WATCH; do
+    if [ -n "${!watched+set}" ]; then
+      echo "$watched set=[${!watched}] $*"
+    else
+      echo "$watched unset $*"
+    fi
+  done >> "$STUB_WATCH_LOG"
+fi
 
 if [ -n "${STUB_ENV:-}" ]; then
   if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then
