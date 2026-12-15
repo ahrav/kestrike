@@ -1284,7 +1284,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         fallen_back(report, &|_| Some((next.get() << 32) | 2));
         report.evidence.captures[FAULTED].pop();
     };
-    let back_behind_two_captures = |report: &mut Report, latest: bool| {
+    let two_captures_behind_a_flip = |report: &mut Report| {
         let named = published_behind_a_flip(report);
         let published = named.checkpoint.expect("the replacement's checkpoint");
         let later = crate::failover::records::NamedCheckpoint {
@@ -1298,10 +1298,33 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         let before = append(report, &[renamed]);
         report.evidence.captures[FAULTED].push((later, 0, Some(before)));
         flip_to(report, third);
-        append(report, &[if latest { renamed } else { named }]);
+        (named, renamed)
     };
-    let back_retained = |report: &mut Report| back_behind_two_captures(report, true);
-    let back_to_an_earlier_capture = |report: &mut Report| back_behind_two_captures(report, false);
+    let back_retained = |report: &mut Report| {
+        let (_, latest) = two_captures_behind_a_flip(report);
+        append(report, &[latest]);
+    };
+    let back_to_an_earlier_capture = |report: &mut Report| {
+        let (earlier, _) = two_captures_behind_a_flip(report);
+        append(report, &[earlier]);
+    };
+    let back_under_the_publishers_session = |report: &mut Report| {
+        let (_, latest) = two_captures_behind_a_flip(report);
+        let last = latest.checkpoint.expect("the latest capture");
+        let next_capture = crate::failover::records::NamedCheckpoint {
+            capture: last.capture + 1,
+            ..last
+        };
+        let stored = &report.evidence.shard_versions[FAULTED].1;
+        let before = *stored.last().expect("a stored version");
+        report.evidence.captures[FAULTED].push((next_capture, 0, Some(before)));
+        let back = ShardRecord {
+            attempts: latest.attempts + 1,
+            checkpoint: Some(next_capture),
+            ..latest
+        };
+        append(report, &[back]);
+    };
     let resumed: [(&str, Edit<'_>); 3] = [
         (
             "a version of the replacement generation behind a third generation's clear, naming no checkpoint",
@@ -1322,7 +1345,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
     }
     assert!(refused.is_empty(), "{refused:#?}");
     type Edit<'e> = &'e dyn Fn(&mut Report);
-    let edits: [(&str, Edit<'_>); 17] = [
+    let edits: [(&str, Edit<'_>); 18] = [
         (
             "a clear in a run behind a higher generation, its checkpoint published",
             &returned,
@@ -1378,6 +1401,10 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         (
             "a version of the replacement generation behind a third generation's flip, naming a published capture of its session earlier than the one its generation last named",
             &back_to_an_earlier_capture,
+        ),
+        (
+            "a version of a later attempt behind a third generation's flip, naming a later published capture under the session of the replacement's publisher",
+            &back_under_the_publishers_session,
         ),
     ];
     let mut passed = Vec::new();
