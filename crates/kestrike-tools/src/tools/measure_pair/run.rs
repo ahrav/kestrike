@@ -1,6 +1,8 @@
 //! What a samples file gives the figures: one [`Request`] a row, in the file's order, with the
-//! phases the file opens.
+//! phases the file opens; and two helpers over those rows, the count of requests in flight and
+//! the text of a JSON object.
 
+use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,23 +25,11 @@ impl Stage {
     }
 }
 
-/// How a request ended. A GET ends as `Hit`, `Miss`, `Refused` or `Error`, and a fill as `Acked`,
-/// `Refused` or `Error`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Ending {
-    Hit,
-    Miss,
-    Acked,
-    Refused,
-    Error,
-}
-
 /// One request as the figures read it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Request {
     pub(super) stage: Stage,
-    pub(super) fill: bool,
-    pub(super) ending: Ending,
+    pub(super) outcome: Outcome,
     /// The body size of the object's class.
     pub(super) bytes: u64,
     /// The end less the intended send.
@@ -50,7 +40,7 @@ pub(super) struct Request {
 impl Request {
     /// Whether the request counts for a measure: a hit or an acknowledged fill.
     pub(super) fn counts(&self) -> bool {
-        matches!(self.ending, Ending::Hit | Ending::Acked)
+        matches!(self.outcome, Outcome::Hit | Outcome::Acked)
     }
 }
 

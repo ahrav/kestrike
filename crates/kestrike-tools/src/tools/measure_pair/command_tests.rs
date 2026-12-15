@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 
-use super::super::fixtures::{Desk, driver, rows};
+use super::super::fixtures::{Desk, counted, driver, rows};
 use super::super::rows::ROWS;
 use super::ended;
 use crate::json::{self, Value};
@@ -59,7 +59,7 @@ fn the_driver_s_file_prints_the_seven_lines() {
     }
     let ended = Desk::new().lines(&driver, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    assert_eq!(targets(&ended.out), kind_rows(ROWS));
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS));
     assert!(!ended.out.contains("members"), "{}", ended.out);
     let misses = count("\"miss\"");
     let note = format!(
@@ -119,7 +119,7 @@ fn a_targets_file_prints_only_the_rows_it_holds() {
     let kept: Vec<&str> = all.out.lines().collect();
     assert_eq!(ended.out.lines().collect::<Vec<_>>(), [kept[2], kept[6]]);
     for row in ROWS {
-        assert_eq!(left_out(&ended.err, row), !held.contains(row), "{row}");
+        assert_eq!(left_out(&ended.err, row), !held.contains(&row), "{row}");
     }
     let none = desk.put("none.json", r#"{"kind":"io2","targets":[]}"#);
     let ended = desk.lines(&driver, &["--targets", none.to_str().expect("UTF-8")]);
@@ -139,12 +139,50 @@ fn a_line_carries_the_members_its_header_names() {
     driver[0] = driver[0].replace(r#""members":{}"#, r#""members":{"warm":1,"depth":8}"#);
     let ended = Desk::new().lines(&driver, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    assert_eq!(targets(&ended.out), kind_rows(ROWS));
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS));
     for line in ended.out.lines() {
         assert!(
             line.ends_with(r#", "members": {"warm": 1, "depth": 8}}"#),
             "{line}"
         );
+    }
+}
+
+/// A row with no counting sample, and one whose samples give no rank on one side of the
+/// interval, gives a note and no line, and the other six lines stand. A refused fill is a row:
+/// the file is taken where the closing line's `fills` and `read_back` leave it out, and the note
+/// on the samples that count for no measure counts it.
+#[test]
+fn a_row_without_a_rank_gives_a_note_and_no_line() {
+    let base = driver();
+    let steady = rows(&base, "steady");
+    let misses = steady
+        .clone()
+        .filter(|at| base[*at].contains("\"miss\""))
+        .count() as u64;
+    let no_rank = "fill-latency-p99: 100 samples give no upper order rank at 95 percent";
+    for (kept, note) in [(0, "fill-latency-p99: no counting sample"), (100, no_rank)] {
+        let mut lines = base.clone();
+        let fills = steady.clone().filter(|at| base[*at].contains("\"fill\""));
+        for at in fills.skip(kept) {
+            lines[at] = lines[at].replace("\"acked\"", "\"refused\"");
+        }
+        let refused = misses - kept as u64;
+        let closing = counted(&base[base.len() - 1], "fills", |fills| fills - refused);
+        *lines.last_mut().expect("a line") = counted(&closing, "read_back", |read| read - refused);
+        let ended = Desk::new().lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{:?}", ended.err);
+        let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
+        assert_eq!(targets(&ended.out), kind_rows(&printed));
+        let uncounted = misses + refused;
+        let notes = [
+            format!(
+                "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill and \
+                 count for no measure"
+            ),
+            format!("measure-pair: {note}"),
+        ];
+        assert_eq!(ended.err, notes);
     }
 }
 

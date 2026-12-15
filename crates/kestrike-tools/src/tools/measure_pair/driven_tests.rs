@@ -24,7 +24,7 @@ fn fixture() -> String {
 
 /// A row of the fixture: its intended send, first attempt, start and end, with the fixture's
 /// body size and owner.
-fn row(times: [u64; 4], fill: bool, key: u64, ending: Ending) -> Entry {
+fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome) -> Entry {
     let [intended_us, attempted_us, start_us, end_us] = times;
     Entry {
         intended_us,
@@ -33,8 +33,8 @@ fn row(times: [u64; 4], fill: bool, key: u64, ending: Ending) -> Entry {
         fill,
         key,
         bytes: 8192,
-        ending,
-        compared: (ending == Ending::Hit).then_some(8240),
+        outcome,
+        compared: (outcome == Outcome::Hit).then_some(8240),
         attempted_us,
         owner: Some(0),
     }
@@ -51,9 +51,9 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         entries,
     };
     let steady = vec![
-        row([100, 100, 100, 160], false, 0, Ending::Hit),
-        row([1766, 1768, 1770, 1800], false, 1, Ending::Miss),
-        row([1766, 1800, 1800, 1900], true, 1, Ending::Acked),
+        row([100, 100, 100, 160], false, 0, Outcome::Hit),
+        row([1766, 1768, 1770, 1800], false, 1, Outcome::Miss),
+        row([1766, 1800, 1800, 1900], true, 1, Outcome::Acked),
     ];
     let expected = Driven {
         kind: "io2".to_owned(),
@@ -62,13 +62,13 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         members: Vec::new(),
         zero_unix_us: 0,
         spans: vec![
-            span(2, 0, 50, vec![row([0, 0, 0, 40], true, 0, Ending::Acked)]),
+            span(2, 0, 50, vec![row([0, 0, 0, 40], true, 0, Outcome::Acked)]),
             span(5, 100, 2000, steady),
             span(
                 10,
                 2000,
                 2100,
-                vec![row([2000, 2000, 2000, 2050], false, 0, Ending::Hit)],
+                vec![row([2000, 2000, 2000, 2050], false, 0, Outcome::Hit)],
             ),
         ],
         closing: Closing {
@@ -85,17 +85,35 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let unowned = fixture().replace(",1800,0]", ",1800,null]");
     let unowned = read(unowned.as_bytes()).expect("a row with no owner reads");
     assert_eq!(unowned.spans[1].entries[2].owner, None);
+    let waited = fixture().replace(LOAD_ROW, "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0]");
+    let waited = read(waited.as_bytes()).expect("a load row started behind its intended send");
+    assert_eq!(waited.spans[0].entries[0].start_us, 1);
 }
 
-/// The reader refuses, at its line, a row whose four times are out of order, a closed-loop row
-/// started behind its intended send, an owner or a `zero_unix_us` that is no whole number, a
-/// `compared` beside another outcome than a hit, a GET in `load`, a fill in `saturation`, a phase
-/// out of order, a row past its phase's end, a line behind the closing line, and a file with no
-/// closing line or no final line feed.
+const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
+
+/// The reader refuses, at its line, a row whose four times are out of order, a row intended
+/// before its phase begins, a closed-loop row started behind its first attempt, an owner or a
+/// `zero_unix_us` that is no whole number, a `compared` beside another outcome than a hit, a GET
+/// in `load`, a fill in `saturation`, a phase out of order or closed before it begins, a row past
+/// its phase's end, a line behind the closing line, a line longer than its bound, and a file
+/// with no closing line or no final line feed.
 #[test]
 fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let steady = "is no row of the phase steady in form 2";
+    let long = LOAD_ROW.replace(",0]", &format!(",{}0]", " ".repeat(LINE_MAX_BYTES)));
     for (from, to, refusal) in [
+        (
+            LOAD_ROW,
+            long.as_str(),
+            format!("line 3: is longer than {LINE_MAX_BYTES} bytes"),
+        ),
+        ("[100,100,160,", "[99,100,160,", format!("line 6: {steady}")),
+        (
+            "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0]\n{\"phase\":\"saturation\",\"end_us\":2100}",
+            "{\"phase\":\"saturation\",\"end_us\":1999}",
+            "line 11: closes its phase before its begin_us".to_owned(),
+        ),
         (
             "8240,100,0]\n[1766",
             "8240,99,0]\n[1766",
@@ -117,7 +135,7 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         ),
         (
             "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]",
-            "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0]",
+            "[0,1,40,\"fill\",0,8192,\"acked\",null,0,0]",
             "line 3: is no row of the phase load in form 2".to_owned(),
         ),
         (

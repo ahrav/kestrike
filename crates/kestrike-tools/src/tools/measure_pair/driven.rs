@@ -7,24 +7,29 @@
 //! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]` between
 //! the two. The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
-//! order, each once.
+//! order, each once. Line 1 holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed and
+//! every other line at most [`LINE_MAX_BYTES`], and a longer line is refused before it is parsed.
 //!
 //! Held here: every stamp and count is a whole number; `intended_us <= attempted_us <= start_us
-//! <= end_us` in every row, with the first three equal in `load` and `saturation`; a row is
-//! intended at or behind its phase's `begin_us` and ends at or ahead of its `end_us`, and a phase
-//! begins at or behind the end of the one before it; `load` holds fills alone and `saturation`
-//! GETs alone; `compared` is a whole number in a hit and `null` in every other row; `owner` is
-//! `null` or a whole number.
+//! <= end_us` in every row, with `attempted_us` equal to `start_us` in `load` and `saturation`; a
+//! row is intended at or behind its phase's `begin_us` and ends at or ahead of its `end_us`, and
+//! a phase begins at or behind the end of the one before it; `load` holds fills alone and
+//! `saturation` GETs alone, since a driver answers no saturation miss with a fill; `compared` is a
+//! whole number in a hit and `null` in every other row; `owner` is `null` or a whole number.
 //!
 //! A driver that stopped at a failed comparison writes `{"failed":{"phase":P,"key":K,"why":W,
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
 //! that line and names the line's four members.
 
-use super::run::{Ending, Request, Run, Stage};
+use super::run::{Request, Run, Stage};
 use crate::measure::reader::{self, Value};
+use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::sha256;
 
 pub(super) const FORM: u64 = 2;
+
+/// The most bytes of line 1, which holds the run's members, ahead of its line feed.
+pub(super) const HEADER_MAX_BYTES: usize = 1 << 16;
 
 /// One row of a phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +40,7 @@ pub(super) struct Entry {
     pub(super) fill: bool,
     pub(super) key: u64,
     pub(super) bytes: u64,
-    pub(super) ending: Ending,
+    pub(super) outcome: Outcome,
     pub(super) compared: Option<u64>,
     pub(super) attempted_us: u64,
     pub(super) owner: Option<u64>,
@@ -78,8 +83,7 @@ impl Driven {
         let requests = staged().flat_map(|(stage, span)| {
             span.entries.iter().map(move |entry| Request {
                 stage,
-                fill: entry.fill,
-                ending: entry.ending,
+                outcome: entry.outcome,
                 bytes: entry.bytes,
                 latency_us: entry.end_us - entry.intended_us,
                 end_us: entry.end_us,
@@ -175,9 +179,17 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
 }
 
 fn value(line: &[u8], number: usize) -> Result<Value, String> {
+    let refuse = |what: String| format!("line {number}: {what}");
     let body = line.strip_suffix(b"\n");
-    let body = body.ok_or_else(|| format!("line {number}: ends with no line feed"))?;
-    reader::parse(body).map_err(|fault| format!("line {number}: {fault}"))
+    let body = body.ok_or_else(|| refuse("ends with no line feed".to_owned()))?;
+    let limit = match number {
+        1 => HEADER_MAX_BYTES,
+        _ => LINE_MAX_BYTES,
+    };
+    if body.len() > limit {
+        return Err(refuse(format!("is longer than {limit} bytes")));
+    }
+    reader::parse(body).map_err(|fault| refuse(fault.to_string()))
 }
 
 /// The values of `keys` where `members` holds exactly those keys.
@@ -266,12 +278,12 @@ fn entry(items: &[Value], stage: Stage) -> Option<Entry> {
         "fill" => true,
         _ => return None,
     };
-    let ending = match (fill, text(outcome)?) {
-        (false, "hit") => Ending::Hit,
-        (false, "miss") => Ending::Miss,
-        (true, "acked") => Ending::Acked,
-        (_, "refused") => Ending::Refused,
-        (_, "error") => Ending::Error,
+    let outcome = match (fill, text(outcome)?) {
+        (false, "hit") => Outcome::Hit,
+        (false, "miss") => Outcome::Miss,
+        (true, "acked") => Outcome::Acked,
+        (_, "refused") => Outcome::Refused,
+        (_, "error") => Outcome::Error,
         _ => return None,
     };
     let optional = |value: &Value| match value {
@@ -285,7 +297,7 @@ fn entry(items: &[Value], stage: Stage) -> Option<Entry> {
         fill,
         key: integer(key)?,
         bytes: integer(bytes)?,
-        ending,
+        outcome,
         compared: optional(compared)?,
         attempted_us: integer(attempted)?,
         owner: optional(owner)?,
@@ -293,13 +305,13 @@ fn entry(items: &[Value], stage: Stage) -> Option<Entry> {
     let ordered = row.intended_us <= row.attempted_us
         && row.attempted_us <= row.start_us
         && row.start_us <= row.end_us;
-    let at_once = stage == Stage::Steady || row.intended_us == row.start_us;
+    let at_once = stage == Stage::Steady || row.attempted_us == row.start_us;
     let op_fits = match stage {
         Stage::Load => fill,
         Stage::Steady => true,
         Stage::Saturation => !fill,
     };
-    let compared_fits = row.compared.is_some() == (ending == Ending::Hit);
+    let compared_fits = row.compared.is_some() == (outcome == Outcome::Hit);
     (ordered && at_once && op_fits && compared_fits).then_some(row)
 }
 

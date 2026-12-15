@@ -108,10 +108,13 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), (u8, String)> {
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
         .map_err(|refusal| named(&asked.workload, refusal.to_string()))?;
     let targets = match &asked.targets {
-        Some(path) => Some(
-            Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind())
-                .map_err(|refusal| named(path, refusal.to_string()))?,
-        ),
+        Some(path) => {
+            let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind());
+            Some((
+                path,
+                targets.map_err(|refusal| named(path, refusal.to_string()))?,
+            ))
+        }
         None => None,
     };
     let refused = |reason: String| named(&asked.samples, reason);
@@ -137,11 +140,11 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), (u8, String)> {
     schedule::held(&workload, &driven).map_err(refused)?;
     let run = driven.run();
     let verdict = rows::lines(&workload, &run).map_err(refused)?;
-    let verdict = match (&targets, &asked.targets) {
-        (Some(targets), Some(path)) => verdict
-            .select(targets)
+    let verdict = match targets {
+        Some((path, targets)) => verdict
+            .select(&targets)
             .map_err(|refusal| named(path, refusal.to_string()))?,
-        _ => verdict,
+        None => verdict,
     };
     let notes = verdict.notes().iter();
     let notes = notes.map(|note| format!("{NAME}: {note}")).collect();

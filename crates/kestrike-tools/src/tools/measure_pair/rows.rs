@@ -14,10 +14,11 @@
 use super::run::{Run, Stage};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
+use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
 
 /// The rows of a driver's file, in the order of its lines.
-pub(super) const ROWS: &[&str] = &[
+pub(super) static ROWS: [&str; 7] = [
     "hit-latency-p50",
     "hit-latency-p90",
     "hit-latency-p99",
@@ -38,9 +39,11 @@ struct Figures {
 ///
 /// A latency row that counts more samples than [`COUNT_MAX`].
 pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
-    let steady = |fill: bool| {
-        let counted = run.requests.iter().filter(|request| request.counts());
-        counted.filter(move |request| request.stage == Stage::Steady && request.fill == fill)
+    let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
+    let steady = |outcome: Outcome| {
+        let steady = run.requests.iter();
+        let steady = steady.filter(|request| request.stage == Stage::Steady);
+        steady.filter(move |request| request.outcome == outcome)
     };
     let uncounted = run.requests.iter().filter(|request| !request.counts());
     let uncounted = uncounted.count();
@@ -50,20 +53,20 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
             "{uncounted} samples are neither a hit nor an acknowledged fill and count for no measure"
         )],
     };
-    let hits = sorted(ROWS[0], steady(false).map(|hit| hit.latency_us))?;
-    for (name, q) in [(ROWS[0], P50), (ROWS[1], P90), (ROWS[2], P99)] {
+    let hits = sorted(p50, steady(Outcome::Hit).map(|hit| hit.latency_us))?;
+    for (name, q) in [(p50, P50), (p90, P90), (p99, P99)] {
         figures.quantile(name, q, &hits);
     }
-    let large = steady(false).filter(|hit| hit.bytes == workload.large_object_bytes());
-    let large = sorted(ROWS[3], large.map(|hit| hit.latency_us))?;
-    figures.quantile(ROWS[3], P99, &large);
-    let fills = sorted(ROWS[4], steady(true).map(|fill| fill.latency_us))?;
-    figures.quantile(ROWS[4], P99, &fills);
-    figures.throughput(ROWS[5], run, Stage::Saturation);
-    figures.throughput(ROWS[6], run, Stage::Load);
+    let large = steady(Outcome::Hit).filter(|hit| hit.bytes == workload.large_object_bytes());
+    let large = sorted(large_p99, large.map(|hit| hit.latency_us))?;
+    figures.quantile(large_p99, P99, &large);
+    let fills = sorted(fill_p99, steady(Outcome::Acked).map(|fill| fill.latency_us))?;
+    figures.quantile(fill_p99, P99, &fills);
+    figures.throughput(hit_rate, run, Stage::Saturation);
+    figures.throughput(fill_rate, run, Stage::Load);
     Ok(Verdict::new(
         workload.kind(),
-        ROWS,
+        &ROWS,
         figures.lines,
         figures.notes,
     ))

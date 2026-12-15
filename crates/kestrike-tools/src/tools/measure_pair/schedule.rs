@@ -14,8 +14,9 @@
 //! acknowledged fill rows and, as `read_back`, the acknowledged fills of the steady phase.
 
 use super::driven::{Closing, Driven, Entry, Span};
-use super::run::{Ending, in_flight};
+use super::run::in_flight;
 use super::tape::Tape;
+use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
 
 /// The refusal of a steady GET row whose intended send is off its tape row's offset.
@@ -38,7 +39,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     }
     let tape = Tape::of(workload, driven.seed)?;
     let [load, steady, saturation] = &driven.spans[..] else {
-        return Err("the file holds another count of phases than three".to_owned());
+        unreachable!("the reader takes a closing line behind three closed phases alone");
     };
     let refuse =
         |span: &Span, at: usize, what: &str| format!("line {}: {what}", span.line + 1 + at);
@@ -50,7 +51,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         if row.bytes != body {
             return Err("holds other bytes than the body size of its key's class");
         }
-        if row.ending == Ending::Hit && row.compared != body.checked_add(metadata) {
+        if row.outcome == Outcome::Hit && row.compared != body.checked_add(metadata) {
             return Err("is a hit whose compared is not the metadata and body size of its class");
         }
         Ok(())
@@ -94,7 +95,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             if steady.begin_us.checked_add(step.offset_us) != Some(row.intended_us) {
                 return Err(refuse(steady, at, OFF_TIME));
             }
-            missed = (row.ending == Ending::Miss).then_some((row, step.class));
+            missed = (row.outcome == Outcome::Miss).then_some((row, step.class));
             step.class
         };
         sized(row, class).map_err(|what| refuse(steady, at, what))?;
@@ -129,16 +130,17 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     }
 
     let rows = || driven.spans.iter().flat_map(|span| &span.entries);
-    let count = |ending| rows().filter(|row| row.ending == ending).count() as u64;
-    let compared: u128 = rows().filter_map(|row| row.compared).map(u128::from).sum();
-    let acked = |row: &&Entry| row.ending == Ending::Acked;
-    let given = Closing {
-        hits: count(Ending::Hit),
-        compared_bytes: u64::try_from(compared).unwrap_or(u64::MAX),
-        fills: count(Ending::Acked),
+    let count = |outcome| rows().filter(|row| row.outcome == outcome).count() as u64;
+    let mut compared = rows().filter_map(|row| row.compared);
+    let compared = compared.try_fold(0u64, u64::checked_add);
+    let acked = |row: &&Entry| row.outcome == Outcome::Acked;
+    let given = compared.map(|compared_bytes| Closing {
+        hits: count(Outcome::Hit),
+        compared_bytes,
+        fills: count(Outcome::Acked),
         read_back: steady.entries.iter().filter(acked).count() as u64,
-    };
-    if given != driven.closing || compared > u128::from(u64::MAX) {
+    });
+    if given != Some(driven.closing) {
         return Err("the closing line holds other counts than the rows give".to_owned());
     }
     Ok(())

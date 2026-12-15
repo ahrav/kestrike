@@ -38,6 +38,16 @@ pub(crate) fn text(lines: &[String]) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
+/// `line` with `change` applied to the whole number behind its first `"key":`.
+pub(crate) fn counted(line: &str, key: &str, change: impl Fn(u64) -> u64) -> String {
+    let key = format!("\"{key}\":");
+    let at = line.find(&key).expect("the line holds the key") + key.len();
+    let end = line[at..].find(|c: char| !c.is_ascii_digit());
+    let end = at + end.expect("a byte ends the number");
+    let number: u64 = line[at..end].parse().expect("a whole number");
+    format!("{}{}{}", &line[..at], change(number), &line[end..])
+}
+
 /// The member `at` of the row `line`.
 pub(crate) fn member(line: &str, at: usize) -> &str {
     let members = line.trim_matches(['[', ']']).split(',');
