@@ -62,8 +62,10 @@ java -cp <jar> tla2sany.SANY <Model>MC.tla
 java -Xmx4g -XX:+UseParallelGC -cp <jar> tlc2.TLC -workers 1 -fp 0 -seed 1 -config <Model>.<NAME>.judge.cfg <Model>MC.tla
 ```
 
-The jar must be one Java class path entry: a path that holds `:`, or whose file name is `*`,
-is refused (2). One worker makes a violation's state counts repeat from run to run.
+The jar must be one absolute Java class path entry: a relative path, which an `@` opens as
+the Java launcher's argument file, a path that holds `:`, or one whose file name is `*`, is
+refused (2). `java` is a bare name or an absolute path; a relative path or one that opens with
+`@` is refused (2), since the phases run in the copy. One worker makes a violation's state counts repeat from run to run.
 
 ## Decision lines
 
@@ -81,7 +83,9 @@ the rows in this order.
 | SANY: a line of either stream that starts, after its indent, with `*** Errors:`, `***Parse Error***` or `Fatal errors` | tool failure (2) |
 | SANY: exit 0 and the standard output line `Semantic processing of module <Model>MC` | TLC runs |
 | SANY: any other run | tool failure (2) |
+| TLC: a line of either stream that starts `Warning: The invariant ` and holds ` is a constant-level formula`, TLC's word that it evaluates the invariant on no state | tool failure (2) |
 | TLC: a standard error line that starts `Error:` | tool failure (2) |
+| TLC: a count line on standard error | tool failure (2) |
 | TLC: exit 0; on standard output `Model checking completed. No error has been found.` once, no line that starts `Error:` (the trace heading included), and one count line `G states generated, D distinct states found, Q states left on queue.`, with Q equal to 0, D at most G and D above 0 | credited (0) |
 | the same with D equal to 0 | mismatch (1): an unmet witness, whose detail names neither `TypeOK` nor NAME |
 | TLC: exit 12, no completion line, and the one standard output error line `Error: Invariant X is violated.` or `Error: Invariant X is violated by the initial state:`, X being `TypeOK` or NAME | mismatch (1) naming X |
@@ -89,8 +93,10 @@ the rows in this order.
 | any other output | tool failure (2) |
 
 The line `Error: The behavior up to this point is:` heads a trace, and the judge reads it as no
-error line of its own. A count line with Q other than 0, D above G or a count that is no plain
-decimal is no drained search, and a second count line refuses the credit.
+error line of its own. A count line is a line that opens with a decimal G and ` states generated, `
+and holds ` distinct states found, `, whole or cut. One with Q other than 0, D above G, a count
+that is no plain decimal or a cut tail is no drained search, and a second count line refuses the
+credit.
 
 ## Pins
 
