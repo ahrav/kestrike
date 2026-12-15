@@ -217,6 +217,11 @@ fn read_export(path: &Path, data: &Value) -> Result<Exported, Unread> {
 /// declared one or of another CBMC than [`super::COMPARED`] records for it, and for a file that
 /// reports a harness twice, holds an undeclared harness or holds none. A declared release that
 /// [`super::COMPARED`] does not record is [`Error::Key`].
+///
+/// `exported` also returns the tool failures `arm_file` gives for `path` under [`READ_BOUND`]:
+/// `<name> is a symbolic link in the evidence directory`, `<name> is no regular file`,
+/// `<name> is larger than <bound> bytes`, `<name> changed while it was read` and
+/// `<path> names no file of an evidence directory`.
 pub fn exported(path: &Path, expected: &Declaration) -> Result<BTreeMap<String, Run>, Error> {
     let unreadable =
         |error: &dyn Display| tool_failure(format!("unreadable {}: {error}", path.display()));
@@ -397,6 +402,11 @@ fn arm_file(
 /// harnesses without the `cbmc` arguments or under them, where a run records no exit code or exits
 /// other than 0, and where the two argv name different harnesses. The run without the arguments is
 /// read first, so its refusal stands where both runs fail.
+///
+/// `compared_runs` also returns the tool failures `arm_file` gives for an argv under `ARGV_BOUND`
+/// and for an exit code under `EXIT_BOUND`: `<name> is a symbolic link in the evidence directory`,
+/// `<name> is no regular file`, `<name> is larger than <bound> bytes` and
+/// `<name> changed while it was read`.
 pub fn compared_runs(
     evidence: &Path,
     expected: &Declaration,

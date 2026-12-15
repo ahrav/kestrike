@@ -1010,8 +1010,26 @@ standard error and exit 2; a failed write to standard output exits 120.
 | record timeout | `--evidence`, `--index` | records the batch the total cut off | 0 |
 
 The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. The
-judge reads each evidence file once, refuses a link at an evidence name and a file above 1 GiB, and
-reads a FIFO, a socket or a device as no regular file from its status, ahead of any open.
+judge reads each evidence file once, refuses a link at an evidence name and a file above its bound, and
+reads a FIFO, a socket or a device as no regular file from its status, ahead of any open. The bound is
+1 GiB; `compare` holds each `compare-<arm>.argv` to 6 MiB and each `compare-<arm>.exit` to 64 bytes.
+
+The judge's reader is `read_file` of `crates/kestrike-tools/src/kani/evidence.rs`. It reads one name of
+the evidence directory under the bound its caller gives and returns the bytes of a regular file of at
+most that bound. It returns `Absent` where the status or the open of the name fails with `ENOENT` or
+`ENOTDIR`, and `Irregular` where the status of the name or of the opened descriptor shows a FIFO, a
+socket, a device or a directory. It refuses with a tool failure in four cases:
+
+- `<name> names no entry of the evidence directory` for a name that is empty, `.`, `..` or holds a `/`;
+- `<name> is a symbolic link in the evidence directory` for a link at the name;
+- `<name> is larger than <bound> bytes` for a file whose reported length is above the bound;
+- `<name> changed while it was read` for a read whose count of bytes differs from the length the opened
+  descriptor reported. A rewrite that keeps the length passes this comparison.
+
+The reader closes the opened descriptor once. A failed close behind a whole read is the system's error;
+behind a refused or failed read, that read's refusal or error stands. `compare` gives `Absent` the line
+of its kind of arm file with `No such file or directory (os error 2)` and `Irregular` the line
+`<name> is no regular file`.
 
 The cases of `crates/kestrike-tools/src/kani/replay_tests.rs` hold the tool, through its library entry
 and through `bash scripts/tool.sh judge-kani` started in a checkout the cases make, to the rows of
