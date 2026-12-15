@@ -785,6 +785,98 @@ fn a_report_whose_settle_rows_are_not_one_a_shard_fails_the_settle_verdict_and_i
     assert_eq!(reordered.credit(), Verdict::Pass);
 }
 
+#[test]
+fn a_reconciler_incarnation_logged_in_a_scenario_that_runs_none_selects_no_reconciler_rule() {
+    type Edit<'e> = &'e dyn Fn(&mut Report);
+    let judged = |legal: &Report, edit: Edit<'_>| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        report.verdicts = report.judged();
+        report
+    };
+    let hosted = passing(&Config::host_loss(1));
+    assert!(!hosted.config.scenario.repairs() && hosted.recon.incarnations.is_empty());
+    assert_eq!(hosted.verdicts.census, None);
+    let unrun = Verdict::Unrun(oracles::NO_RECONCILER);
+    assert_eq!(hosted.verdicts.settles, unrun);
+    let logged: Edit<'_> = &|report| report.recon.incarnations.push(1);
+    let withdrawn: Edit<'_> = &|report| {
+        logged(report);
+        report.evidence.settle[3].withdrawals = 1;
+    };
+    let stopped = Verdict::Fail(oracles::WITHDRAWN, "shard 4 1 tenures".to_string());
+    let cut: Edit<'_> = &|report| {
+        logged(report);
+        report.evidence.settle.remove(3);
+    };
+    let shards = hosted.config.shape.shards;
+    let held: Vec<u32> = (1..=shards).filter(|&shard| shard != 4).collect();
+    let at = format!("settle rows of shards {held:?} in a shape of {shards}");
+    let unrostered = Verdict::Fail(oracles::SETTLE_ROWS, at);
+    let restarts = passing(&Config::six(1));
+    assert!(!restarts.config.scenario.repairs() && restarts.recon.incarnations.is_empty());
+    let silent: Edit<'_> = &|report| {
+        logged(report);
+        let settle = &mut report.evidence.settle[2];
+        (settle.serving, settle.blockers) = (false, 0);
+    };
+    let unsettled = Verdict::Fail(oracles::SILENT, "shard 3".to_string());
+    let controls: [(&str, &Report, Edit<'_>, (Verdict, Verdict)); 5] = [
+        (
+            "a host loss's report with a logged incarnation",
+            &hosted,
+            logged,
+            (unrun, Verdict::Pass),
+        ),
+        (
+            "a restart's report with a logged incarnation",
+            &restarts,
+            logged,
+            (Verdict::Pass, Verdict::Pass),
+        ),
+        (
+            "a host loss's report with a logged incarnation and a withdrawn tenure",
+            &hosted,
+            withdrawn,
+            (stopped.clone(), stopped),
+        ),
+        (
+            "a host loss's report with a logged incarnation and a shard's settle row removed",
+            &hosted,
+            cut,
+            (unrostered.clone(), unrostered),
+        ),
+        (
+            "a restart's report with a logged incarnation and a silent shard",
+            &restarts,
+            silent,
+            (unsettled.clone(), unsettled),
+        ),
+    ];
+    let mut routed = Vec::new();
+    for (name, legal, edit, (settles, credit)) in controls {
+        let report = judged(legal, edit);
+        let read = (
+            report.verdicts.settles.clone(),
+            report.verdicts.census.clone(),
+            report.credit(),
+        );
+        let required = (settles, None, credit);
+        routed.extend(Some((name, read)).filter(|(_, read)| *read != required));
+    }
+    assert!(routed.is_empty(), "{routed:#?}");
+
+    let repaired = passing(&Config::settle(1));
+    assert!(repaired.config.scenario.repairs() && !repaired.recon.incarnations.is_empty());
+    assert_eq!(repaired.verdicts.settles, Verdict::Pass);
+    assert!(repaired.verdicts.census.is_some());
+    let unlogged = judged(&repaired, &|report| report.recon.incarnations.clear());
+    assert_eq!(
+        (unlogged.verdicts.settles.clone(), &unlogged.verdicts.census),
+        (Verdict::Unrun(oracles::NO_RECONCILER), &None),
+        "a repair's report with no reconciler incarnation logged"
+    );
+}
 /// The live hostile profiles on root 1, the one root whose refusing shard [`FIRST_GET_OF_SHARD_3`] names: any other
 /// root is refused before a run. Each plant fails or reads `Unrun` through its named check, and the credit and the
 /// summary name it.

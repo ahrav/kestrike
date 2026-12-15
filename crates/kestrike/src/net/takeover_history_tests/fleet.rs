@@ -1827,10 +1827,9 @@ pub(crate) struct Dropped {
 }
 
 impl Report {
-    /// The verdicts of this report's evidence and logs ([`judge`]). `Fleet::report` judges the report it built
-    /// here, and a control judges its altered copy here again. `recon.incarnations` selects the rules, not the
-    /// configuration's scenario: a copy whose `recon.incarnations` is emptied is judged as a run with no
-    /// reconciler, its settle verdict by the withdrawn rule or the restart bound, with no census verdict.
+    /// Judges this report's evidence and logs with [`judge`]. For a repairing scenario's copy with empty
+    /// `recon.incarnations`, [`judge`] applies the withdrawn rule to determine the settle verdict and returns
+    /// `None` for the census verdict.
     pub(crate) fn judged(&self) -> Verdicts {
         let (config, rows) = (&self.config, (&self.shards[..], &self.evidence));
         let faults = (&self.volumes, &self.end_faults());
@@ -2257,9 +2256,8 @@ impl From<Refusal> for Stopped {
 /// the volume log beside the faults the script and the receipts hold in force at the run's end
 /// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
 /// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
-/// when `recon.incarnations` holds an entry: `Fleet::report` writes one for each reconciler actor, and
-/// `Fleet::start_hosts` builds `shape.reconcilers` of them a zone in a scenario that repairs
-/// (`Scenario::repairs`) and none in any other.
+/// when a repairing scenario records a `recon.incarnations` entry. `Fleet::report` writes one entry per
+/// reconciler actor.
 /// In a run whose `recon.incarnations` is empty, `judge` keeps a settle row's failure and otherwise fails the
 /// settle verdict by `oracles::SETTLE_ROWS` when the sorted shard numbers of `evidence.settle` differ from
 /// `1..=config.shape.shards`.
@@ -2274,7 +2272,7 @@ fn judge(
     recon: &ReconLog,
     faults: (&volumes::VolumeLog, &oracles::EndFaults),
 ) -> Verdicts {
-    let repairs = !recon.incarnations.is_empty();
+    let repairs = config.scenario.repairs() && !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
     let mut rostered: Vec<u32> = (evidence.retention.iter())
         .map(|row| row.shard.get())
