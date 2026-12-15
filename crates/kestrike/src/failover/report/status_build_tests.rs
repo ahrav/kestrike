@@ -923,6 +923,9 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
     };
     type Shape = fn(&mut VolumeEntry);
     let shapes: [Shape; 3] = [|_| {}, |e| e.phase = None, |e| e.serving = None];
+    for (at, shape) in shapes.into_iter().enumerate() {
+        assert_eq!(read(&shape), (Class::Served, vec![]), "shape {at}");
+    }
     for &refusal in REFUSALS {
         for (at, shape) in shapes.into_iter().enumerate() {
             let refused = read(&|e| {
@@ -934,7 +937,6 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
                 excepted(Class::Recovering),
                 "{refusal:?}, shape {at}"
             );
-            assert_eq!(read(&shape), (Class::Served, vec![]), "shape {at}");
         }
         let held = read(&|e| {
             e.phase = Some(Phase::Held);
@@ -950,7 +952,6 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
 }
 
 /// SERVED-ADMITS-READS: for a single-reach shard, `Denial::WindowExpired` overrides the owner's serving state.
-/// The `recovering` row ages from the first tick that read the refusal and leaves on a tick with no refusal.
 #[test]
 fn a_serving_shard_keeps_its_row_while_its_owner_entry_carries_a_window_refusal() {
     let hosts = [host_view(
