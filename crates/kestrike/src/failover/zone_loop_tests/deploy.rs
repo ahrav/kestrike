@@ -1250,6 +1250,106 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_a
 }
 
 #[test]
+fn a_rebuilt_gate_reads_its_latched_halt_ahead_of_the_warm_up_of_a_host_with_no_accepted_report() {
+    let mut zone = Zone::with_unreported(BYSTANDER);
+    zone.open(100);
+    let record = zone.record();
+    let row = crate::failover::rollout::Action {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        host: host(OWNER),
+        shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
+        kind: crate::failover::rollout::ActionKind::Transfer {
+            target: host(TARGET),
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: zone.now_us,
+        retry: 0,
+    };
+    zone.rebuild(vec![row]);
+    let rebuilding = (State::Held, Some(Reason::Rebuilding));
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    let mut read = None;
+    for tick in 0..70 {
+        let survey = zone.step();
+        assert!(!survey.status().holds.warm_up, "tick {tick}");
+        let view = survey.observation().zone.as_ref().unwrap();
+        let unreported = (view.hosts.iter())
+            .find(|seen| seen.entry.host == host(BYSTANDER))
+            .unwrap();
+        assert!(unreported.report.is_none(), "tick {tick}");
+        assert_ne!(
+            unreported.entry.state,
+            DirectoryState::Retired,
+            "tick {tick}"
+        );
+        let outcome = zone.fixture.zone.deployed().unwrap();
+        let reading = (outcome.state, outcome.reason);
+        if reading == halted {
+            read = Some(tick);
+            break;
+        }
+        assert_eq!(reading, rebuilding, "tick {tick}");
+    }
+    assert!(
+        read.is_some(),
+        "the rebuilt gate reads its halt in the warm-up"
+    );
+    let gate = zone.fixture.zone.gate().unwrap();
+    assert!(gate.rebuilt());
+    assert_eq!(gate.halt(), halted.1);
+    zone.fixture
+        .zone
+        .command(Command::Abandon { id: row.id })
+        .unwrap();
+    zone.fixture.zone.command(Command::Resume).unwrap();
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(outcome.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!((outcome.state, outcome.reason), rebuilding);
+}
+
+#[test]
+fn a_move_a_successful_rebuild_restores_reads_lapsed_and_its_host_moved_ends_it_in_the_warm_up() {
+    let mut zone = Zone::with_unreported(BYSTANDER);
+    zone.open(100);
+    let id = MoveId::new([7; 16]);
+    zone.restore(vec![(host(1), id)]);
+    let rebuilding = (State::Held, Some(Reason::Rebuilding));
+    let lapsed = [(host(1), id, None)];
+    for tick in 0..3 {
+        zone.step();
+        let outcome = zone.fixture.zone.deployed().unwrap();
+        assert_eq!((outcome.state, outcome.reason), rebuilding, "tick {tick}");
+        let gate = zone.fixture.zone.gate().unwrap();
+        assert!(gate.rebuilt(), "tick {tick}");
+        let moves: Vec<_> = (gate.host_moves())
+            .map(|held| (held.host, held.id, held.read_us))
+            .collect();
+        assert_eq!(moves, lapsed, "tick {tick}");
+        assert!(zone.fixture.zone.moving().holds(host(1)), "tick {tick}");
+    }
+    let repeat = Command::HostMove { host: host(1), id };
+    zone.fixture.zone.command(repeat).unwrap();
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(outcome.decisions, [Decision::Accepted]);
+    let gate = zone.fixture.zone.gate().unwrap();
+    let moves: Vec<_> = (gate.host_moves())
+        .map(|held| (held.host, held.id, held.read_us))
+        .collect();
+    assert_eq!(moves, lapsed, "a repeat of the move gives it no time");
+    let ended = Command::HostMoved { host: host(1), id };
+    zone.fixture.zone.command(ended).unwrap();
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(outcome.decisions, [Decision::Accepted]);
+    assert_eq!((outcome.state, outcome.reason), rebuilding);
+    assert_eq!(zone.fixture.zone.gate().unwrap().host_moves().count(), 0);
+    assert_eq!(zone.fixture.zone.moving(), Moves::NONE);
+}
+
+#[test]
 fn another_host_s_entry_naming_the_operation_stops_no_resend_to_the_owner() {
     let mut zone = Zone::new();
     zone.open(100);
