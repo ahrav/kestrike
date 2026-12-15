@@ -509,6 +509,7 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let sentinel = private.join("sentinel");
     let held = (!child).then(|| {
         fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
+        let directory = File::open(&private).unwrap();
         let mut held = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -518,10 +519,10 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
         held.write_all(b"sentinel").unwrap();
         std::os::unix::fs::symlink(&sentinel, &planted).unwrap();
         let link = fs::symlink_metadata(&planted).unwrap();
-        (held, (link.dev(), link.ino()))
+        (held, directory, (link.dev(), link.ino()))
     });
     in_child(id, || {});
-    let Some((mut held, made_link)) = held else {
+    let Some((mut held, directory, made_link)) = held else {
         return;
     };
     let link = fs::read_link(&planted);
@@ -531,7 +532,8 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
         .and_then(|()| (&held).take(9).read_to_end(&mut kept));
     let identity = |status: fs::Metadata| (status.dev(), status.ino());
     let made = held.metadata().map(identity);
-    let named = fs::symlink_metadata(&sentinel).map(identity);
+    let within = format!("/proc/self/fd/{}/sentinel", directory.as_raw_fd());
+    let named = fs::symlink_metadata(&within).map(identity);
     let ours = fs::symlink_metadata(&planted).map(identity).ok() == Some(made_link);
     if ours && fs::read_link(&planted).is_ok_and(|target| target == sentinel) {
         let _ = fs::remove_file(&planted);
@@ -540,9 +542,14 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
         .as_ref()
         .is_ok_and(|made| named.as_ref().ok() == Some(made))
     {
-        let _ = fs::remove_file(&sentinel);
+        let _ = fs::remove_file(&within);
     }
-    let _ = fs::remove_dir(&private);
+    let held_directory = directory.metadata().map(identity).ok();
+    if held_directory.is_some()
+        && fs::symlink_metadata(&private).map(identity).ok() == held_directory
+    {
+        let _ = fs::remove_dir(&private);
+    }
     assert_eq!(
         link.ok().as_deref(),
         Some(sentinel.as_path()),
