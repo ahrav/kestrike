@@ -889,25 +889,41 @@ fn a_git_step_stopped_before_its_output_is_incomplete() {
 #[test]
 fn a_copy_stopped_before_its_record_replays_as_incomplete() {
     let fixture = Fixture::new();
-    let dir = fixture.path("stopped.evidence");
-    fs::create_dir(&dir).expect("an evidence directory");
-    fs::write(dir.join("git-ls-files.status"), "sent 130\n").expect("a stopped step");
-    let receipt = fixture.path("stopped.json");
-    let tail = [
-        "--evidence",
-        dir.to_str().expect("a UTF-8 path"),
-        "--receipt",
-        receipt.to_str().expect("a UTF-8 path"),
+    let stopped = [("git-ls-files", "", "", "sent 130\n")];
+    let replay = |words: &[String], dir: &Path, name: &str| {
+        let receipt = fixture.path(name);
+        let tail = [
+            "--evidence",
+            dir.to_str().expect("a UTF-8 path"),
+            "--receipt",
+            receipt.to_str().expect("a UTF-8 path"),
+        ];
+        let code = fixture.judge(&WORKSPACE, words, &tail);
+        let written = ledger::json(&receipt).expect("the receipt");
+        (
+            code,
+            written["key"]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    };
+    let dir = fixture.evidence(&WORKSPACE, &workspace_words(), &stopped);
+    fs::rename(dir.join("record.json"), dir.join("identity.json")).expect("an early record");
+    let (code, detail) = replay(&workspace_words(), &dir, "stopped.json");
+    assert_eq!(code, 3, "{detail}");
+    assert!(detail.contains("(130)"), "{detail}");
+    let (code, detail) = replay(&unit_words(), &dir, "other.json");
+    assert_eq!(code, 2, "another row's early record: {detail}");
+    assert!(detail.contains("another row"), "{detail}");
+    let indexed = [
+        ("git-init", "", "", "exit 0\n"),
+        ("git-add", "", "", "sent 143\n"),
     ];
-    assert_eq!(fixture.judge(&WORKSPACE, &workspace_words(), &tail), 3);
-    let written = ledger::json(&receipt).expect("the receipt");
-    assert!(
-        written["key"]["detail"]
-            .as_str()
-            .is_some_and(|detail| detail.contains("(130)")),
-        "{}",
-        written["key"]["detail"]
-    );
+    let dir = fixture.evidence(&WORKSPACE, &workspace_words(), &indexed);
+    let (code, detail) = replay(&workspace_words(), &dir, "indexed.json");
+    assert_eq!(code, 3, "a stop of the copy's index: {detail}");
+    assert!(detail.contains("(143)"), "{detail}");
 }
 
 #[test]
@@ -1012,4 +1028,51 @@ fn a_tracked_path_in_the_target_directory_is_refused() {
         evidence.join("git-ls-files.status").is_file(),
         "the step's record"
     );
+}
+
+fn copied_inputs(scratch: &Scratch, name: &str, readme: &str) -> BTreeMap<String, String> {
+    let root = scratch.path().join(name);
+    fs::create_dir_all(root.join("verification")).expect("a root");
+    fs::create_dir_all(root.join("scripts")).expect("a scripts directory");
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
+    fs::write(root.join("scripts/fixture.txt"), readme).expect("a file the lane reads");
+    fs::write(root.join("verification/ledger.json"), name).expect("the ledger");
+    for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
+        let ran = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("git");
+        assert!(ran.success(), "git {args:?}");
+    }
+    let evidence = scratch.path().join(format!("{name}.evidence"));
+    fs::create_dir(&evidence).expect("an evidence directory");
+    let stop = AtomicI32::new(0);
+    let copier = tree::Copier {
+        context: Context {
+            dir: &evidence,
+            grace: 10,
+            stop: &stop,
+        },
+        scratch: &evidence,
+        probe: 60,
+        until: Instant::now() + Duration::from_secs(600),
+    };
+    copier.copy(&root).expect("the copy").inputs
+}
+
+#[test]
+fn a_tracked_file_outside_crates_that_changes_makes_the_inputs_differ() {
+    let scratch = fresh();
+    let first = copied_inputs(&scratch, "first", "one\n");
+    let second = copied_inputs(&scratch, "second", "two\n");
+    assert_eq!(first["scripts/fixture.txt"], tree::sha256(b"one\n"));
+    assert_ne!(
+        first, second,
+        "a changed fixture makes a receipt's key stale"
+    );
+    assert_eq!(first["Cargo.toml"], second["Cargo.toml"]);
+    for rewritten in tree::REWRITTEN {
+        assert!(!first.contains_key(rewritten), "{rewritten}");
+    }
 }

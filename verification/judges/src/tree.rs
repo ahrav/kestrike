@@ -18,11 +18,12 @@ pub fn sha256(bytes: &[u8]) -> String {
 
 const CHUNK: usize = 1 << 20;
 
+/// The records that grading itself rewrites; every other tracked file the copy holds is an input
+/// of the receipt's key.
+pub const REWRITTEN: [&str; 2] = ["verification/ledger.json", "verification/CLAIM.md"];
+
 pub fn input(path: &str) -> bool {
-    path.starts_with("crates/")
-        || path.starts_with(".cargo/")
-        || path == "Cargo.toml"
-        || path == "Cargo.lock"
+    !REWRITTEN.contains(&path)
 }
 
 pub fn relative(path: &str) -> bool {

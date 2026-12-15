@@ -181,9 +181,11 @@ fn decide(
     let stem = lanes::bound(&plan.binding, &out)?;
     live("build", &plan.build, lane.bounds.build)?;
     let (code, _, err) = recorded(dir, "build")?;
-    let killed = err
-        .lines()
-        .any(|line| line.trim_end().ends_with("(signal: 9, SIGKILL: kill)"));
+    let killed = err.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("process didn't exit successfully: `")
+            && line.ends_with("` (signal: 9, SIGKILL: kill)")
+    });
     if code == 101 && killed {
         return Err(Verdict::new(
             crate::Outcome::Incomplete,
@@ -210,19 +212,25 @@ struct Ran {
 /// `tree`: `.cargo/config.toml` and `.cargo/config` in each directory above `tree`, and
 /// `config.toml` and `config` in `home`, the effective Cargo home.
 fn unshaped(tree: &Path, home: &Path) -> Judged<()> {
-    let found = |path: PathBuf| std::fs::symlink_metadata(&path).is_ok().then_some(path);
+    let home = tree.join(home);
     let above = tree
         .ancestors()
         .skip(1)
         .flat_map(|dir| [dir.join(".cargo/config.toml"), dir.join(".cargo/config")]);
     let homed = [home.join("config.toml"), home.join("config")];
-    match above.chain(homed).find_map(found) {
-        Some(path) => Err(refuse(format!(
-            "the cargo configuration {} lies outside the copy",
-            path.display()
-        ))),
-        None => Ok(()),
+    for path in above.chain(homed) {
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(refuse(format!("{}: {error}", path.display()))),
+            Ok(_) => {
+                return Err(refuse(format!(
+                    "the cargo configuration {} lies outside the copy",
+                    path.display()
+                )));
+            }
+        }
     }
+    Ok(())
 }
 
 fn cargo_home() -> PathBuf {
@@ -234,6 +242,44 @@ fn cargo_home() -> PathBuf {
 
 const COPY: [&str; 3] = ["git-rev-parse", "git-ls-files", "copy"];
 
+const INDEX: [&str; 2] = ["git-init", "git-add"];
+
+fn copy_stops(dir: &Path, names: &[&str]) -> Judged<()> {
+    for name in names {
+        let Ok(text) = ledger::text(&phase::file(dir, name, "status")) else {
+            continue;
+        };
+        if let Some(status) = Status::parse(&text) {
+            verdict::ended(name, status)?;
+        }
+    }
+    Ok(())
+}
+
+fn identity(prepared: &Prepared) -> Value {
+    json!({
+        "row": prepared.words.row,
+        "mode": prepared.words.mode.name(),
+        "command": prepared.plan.command(),
+        "starts": json!(prepared.starts),
+    })
+}
+
+fn same(prepared: &Prepared, record: &Value) -> Judged<()> {
+    if record.get("row").and_then(Value::as_str) != Some(prepared.words.row.as_str()) {
+        let id = &prepared.words.row;
+        return Err(refuse(format!(
+            "the evidence records another row than {id}"
+        )));
+    }
+    if record.get("command") != Some(&prepared.plan.command()) {
+        return Err(refuse(
+            "the evidence records another command than the row's",
+        ));
+    }
+    Ok(())
+}
+
 fn live(
     lane: &Lane,
     root: &Path,
@@ -243,6 +289,10 @@ fn live(
 ) -> Judged<Verdict> {
     let scratch = scratch::scratch(root)?;
     let evidence = prepared.target.evidence();
+    crate::phase::write(
+        &evidence.join("identity.json"),
+        &format!("{}\n", identity(prepared)),
+    )?;
     let copier = tree::Copier {
         context: Context {
             dir: &evidence,
@@ -307,27 +357,15 @@ fn live(
 fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged<Verdict> {
     let recorded = dir.join("record.json");
     if std::fs::symlink_metadata(&recorded).is_err() {
-        for name in COPY {
-            let Ok(text) = ledger::text(&phase::file(dir, name, "status")) else {
-                continue;
-            };
-            if let Some(status) = Status::parse(&text) {
-                verdict::ended(name, status)?;
-            }
-        }
-    }
-    let record = ledger::json(&recorded)?;
-    if record.get("row").and_then(Value::as_str) != Some(prepared.words.row.as_str()) {
-        let id = &prepared.words.row;
-        return Err(refuse(format!(
-            "the evidence records another row than {id}"
-        )));
-    }
-    if record.get("command") != Some(&prepared.plan.command()) {
+        same(prepared, &ledger::json(&dir.join("identity.json"))?)?;
+        copy_stops(dir, &COPY)?;
         return Err(refuse(
-            "the evidence records another command than the row's",
+            "the evidence holds no record and no stop of its copy",
         ));
     }
+    let record = ledger::json(&recorded)?;
+    same(prepared, &record)?;
+    copy_stops(dir, &INDEX)?;
     let fields = (
         record.get("inputs"),
         record.get("starts"),
