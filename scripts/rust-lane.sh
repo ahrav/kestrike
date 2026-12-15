@@ -1787,18 +1787,20 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
-# Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
-# exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
-# compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it.
+# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
 kani_compare() {
-  local root jobs cbmc arm argv code name
+  local root jobs cbmc arm argv code name log report reason
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
+  # The lane unlinks stale evidence names before opening its outputs, so a leftover symlink, hard link or FIFO
+  # cannot redirect a write.
+  rm -f "$EVIDENCE"/compare-* "$EVIDENCE"/compare.{json,txt} "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" \
+    "$EVIDENCE"/{provision,judged}.txt
+  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+  set -o noclobber
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
   judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
-  rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
     argv=(cargo kani -p kestrike --exact)
     for name in "$@"; do
@@ -1807,15 +1809,25 @@ kani_compare() {
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --export-json "$EVIDENCE/compare-$arm.json")
     [ "$arm" = without ] || argv+=(--cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/compare-$arm.argv"
+    # A log setup failure aborts the lane before the arm starts or writes `compare-$arm.exit`.
+    { exec {log}> "$EVIDENCE/compare-$arm.txt"; } 2> /dev/null && [ -f "/proc/self/fd/$log" ] \
+      || fail "the lane could not create compare-$arm.txt in the evidence as a file of its own, so the run $arm the cbmc arguments did not start"
     code=0
-    deadline "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
+    deadline "$KANI_TOTAL" "${argv[@]}" >&"$log" 2>&1 {log}>&- || code=$?
+    exec {log}>&-
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
     case $code in 125 | 129 | 130 | 137 | 143) break ;; esac
   done
+  # The failure message reads through `$reason` and `$report` so it uses the judge's output even if another process
+  # replaces the evidence paths.
+  { exec {report}> "$EVIDENCE/compare.json" {reason}> "$EVIDENCE/compare.txt"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$report" ] && [ -f "/proc/self/fd/$reason" ] \
+    || fail "the lane could not create compare.json and compare.txt in the evidence as files of its own, so it judged no comparison"
   code=0
-  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
+  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" >&"$report" 2>&"$reason" {report}>&- {reason}>&- || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
+  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "/proc/self/fd/$reason") $(head -c 2000 "/proc/self/fd/$report")"
+  exec {report}>&- {reason}>&-
 }
 
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and

@@ -3,6 +3,7 @@
 //! tree, so the lane runs the case's own build whenever it invokes `judge-kani`.
 
 mod batches;
+mod compare_outputs;
 mod fixture;
 
 use std::ffi::{OsStr, OsString};
@@ -98,6 +99,7 @@ fn cancelled_kani_step_leaves_no_process() {
     env.extend([
         ("CARGO_BUILD_JOBS", OsStr::new("")),
         ("KANI_JOBS", OsStr::new("")),
+        ("KANI_TOTAL", OsStr::new("")),
         ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
     ]);
     let root = tools_in(private_top(&lane));
