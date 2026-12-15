@@ -1975,36 +1975,46 @@ fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_cl
 
 /// The installed headers hold the prefix `configure` gets, and a record's header digest follows
 /// it. A PREFIX of plain names reaches `configure` as spelled, through a link at its last name or
-/// at its parent.
+/// at its parent, and a spelling with an empty component, `.` or `..` reaches it as the tool
+/// resolves it.
 #[test]
-fn the_build_configures_a_prefix_of_plain_names_as_spelled_through_its_links() {
+fn the_build_configures_a_prefix_of_plain_names_as_spelled_and_every_other_as_resolved() {
     use std::os::unix::fs::symlink;
     let tree = Tree::new("install-spelled");
     let root = &tree.0;
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
     build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
-    for (case, link, spelled, resolved) in [
-        ("a-link", "link", "link", "target"),
-        ("a-linked-parent", "link", "link/absent", "target/absent"),
+    for (case, spelled, resolved, as_spelled) in [
+        ("a-link", "link", "target", true),
+        ("a-linked-parent", "link/absent", "target/absent", true),
+        ("a-trailing-slash", "link/", "target", false),
+        ("a-repeated-slash", "link//absent", "target/absent", false),
+        ("a-dot", "link/./absent", "target/absent", false),
+        ("a-dot-dot", "link/../link/absent", "target/absent", false),
+        ("a-plain-path-with-a-slash", "target/", "target", false),
     ] {
         let dir = root.join(case);
         std::fs::create_dir_all(dir.join("target")).unwrap();
-        symlink("target", dir.join(link)).unwrap();
-        let (spelled, resolved) = (dir.join(spelled), dir.join(resolved));
-        let built = built_at(root, &dir, &spelled, None);
+        symlink("target", dir.join("link")).unwrap();
+        let (resolved, spelled) = (
+            dir.join(resolved),
+            std::format!("{}/{spelled}", dir.display()),
+        );
+        let built = built_at(root, &dir, Path::new(&spelled), None);
         if unlisted(root, &built.stderr) {
             return;
         }
-        let option = std::format!("--prefix={}", spelled.display());
+        let configured = match as_spelled {
+            true => spelled.clone(),
+            false => resolved.display().to_string(),
+        };
+        let option = std::format!("--prefix={configured}");
         let configure = built.configure.unwrap_or_default();
         assert_eq!(configure.last(), Some(&option), "{case}: {}", built.stderr);
-        let inputs = built.inputs.unwrap_or_default();
-        let named = std::format!(
-            "prefix {} resolves to {}\n",
-            spelled.display(),
-            resolved.display()
-        );
+        let inputs = read_if_present(&resolved.join("share/spdk-sys/build-inputs.txt"));
+        let inputs = inputs.unwrap_or_default();
+        let named = std::format!("prefix {spelled} resolves to {}\n", resolved.display());
         assert!(
             inputs.contains(&std::format!("configure {option}\n")) && inputs.ends_with(&named),
             "{case}: {inputs}"
