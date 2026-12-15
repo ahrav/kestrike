@@ -195,6 +195,11 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
 /// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
 /// ends the pass. Returns the committed record.
+///
+/// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
+/// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
+/// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
+/// verdict; under another the unit write refuses.
 pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, '_>,
