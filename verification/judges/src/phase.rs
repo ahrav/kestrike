@@ -316,9 +316,12 @@ impl Owned {
                 )));
             }
             Err(error) => {
-                // SAFETY: `kill(-pid, ...)` requires the child to remain unreaped through the
-                // call so its PID still identifies its process group.
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                // SAFETY: `kill(pid, ...)` and `kill(-pid, ...)` require the child to remain
+                // unreaped through the calls, so its PID still names it and its process group.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    libc::kill(-pid, libc::SIGKILL);
+                }
                 let mut child = child;
                 let _ = thread::Builder::new().spawn(move || {
                     masked();
@@ -339,6 +342,7 @@ impl Owned {
         };
         if let Err(error) = waited(pin, UNREAPED) {
             if error.raw_os_error() == Some(libc::ECHILD) {
+                owned.kill();
                 owned.pin = None;
             }
             return Err(refuse(format!("waiting for process {pid}: {error}")));
@@ -408,19 +412,23 @@ impl Owned {
 
     fn reap(&mut self) -> Judged<()> {
         let pid = self.pid;
-        let Some(pin) = self.pin.take() else {
+        let Some(pin) = &self.pin else {
             return Ok(());
         };
         loop {
-            match waited(&pin, libc::WEXITED) {
+            match waited(pin, libc::WEXITED) {
                 Ok(None) => {}
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
+                    self.pin = None;
                     return Err(refuse(format!(
                         "reaping process {pid}: another waiter reaped it"
                     )));
                 }
                 Err(error) => return Err(refuse(format!("reaping process {pid}: {error}"))),
-                Ok(Some(_)) => return Ok(()),
+                Ok(Some(_)) => {
+                    self.pin = None;
+                    return Ok(());
+                }
             }
         }
     }
@@ -571,36 +579,35 @@ fn environment(phase: &Phase) -> Vec<(OsString, OsString)> {
     env
 }
 
-/// Finds `program` as `execvp` does: a name with a slash stands as given, and another name is
-/// looked up in each directory of the phase's `PATH` (`/bin:/usr/bin` when it has none),
-/// relative to the phase's directory. An error is the `errno` of the failed lookup.
-fn resolved(program: &str, env: &[(OsString, OsString)], cwd: &Path) -> Result<CString, i32> {
+/// Lists the paths `execvp` would try for `program`: a name with a slash as given, and another
+/// name in each directory of the phase's `PATH` (`/bin:/usr/bin` when it has none), each made
+/// absolute from the judge's directory and the phase's directory.
+fn candidates(program: &str, env: &[(OsString, OsString)], cwd: &Path) -> Vec<CString> {
     if program.is_empty() {
-        return Err(libc::ENOENT);
+        return Vec::new();
     }
     if program.contains('/') {
-        return CString::new(program).map_err(|_| libc::EINVAL);
+        return cstring(program.as_ref()).into_iter().collect();
     }
     let path = env.iter().find(|(key, _)| key == "PATH").map_or_else(
         || OsString::from("/bin:/usr/bin"),
         |(_, value)| value.clone(),
     );
-    let mut denied = false;
-    for dir in std::env::split_paths(&path) {
-        let candidate = cwd.join(dir).join(program);
-        let Ok(named) = cstring(candidate.as_os_str()) else {
-            continue;
-        };
-        // SAFETY: `named` is a NUL-terminated path that lives through the call.
-        let runnable = unsafe { libc::access(named.as_ptr(), libc::X_OK) } == 0;
-        match std::fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() && runnable => return Ok(named),
-            Ok(_) => denied = true,
-            Err(_) => {}
-        }
-    }
-    Err(if denied { libc::EACCES } else { libc::ENOENT })
+    let base = std::env::current_dir().unwrap_or_default().join(cwd);
+    std::env::split_paths(&path)
+        .filter_map(|dir| cstring(base.join(dir).join(program).as_os_str()).ok())
+        .collect()
 }
+
+/// The errors after which `execvp` goes on to the next path of `PATH`.
+const NEXT: [libc::c_int; 6] = [
+    libc::ENOENT,
+    libc::ENOTDIR,
+    libc::EACCES,
+    libc::ESTALE,
+    libc::ENODEV,
+    libc::ETIMEDOUT,
+];
 
 fn command(program: &str, args: &[String], phase: &Phase) -> Command {
     let env = environment(phase);
@@ -614,7 +621,7 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let path = resolved(program, &env, phase.cwd);
+    let paths = candidates(program, &env, phase.cwd);
     let words = |text: OsString| CString::new(text.into_vec()).unwrap_or_default();
     let argv: Vec<CString> = std::iter::once(OsString::from(program))
         .chain(args.iter().map(OsString::from))
@@ -637,7 +644,7 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
     let (killed, zero) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
     // SAFETY: the hook runs in the forked child after `std` has set the streams, the directory
     // and the group. It allocates nothing and makes only the system calls `prctl`, `getppid`,
-    // `close_range` and `execve`, each operand at the width its call takes. The parent check
+    // `close_range`, `rt_sigaction` and `execve`, each operand at the width its call takes. The parent check
     // after `prctl` finds a judge that died before the parent-death signal was armed.
     // `pointers` holds the addresses of `argv`'s and `envp`'s strings, each list ended by zero;
     // the closure owns both lists, so each address stays valid through `execve`.
@@ -661,17 +668,24 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
             if marked != 0 {
                 return Err(io::Error::last_os_error());
             }
-            let path = match &path {
-                Ok(path) => path.as_ptr(),
-                Err(errno) => return Err(io::Error::from_raw_os_error(*errno)),
-            };
+            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
             let _ = (&argv, &envp);
-            libc::execve(
-                path,
-                pointers.as_ptr().cast::<*const libc::c_char>(),
-                pointers[split..].as_ptr().cast::<*const libc::c_char>(),
-            );
-            Err(io::Error::last_os_error())
+            let mut denied = false;
+            for path in &paths {
+                libc::execve(
+                    path.as_ptr(),
+                    pointers.as_ptr().cast::<*const libc::c_char>(),
+                    pointers[split..].as_ptr().cast::<*const libc::c_char>(),
+                );
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::EACCES) => denied = true,
+                    Some(errno) if NEXT.contains(&errno) => {}
+                    _ => return Err(error),
+                }
+            }
+            let errno = if denied { libc::EACCES } else { libc::ENOENT };
+            Err(io::Error::from_raw_os_error(errno))
         });
     }
     command
@@ -713,14 +727,15 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
         return Err(range());
     }
     waitable()?;
-    grouped(seams.signal)?;
-    unlimited()?;
-    let status = file(dir, name, "status");
-    match std::fs::symlink_metadata(&status) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Ok(_) => return Err(refuse(format!("{} already exists", status.display()))),
-        Err(error) => return Err(refuse(format!("{}: {error}", status.display()))),
+    for suffix in ["out", "err", "pgid", "status", "status.partial"] {
+        let taken = file(dir, name, suffix);
+        match std::fs::symlink_metadata(&taken) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Err(refuse(format!("{} already exists", taken.display()))),
+            Err(error) => return Err(refuse(format!("{}: {error}", taken.display()))),
+        }
     }
+    let status = file(dir, name, "status");
     let stop = |status: &Path| -> Judged<Option<Status>> {
         let Some(stop) = stopped(context.stop) else {
             return Ok(None);
@@ -732,10 +747,13 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
     if let Some(sent) = stop(&status)? {
         return Ok(sent);
     }
+    grouped(seams.signal)?;
+    unlimited()?;
     let out = create(&file(dir, name, "out"))?;
     let mut err = create(&file(dir, name, "err"))?;
     let pgid = create(&file(dir, name, "pgid"))?;
     (seams.opened)();
+    let mut command = command(program, args, phase);
     if let Some(sent) = stop(&status)? {
         return Ok(sent);
     }
@@ -743,7 +761,6 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
     let deadline = spawned
         .checked_add(Duration::from_secs(seconds))
         .ok_or_else(range)?;
-    let mut command = command(program, args, phase);
     clock.first.get_or_insert((spawned, SystemTime::now()));
     let child = match command.spawn() {
         Ok(child) => child,
