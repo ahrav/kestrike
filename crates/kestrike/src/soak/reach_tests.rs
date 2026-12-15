@@ -1345,6 +1345,42 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
     remove(&state);
 }
 
+/// `close` reports `Unrenewed` when the closed-read count is one, below `CLOSED_READS`.
+#[test]
+fn a_close_behind_one_closed_read_fails_the_run_unrenewed_with_that_read_s_count_and_store_class() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-unrenewed-at-close");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        shard_mode(lock, 0o644);
+        scene.now.set(PERIOD);
+        scene.step();
+        shard_mode(lock, 0o600);
+        assert_eq!(
+            scene.soak.failure(),
+            None,
+            "premise: one closed read is below the bound"
+        );
+        assert!(
+            scene.soak.paused(),
+            "premise: the record window reads closed"
+        );
+    })
+    .unwrap();
+    drop(lock);
+    remove(&state);
+    let class =
+        crate::failover::report::StoreClass::from(&crate::storage::store::StoreError::Unavailable);
+    let unrenewed = Some(SoakFailure::Unrenewed {
+        reads: 1,
+        store: Some(class),
+    });
+    assert_eq!(run.failure, unrenewed, "{run:?}");
+    assert!(names_failure(&run.line, unrenewed), "{run:?}");
+}
+
 #[test]
 fn a_deferred_draw_taken_behind_the_store_s_removal_opens_a_fresh_record() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);

@@ -481,6 +481,58 @@ fn a_store_record_is_refused_where_the_store_leaves_its_name_behind_the_last_sto
     );
 }
 
+#[test]
+fn an_outside_symbolic_link_to_a_store_record_is_refused_where_the_store_leaves_its_name_behind_the_last_store_check()
+ {
+    let state = state("receipt-symlink-store-leaves");
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    let record = store.join("shard-0");
+    fs::write(&record, b"a shard record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&store).unwrap();
+    let receipt = state.with_extension("receipt-link");
+    std::os::unix::fs::symlink(held.anchored().join("shard-0"), &receipt).unwrap();
+    let aside = state.with_extension("record-aside");
+    let away = state.with_extension("store-away");
+    let (at, moved) = (record.clone(), aside.clone());
+    BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let (at, moved) = (record.clone(), aside.clone());
+    BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+    let (at, moved) = (store.clone(), away.clone());
+    BEHIND_STILL_STORE.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = [
+        BEHIND_OPEN.take().is_none(),
+        BEHIND_ALIAS.take().is_none(),
+        BEHIND_STILL_STORE.take().is_none(),
+    ];
+    if ran[2] {
+        fs::rename(&away, &store).unwrap();
+    }
+    let kept = fs::read(&record).ok();
+    fs::remove_file(&receipt).unwrap();
+    drop(held);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        ran, [true; 3],
+        "premise: the record stood aside through the scan, and the store left its name behind still_store"
+    );
+    assert_eq!(
+        refused,
+        Some(format!(
+            "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/shard-0 record"
+        )),
+        "the scanned store directory refuses the entry the receipt's link resolves to"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(&b"a shard record"[..]),
+        "the store record keeps its bytes"
+    );
+}
+
 /// The reader lets `open_receipt` open the FIFO for writing.
 #[test]
 fn a_fifo_in_the_store_is_refused_by_its_opened_parent_where_the_store_leaves_its_name_behind_the_last_store_check()
