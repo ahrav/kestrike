@@ -33,9 +33,19 @@ fn stand_in(
     (status, began.elapsed(), scratch)
 }
 
+/// `stand-in.pgid` can be empty when `pgid` reads it, so `pgid` waits up to ten seconds for a
+/// trailing newline before parsing.
 fn pgid(scratch: &Scratch) -> libc::pid_t {
-    let text = std::fs::read_to_string(scratch.path().join("stand-in.pgid")).expect("the group id");
-    text.trim().parse().expect("a group id")
+    let written = scratch.path().join("stand-in.pgid");
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = std::fs::read_to_string(&written).unwrap_or_default();
+        if text.ends_with('\n') {
+            return text.trim().parse().expect("a group id");
+        }
+        assert!(Instant::now() < until, "the group id is recorded");
+        thread::sleep(POLL);
+    }
 }
 
 fn members(group: libc::pid_t) -> Option<usize> {
