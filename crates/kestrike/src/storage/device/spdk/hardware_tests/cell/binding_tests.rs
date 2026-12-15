@@ -558,6 +558,59 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
 }
 
+/// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
+fn braced<'a>(source: &'a str, open: &str) -> &'a str {
+    assert_eq!(source.matches(open).count(), 1, "{open:?}");
+    let from = source.find(open).unwrap() + open.len();
+    let closing = from - 1 + source[from - 1..].find("\n}\n").unwrap();
+    &source[from..closing.max(from)]
+}
+
+/// `methods` lists the names of the `fn` and `unsafe fn` items that open a line of `block` behind exactly `indent` blanks.
+fn methods(block: &str, indent: usize) -> Vec<&str> {
+    let pad = " ".repeat(indent);
+    let lines = block.lines().filter_map(|line| line.strip_prefix(&pad));
+    let items = lines.map(|item| item.strip_prefix("unsafe ").unwrap_or(item));
+    let named = items.filter_map(|item| item.strip_prefix("fn "));
+    named
+        .filter_map(|rest| rest.split_once('('))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
+#[test]
+fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
+    let sample =
+        "    /// `fn noted(`\n    fn plain(&self);\n    unsafe fn raw(\n        fn nested() {}\n";
+    assert_eq!(methods(sample, 4), ["plain", "raw"]);
+    assert_eq!(methods(sample, 8), ["nested"]);
+    assert_eq!(braced("\nopen {\n}\nopen\n", "\nopen {\n"), "");
+    assert_eq!(
+        braced("\nopen {\n    a\n    }\n}\n", "\nopen {\n"),
+        "    a\n    }"
+    );
+    let declared = include_str!("../../../disk.rs");
+    let mut declared = methods(braced(declared, "\npub unsafe trait Disk {\n"), 4);
+    for required in ["geometry", "pick_completions", "quiesce"] {
+        let held = declared.contains(&required);
+        assert!(held, "premise: the trait declares {required}");
+    }
+    let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
+    let own = braced(include_str!("cap.rs"), own);
+    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
+    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
+    let arm = "\nmacro_rules! forward_single_reach {\n";
+    let arm = braced(include_str!("binding.rs"), arm);
+    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    declared.sort_unstable();
+    defined.sort_unstable();
+    assert_eq!(
+        defined, declared,
+        "the capped driver's methods, then the trait's"
+    );
+}
+
 const ADAPTER: &str = "adapter";
 const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
