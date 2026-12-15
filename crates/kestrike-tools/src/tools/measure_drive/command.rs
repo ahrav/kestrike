@@ -34,7 +34,9 @@ dry runs the driver on a stand-in client and creates the samples file of form 2 
 workload; that the plan and the tape come from one workload file is the caller's to see to. The
 stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
-every object of the run in memory.
+every object of the run in memory. The driver writes the rows of a phase when the phase closes, so
+a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
+the stand-in that is concurrency * 1,000 * saturation_s rows.
 A workload file and a plan are read up to 1 MiB and a tape up to 4 GiB.
 Exit 0 where the plan is printed or the samples file closed. Exit 1 where the driver stopped ahead
 of the closing line or the samples file did not take every byte, with the samples file left as the
