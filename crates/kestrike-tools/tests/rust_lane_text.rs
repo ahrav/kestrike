@@ -1193,12 +1193,13 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
 }
 
 /// The lab step is the lane's last and sets the lab cfg in the flags of its two commands alone. Each command
-/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the step's `RUSTFLAGS` and the step's own target
-/// directory, and names the owner binary's package with `-p`; the flags deny warnings and carry `lse` on
+/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the step's `RUSTFLAGS` and the step's own
+/// directory as Cargo's target directory and as its build directory, and names the owner binary's package with
+/// `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's flags
 /// ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]` functions of
-/// the binary's lab cases in their file's order. The script names the cfg in that step and in the comment on
-/// `LAB_CASES` alone.
+/// the binary's lab cases in their file's order. The script's text holds the cfg's name once, in the flags of
+/// that step; the case reads the script's text and no value the shell could assemble.
 #[test]
 fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
     let script = read(LANE_SCRIPT);
@@ -1210,8 +1211,8 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         "\"--cfg kestrike_lab -D warnings\"\n",
         "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
         "  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
-        "    \"${STABLE_CARGO[@]}\")\n",
-        "  echo \"lab: RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target directory $CARGO_TARGET_DIR-lab\"\n",
+        "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
+        "  echo \"lab: RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
         "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
         "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
         "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
@@ -1224,8 +1225,7 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         compiled(r"deadline \d+m").replace_all(lab, "deadline Nm"),
         step
     );
-    assert_eq!(script.matches("--cfg kestrike_lab").count(), 1);
-    assert_eq!(script.matches("kestrike_lab").count(), 2);
+    assert_eq!(script.matches("kestrike_lab").count(), 1);
     let listed = matched(r"(?m)^LAB_CASES=\(([^()]+)\)$", &script);
     let listed: Vec<&str> = listed
         .get(1)

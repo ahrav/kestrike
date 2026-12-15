@@ -101,7 +101,7 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
-# The owner binary's lab cases, which the workspace lane runs under cfg(kestrike_lab).
+# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -900,7 +900,10 @@ workspace() {
   # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
   # constructors of the host gate and the standby gate compile. Each of its two commands sets the cfg in its own
   # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
-  # directory of the step's own, so no other command of the lane is built with the cfg and no artifact a later
+  # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
+  # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
+  # configuration file would otherwise place elsewhere. So no other command of the lane is built with the cfg
+  # and no artifact a later
   # lane reuses holds it. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
   # build, so a compiler warning in a lab item of the kernel crate fails the step. Clippy lints the package's
   # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
@@ -909,7 +912,7 @@ workspace() {
   # the flags carry the `lse` target feature. The step runs no doctest: the `compile_fail` doctests that name a
   # lab constructor pass only where the cfg is unset. A run that selects no case exits 0, so the lane also
   # requires the passing line of each lab case. The line ahead of the step states its flags, its package and its
-  # target directory in the lane's output.
+  # target and build directory in the lane's output.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
   # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
@@ -921,8 +924,8 @@ workspace() {
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
-    "${STABLE_CARGO[@]}")
-  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target directory $CARGO_TARGET_DIR-lab"
+    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
   step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
   step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
