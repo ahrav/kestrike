@@ -557,9 +557,21 @@ impl FileLog {
     /// trailing periods are dropped, as `watermark.TMP` and `watermark.tmp.` do.
     /// The record writer appends `.tmp` to each record path for staging.
     /// Reserving that suffix keeps record paths distinct from staging paths.
+    /// `new` returns `InvalidInput` for a `path` of `PATH_MAX` bytes or more, because the kernel rejects a path of
+    /// that length with `ENAMETOOLONG`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
         crate::bind::check_record_name(name)?;
+        let bytes = path.as_os_str().len();
+        if bytes >= libc::PATH_MAX as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the log's path holds {bytes} bytes, and an open by path takes fewer than {}",
+                    libc::PATH_MAX
+                ),
+            ));
+        }
         Ok(Self { path, table: None })
     }
 

@@ -1970,6 +1970,54 @@ fn watermark_round_trips_through_its_file_log() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+#[test]
+fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
+    use super::store::{FileLog, Watermark, WatermarkLog};
+
+    let directory = fresh_directory("watermark-long");
+    let limit = libc::PATH_MAX as usize;
+    let room = |parent: &std::path::Path| limit.saturating_sub(parent.as_os_str().len() + 1);
+    let mut parent = directory.clone();
+    while room(&parent) > 250 {
+        parent.push("d".repeat(200));
+    }
+    std::fs::create_dir_all(&parent).unwrap();
+    let of = |bytes: usize| parent.join("w".repeat(bytes - (limit - room(&parent))));
+    let (longest, past) = (of(limit - 1), of(limit));
+    let mark = Watermark::default();
+
+    let mut log = FileLog::new(longest.clone()).unwrap();
+    let recorded = log.record(&mark).map_err(|error| error.kind());
+    let loaded = log.load().map_err(|error| error.kind());
+    let reloaded = log.reload().map_err(|error| error.kind());
+    let refused = FileLog::new(past.clone())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let written = crate::bind::Mappings::write_kept(&past, &mark.encode())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let opened = std::fs::File::open(&past)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    assert_eq!(
+        (longest.as_os_str().len(), recorded, loaded, reloaded),
+        (limit - 1, Ok(()), Ok(mark.clone()), Ok(mark)),
+        "(the bytes of the longest path, its record, its load, its reload)"
+    );
+    assert_eq!(
+        (past.as_os_str().len(), refused, written, opened),
+        (
+            limit,
+            Err(std::io::ErrorKind::InvalidInput),
+            Ok(()),
+            Err(Some(libc::ENAMETOOLONG))
+        ),
+        "(the bytes of the path one byte longer, a log at it, the record writer at it, an open of it)"
+    );
+}
+
 /// The file log raises a mark by rewriting its slot in place: across a fence of every page and repeated proofs the
 /// file keeps its length until the marks outgrow its free slots, when the log replaces it whole with twice as many
 /// slots as marks, and after every call the log loads the client's watermark. A raise before the log's first record
