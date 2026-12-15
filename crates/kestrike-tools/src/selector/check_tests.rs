@@ -181,6 +181,27 @@ fn rule(top: &Top, rule: super::Rule) -> Vec<String> {
     shown(&rule(&top.loaded()).expect("the rule reads its inputs"))
 }
 
+#[test]
+fn a_linked_directory_of_a_committed_document_is_the_one_problem() {
+    for (directory, file) in [
+        ("verification", "verification/obligations.json"),
+        ("scripts", "scripts/test-inventory.json"),
+    ] {
+        let scratch = Top::new();
+        let top = &scratch.scratch.0;
+        scratch.loaded();
+        let held = format!("{directory}-held");
+        fs::rename(top.join(directory), top.join(&held)).expect("the directory is moved");
+        symlink(&held, top.join(directory)).expect("the link is made");
+        let words = format!(
+            "unreadable input {}: {} is a symbolic link",
+            top.join(file).display(),
+            top.join(directory).display()
+        );
+        assert_eq!(shown(&problems(top)), [words], "{directory}");
+    }
+}
+
 fn first_row<'a>(registry: &'a mut Value, cfg: &str, target: &str) -> &'a mut Value {
     rows(registry)
         .iter_mut()

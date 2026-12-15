@@ -12,7 +12,7 @@ mod reader;
 pub(crate) mod recorded_tests;
 mod roots;
 #[cfg(test)]
-mod roots_tests;
+pub(crate) mod roots_tests;
 mod walk;
 #[cfg(test)]
 mod walk_tests;
@@ -20,6 +20,8 @@ mod walk_tests;
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth};
 pub use reader::{Reader, control_text, declares_test};
 pub(crate) use roots::crate_roots;
+#[cfg(target_os = "linux")]
+pub(crate) use roots::readable;
 pub(crate) use walk::{Declared, Input, walk};
 pub use walk::{Scope, module_scopes};
 

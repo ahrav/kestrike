@@ -132,7 +132,7 @@ fn errno() -> *mut libc::c_int {
     }
 }
 
-pub(super) fn c_name(name: &OsStr) -> io::Result<CString> {
+pub(crate) fn c_name(name: &OsStr) -> io::Result<CString> {
     CString::new(name.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the name holds a NUL byte"))
 }
@@ -144,7 +144,7 @@ fn anchor(parent: Option<&File>) -> libc::c_int {
 /// `kind_at` returns the file type bits for `name` itself, including a symbolic link's own type.
 /// It resolves relative names from `parent` when supplied and from the working directory
 /// otherwise.
-pub(super) fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
+pub(crate) fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
     let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `name` is a NUL-terminated string and `status` a writable `stat`, both live for the
     // call, and the borrow of `parent` keeps its descriptor open across it; `fstatat` writes the
@@ -177,7 +177,7 @@ const ADMITTED: libc::c_int = libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_NOC
 ///
 /// `open_at` returns an `InvalidInput` error, ahead of the system call, for `flags` that hold a
 /// bit outside [`ADMITTED`], and the system's error for a failed open.
-pub(super) fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+pub(crate) fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     if flags & !ADMITTED != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
