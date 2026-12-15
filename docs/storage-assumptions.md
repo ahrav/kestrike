@@ -1,0 +1,169 @@
+# Storage assumptions
+
+This record holds each storage assumption that a claim about recovery or about a planned handoff can rest on,
+one row a name. A row restates what its cited places say and decides nothing: it adds no promise that the
+places do not make. The rows were read at commit `14d53fd699614c359a09e496d6abbfb9b1741182`, for the device
+kind `ebs`. The guarantees that rest on these rows stand in `docs/durability-guarantees.md`. The decisions that
+name both records stand in `docs/DECISIONS.md` under the heading "Checkpoint and recovery correctness".
+
+## How to read a row
+
+- **Name.** A later claim cites a row by its name. A name is the repository's own word where it has one. Five
+  rows take a name in the repository's form, because the repository states the assumption and gives it no
+  name: STORE-CONTRACT, SAME-VOLUME, PUBLISH-INTERVAL, STOPPED-ENDS-LANDING and DEPLOYED-COMPOSITION.
+- **Stating places.** A place is a path, a named item and a few of its words in quotation marks. A search of
+  the path for the quoted words finds the place. No row holds a line number, and no check holds a row to its
+  place, so a reader holds a row by its quoted words at the commit above.
+- **Who establishes it.** The party that the cited places name. Where they name none, the cell reads
+  "not stated".
+- **Class.** The class words are `proven`, `bounded check`, `simulation result` and `external assumption`.
+  Every row of this record reads `external assumption` until evidence of another class covers it.
+- **Differences.** Where two places state one thing in different words, the row says so.
+
+## The assumptions
+
+| Name | Statement | Stating places | Who establishes it | Class |
+| --- | --- | --- | --- | --- |
+| DURABLE | A completed write of a payload unit, a checkpoint row or a journal tombstone, and a landed attempt, is on the volume, and host loss reverts none of them. | `quint/README.md`, the preservation model's premises: "DURABLE: a completed payload, row or tombstone write, and a landed attempt," and "is on the volume, and host loss reverts none of them"; for "A backend whose completion precedes durability" the premise asks for a flush ("needs a flush before any release and before a Publish is submitted"). `crates/kestrike/src/storage/recovery/mod.rs`, the premise under NO-REISSUE: "a `Written` terminal stands for persistence under the profile's completion-without-volatile-cache assumption". `crates/kestrike/src/storage/device/profile.rs`, the module's documentation ("whether a completion implies backend durability is the backend service" contract's assumption) and `ProfileRefusal::VolatileWriteCache`, which refuses a device that reports a volatile write cache ("The controller reports a volatile write cache, so a completion may precede persistence."). `crates/kestrike/src/storage/device/acceptance.rs`, `Mechanism::CompletionWithoutVolatileCache`: "completion stands for persistence under the backend's service contract". The places differ: the model's index states the premise for a completed write and a landed attempt, with a flush clause; the code states it for a successful write terminal on a device that reports no volatile write cache. | The backend's service contract: `crates/kestrike/src/storage/recovery/mod.rs` says the assumption is one "which the backend service contract carries and Identify evidence alone cannot prove". `crates/kestrike/src/storage/device/profile.rs`, `ProfileKind`, names the party in other words: the claim stays an "assumption until the backend owner accepts it". | `external assumption` |
+| END-self | At a restart's preempt of its own key: a successful Preempt-and-Abort of the issuer's own registration ends every attempt of every command that registration submitted before it. | `quint/README.md`, the preservation model's premises: "END-self: a successful Preempt-and-Abort of the issuer's own registration," which, "followed by a Report showing the issuer as the sole registrant, ends every" attempt of every command that registration submitted before it, "guest-invisible attempts included. The in-tenure barrier uses it." `crates/kestrike/src/failover/restart.rs`, step 7 of the module's sequence ("Preempt-and-Abort naming the own key, which requires Success") and NoPredecessorEffectAfterFB ("the self Preempt-and-Abort aborts what remains under the own registration"). `crates/kestrike/src/storage/device/reservation.rs`, `ReservationCommand::PreemptAndAbort`: "naming the own key as both CRKEY and PRKEY". `crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`, rests on the premise: "Under the preservation model's END premise the next tenure's fence" is the barrier that ends an earlier attempt on a quarantined slot. The places differ: the model asks for a Report that shows the issuer as the sole registrant and uses the premise at an in-tenure barrier, while the restart's Report #2 admits other registrants (`crates/kestrike/src/failover/restart.rs`: "Report #2: the own pair as the one holder, with one own record and every other registrant a recorded pair of" the volume record) and production runs no barrier inside a tenure (`crates/kestrike/src/storage/checkpoint.rs`: "no in-tenure barrier ends such attempts"). | The device, through its NVMe reservations (supply S3 below). No provider contract is recorded: `quint/README.md` asks for "an EBS provider contract for END-self," END-foreign and NEW-EXCLUSION, and says of the premises that "The model states these premises and establishes none of them". | `external assumption` |
+| END-foreign | At a preempt of another host's key, by a takeover or by a restart's lineage arm: a successful Preempt-and-Abort that names the registration of another key of the lineage ends every attempt that registration submitted before it. | `quint/README.md`, the preservation model's premises: "END-foreign: a successful Preempt-and-Abort naming the registrations of" other keys of the lineage ends every attempt "those registrations submitted before it. The successor's fence uses it." `crates/kestrike/src/failover/takeover.rs`, step 7 of the module's sequence: "Preempt-and-Abort naming the own key as CRKEY and the key of the holder Report #1 showed as PRKEY". `crates/kestrike/src/failover/restart.rs`, step 7, the lineage arm: "issues the Preempt-and-Abort naming the own key as CRKEY and the holder's key as PRKEY". `crates/kestrike/src/storage/device/reservation.rs`, `ReservationCommand::PreemptLineage` ("restart's: the fence of that holder's registration") and `LineagePreempt` ("The completion guarantee covers the preempted registration's earlier commands that remain at" the controller). The places differ: the model's fence names every registration of the lineage, and the production preempt names one key, the holder's; the section on END below names that difference as the repository records it. | The device, through its NVMe reservations, as for END-self; no provider contract is recorded. | `external assumption` |
+| NEW-EXCLUSION | For a command issued behind the fence: the reservation admits no new command from a preempted registration. | Four places state it, each in its own words. `quint/README.md`, the preservation model's premises: "NEW-EXCLUSION: after the fence, the reservation type admits no new command" from a preempted registration. `quint/README.md`, the outcome witnesses: "reservation table: a read or write a deposed tenure has not yet executed" "completes with Reservation Conflict, the NEW-EXCLUSION premise for a command" "issued after the preempt". `crates/kestrike/src/oracle/ownership.rs`, the monitor's first rule: the reservation ends each "command a preempted registration issues after the preempt". `crates/kestrike/src/storage/volume/fence.rs`, ADMISSION-CAPABILITY: the reservation "stops the ordinary new writes of a preempted registration". The wordings differ: after the fence, after the preempt, ordinary new writes, and any read or write not yet executed. | The device, through its NVMe reservations, as for END-self; no provider contract is recorded. In the takeover history tests the harness supplies the premise (`quint/README.md`: "runs under a different premise, NEW-EXCLUSION, which the harness supplies: a"). | `external assumption` |
+| EXPIRY-CLOCK | An expiry excludes an entry at recovery only when the successor's clock bound at recovery reaches every deadline that the predecessor recorded as expired. | `quint/README.md`, the preservation model's premises: "EXPIRY-CLOCK: an expiry excludes an entry at recovery only when the" "successor's clock bound at recovery reaches every deadline the predecessor" recorded as expired. The code states how a deadline reaches the recovering host: `crates/kestrike/src/storage/portable/mod.rs`, EXPIRY-SHORTENS ("the recovery conversion converts back from the recovering host's latest bound through its lower rate bound"), and `crates/kestrike/src/storage/volume/warm.rs`, ONE-CONTRACT ("The shared contract is a deployment precondition the warm path does not check"). The places differ: the model reads one set of expired entries that every tenure shares (`quint/README.md`: "recorded as expired. The model reads one `expired` set that every tenure" shares), and the code converts each entry's stored pair under a clock contract. | Each host's clock provider and the deployment. `crates/kestrike/src/storage/portable/mod.rs`: "a present pair comes only from a reading its provider reported trusted within the contract's maximum uncertainty". `crates/kestrike/src/storage/volume/warm.rs`: the pairs convert under the shard's "configured [`ClockContract`], which the writer and the recovering host share". | `external assumption` |
+| RESTORE | A store rollback is detected, no write continues through the old store instance, and the reopen restores a tenure floor at the highest issued tenure, the latest record and complete coverage. | `quint/README.md`, the preservation model's premises: "RESTORE: a store rollback is detected, no write continues through the old" store instance, and the reopen restores a tenure floor at the highest "issued tenure, the latest record and complete coverage". `crates/kestrike/src/storage/store/watermark.rs`, the module's documentation, states the client's part, the detection: "[`Regression`] names it, and the client refuses, withdraws and alarms". | The restoration of the store. `quint/README.md` gives the restore gate to the store's qualification ("store contract and restore gate, is store-qualification") and says of the runs that roll the store back: "Need the store restoration gate." Who performs the reopen is "not stated". | `external assumption` |
+| STORE-CONTRACT | A store class gives linearizable reads and conditional writes on one record, and every commit raises the record's version by one; versions, `(g, E)` and page fences only rise; every write is a create or an exact-version compare-and-swap of a whole value; a reply of unknown outcome means the write may have committed. | `crates/kestrike/src/storage/store/contract.rs`, the module's documentation: "A class gives linearizable reads and conditional writes on one record, every commit raising the record's" version by one; "Every write is a create or an exact-version compare-and-swap of a whole value, so the client knows the value" each of its commits holds; "UNKNOWN-MAY-COMMIT: The class returns [`Outcome::Unknown`] when the write may have committed." `crates/kestrike/src/storage/store/watermark.rs`, the module's documentation: "Versions, `(g, E)` and page fences only rise under the store contract". `crates/kestrike/src/storage/checkpoint.rs`, `PossNamedCoversStore`: every own write is an "exact-version compare-and-swap, so no earlier write can commit after that success". The places differ: one names the store contract as the ground on which versions only rise, and the others name the writes, the class's and the client's own exact-version writes. | The store class that a deployment runs. Its qualification is open: the gate `store-qualification` of `verification/readiness/failover.json` reads `lifted` false and lifts when "store-qualification records the ST1 to ST8 store qualification". | `external assumption` |
+| SAME-VOLUME | The successor of a takeover or of a planned handoff attaches the volume that its predecessor wrote and loads it warm: the takeover's write and the transfer write keep the record's volume. | `docs/runbooks/failover/RB-handoff.md`, the row Outcome: each shard "moved to its recorded standby on the same volume and serves warm there". `crates/kestrike/src/failover/takeover.rs`, the module's documentation: "The same-volume takeover: the one path by which the shard record's standby acquires a new tenure on the retained" active volume. `quint/README.md`, the preservation model's evidence state ("tenure it succeeded, and its takeover CAS keeps the predecessor's volume"), the tenure model's `TransferRetainsVolume` ("No transfer flips the shard or changes its generation or volume") and the outcome witnesses ("the successor attaches the same simulated media warm"). `crates/kestrike-aws/src/ec2/actions.rs`, `VolumeSpec`: the volume is created with "Multi-Attach enabled, so a shard's owner and its standby attach it" together. | The writers of the shard record keep the volume, and the control plane attaches one volume to both hosts. That the successor's attach reads the media the predecessor wrote is "not stated" as a premise by any cited place. | `external assumption` |
+| GATE-BEFORE-MEDIUM | Before a `Fenced` value exists the volume submits only reservation commands. The gate judges the registrant set that one Report shows. The Register, Acquire and Report gate drains no earlier incarnation's commands. | `crates/kestrike/src/storage/volume/fence.rs`, the module's documentation: "GATE-BEFORE-MEDIUM: before [`Fenced`] exists the volume submits only reservation commands"; ADMISSION-CAPABILITY: "The Report shows the registrant set at one instant and the controller's view of completed commands"; the last paragraph, on the Register, Acquire and Report gate: "It drains no earlier incarnation's commands, and it admits an earlier incarnation registered under the same host ID and key as this attach". | The volume's attach keeps the gate. The gate establishes no drain: the same place says that the recovery order after the boundary, the record checks and the preservation mechanism "carry the residual of an earlier registration's effect that is already past the controller". | `external assumption` |
+| ONE-SLOT-COUNT | Every tenure that can write or read a volume's retained history runs one effective pool slot count, and that count is at most the volume layout's entry cap. | `crates/kestrike/src/storage/recovery/suffix.rs`, the module's documentation: "ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests". | The deployment. The same place says: "No code enforces either half". | `external assumption` |
+| PUBLISH-INTERVAL | The caller of `publish` keeps every attach, restored install and load commit of the storage from running between its read of the capture epoch and the settlement of the Publish's write. | `crates/kestrike/src/storage/checkpoint.rs`, the documentation of `publish`: "The caller keeps every attach, restored install and load commit of that" storage from running in that interval; a replacement inside it lets "the write name a cut taken before the replacement, so the checkpoint may omit live members". | The caller of `publish`. In the owner composition that caller is the capture pass of the duties, which states how it meets the duty (`crates/kestrike/src/host/duties_capture.rs`: no replacement of the "membership runs between that read and the settlement of the Publish's write"). | `external assumption` |
+| STOPPED-ENDS-LANDING | A write without an observed completion may still land until the driver's quiesce reports `Stopped`, and that report is taken as the end of the landing window. | `crates/kestrike/src/storage/device/profile.rs`, the landing rule of the module's documentation: such a write may still land "until the driver's quiesce reports `QuiesceStatus::Stopped`, an assumed" "end of the landing window". The driver seam states another thing of `Stopped`, the end of device access to host memory (`crates/kestrike/src/storage/device/disk.rs`, I6: "No command accepted before the call can access memory again or be reported afterwards"). | "not stated": the place calls the end assumed and names no party. | `external assumption` |
+| DEPLOYED-COMPOSITION | The deployment assumption: a deployed composition equals the composition its evidence ran. The owner composition is built by test builds alone, behind three gates. | The section on the deployment assumption below gives the places: HOST-GATE, STANDBY-GATE and the test-only constructors of `HostGate`, `StandbyGate` and `OperatorRelease`. | The deployment. The equality clause rests on a decision and on no line of code; the section below marks it. | `external assumption` |
+
+## END as production reaches it
+
+The three END rows are worded by the command that production issues. The enum `ReservationCommand` of
+`crates/kestrike/src/storage/device/reservation.rs` documents the forms of a preempt, one variant a form.
+
+- `PreemptAndAbort` is the self preempt, "naming the own key as both CRKEY and PRKEY". The same-host restart
+  issues it at step 7 of its sequence. END-self is the premise at this command.
+- `PreemptLineage` is the preempt of another host's key, "naming the own key as CRKEY and the key of the"
+  holder that the issuer's own acknowledged shard-record write superseded, "a takeover's or a lineage"
+  restart's. Two sequences issue it: the takeover at its step 7, and the restart's lineage arm in place of the
+  self preempt. `crates/kestrike/src/failover/restart.rs` names the three tenures that take the arm:
+  "A handoff target, a successor whose takeover write committed with an unknown reply, and a tenure that"
+  "withdrew under another host's recorded holder while the record still names it owner take this arm".
+  END-foreign is the premise at this command.
+- `PreemptEnded` is the ended-attach preempt, ENDED-PREEMPT: a second form of runtime preempt of another key.
+  By issuer it is the third, after the takeover and the restart's lineage arm. The documentation of the enum
+  in `crates/kestrike/src/storage/device/reservation.rs` states the form: a Preempt with no
+  "abort, from the record-named owner past its fencing boundary, names the key of an ended attach that a Report"
+  "shows registered and not holding, resolved by `EndedPreempt::resolve` (ENDED-PREEMPT)". The variant says what
+  the command removes and that it aborts nothing: its key
+  "does not hold as PRKEY: the registrations under that key end and the holder and type stay", and
+  "An ended registrant holds no access under Exclusive Access, so the"
+  "command aborts nothing. A Report after its completion is the only receipt of its effect."
+  What this form rests on is "not stated": no cited place names a premise for it.
+
+NEW-EXCLUSION is the premise for a command issued behind the fence, whichever preempt set the fence.
+
+The repository records four open items on these rows. This record names them and adds no consequence.
+
+1. END-self is not established.
+2. END-foreign is not established.
+3. NEW-EXCLUSION is not established. For the three premises, `quint/README.md` says that
+   "The model states these premises and establishes none of them", and of the tests that witness the model's
+   outcomes that no "test establishes or relies on END". The readiness gate `end-contract` of
+   `verification/readiness/failover.json` reads `lifted` false; it lifts when
+   "retention across host loss stops resting on an unverified provider premise".
+4. The production takeover preempts the holder's key alone, while the preservation model's fence ends every
+   registration of the lineage. `quint/README.md`, the preservation model's evidence state: the
+   "runtime preempt names one key, the holder's, while this preservation model's"
+   "fence ends every lineage registration", and "END and that runtime refinement remain open".
+   `verification/quint/expected.json` holds nine preservation runs under `blocked`, each with the reason
+   "END provider contract and holder-only runtime preemption versus all-registrant model fence".
+
+## The supplies
+
+Every volume that one zone's adapter creates is io2 with Multi-Attach enabled
+(`crates/kestrike-aws/src/ec2/actions.rs`, `VolumeSpec`: "The shape of every volume one zone's adapter creates: `io2` with"
+"Multi-Attach enabled, so a shard's owner and its standby attach it" together), and `ebs` is the kind that an
+operator states for an EBS volume (`crates/kestrike/src/bind/kind.rs`, `DeviceKind`:
+"What the operator states a device is: an EBS volume, an instance storage" NVMe device or a rotating disk). The
+hardware test of a production attach requires such a volume
+(`crates/kestrike/src/storage/device/spdk/hardware_tests.rs`,
+`a_production_attach_reaches_live_and_serving_on_the_volume`: "The volume must be Multi-Attach io2, which carries NVMe"
+reservations and the extended host identifier).
+
+`enum Supply` of `crates/kestrike/src/storage/device/acceptance.rs` names the four supplies that the cache
+takes from a device, and `mechanisms` of the same file gives `DeviceKind::Ebs` one mechanism for each. A row
+below names the supply in the enum's words, the mechanism, and the assumption the mechanism leans on. Each
+supply reads `external assumption`.
+
+| Supply | The enum's words | Mechanism for `DeviceKind::Ebs` | Leans on |
+| --- | --- | --- | --- |
+| S1 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Durable`: "S1: a completed write is durable." | `Mechanism::CompletionWithoutVolatileCache`: "S1: the controller reports no volatile write cache, so a successful" completion stands for persistence under the backend's service contract. | DURABLE. |
+| S2 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Atomic`: "S2: a write of the atomic unit lands whole or not at all." | `Mechanism::IdentifyAtomicUnit`: "S2: the atomic unit the Identify data reports, as the persistence" profile derives it. | No named assumption carries S2, so it stands as an assumption of its own. Its place is the landing rule of `crates/kestrike/src/storage/device/profile.rs`: a write whose range "[`qualifies`](PersistenceProfile::qualifies) leaves all old or all new" "bytes in its range after a crash, a reset or an error status". Who establishes it: the device, by its Identify data; the same file says that a profile "claims eligibility and geometry only". |
+| S3 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Ownership`: "S3: the device enforces exclusive ownership." | `Mechanism::NvmeReservations`: "S3: NVMe reservations under extended host identifiers." | END-self, END-foreign and NEW-EXCLUSION. |
+| S4 | `crates/kestrike/src/storage/device/acceptance.rs`, `Supply::Loss`: "S4: loss is reported." | `Mechanism::ControlPlaneListing`: "S4: the control plane's listing of the volume." | No named assumption carries S4, so it stands as an assumption of its own. Its place is LOSS-NEEDS-EVIDENCE of `crates/kestrike/src/failover/loss.rs`: "LOSS-NEEDS-EVIDENCE: [`decide`] returns [`Decision::Provision`] only for [`Health::Lost`] of the shard" record's active volume. Who establishes it: the control plane, whose listing the loss decision reads. The paragraph below gives what the repository states of that listing. |
+
+What the repository states of a control-plane listing, by place. This record claims no complete list of places.
+
+- `crates/kestrike/src/failover/attachments.rs`, the module's documentation:
+  "`DescribeVolumes` is eventually consistent. A check that relies on a clean listing rests on the attachments that"
+  could have written the volume being visible to that read.
+- `crates/kestrike/src/failover/loss.rs`, SETTLE-AFTER-REFUSAL: "Two empty listings bound the delay of a listing".
+- `crates/kestrike/src/failover/reconcile.rs`, `Settle::settle`: the settle time is above zero, and
+  "It covers one listing call's duration, the control plane's consistency lag, the" landing delay of an earlier
+  request and the span an owner's poll holds a listing.
+- `crates/kestrike/src/failover/zone_loop/config.rs`, `DETACH_SETTLE_US`:
+  "so it covers a listing call's duration, the control plane's consistency lag, the" landing delay of an earlier
+  request and the time an owner's poll holds a listing; and `LOSS_TICKS`:
+  "the consecutive complete observations of state `error` that make a volume lost, 2".
+- `crates/kestrike/src/failover/zone_loop/evidence.rs`, LOSS-NEEDS-EVIDENCE:
+  "[`volume_health`] returns [`Health::Lost`] only after the volume shows `error` for at" least the configured run
+  of consecutive complete observations. The constant `LISTING_GAP_TICKS` of the same file bounds the spacing of
+  the run's listings on the loop's clock:
+  "Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most"
+  that many tick periods of loop time apart.
+- `crates/kestrike/src/failover/poll.rs`, the module's documentation, states the premise of a listing as well: a
+  listing holds the records the
+  "control plane returns at one read and `DescribeVolumes` is eventually consistent".
+
+One thing is unstated: the lag and the truth of the control plane's answer behind the loss decision. The run of
+complete `error` observations and `LISTING_GAP_TICKS` bound how many listings the decision takes and how far
+apart they lie on the loop's clock; they bound neither how late the control plane's answer is nor whether it
+is true.
+
+## The deployment assumption
+
+DEPLOYED-COMPOSITION has three gates and their test-only constructors as its stating places.
+
+- HOST-GATE. `crates/kestrike/src/host/mod.rs`, the module's invariants:
+  "HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`],"
+  "and only test builds construct one, so no production path reaches the composition".
+  `crates/kestrike/src/host/gate.rs`, the module's documentation: "Crate tests can call `HostGate::qualified`".
+- STANDBY-GATE. `crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
+  "STANDBY-GATE: a `StandbyGate` authorizes the automated writes" of the reconciler and the owner's planned
+  transfer, and only crate tests can authorize a
+  "`Reconciler` flip because `StandbyGate` and `OperatorRelease` have test-only constructors". The documentation
+  of `OperatorRelease` says that its constructor is "restricted to test builds".
+- The constructors. `HostGate::qualified` (`crates/kestrike/src/host/gate.rs`), `StandbyGate::qualified` and
+  `OperatorRelease::diagnosed` (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(test)]`,
+  with the sentence
+  "Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on"
+  the gate's type.
+
+The places differ in one word: `crates/kestrike/src/host/mod.rs` says that "only test builds construct one",
+and `crates/kestrike/src/host/gate.rs` says "Crate tests can call `HostGate::qualified`".
+
+Scope: the composition of the duties, the store lane and the planned exit. `quint/README.md` states the scope
+for the planned handoff ("`Duties::new` and `Client::transfer` take a"
+"`StandbyGate`, which only test builds construct, so the planned handoff runs" in the crate's tests),
+`docs/runbooks/failover/RB-unknown-write.md` for the owner process ("On this tree only tests call the two, and no"
+production binary runs an owner process), and `docs/DECISIONS.md` for the cold fallback
+("The production gates stay closed: every caller of `fall_back` is a case of the crate's test build.").
+
+The clause that a deployed composition equals the composition its evidence ran rests on a decision and on no
+line of code: the decision of 2026-12-15 in `docs/DECISIONS.md` that opens
+"The owner composition (the capture pass of the duties,". No cited place states the clause. A claim about the
+behavior of capture, publication, recovery or handoff is a claim about the production source as test builds
+compose it, and it names this row.
