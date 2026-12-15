@@ -575,8 +575,9 @@ fn assert_expiry(text: &str, bound: Duration) {
     );
 }
 
-#[test]
-fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
+/// A membership keeps the count above zero across wakes throughout a [`BRIEF`] wait. The wait fails with
+/// the bound's text, [`BRIEF`] or later from its start.
+fn a_wait_woken_inside_its_bound_fails_at_the_bound() {
     let mut live = Some(Live::enter());
     let (stop, stopped) = mpsc::channel::<()>();
     let churn = thread::spawn(move || {
@@ -594,6 +595,11 @@ fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
     let text = verdict.expect("the wait returned while a membership lived");
     assert_expiry(&text, BRIEF);
     assert!(took >= BRIEF, "the wait failed {took:?} into its bound");
+}
+
+#[test]
+fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
+    a_wait_woken_inside_its_bound_fails_at_the_bound();
 }
 
 fn once(entered: mpsc::Sender<()>) -> impl FnMut() {
@@ -836,6 +842,64 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
         assert!(
             expired.load(Ordering::Relaxed),
             "the latched call cleared the latch"
+        );
+    });
+}
+
+/// The guard of [`spawn_quiet`] drops in the unwind of its holder's panic, which poisons the lock of [`LIVE`].
+fn fail_a_case_under_the_spawn_guard() {
+    let failed = thread::spawn(|| {
+        let _quiet = spawn_quiet();
+        panic!("the case's own assertion")
+    })
+    .join();
+    assert!(
+        failed.is_err() && LIVE.0.is_poisoned(),
+        "premise: a panic under the spawn guard poisons the lock"
+    );
+}
+
+/// On a poisoned lock, the wait continues across wakes at a count above zero and reports its bound on
+/// expiry.
+#[test]
+fn a_wait_on_a_poisoned_lock_fails_at_its_bound_and_no_earlier() {
+    let id = "bind::fixture_tests::a_wait_on_a_poisoned_lock_fails_at_its_bound_and_no_earlier";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        fail_a_case_under_the_spawn_guard();
+        a_wait_woken_inside_its_bound_fails_at_the_bound();
+    });
+}
+
+/// The first note precedes the waiter's first release of the lock, so the membership that then begins and
+/// ends wakes the waiter while `live` holds the count at one.
+#[test]
+fn a_wait_on_a_poisoned_lock_returns_the_guard_once_the_last_membership_ends() {
+    let id = "bind::fixture_tests::a_wait_on_a_poisoned_lock_returns_the_guard_once_the_last_membership_ends";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        fail_a_case_under_the_spawn_guard();
+        let live = Live::enter();
+        let (noting, noted) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            *quiet_noting(QUIET, &EXPIRED, || {
+                let _ = noting.send(());
+            })
+        });
+        let entered = noted.recv_timeout(LET_IN).is_ok();
+        drop(Live::enter());
+        let waited_on = noted.recv_timeout(LET_IN).is_ok();
+        drop(live);
+        let returned = waiter
+            .join()
+            .map_err(|payload| payload.downcast_ref::<String>().cloned());
+        assert!(entered, "the waiter entered no wait within its limit");
+        assert_eq!(returned, Ok(0), "the wait on the poisoned lock");
+        assert!(
+            waited_on,
+            "the wait noted no count above zero at the wake beside the live membership"
+        );
+        assert!(
+            !EXPIRED.load(Ordering::Relaxed),
+            "a wait that returned the guard set the latch"
         );
     });
 }
