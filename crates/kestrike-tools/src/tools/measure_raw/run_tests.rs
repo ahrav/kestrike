@@ -431,6 +431,55 @@ fn a_read_for_the_judge_that_returns_behind_its_bound_makes_no_memory_file() {
 }
 
 #[test]
+fn a_record_s_text_that_forms_past_the_publication_s_bound_leaves_the_command_at_that_bound() {
+    let scratch = Scratch::new("measure-raw-run-formed");
+    let (reads, last) = (Duration::from_millis(100), Duration::from_millis(400));
+    let run = admitted_in(&scratch, reads, last);
+    let formation = Duration::from_millis(1_500);
+    let slow = move |_: &Admitted, _: &Inputs| {
+        std::thread::sleep(formation);
+        Ok("{\"exit\": 1}\n".to_owned())
+    };
+    let begun = Instant::now();
+    let published = run.published(slow, None);
+    let (took, returned) = (begun.elapsed(), Instant::now());
+    assert!(
+        returned >= run.admitted.bounds.last,
+        "the command left the publication ahead of its bound"
+    );
+    assert!(
+        took < formation,
+        "the text's formation held the command for {took:?}"
+    );
+    let reason = match published {
+        Err(Unpublished::Unsure(reason)) => reason,
+        Err(Unpublished::Refused(reason)) => panic!("the publication is refused: {reason}"),
+        Ok(()) => panic!("the record is published behind its bound"),
+    };
+    assert_eq!(
+        reason,
+        "its publication did not return by the bound the command holds it to, and the command \
+         left the call running, so cell-record may stand"
+    );
+    std::thread::sleep(formation);
+    let names = fs::read_dir(scratch.0.join("state")).expect("the state directory lists");
+    assert_eq!(
+        names.count(),
+        0,
+        "the left thread wrote a file behind the publication's bound"
+    );
+
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&Scratch::new("measure-raw-run-formed-refused"), far, far);
+    let refused = |_: &Admitted, _: &Inputs| Err("the record holds too many bytes".to_owned());
+    let reason = match run.published(refused, None) {
+        Err(Unpublished::Refused(reason)) => reason,
+        _ => panic!("a text that does not form is a refusal"),
+    };
+    assert_eq!(reason, "the record holds too many bytes");
+}
+
+#[test]
 fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them() {
     let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
     let far = Instant::now() + Duration::from_secs(600);

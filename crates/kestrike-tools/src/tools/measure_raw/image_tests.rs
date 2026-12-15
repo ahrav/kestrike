@@ -128,3 +128,44 @@ fn a_taken_copy_holds_its_bytes_sealed_and_a_child_reads_them_under_the_same_nam
     let empty = Taken::of(Vec::new()).expect("the copy of no byte is made");
     assert_eq!(fs::read(empty.path()).expect("the copy reads"), b"");
 }
+
+type Change<'c> = &'c dyn Fn(&File) -> io::Result<()>;
+
+#[test]
+fn a_copy_that_a_writer_changed_ahead_of_its_seals_is_refused_behind_them() {
+    let bytes = b"the bytes of a run's samples\n";
+    let length = bytes.len() as u64;
+    let changed = |change: Change<'_>| {
+        let mut copy = inherited_file().expect("a memory file is made");
+        copy.write_all(bytes).expect("the copy is written");
+        let name = format!("/proc/self/fd/{}", copy.as_raw_fd());
+        let writer = File::options().write(true).open(name);
+        let writer = writer.expect("a writer of the command's user opens the copy");
+        change(&writer).expect("the writer changes the copy ahead of its seals");
+        let kept = Taken::kept(copy, bytes.to_vec());
+        let late = writer
+            .write_at(b"x", 0)
+            .expect_err("a write behind the seals");
+        assert_eq!(late.raw_os_error(), Some(libc::EPERM));
+        kept
+    };
+    let other = "the sealed copy holds other bytes than the command read";
+    let changes: [(&str, Change<'_>); 4] = [
+        ("other bytes of the same length", &|writer| {
+            writer.write_all_at(b"THE", 0)
+        }),
+        ("another last byte", &|writer| {
+            writer.write_all_at(b"\r", length - 1)
+        }),
+        ("one byte more", &|writer| writer.write_all_at(b"x", length)),
+        ("one byte fewer", &|writer| writer.set_len(length - 1)),
+    ];
+    for (what, change) in changes {
+        let refused = changed(change).map(|taken| taken.path());
+        let refused = refused.expect_err(what);
+        assert_eq!(refused.to_string(), other, "{what}");
+    }
+    let same = changed(&|_| Ok(())).expect("an unchanged copy is kept");
+    assert_eq!(same.bytes(), bytes);
+    assert_eq!(fs::read(same.path()).expect("the copy reads"), bytes);
+}

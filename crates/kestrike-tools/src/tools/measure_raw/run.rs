@@ -128,8 +128,10 @@ output, and publishes cell-receipt; a stopped fio-run can leave cell-receipt.par
 output goes to standard error. Behind an exit 0 of fio-run the command reads cell-samples (at
 most 16 MiB) and cell-receipt (at most 1 MiB) once: it opens each through the held directory as
 a path (O_PATH) with no link followed, requires a regular file through that descriptor, opens
-that file through it for the read and syncs it. It copies the bytes of each into a sealed
-memory file of its own. It then starts measure-judge fio the same way over the copies of the
+that file through it for the read and syncs it. It copies the bytes of each into a memory file
+of its own, seals that file, reads it back whole and requires the bytes it copied: a memory
+file that a writer changed ahead of the seals refuses the run. It then starts measure-judge fio
+the same way over the copies of the
 workload and the targets and over those two memory files, which the judge's processes inherit
 and which the judge's words name as /proc/self/fd/<n>, for at most 60 seconds, and fewer where
 fewer are left to its bound, and keeps its standard output, at most 65,536 bytes. So the judge
@@ -241,7 +243,9 @@ thread to a bound: 1 second for a diagnostic, which the command goes on without;
 fio-run for the copies; the judge's bound for the one read ahead of the judge; the limit's last
 10 seconds for the reads behind the wait; the limit's last 5 seconds for a refused run's reads,
 which leaves that run's record 4 seconds; and the limit's last second for the publication and
-for the lines. A write of the lines that would start in that last second, or behind a recorded
+for the lines. The publication's thread also forms the text of a refused run's record, so the
+command waits for that text no longer than the publication's bound. A write of the lines that
+would start in that last second, or behind a recorded
 signal, is refused with no byte written. A call that has not returned at its bound stays
 behind on its thread. Ahead of each step it starts (an open, a read, a write, a sync, a link, a
 rename, a change of a mode, a reading of a file's or a name's status and the making of a memory
@@ -915,10 +919,9 @@ impl Run {
         &self,
         left: Left,
         read: impl FnOnce(&Admitted, &Inputs, &Watch) -> Collected + Send + 'static,
-    ) -> (Result<String, String>, Option<String>) {
-        let facts = self.admitted.facts(&self.inputs);
+    ) -> (Collected, Option<String>) {
         let what = "the read of the refused run's files";
-        let (collected, unread) = match left {
+        match left {
             Left::Collected(collected) => (*collected, None),
             Left::Unknown => (Collected::default(), None),
             Left::Unread => {
@@ -931,17 +934,17 @@ impl Run {
                     Err(reason) => (Collected::default(), Some(reason)),
                 }
             }
-        };
-        (record::refusal(&facts, &collected), unread)
+        }
     }
 
     fn published(
         &self,
-        text: String,
+        text: impl FnOnce(&Admitted, &Inputs) -> Result<String, String> + Send + 'static,
         heard: Option<&'static Interrupt>,
     ) -> Result<(), Unpublished> {
-        let admitted = Arc::clone(&self.admitted);
+        let (admitted, inputs) = (Arc::clone(&self.admitted), Arc::clone(&self.inputs));
         let publish = move |watch: &Watch| {
+            let text = text(&admitted, &inputs)?;
             admitted
                 .state
                 .publish(RECORD, text.as_bytes(), &|| watch.open())
@@ -969,10 +972,11 @@ impl Run {
         left: Left,
         read: impl FnOnce(&Admitted, &Inputs, &Watch) -> Collected + Send + 'static,
     ) -> u8 {
-        let (text, unread) = self.refusal(left, read);
-        let published = text
-            .map_err(Unpublished::Refused)
-            .and_then(|text| self.published(text, None));
+        let (collected, unread) = self.refusal(left, read);
+        let text = move |admitted: &Admitted, inputs: &Inputs| {
+            record::refusal(&admitted.facts(inputs), &collected)
+        };
+        let published = self.published(text, None);
         if let Some(reason) = unread {
             self.say(&reason);
         }
@@ -1028,7 +1032,8 @@ impl Run {
             Ok(closed) => closed,
             Err(left) => return self.refused(left, Some(pair)),
         };
-        match self.published(text, Some(&INTERRUPT)) {
+        let formed = move |_: &Admitted, _: &Inputs| Ok(text);
+        match self.published(formed, Some(&INTERRUPT)) {
             Ok(()) => {}
             Err(Unpublished::Refused(reason)) if INTERRUPT.recorded().is_some() => {
                 return self.superseded(&reason, collected, pair);

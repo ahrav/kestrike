@@ -12,6 +12,7 @@ use std::path::Path;
 use crate::measure::input;
 
 pub(super) const IMAGE_MAX_BYTES: u64 = 1 << 30;
+const COMPARED_BYTES: usize = 1 << 16;
 const SEALS: libc::c_int =
     libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 
@@ -85,6 +86,30 @@ fn sealed(image: &File) -> io::Result<()> {
         seals if seals < 0 => Err(io::Error::last_os_error()),
         seals if seals & SEALS == SEALS => Ok(()),
         _ => Err(io::ErrorKind::PermissionDenied.into()),
+    }
+}
+
+/// Callers must seal `copy` first: the seals keep its bytes stable across the reads of `holds`.
+fn holds(copy: &File, bytes: &[u8]) -> io::Result<bool> {
+    let mut chunk = vec![0_u8; COMPARED_BYTES];
+    let (mut rest, mut offset) = (bytes, 0_u64);
+    loop {
+        let read = match copy.read_at(&mut chunk, offset) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if read == 0 {
+            return Ok(rest.is_empty());
+        }
+        let Some((ahead, behind)) = rest.split_at_checked(read) else {
+            return Ok(false);
+        };
+        if chunk.get(..read) != Some(ahead) {
+            return Ok(false);
+        }
+        rest = behind;
+        offset = offset.saturating_add(read as u64);
     }
 }
 
@@ -188,13 +213,21 @@ impl Taken {
     pub(super) fn of(bytes: Vec<u8>) -> io::Result<Taken> {
         let mut copy = inherited_file()?;
         copy.write_all(&bytes)?;
+        Taken::kept(copy, bytes)
+    }
+
+    /// A process of the command's user can write to `copy` through the descriptor's name under
+    /// `/proc` before sealing, so `kept` seals `copy` before comparing it with `bytes`.
+    fn kept(copy: File, bytes: Vec<u8>) -> io::Result<Taken> {
         sealed(&copy)?;
-        match copy.metadata()?.len() == bytes.len() as u64 {
+        match holds(&copy, &bytes)? {
             true => Ok(Taken {
                 bytes,
                 sealed: copy,
             }),
-            false => Err(io::Error::other("the sealed copy holds another length")),
+            false => Err(io::Error::other(
+                "the sealed copy holds other bytes than the command read",
+            )),
         }
     }
 
