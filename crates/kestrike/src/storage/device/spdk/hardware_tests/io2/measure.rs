@@ -238,7 +238,7 @@ pub(super) fn unwound(
     })
 }
 
-/// The relay of the judge for one samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. `samples` is a whole samples file as the judge takes it: the header and the five phases in the judge's order, each phase its caller does not measure opened and closed with no row, as the capture tenure writes its own. The capture arm passes its own inputs of a [`Judging`], [`CAPTURED`] and [`SUFFIX`].
+/// The relay of the judge for one samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. `samples` is a whole samples file as the judge takes it: the header and the five phases in the judge's order, each phase its caller does not measure opened and closed with no row, as the capture tenure writes its own. The capture arm passes its own inputs of a [`Judging`], [`CAPTURED`] and [`SUFFIX`]. `suffix` holds the bytes of the judge's target names alone, lowercase letters, digits and hyphens: another byte is refused ahead of the judge's run, since the suffix goes into each line's quoted target.
 pub(crate) fn relayed(
     (inputs, tools): (&Inputs, &Tools),
     kind: &str,
@@ -246,6 +246,12 @@ pub(crate) fn relayed(
     clock: Clock<'_>,
     (names, suffix): (&[&str], &str),
 ) -> Result<Vec<String>, String> {
+    let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    if !suffix.bytes().all(named) {
+        return Err(format!(
+            "the suffix {suffix:?} is no part of a target's name"
+        ));
+    }
     let judged = judged((inputs, tools), kind, samples, clock);
     judged.map(|lines| renamed(&lines, kind, (names, suffix)))
 }
@@ -376,13 +382,17 @@ pub(super) fn reread(
     }
 }
 
+/// The refusal of a run that names a step gate: the case takes none, and the variable is refused by its name ahead of the input check, which would build the gate from the variable's descriptors.
+pub(super) fn stepped(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str> {
+    var("KESTRIKE_CELL_STEP").map(|_| "KESTRIKE_CELL_STEP: this entry takes no step gate")
+}
+
 fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
-    if var("KESTRIKE_CELL_STEP").is_some() {
-        // Refused ahead of the input check, which would build the step gate from the variable's descriptors.
-        return usage("KESTRIKE_CELL_STEP: this entry takes no step gate");
+    if let Some(refusal) = stepped(var) {
+        return usage(refusal);
     }
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let checked = match checked(var) {
@@ -408,6 +418,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     }
     if let Some(name) = reserved_input(var, &inputs) {
         return usage(name);
+    }
+    // A targets file that gives no copies is refused here, ahead of the bind, as the run's end would refuse it.
+    if let Err(reason) = Judging::of(&inputs) {
+        return usage(&format!("KESTRIKE_CELL_TARGETS: {reason}"));
     }
     let limit_us = plan.limit_us;
     let bytes = match reread(&inputs, &workload, first.as_deref()) {

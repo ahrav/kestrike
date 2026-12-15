@@ -138,6 +138,17 @@ fn the_capture_lines_are_the_three_measures_renamed_and_nothing_else() {
         CAPTURED,
         ["hit-latency-p50", "hit-latency-p99", "hit-throughput"]
     );
+    assert_eq!(
+        NONE,
+        [
+            "hit-latency-p50",
+            "hit-latency-p99",
+            "hit-throughput",
+            "fill-latency-p99",
+            "fill-throughput"
+        ],
+        "the measures of the arm none, by the judge's names"
+    );
     let capture = (&CAPTURED[..], SUFFIX);
     let renamed = renamed(&judged("io2"), "io2", capture);
     let line = |name: &str, value: &str| {

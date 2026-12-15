@@ -17,7 +17,7 @@ use super::super::cell::tools::{Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
     Arms, CAPTURE_SAMPLES, End, Judging, gate, identity, published_capture, relayed, reread,
-    resealed, reserved, reserved_input, shed_capture, stale, standing_of,
+    resealed, reserved, reserved_input, shed_capture, stale, standing_of, stepped,
 };
 use super::relay::{CAPTURED, SUFFIX, copies};
 use super::tenure::Captured;
@@ -294,7 +294,7 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     assert_eq!(String::from_utf8(seen), String::from_utf8(read));
 }
 
-/// The relay of the judge hands a span's samples file to the judge with its caller's inputs and returns its caller's measures under its caller's suffix: with the capture arm's inputs, names and suffix, the three lines the run relays, and with another caller's names and suffix, that caller's line.
+/// The relay of the judge hands a span's samples file to the judge with its caller's inputs and returns its caller's measures under its caller's suffix: with the capture arm's inputs, names and suffix, the three lines the run relays, and with another caller's names and suffix, that caller's line. A suffix with a byte that no target's name holds is refused ahead of the judge's run.
 #[test]
 fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffix() {
     let run = Run::new(None);
@@ -320,6 +320,18 @@ fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffi
     let line = r#"MEASURE {"target": "made.hit-latency-p90-journal", "value": 0.420, "low": 0.410, "high": 0.430}"#;
     assert_eq!(relayed_journal, Ok(vec![line.to_owned()]));
     assert_eq!(run.words().len(), 2, "one judge run a call");
+    for suffix in ["-jour\"nal", "-journal\n", "-Journal", " "] {
+        let refused = relayed(
+            capture,
+            "made",
+            &samples,
+            (&mut now, limit_us),
+            (&CAPTURED, suffix),
+        );
+        let no_part = format!("the suffix {suffix:?} is no part of a target's name");
+        assert_eq!(refused, Err(no_part));
+    }
+    assert_eq!(run.words().len(), 2, "no judge run on a refused suffix");
 }
 
 /// A targets file that holds the case's eight rows and two rows of another case's endings gives each judge run the same copy, and the run the same lines, as the file of the eight rows.
@@ -671,6 +683,19 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
         resealed(state.path(), admitted).is_some(),
         "the admitted directory, back at its name"
     );
+}
+
+/// A run that names a step gate is refused by the variable's name, whatever the variable holds, and a run that names none is not.
+#[test]
+fn a_run_that_names_a_step_gate_is_refused_by_the_variable_s_name() {
+    let refusal = Some("KESTRIKE_CELL_STEP: this entry takes no step gate");
+    for value in ["3,4", ""] {
+        let step = |name: &str| (name == "KESTRIKE_CELL_STEP").then(|| value.into());
+        assert_eq!(stepped(&step), refusal, "{value:?}");
+    }
+    assert_eq!(stepped(&unset), None);
+    let other = |name: &str| (name == "KESTRIKE_CELL_SHAPE").then(|| "3,4".into());
+    assert_eq!(stepped(&other), None);
 }
 
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.

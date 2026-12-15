@@ -89,6 +89,31 @@ fn the_stand_refuses_its_directory_s_name_once_it_leads_to_another_directory() {
     assert_eq!(entries, 0, "nothing is made in the other directory");
 }
 
+/// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
+#[test]
+fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let figures = serde_json::json!({"reads": 7});
+    let seen = volume.benched(|bench| {
+        let seen = (bench.unstopped, bench.io.clone());
+        (bench.unstopped, bench.io) = (true, Some(figures.clone()));
+        seen
+    });
+    assert_eq!(
+        seen,
+        (false, None),
+        "the bench starts from the stand's state"
+    );
+    assert!(volume.unstopped);
+    assert_eq!(volume.io, Some(figures));
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    assert_eq!(volume.draw(), Err(unproven));
+}
+
 /// A stand that an unproven driver stop left refuses its draw and every stretch of the capture tenure, and hands the cell's bench the same state, so the five phases start no driver over the arena either; the state stands behind both.
 #[test]
 fn a_stand_behind_an_unproven_stop_starts_no_driver_in_either_arm() {
