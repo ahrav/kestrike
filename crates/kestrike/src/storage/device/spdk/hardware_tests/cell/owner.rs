@@ -1781,7 +1781,7 @@ fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
 
 fn clear(root: &File, names: &[std::ffi::CString]) -> Result<(), Cut> {
     for name in names {
-        // SAFETY: `name` owns the NUL-terminated string for the duration of the `unlinkat` call.
+        // SAFETY: `name.as_ptr()` must point to a live NUL-terminated string, and `root`'s directory descriptor must remain open until `unlinkat` returns.
         if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
             let error = std::io::Error::last_os_error();
             return Err(Cut::new(format!("soak-store {:?}", error.kind())));
