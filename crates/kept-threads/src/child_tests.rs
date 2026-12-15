@@ -1167,6 +1167,50 @@ fn a_start_fails_where_its_first_wait_is_refused() {
     );
 }
 
+/// A listener holds the start's first wait until the child has exited and
+/// answers it with `EPERM`. The handoff's wait runs in the kernel and
+/// reaps the child.
+#[test]
+fn a_start_whose_first_wait_fails_reaps_an_exited_child_at_its_handoff() {
+    let id = "child::tests::a_start_whose_first_wait_fails_reaps_an_exited_child_at_its_handoff";
+    run(id, DEADLINE, || {
+        let polled = u64::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+        let mut polls = 0;
+        let attended = attending(id, listened(libc::SYS_waitid), move |notice| {
+            if notice.data.args[3] != polled {
+                return Ok(continued());
+            }
+            polls += 1;
+            if polls > 1 {
+                return Ok(continued());
+            }
+            let record = format!("/proc/self/fdinfo/{}", notice.data.args[1]);
+            let record = fs::read_to_string(record)
+                .map_err(|error| format!("the waited descriptor's record is unread: {error}"))?;
+            let pid = record
+                .lines()
+                .find_map(|line| line.strip_prefix("Pid:"))
+                .and_then(|pid| pid.trim().parse().ok())
+                .ok_or_else(|| format!("the waited descriptor names no process: {record}"))?;
+            exits(pid);
+            Ok(failure(libc::EPERM))
+        });
+        let before = (open_descriptors(), signals_sent());
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let after = (open_descriptors(), signals_sent());
+        let Err(error) = started else {
+            panic!("a start whose first wait fails returns a supervisor");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        let text = error.to_string();
+        assert!(text.starts_with("make the first wait for child "), "{text}");
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(after, before, "{text}");
+        assert_eq!(unreaped(), 0, "the handoff's wait reaped the child");
+        assert!(childless(), "the start leaves its child unreaped: {text}");
+    });
+}
+
 fn placed_at_zero(held: RawFd) {
     // SAFETY: `dup2` takes both descriptors by value. It makes descriptor
     // 0 a duplicate of `held`, which stays open across the call.
