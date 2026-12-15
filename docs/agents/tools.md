@@ -2488,8 +2488,10 @@ a stop is the close of the stop end, a further byte on it, or a SIGHUP,
 SIGINT or SIGTERM to the tool. The thread that starts the command reads, once and ahead of its fork,
 a flag that the tool sets behind its read of a stop: a stop whose flag that read finds starts no
 child, and a child that the thread forks before the flag is set takes the SIGKILL of a stop during the start. A stop during the start sends SIGKILL, through a process
-descriptor, to the child that reported its process ID from its last hook ahead of `execve`, and with
-`--group` to its group as soon as that child reads as running. A poll of that descriptor that fails
+descriptor, to the child that reported its process ID from its last hook ahead of `execve`. With
+`--group` the child's group takes SIGKILL once the start has returned that child: until then the
+thread that started it reaps a child whose `execve` failed, and the ID of a reaped child names no
+group of the tool's. A poll of that descriptor that fails
 leaves the answer to a `waitid` that keeps the child unreaped, and a `waitid` that reads no child or
 fails sends no SIGKILL at that look. The tool reaps that child once
 the start returns it, within 10 seconds of the first SIGKILL; with `--group` it first keeps the
@@ -2512,7 +2514,7 @@ signal, and the tool writes 125 where a member runs 10 seconds behind the SIGKIL
 command's own status, so its status line comes behind the end of every member;
 `timeout --foreground` leaves each batch worker in that group. The two paths where the tool cannot
 hold the child by a process descriptor, or its wait on that descriptor fails, wait for the leader's
-end unreaped and drain its group the same way ahead of their 125, and send a signal by ID only while a wait that reaps nothing reads the child as running. Both keep the deadline of their SIGKILL at 60 seconds behind the stop signal, and the wait-error path keeps a SIGKILL that the failed wait had already sent and its 10-second reap bound. At the bound of the reap behind a SIGKILL the tool takes one more look at the process descriptor. Behind the reap the tool writes the command's status and a line feed to the status end in one
+end unreaped and drain its group the same way ahead of their 125. Each signal that the tool sends by ID goes to a child it holds unreaped or to the group that child leads: from the start's return the tool is that child's one waiter and reaps it behind its last signal, so neither ID names another process. Both keep the deadline of their SIGKILL at 60 seconds behind the stop signal, and the wait-error path keeps a SIGKILL that the failed wait had already sent and its 10-second reap bound. At the bound of the reap behind a SIGKILL the tool takes one more look at the process descriptor. Behind the reap the tool writes the command's status and a line feed to the status end in one
 write that does not block, 128 plus the signal's number for a command that a signal ended and 125
 for an end it did not read, and closes the status end. It then waits for the close of the stop end,
 reading and dropping each byte that comes ahead of it, and exits with that status, or with 125 where
@@ -2534,12 +2536,14 @@ the first signal, else with its own code.
 The script itself signals no process and waits for no process ID: the stop goes to the supervisor
 through the tool's process descriptor, and the read of the status ends at the tool's status line or
 at the end of the status pipe, which the script reads as 125 with
-`measure.sh: reach-measure hold gave no status`. So a SIGHUP, SIGINT or SIGTERM to the script alone
+`measure.sh: reach-measure hold gave no status`. A holder that Bash reaped ahead of the move of its
+ends reads the same way: Bash unsets the coprocess's array and closes both of its descriptors when
+it reaps an ended coprocess, and `held` takes a move that fails as a missing status line. So a SIGHUP, SIGINT or SIGTERM to the script alone
 stops a start, as one to the script's process group does, a terminal's interrupt among them, and the
 script ends with the code of the signal it took once the supervisor has ended, inside the
 supervisor's grace of 30 seconds and its reap of 10 seconds, or with 125 where the supervisor ended
-with 125. A second signal changes neither the stop nor the status. A SIGHUP, SIGINT or SIGTERM to the
-group reaches the supervisor and the tool as well, members of that group. Bash starts a coprocess
+with 125 or the tool gave no status line. A second signal changes neither the stop nor the status. A SIGHUP, SIGINT or SIGTERM to the
+group reaches the supervisor, the tool and the tool's launcher as well, members of that group. Bash starts a coprocess
 with SIGQUIT ignored while job control is off, so the coprocess sets SIGQUIT to ignored
 (`trap "" QUIT`) and replaces its subshell with the tool's launcher through `exec`; the tool, its
 command and the build each launcher makes take SIGINT as the script inherited it and ignore SIGQUIT.
@@ -2549,7 +2553,7 @@ as theirs. `held` writes the grant from a subshell, `(printf g >&"$end")`, so a 
 exited ends the subshell with SIGPIPE and the script goes on to read the end of the status pipe; a
 signal whose trap closes the stop end ahead of that write leaves the grant unwritten. A signal that
 Bash keeps behind the coprocess's start and ahead of the grant starts no command. A signal that Bash
-reads ahead of a start's `held` ends the script with its code and starts no tool. Four limits stand.
+reads ahead of a start's `held` ends the script with its code and starts no tool. Five limits stand.
 The stop signal of `reach-measure hold` goes to the supervisor's launcher alone, by its process
 descriptor, and where it arrives ahead of the launcher's `exec` of the tool it ends the
 launcher's shell alone: the build check it started runs on to its end and no command starts, as in
@@ -2561,7 +2565,11 @@ signal and its 125 10 seconds later. The fourth limit is Bash's own: while Bash 
 for a command substitution it keeps a SIGINT in a flag of that wait, and a SIGINT that arrives behind
 its last read of the flag queues no trap, so the script goes on as if that signal had not come. The
 capture of `mktemp`'s answer is such a wait under the traps of the first start; the script builds
-the argument of `batches` ahead of its traps, with no command substitution. The exit trap, which
+the argument of `batches` ahead of its traps, with no command substitution. The fifth limit is the
+tool's own launcher, a member of the script's group: a signal to that group that ends the launcher
+ahead of its `exec` of the tool, during its build among them, ends the status pipe with no line, so
+no command starts and the script ends with 125 and `measure.sh: reach-measure hold gave no status`
+in place of the signal's code. The exit trap, which
 stands from the creation of the answer's directory to its removal, sets the three signals to `:`, a
 handler that does nothing, as its first command and then attempts the removal. Its `rm` starts with
 the three signals at their default action, unless the script inherited them as ignored, so a signal
