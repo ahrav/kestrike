@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 88] = [
+pub const KINDS: [(&str, &str); 89] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -692,6 +692,10 @@ pub const KINDS: [(&str, &str); 88] = [
             "fn held_first() {\n    crate::exact_child::run(\n        hold(spawn_quiet()),\n        { crate::exact_child::run(id, deadline, body); deadline },\n        body,\n    );\n}\n",
         ),
         "2|run, 3|run|crate::exact_child, 9|run, 11|run",
+    ),
+    (
+        "fn retaken() {\n    let g = spawn_quiet();\n    let kept = {\n        #[cfg(all())] let g = spawn_quiet();\n        g\n    };\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "8|run",
     ),
 ];
 
