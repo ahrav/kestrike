@@ -9831,9 +9831,9 @@ fn sent(status: &str, signal: libc::c_int) -> Option<Sent> {
     let one = |field: &str| {
         let mut values = status.lines().filter_map(|line| line.strip_prefix(field));
         let value = values.next()?;
-        values.next().is_none().then_some(value)
+        values.next().is_none().then_some(value)?.strip_prefix('\t')
     };
-    let (state, pending) = (one("State:\t")?, one("ShdPnd:\t")?);
+    let (state, pending) = (one("State:")?, one("ShdPnd:")?);
     let whole = pending.len() == 16 && pending.bytes().all(|digit| digit.is_ascii_hexdigit());
     let pending = u64::from_str_radix(pending, 16).ok().filter(|_| whole)?;
     let bit = u32::try_from(signal).ok()?.checked_sub(1)?;
@@ -9886,21 +9886,20 @@ fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: 
     let pid = libc::pid_t::try_from(pid).unwrap();
     assert!(pid > 1, "{case}: the child's number");
     // SAFETY: `pid` names the caller's unreaped child.
-    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
-    assert_eq!(sent, 0, "{case}: the signal");
+    let killed = unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(killed, 0, "{case}: the signal");
     // The poll waits for SIGTERM's shared pending bit to clear or for `State:` to report `Z (zombie)`.
     loop {
         let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
         let read = status.as_deref().ok();
-        let read = read.and_then(|status| self::sent(status, libc::SIGTERM));
+        let read = read.and_then(|text| sent(text, libc::SIGTERM));
         if matches!(read, Some(Sent::Taken | Sent::Ended)) {
             break;
         }
         let waited = began.elapsed() < STALL_LIMIT;
-        let refused = status.err().map(|error| error.kind());
         assert!(
             waited,
-            "{case}: the child's signal stays pending: {read:?}, the status's read: {refused:?}"
+            "{case}: the child's status shows the signal neither taken nor the child ended: {read:?} from {status:?}"
         );
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -10069,12 +10068,20 @@ fn the_stalled_case_s_signal_reads_taken_only_from_one_whole_status_whose_shared
         assert_eq!(sent(&text, TERM), read, "{state} {shared}");
     }
     let whole = status("S (sleeping)", "0000000000000000");
-    for field in ["State:", "ShdPnd:"] {
+    for (field, other) in [
+        ("State:", "State: Z (zombie)"),
+        ("ShdPnd:", "ShdPnd: 0000000000004000"),
+    ] {
         let named = |line: &&str| line.starts_with(field);
         let lacking: Vec<&str> = whole.lines().filter(|line| !named(line)).collect();
         assert_eq!(sent(&lacking.join("\n"), TERM), None, "no {field} line");
         let twice = format!("{whole}{}\n", whole.lines().find(named).unwrap());
         assert_eq!(sent(&twice, TERM), None, "two {field} lines");
+        for both in [format!("{whole}{other}\n"), format!("{other}\n{whole}")] {
+            assert_eq!(sent(&both, TERM), None, "{other} beside the field's line");
+        }
+        let spaced = whole.replace(&format!("{field}\t"), &format!("{field} "));
+        assert_eq!(sent(&spaced, TERM), None, "{field} and a space");
     }
     let ends = status("S (sleeping)", "8000000000000001");
     let signals = [
@@ -10095,6 +10102,20 @@ fn the_stalled_case_s_signal_reads_taken_only_from_one_whole_status_whose_shared
         matches!(read, Some(Sent::Pending | Sent::Taken)),
         "{read:?}: {own}"
     );
+    let source = include_str!("commands_tests.rs");
+    let driver = &source[source.find("\nfn term_behind_a_page(").unwrap()..];
+    let driver = &driver[..driver.find("\n}\n").unwrap()];
+    let order = [
+        "libc::kill(pid, libc::SIGTERM)",
+        "sent(text, libc::SIGTERM)",
+        "if matches!(read, Some(Sent::Taken | Sent::Ended)) {\n            break;",
+    ];
+    for step in order {
+        assert_eq!(driver.matches(step).count(), 1, "{step}");
+    }
+    let places = order.map(|step| driver.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    assert!(driver.ends_with("\n    }\n    PAGE"), "the driver's end");
 }
 
 #[test]
