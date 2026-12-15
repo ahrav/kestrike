@@ -2135,6 +2135,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         AtTheStop,
         InsideTheRefusalInstall,
         OverLimitBehindAPlainFirstError,
+        SpareBytesAtTheStopBehindARefusedSpareLink,
     }
     let rows = [
         Arrives::ReplacedAtTheFirstPublish,
@@ -2148,12 +2149,13 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         Arrives::AtTheStop,
         Arrives::InsideTheRefusalInstall,
         Arrives::OverLimitBehindAPlainFirstError,
+        Arrives::SpareBytesAtTheStopBehindARefusedSpareLink,
     ];
     for row in rows {
         let setup = owner_setup();
         let opens = AtomicU32::new(0);
         let planted = Planted::default();
-        let spare = std::sync::Mutex::new(None);
+        let spare = Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
         let first = std::sync::Mutex::new(Vec::new());
         let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
@@ -2162,6 +2164,14 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         }
         let stopping = matches!(row, Arrives::AtTheStop | Arrives::InsideTheRefusalInstall);
         let mut at_stop = stopping.then(|| arrival(&setup.state, OTHER, &planted));
+        let unlinked = row == Arrives::SpareBytesAtTheStopBehindARefusedSpareLink;
+        let mut spare_at_stop = unlinked.then(|| {
+            (
+                Arc::clone(&spare),
+                setup.state.clone(),
+                Arc::clone(&planted),
+            )
+        });
         let stood = Arc::new(std::sync::Mutex::new(None));
         let (seen, name) = (Arc::clone(&stood), setup.state.join("cell-open.1"));
         rig.watch = Some(Box::new(move |control| {
@@ -2169,6 +2179,11 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                 return;
             }
             *seen.lock().unwrap() = std::fs::read(&name).ok();
+            if let Some((offered, dir, planted)) = spare_at_stop.take() {
+                let own = offered.lock().unwrap().clone();
+                let own = own.expect("the premise: the accepted line's publish");
+                arrival(&dir, &own, &planted)();
+            }
             match at_stop.take() {
                 Some(arrive) if row == Arrives::AtTheStop => arrive(),
                 Some(arrive) => state::PLACING.set(Some(Box::new(arrive))),
@@ -2243,6 +2258,10 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                     arrival(dir, &[bytes, TAIL].concat(), &planted)();
                     Err(io::Error::other("behind the rename"))
                 }
+                Arrives::SpareBytesAtTheStopBehindARefusedSpareLink => {
+                    state::REFUSED.set(Some(libc::ENOSPC));
+                    Err(io::Error::other("ahead of the rename"))
+                }
             }
         };
         let run = Run {
@@ -2264,9 +2283,9 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         let first = first.lock().unwrap().clone();
         let grown = [first.as_slice(), TAIL].concat();
         let expected = match row {
-            Arrives::SpareBytesAtTheFirstPublish | Arrives::SpareBytesBehindAPlainFirstError => {
-                spare.as_slice()
-            }
+            Arrives::SpareBytesAtTheFirstPublish
+            | Arrives::SpareBytesBehindAPlainFirstError
+            | Arrives::SpareBytesAtTheStopBehindARefusedSpareLink => spare.as_slice(),
             Arrives::AcceptedBytesAtTheFirstLinkBehindAFailedSync
             | Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync
             | Arrives::AcceptedBytesInsideTheSpareInstall => first.as_slice(),
@@ -2293,6 +2312,18 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                 stood.as_deref(),
                 Some(spare.as_slice()),
                 "{label}: this writer's spare stands as the driver stops"
+            );
+        }
+        if unlinked {
+            assert_eq!(
+                *stood.lock().unwrap(),
+                None,
+                "{label}: no entry stands as the driver stops, so this writer linked no spare"
+            );
+            let refused = "cell-open.1's cleanup: StorageFull";
+            assert!(
+                (tenured.reason.as_deref()).is_some_and(|why| why.contains(refused)),
+                "{label}: the spare's link is refused"
             );
         }
         assert_eq!(
