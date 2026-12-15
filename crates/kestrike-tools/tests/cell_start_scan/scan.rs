@@ -344,30 +344,41 @@ macro_rules! attributes {
     };
 }
 
-/// A false `cfg` removes a statement under a `cfg` or `cfg_attr` attribute, so `removable` holds
-/// for such a statement. The parser keeps the outer attributes of an `Expr::Verbatim` or an
-/// `Item::Verbatim` among its tokens; `removable` parses those leading `#[...]` tokens and holds
-/// where they fail to parse.
+/// `removable` reads a statement's syntax alone. A false `cfg` removes a statement, so `removable`
+/// holds for a statement with an attribute named `cfg` or `cfg_attr`. An attribute macro can expand
+/// an item to an empty token stream. The parser keeps the outer attributes of an
+/// `Expr::Verbatim` or an `Item::Verbatim` among its tokens; `removable` parses those leading
+/// `#[...]` tokens and holds where they fail to parse.
 ///
-/// The parser represents a standalone braced macro as `Stmt::Macro` with `semi_token` set to
-/// `None`. The expansion of such a macro can be an empty statement list, so `removable` holds for
-/// it as for a statement that a false `cfg` removes.
+/// A macro statement with no semicolon can expand to an empty statement list, so `removable` holds
+/// for it. The parser represents one in braces as `Stmt::Macro` with `semi_token` set to `None`,
+/// and one in parentheses or brackets as `Stmt::Expr` with an `Expr::Macro` and no semicolon. A
+/// macro statement with a semicolon takes the `cfg` rule.
 fn removable(stmt: &Stmt) -> bool {
     use syn::Item;
+    let leading = |tokens: &TokenStream| {
+        let leading = |input: syn::parse::ParseStream| {
+            let attrs = input.call(syn::Attribute::parse_outer)?;
+            input.parse::<TokenStream>().map(|_| attrs)
+        };
+        leading.parse2(tokens.clone())
+    };
     let attrs: &[syn::Attribute] = match stmt {
         Stmt::Local(local) => &local.attrs,
         Stmt::Macro(mac) if mac.semi_token.is_none() => return true,
+        Stmt::Expr(Expr::Macro(_), None) => return true,
         Stmt::Macro(mac) => &mac.attrs,
-        Stmt::Item(Item::Verbatim(tokens)) | Stmt::Expr(Expr::Verbatim(tokens), _) => {
-            let leading = |input: syn::parse::ParseStream| {
-                let attrs = input.call(syn::Attribute::parse_outer)?;
-                input.parse::<TokenStream>().map(|_| attrs)
-            };
-            let attrs = leading.parse2(tokens.clone());
-            return attrs.is_err() || attrs.is_ok_and(|attrs| gated(&attrs));
+        Stmt::Item(Item::Verbatim(tokens)) => {
+            return leading(tokens).map_or(true, |attrs| !attrs.is_empty());
         }
-        Stmt::Item(item) => attributes!(item, Item: Const Enum ExternCrate Fn ForeignMod Impl
-            Macro Mod Static Struct Trait TraitAlias Type Union Use),
+        Stmt::Expr(Expr::Verbatim(tokens), _) => {
+            return leading(tokens).map_or(true, |attrs| gated(&attrs));
+        }
+        Stmt::Item(item) => {
+            let attrs: &[syn::Attribute] = attributes!(item, Item: Const Enum ExternCrate Fn
+                ForeignMod Impl Macro Mod Static Struct Trait TraitAlias Type Union Use);
+            return !attrs.is_empty();
+        }
         Stmt::Expr(expr, _) => attributes!(expr, Expr: Array Assign Async Await Binary Block
             Break Call Cast Closure Const Continue Field ForLoop Group If Index Infer Let Lit Loop
             Macro Match MethodCall Paren Path Range RawAddr Reference Repeat Return Struct Try
