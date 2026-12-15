@@ -783,8 +783,9 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         Ok(false) => refused,
         Err(unread) => unread,
     };
-    if named(&candidate)? != install {
-        let refused = foreign("corpus.new");
+    let offered = named(&candidate);
+    if !offered.as_ref().is_ok_and(|found| *found == install) {
+        let refused = offered.err().unwrap_or_else(|| foreign("corpus.new"));
         return Err(match named(&current) {
             Ok(found) if found == install => with_record(refused),
             Ok(_) => refused,

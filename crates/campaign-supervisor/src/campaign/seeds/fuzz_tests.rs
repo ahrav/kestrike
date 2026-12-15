@@ -4996,6 +4996,83 @@ fn a_swap_that_reads_its_merge_at_corpus_behind_its_first_lookup_leaves_a_record
     }
 }
 
+/// Another party moves `corpus` to `corpus.old` and `corpus.new` to
+/// `corpus` at the swap's first lookup, and that lookup finds a file or
+/// a symlink at `corpus.new`, or fails. The swap must return the
+/// lookup's error and write `merged <inode>`, and when `corpus.new` is
+/// vacant the next start must hold with the original at `corpus.old`.
+#[test]
+fn a_swap_whose_first_lookup_finds_no_directory_or_fails_records_the_merge_it_reads_at_corpus() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for leg in ["file", "symlink", "unread"] {
+        let merged = merged_root(&root);
+        let new = root.join("corpus.new");
+        let (mut backup, mut placed) = (backed_up_at_check(&root, 1), false);
+        let observe = move |step| {
+            backup(step);
+            if step == Step::Check && !placed {
+                placed = true;
+                match leg {
+                    "file" => std::fs::write(&new, "theirs").unwrap(),
+                    "symlink" => std::os::unix::fs::symlink("corpus", &new).unwrap(),
+                    _ => {}
+                }
+            }
+        };
+        let script = crate::step::Script {
+            nth: (leg == "unread").then_some((Step::Check, 0, Outcome::Errno(libc::EIO))),
+            observe: Some(Box::new(observe)),
+            ..Default::default()
+        };
+        let refused = swapped_under(script, &root, &merged)
+            .expect("the swap returns")
+            .expect_err("a swap whose first lookup finds no merge replaces a corpus");
+        let (lookup, left): (io::Error, &[&str]) = match leg {
+            "unread" => (
+                io::Error::from_raw_os_error(libc::EIO),
+                &["corpus", "corpus.old", "corpus.swap"],
+            ),
+            _ => (
+                io::Error::new(io::ErrorKind::InvalidData, "corpus.new is no directory"),
+                &["corpus", "corpus.new", "corpus.old", "corpus.swap"],
+            ),
+        };
+        assert_eq!(
+            (
+                refused.kind(),
+                refused.to_string(),
+                names(&root),
+                std::fs::read_to_string(root.join("corpus.swap")).ok()
+            ),
+            (
+                lookup.kind(),
+                lookup.to_string(),
+                left.iter().map(|name| (*name).to_owned()).collect(),
+                Some(Swap::Merged(merged.identity().1).text())
+            ),
+            "{leg}: the refusal, the root's names and the record behind the swap"
+        );
+        if leg != "unread" {
+            std::fs::remove_file(root.join("corpus.new")).unwrap();
+        }
+        let before = standing(&root);
+        let held = recovered(&root).map_err(|held| held.kind());
+        assert_eq!(
+            held,
+            Err(io::ErrorKind::InvalidData),
+            "{leg}: the next start"
+        );
+        assert_eq!(
+            standing(&root),
+            before,
+            "{leg}: the next start changed the root"
+        );
+        assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"), "{leg}");
+        assert_eq!(snapshot(&root.join("corpus")), corpus("merged"), "{leg}");
+    }
+}
+
 /// When the swap refuses `corpus.new`, it returns `InvalidData` and
 /// reports the error from a failed `merged <inode>` write. A failed
 /// staged-file sync leaves `.corpus.swap.tmp`; a failed root sync after

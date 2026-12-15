@@ -1342,9 +1342,12 @@ A run goes through these steps:
    syncs the root again; where the read or the write failed,
    it removes no record. A swap renames nothing and has written no
    record at three exits: where its first read of `corpus.new/` gives
-   another directory than the merged one or none; and, where that read
-   gives the merged directory, where its read of `corpus/` behind it
-   gives the merged directory itself or finds no directory there. At
+   another directory than the merged one or none, finds an entry that
+   is no directory, or fails; and, where that read gives the merged
+   directory, where its read of `corpus/` behind it gives the merged
+   directory itself or finds no directory there. The first exit's
+   error is the refusal of `corpus.new/` where its read gave a
+   directory or none, and that read's own error otherwise. At
    the first exit it reads `corpus/`: where
    that read gives another directory or none, it ends with no record
    written; where the read fails, it ends with that read's error named
@@ -1355,23 +1358,34 @@ A run goes through these steps:
    parse or whose read fails included, stays as it is; then the swap
    ends. So another party's exchange of `corpus/` and `corpus.new/` at
    the swap's first read, or its move of `corpus/` to `corpus.old/` and
-   of `corpus.new/` to `corpus/`, leaves a record behind the swap. Where
+   of `corpus.new/` to `corpus/`, leaves a record behind the swap, also
+   where that party puts a file at `corpus.new/`. Where
    its record is published, the next start ends with exit 4 where a
    directory stands at `corpus.old/` or at `corpus.new/`, or where
-   `corpus/` gives another directory or none. A write that fails or
-   is killed behind its publication, at its check of the published name
-   or at the root's sync, leaves the record standing until a power
-   loss, which can take the record's rename back. One that fails ahead
-   of it, at the removal of a staged file a cut left, at the staged
+   `corpus/` gives another directory or none. A write that is killed
+   behind its publication, or that fails at the root's sync behind a
+   check of the published name that passed, leaves the record standing
+   until a power loss, which can take the record's rename back. A write
+   whose check of the published name fails leaves what stands at
+   `corpus.swap` then: the record where the check's read alone failed,
+   another file where one took the staged or the published name, and
+   none where the name is vacant; the next start reads that entry as
+   it reads any record. One that fails ahead
+   of its publication, at the removal of a staged file a cut left, at the staged
    file's create, write or sync or at its rename, leaves no record at
    each of the three exits, and so does a kill ahead of that rename.
-   The swap writes none either where a read ahead of its record of both
-   directories fails: its first read of `corpus.new/`, which ends the
-   swap with that read's error, its read of `corpus/` behind it, or an
-   exit's read of `corpus.swap`. Where no record stood, the next start
-   is then one with no record: a limit, since that start removes an
-   original that another party's renames left at `corpus.old/` or
-   `corpus.new/`. A
+   The swap writes none either where a step ahead of its record of both
+   directories fails: its sync of the merged directory's file system,
+   its open of the root, its read of `corpus/`, or an exit's read of
+   `corpus.swap`. Where no record stood, the next start is then one
+   with no record: a limit, since that start keeps the directory at
+   `corpus/`, or restores the one at `corpus.old/` where `corpus/` is
+   vacant, and removes a directory beside it at `corpus.old/` or
+   `corpus.new/`, an original that another party's renames left there
+   included. Behind that party's move of `corpus.new/` to `corpus.old/`
+   and of `corpus/` to `corpus.new/` at the swap's first read, the
+   first exit reads a vacant `corpus/` and writes no record, and the
+   next start restores the merged directory and removes the original. A
    symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4
