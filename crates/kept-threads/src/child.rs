@@ -585,8 +585,7 @@ impl ExactChild {
             return true;
         }
         self.settled = true;
-        let until = Instant::now() + GRACE;
-        if self.child().reaped_by(until) {
+        if self.child().reaped_within(GRACE) {
             return true;
         }
         if accepted {
