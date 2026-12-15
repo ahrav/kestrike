@@ -23,6 +23,7 @@ use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
+use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
@@ -42,6 +43,12 @@ pub(crate) struct Cased(pub(crate) Binder);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(Cased(binder)))
+}
+
+/// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
+/// as: the gate fixture's own pair.
+pub(crate) fn demanded() -> Pair {
+    crate::storage::gate_fixture::own()
 }
 
 impl Reads for Cased {
@@ -366,7 +373,7 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities: std::collections::VecDeque::new(),
-        pair: crate::storage::gate_fixture::own(),
+        pair: demanded(),
         records: None,
         failed: None,
         closed: 0,
@@ -382,13 +389,13 @@ fn tenure(
     };
     let gated = Gated {
         ordinal,
-        pair: crate::storage::gate_fixture::own(),
+        pair: demanded(),
         local: crate::bind::FreshRecords {
             lock: &lock.0,
             host: records.host,
             metadata: records.metadata,
             binding: local_binding(&lock.0),
-            key: crate::storage::gate_fixture::own().key,
+            key: demanded().key,
         },
         shape,
         pattern,

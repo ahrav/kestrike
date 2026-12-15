@@ -12,10 +12,11 @@
 use std::path::PathBuf;
 
 use super::super::cell::binding::{Host, OwnerLock};
-use super::super::cell::commands::{self, Var, told};
+use super::super::cell::commands::{Var, own_euid, ruled, told};
 use super::super::cell::inputs::{Base, Reader, placed};
 use super::super::cell::measure::tagged;
 use super::super::cell::tools::Printed;
+use super::commands::{demanded, usage};
 use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
 use crate::failover::record::{Binding, LocalRecord};
@@ -26,12 +27,14 @@ pub(crate) const INSTANCE: &str = "INSTANCE";
 pub(crate) const VOLUME: &str = "VOLUME";
 pub(crate) const ATTACHMENT: &str = "ATTACHMENT";
 
-/// Why [`laid`] wrote nothing.
+/// Why [`laid`] did not report a record laid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unlaid {
-    /// The state directory holds an `authority` entry: a record that reads, or one the local source refuses.
+    /// The local record's directory check refused the state directory, ahead of any look at the entry.
+    Directory(String),
+    /// The state directory holds an `authority` entry: a record that reads, or an entry the local source refuses.
     Standing(String),
-    /// The repository's writer refused the record.
+    /// The repository's writer returned an error. The entry may stand where the writer failed behind its rename.
     Unwritten(String),
 }
 
@@ -39,28 +42,34 @@ pub(crate) enum Unlaid {
 ///
 /// # Errors
 ///
-/// `Standing` where the local source reads a record or refuses the entry it finds, with the directory as it stood;
-/// `Unwritten` where `OwnerLock::persist_local` refuses the write.
+/// `Directory` where the local record's directory check refuses the state directory; `Standing` where the local
+/// source reads a record or refuses the entry it finds, with the directory as it stood; `Unwritten` where
+/// `OwnerLock::persist_local` returns an error.
 pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), Unlaid> {
+    let shown = |error: &dyn std::fmt::Debug| format!("{error:?}");
+    (lock.check_authority_directory()).map_err(|refused| Unlaid::Directory(shown(&refused)))?;
     match LocalSource::local(&*lock) {
         Err(Local::Absent) => {}
         Ok(_) => return Err(Unlaid::Standing("a record that reads".to_owned())),
-        Err(refused) => return Err(Unlaid::Standing(format!("{refused:?}"))),
+        Err(refused) => return Err(Unlaid::Standing(shown(&refused))),
     }
-    (lock.persist_local(record)).map_err(|error| Unlaid::Unwritten(format!("{error:?}")))
+    (lock.persist_local(record)).map_err(|error| Unlaid::Unwritten(shown(&error)))
 }
 
-/// `record` is the local record of `binding` under `pair`, or `None` for a pair whose host ID is zero.
-pub(crate) fn record(binding: Binding, pair: Pair) -> Option<LocalRecord> {
+/// `record` is the local record of `binding` under `pair`.
+pub(crate) fn record(binding: Binding, pair: Pair) -> LocalRecord {
     LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes()))
+        .expect("a pair's host ID is nonzero, so the first draw gives the record")
 }
 
 /// `stated` reads the state directory and the record the command lays under `pair`.
 ///
 /// # Errors
 ///
-/// The name of the word that is unset, is not UTF-8 or names a value the record cannot hold, with the rule.
-fn stated(var: Var<'_>, pair: Pair) -> Result<(PathBuf, LocalRecord), String> {
+/// The variable's name for a word that is unset or not UTF-8 and for a state path the reader refuses; the name
+/// with its rule for a value the record cannot hold; `device-directory view <kind>` where the cell's device
+/// directory does not read.
+pub(crate) fn stated(var: Var<'_>, pair: Pair) -> Result<(PathBuf, LocalRecord), String> {
     let reader = Reader(var);
     let (state, unread) = reader.state(&placed)?;
     if let Some(kind) = unread {
@@ -80,17 +89,23 @@ fn stated(var: Var<'_>, pair: Pair) -> Result<(PathBuf, LocalRecord), String> {
         let rule = "the volume's ID, vol- and 1 to 17 lowercase hexadecimal digits";
         return Err(named(VOLUME, rule));
     }
-    let record = record(binding, pair).ok_or("the pair's host ID is zero")?;
-    let rule = "the control-plane attachment ID, an identifier of 1 to 63 bytes";
+    let record = record(binding, pair);
+    // The instance and the volume passed rules at least as narrow as the record's above, so an identifier the
+    // record's encoding refuses here is the attachment's.
+    let rule = "the control-plane attachment ID, 1 to 63 bytes of ASCII letters, digits and -_:./";
     (record.encode()).map_err(|_| named(ATTACHMENT, rule))?;
     Ok((state, record))
 }
 
 /// `prepared` lays the record of the three words under `pair` in the state directory, for the caller
-/// `(owner, (euid, host))`, prints the line `AUTHORITY` with the binding it laid to `out`, and returns the
-/// command's exit status: 0 for a record laid and its line printed, 1 for a standing record, a lock that is held, a
-/// refused write or a line that did not print, and 2 for a word the command cannot take or a state directory the
-/// cell's rule refuses.
+/// `(owner, (euid, host))`: `owner` is the user the cell's rule demands of the state directory. It prints the line
+/// `AUTHORITY` with the binding it laid to `out`, and returns the command's exit status:
+///
+/// - 0 for a record laid and its line printed;
+/// - 1 for a standing `authority` entry, an owner lock the command cannot take, a state directory the local
+///   record's check refuses, a write that returned an error, or a line that did not print;
+/// - 2 for a word the command cannot take, a caller that is not root in the host's PID namespace, or a state
+///   directory the cell's rule refuses.
 pub(crate) fn prepared(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
@@ -99,9 +114,9 @@ pub(crate) fn prepared(
 ) -> i32 {
     let (state, record) = match stated(var, pair) {
         Ok(stated) => stated,
-        Err(why) => return super::commands::usage(&why),
+        Err(why) => return usage(&why),
     };
-    // `ruled` reads the state path of its `Base` and no other member.
+    // `ruled` reads `base.state` alone.
     let base = Base {
         run: String::new(),
         cycle: 0,
@@ -112,8 +127,8 @@ pub(crate) fn prepared(
         wc_manifest: PathBuf::new(),
         launch: None,
     };
-    if let Err(why) = commands::ruled(&base, owner, caller) {
-        return super::commands::usage(&why);
+    if let Err(why) = ruled(&base, owner, caller) {
+        return usage(&why);
     }
     let failed = |why: String| {
         told(format_args!("{why}"));
@@ -136,6 +151,7 @@ pub(crate) fn prepared(
                 Err(error) => failed(format!("standard output: {:?}", error.kind())),
             }
         }
+        Err(Unlaid::Directory(refused)) => failed(format!("the state directory: {refused}")),
         Err(Unlaid::Standing(found)) => failed(format!(
             "the state directory holds an authority record ({found}): prepare lays one once in a cycle, behind \
              the wipe"
@@ -145,7 +161,6 @@ pub(crate) fn prepared(
 }
 
 pub(super) fn prepare_command(var: Var<'_>) -> i32 {
-    let caller = (0, (commands::own_euid(), &Host::system()));
-    let pair = crate::storage::gate_fixture::own();
-    prepared(var, caller, pair, &mut Printed)
+    let caller = (0, (own_euid(), &Host::system()));
+    prepared(var, caller, demanded(), &mut Printed)
 }
