@@ -39,6 +39,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -472,8 +473,18 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let read = held
         .rewind()
         .and_then(|()| (&held).take(9).read_to_end(&mut kept));
-    let _ = fs::remove_file(&planted);
-    let _ = fs::remove_file(&sentinel);
+    let identity = |status: fs::Metadata| (status.dev(), status.ino());
+    let made = held.metadata().map(identity);
+    let named = fs::symlink_metadata(&sentinel).map(identity);
+    if fs::read_link(&planted).is_ok_and(|target| target == sentinel) {
+        let _ = fs::remove_file(&planted);
+    }
+    if made
+        .as_ref()
+        .is_ok_and(|made| named.as_ref().ok() == Some(made))
+    {
+        let _ = fs::remove_file(&sentinel);
+    }
     assert_eq!(
         link.ok().as_deref(),
         Some(sentinel.as_path()),
