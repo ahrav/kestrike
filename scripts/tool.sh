@@ -6,7 +6,7 @@ if [[ ${1-} == --build && -e /proc/self/fd/9 ]]; then
   exec 2>&9 9>&-
 fi
 
-refuse() {
+function refuse {
   printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || true
   [[ ${2-} != --build ]] || printf no-clean-shell || true
   exit 126
@@ -14,45 +14,42 @@ refuse() {
 
 # Both shells check host prerequisites using bash's version and fixed filesystem paths.
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
-  refuse 'bash is older than bash 4.4' "${1-}"
+  \refuse 'bash is older than bash 4.4' "${1-}"
 fi
-[[ -f /usr/bin/env && -x /usr/bin/env ]] || refuse '/usr/bin/env is no executable file' "${1-}"
-[[ -f /bin/bash && -x /bin/bash ]] || refuse '/bin/bash is no executable file' "${1-}"
-[[ -r /proc/self/cmdline ]] || refuse '/proc/self/cmdline is not readable' "${1-}"
-[[ -r /proc/self/environ ]] || refuse '/proc/self/environ is not readable' "${1-}"
+[[ -f /usr/bin/env && -x /usr/bin/env ]] || \refuse '/usr/bin/env is no executable file' "${1-}"
+[[ -f /bin/bash && -x /bin/bash ]] || \refuse '/bin/bash is no executable file' "${1-}"
+[[ -r /proc/self/cmdline ]] || \refuse '/proc/self/cmdline is not readable' "${1-}"
+[[ -r /proc/self/environ ]] || \refuse '/proc/self/environ is not readable' "${1-}"
 
-# Bash 5.2 under nounset reports `${name@a}` of an unset name as an error, so the test reads the attributes
-# of a set name alone.
-allowed() {
-  fields=()
-  for entry in PATH HOME CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
-    LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM; do
-    [[ -z ${!entry+x} || ${!entry@a} != *x* || ${!entry@a} == *[aA]* ]] || fields+=("$entry=${!entry}")
-  done
-}
-
-launch() {
-  [[ $1 != no-clean-shell ]] || exit 126
-  [[ $1 != failed ]] || exit 127
-  [[ $1 == /*/target/tools/*/debug/kestrike-tools ]] || refuse "the build's shell gave no proof of its start"
-  POSIXLY_CORRECT=y
-  [[ :$SHELLOPTS: == *:posix:* ]] || refuse "the build's shell gave no proof of its start"
-  if [[ $2 == x*x* ]]; then
-    POSIXLY_CORRECT=$3
-  else
-    \export -n POSIXLY_CORRECT
+function launch {
+  if [[ -n $1 ]]; then
+    POSIXLY_CORRECT=y
   fi
-  if [[ ${4-} == --fresh-build ]]; then
-    \exec "$5/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:6}"
+  [[ $1 != no-clean-shell ]] || \exit 126
+  [[ $1 != failed ]] || \exit 127
+  if [[ $1 == /*/target/tools/*/debug/kestrike-tools && :$SHELLOPTS: == *:posix:* ]]; then
+    if [[ $2 == x*x* ]]; then
+      POSIXLY_CORRECT=$3
+    else
+      \export -n POSIXLY_CORRECT
+    fi
+    if [[ ${4-} == --fresh-build ]]; then
+      \exec "$5/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:6}"
+    else
+      \exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
+    fi
+    \exit
   fi
-  \exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
-}
+  \refuse "the build's shell gave no proof of its start"
+} || \refuse "the caller's shell holds a readonly function named launch"
 
 # The assignment to `POSIXLY_CORRECT` turns on posix mode, where the special builtins `exec` and `unset` run
 # ahead of a caller's function of the same name, and the backslash keeps each word out of alias expansion.
 # `unset -n` clears a caller's name reference itself before `unset -v` clears a variable with its attributes.
 # When /proc/self/fd/2 exists, the build's shell inherits the caller's standard error on descriptor 9 and
 # /dev/null on descriptor 2. Its standard input is /dev/null, so the caller's input stays whole for the binary.
+# `[[ -R $entry ]]` identifies a name reference before indirect expansion can read its target. Bash 5.2 under
+# nounset reports `${name@a}` of an unset name as an error, so the test reads the attributes of a set name.
 if [[ ${1-} != --build ]]; then
   \launch "$(
     { POSIXLY_CORRECT=y; } 2>/dev/null
@@ -64,16 +61,32 @@ if [[ ${1-} != --build ]]; then
       fi
       \unset -n entry fields
       \unset -v entry fields
-      \allowed
+      fields=()
+      for entry in PATH HOME CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
+        LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM; do
+        [[ -R $entry || -z ${!entry+x} || ${!entry@a} != *x* || ${!entry@a} == *[aA]* ]] ||
+          fields+=("$entry=${!entry}")
+      done
       if [[ ${1-} == --fresh-build ]]; then
         \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
           "${2-}" </dev/null
+      else
+        \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
+          </dev/null
       fi
-      \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
-        </dev/null
     fi
   )" "${POSIXLY_CORRECT+x${POSIXLY_CORRECT@a}}" "${POSIXLY_CORRECT-}" "$@"
+  \exit 126
 fi
+
+function allowed {
+  fields=()
+  for entry in PATH HOME CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
+    LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM; do
+    [[ -R $entry || -z ${!entry+x} || ${!entry@a} != *x* || ${!entry@a} == *[aA]* ]] ||
+      fields+=("$entry=${!entry}")
+  done
+}
 
 fail() {
   printf 'tool.sh: %s\n' "$1" >&2 || true
@@ -243,21 +256,20 @@ prepare() {
 # `/proc/self/cmdline` and `/proc/self/environ` hold this process's start arguments and environment entries as
 # NUL-terminated fields.
 set -uo pipefail
-{ mapfile -d '' lines </proc/self/cmdline; } 2>/dev/null || refuse '/proc/self/cmdline is not readable' --build
-{ mapfile -d '' chunks </proc/self/environ; } 2>/dev/null || refuse '/proc/self/environ is not readable' --build
+{ mapfile -d '' argv </proc/self/cmdline; } 2>/dev/null || refuse '/proc/self/cmdline is not readable' --build
+{ mapfile -d '' envp </proc/self/environ; } 2>/dev/null || refuse '/proc/self/environ is not readable' --build
 set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
-((${#lines[@]} == $#)) || refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
+((${#argv[@]} == $#)) || refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
 for ((at = 0; at < $#; at++)); do
-  [[ ${lines[at]} == "${@:at+1:1}" ]] ||
+  [[ ${argv[at]} == "${@:at+1:1}" ]] ||
     refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
 done
 allowed
-((${#chunks[@]} == ${#fields[@]})) || refuse "/proc/self/environ is not the launcher's list of names" --build
+((${#envp[@]} == ${#fields[@]})) || refuse "/proc/self/environ is not the launcher's list of names" --build
 for ((at = 0; at < ${#fields[@]}; at++)); do
-  [[ ${chunks[at]} == "${fields[at]}" ]] || refuse "/proc/self/environ is not the launcher's list of names" --build
+  [[ ${envp[at]} == "${fields[at]}" ]] || refuse "/proc/self/environ is not the launcher's list of names" --build
 done
 shift 5
-unset at chunks entry fields lines
 (($# <= 2)) || fail "--build is the launcher's own word"
 (($# == 1)) || [[ $2 == /* ]] || fail "--fresh-build names no absolute path"
 prepare "${2-}"

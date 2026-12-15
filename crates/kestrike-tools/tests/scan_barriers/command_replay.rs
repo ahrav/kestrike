@@ -37,7 +37,9 @@ fn stand_ins(case: &Path, top: &Path) {
         top.join(".github/workflows/agent-checks.yml"),
     )
     .expect("the workflow is copied");
-    let at = shell_word(case);
+    let at = shell_word(Path::new(
+        case.to_str().expect("the case path reads as UTF-8"),
+    ));
     let pin = shell_word(Path::new(&pin()));
     let binary = shell_word(Path::new(BINARY));
     executable(

@@ -385,7 +385,11 @@ struct Stepped {
 #[cfg(target_os = "linux")]
 fn device_lane() -> crate::rust_lane::Lane {
     let lane = crate::rust_lane::Lane::new();
-    let path = crate::restart::shell_word(std::path::Path::new(&crate::rust_lane::own_path()));
+    let path = crate::rust_lane::own_path();
+    let path = path
+        .to_str()
+        .expect("the test process's PATH reads as UTF-8");
+    let path = crate::restart::shell_word(std::path::Path::new(path));
     crate::restart::executable(
         &lane.bin().join("rustup"),
         &RECORDING_RUSTUP.replace("@REAL_PATH@", &path),
