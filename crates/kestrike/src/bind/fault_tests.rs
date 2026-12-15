@@ -276,18 +276,41 @@ fn a_row_with_another_name_s_body_fails_by_both_names() {
 
 #[test]
 fn each_row_under_another_body_s_text_fails_by_its_own_name() {
-    for at in 0..CASES.len() {
-        let own = CASES[at].body;
-        let next = CASES[(at + 1) % CASES.len()].body;
-        for wrong in [next.to_owned(), own.replacen('_', "", 1), String::new()] {
-            let mut rows = CASES;
-            rows[at].body = wrong.clone().leak();
-            let name = CASES[at].name;
-            let Err(payload) = std::panic::catch_unwind(|| check_pairing(&rows)) else {
-                panic!("{name}: check_pairing accepted the body text {wrong:?}")
+    check_pairing(&CASES);
+    for (index, row) in CASES.iter().enumerate() {
+        let others = CASES
+            .iter()
+            .map(|other| other.body)
+            .filter(|body| *body != row.body);
+        let near = row.body.char_indices().flat_map(|(at, c)| {
+            let (head, tail) = (&row.body[..at], &row.body[at + c.len_utf8()..]);
+            let swapped = if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                'x'
             };
-            let text = format!("{name} runs the body {wrong} where its name reads {own}");
-            assert_eq!(payload.downcast_ref::<String>(), Some(&text), "{name}");
+            [format!("{head}{swapped}{tail}"), format!("{head}{tail}")]
+        });
+        let near = near.map(|text| -> &'static str { text.leak() });
+        for text in others.chain(near).chain([""]) {
+            let mut wrong = CASES;
+            wrong[index].body = text;
+            let Err(payload) = std::panic::catch_unwind(|| check_pairing(&wrong)) else {
+                panic!(
+                    "{} passed the pairing check under the body text {text:?}",
+                    row.name
+                );
+            };
+            let refusal = format!(
+                "{} runs the body {text} where its name reads {}",
+                row.name, row.body
+            );
+            assert_eq!(
+                payload.downcast_ref::<String>().map(String::as_str),
+                Some(refusal.as_str()),
+                "{} under the body text {text:?} is refused by its own name",
+                row.name
+            );
         }
     }
 }
@@ -484,7 +507,11 @@ impl Publication {
     /// `left`, and that the directory holds nothing beside the record and
     /// that staging file.
     fn failed(&self, result: io::Result<()>, errno: i32, left: Option<&[u8]>) {
-        assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+        let (error, failed) = (result.unwrap_err(), io::Error::from_raw_os_error(errno));
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (failed.kind(), failed.to_string())
+        );
         assert_eq!(
             bytes(&staging(&self.path)).as_deref(),
             left,

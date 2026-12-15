@@ -215,6 +215,7 @@
 {"enum":"failover::rollout::gate::RebuildError","variant":"Conflict","sites":[["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Release","sites":[["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Predecessor","sites":[["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
+{"enum":"failover::rollout::gate::RebuildError","variant":"Volume","sites":[["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Length","sites":[["failover/rollout/gate.rs","Gate::staged_moves","path"],["failover/rollout/gate.rs","Gate::staged","path"],["failover/rollout/gate.rs","Gate::staged","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Move","sites":[["failover/rollout/gate.rs","Gate::staged_moves","call"]],"state":"unmeasured"},
 {"enum":"failover::serving::Reason","variant":"Closed","sites":[["failover/serving.rs","Machine::own_holder","path"],["failover/serving.rs","Machine::expire","path"],["failover/serving.rs","Machine::withdraw","path"],["failover/serving.rs","Machine::readiness","path"],["failover/serving.rs","Machine::close","path"],["failover/serving.rs","Machine::withheld","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:serving-close"},

@@ -34,6 +34,7 @@
 //!   enrollment write ([`Check::EnrollWrite`]); a listing whose sole discrepancy is the omission of this host's
 //!   attachment ([`Check::Unobserved`]), which keeps the volume; and an
 //!   activation read-back that decodes another volume's or tenure's record or damage ([`Check::Activation`]).
+//!   When a bump returns [`Refusal::Unsent`], [`Refused::flip`] is `None`.
 //!   Once the bump committed, this sequence leaves `E = 1` on every refusal, so the next start takes the restart
 //!   sequence while the record stays as the bump wrote it. Two refusals show another writer moved the record, and
 //!   the next start's role read decides there: [`Check::Superseded`], by the Confirm reread, and a
@@ -207,7 +208,7 @@ impl Check {
     /// active volume, and a [`Check::Fence`] of a page whose newer fence is an activated session
     /// ([`Session::is_activated`]), which only a later tenure writes. Every other coverage refusal, a newer fence
     /// that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
-    /// [`Check::Bump`] reads `false`: [`Fresh::run`] attaches a flip request to every bump error other than a
+    /// [`Check::Bump`] reads `false`. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
     /// failed version condition. The phase marks the bump because the first device command is the next point of
     /// refusal after it.
     pub(crate) fn restarts(&self) -> bool {
@@ -443,9 +444,8 @@ impl Fresh {
         let own = record.pair();
         let bumped = client.bump(shard).map_err(|error| {
             let unknown = matches!(error, StoreError::Unknown);
-            let uncommitted = matches!(error, StoreError::Refused(Refusal::Condition));
             let refused = Refused {
-                flip: (!uncommitted).then(|| bump_target(&error, read)),
+                flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
                 check: Check::Bump(error),
             };
             match unknown.then(|| local.retain_refusal(record)) {
@@ -658,12 +658,8 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(
-                error,
-                StoreError::Unavailable
-                    | StoreError::Unknown
-                    | StoreError::Refused(Refusal::Condition)
-            ))
+            flip: (!matches!(error, StoreError::Unavailable | StoreError::Unknown)
+                && !uncommitted(&error))
             .then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
@@ -702,6 +698,15 @@ impl Fresh {
             }
         })
     }
+}
+
+/// `Refusal::Condition` and `Refusal::Unsent` establish that the write remained uncommitted.
+/// When a bump or Confirm returns either refusal, `Refused::flip` is `None`.
+fn uncommitted(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Refused(Refusal::Condition | Refusal::Unsent)
+    )
 }
 
 fn ends_tenure(status: DeviceStatus) -> bool {
