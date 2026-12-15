@@ -609,7 +609,11 @@ fn a_status_reads_only_its_own_forms() {
     let read = [
         ("exit 0\n", Some(Status::Exited(0))),
         ("exit 101\n", Some(Status::Exited(101))),
+        ("exit 255\n", Some(Status::Exited(255))),
+        ("signal 1\n", Some(Status::Signaled(1))),
+        ("signal 9\n", Some(Status::Signaled(9))),
         ("signal 11\n", Some(Status::Signaled(11))),
+        ("signal 64\n", Some(Status::Signaled(64))),
         ("sent 124\n", Some(Status::Sent(124))),
         ("sent 130\n", Some(Status::Sent(130))),
         ("sent 143\n", Some(Status::Sent(143))),
@@ -628,6 +632,9 @@ fn a_status_reads_only_its_own_forms() {
         "exit -1\n",
         "signal 0\n",
         "sent 137\n",
+        "sent 0\n",
+        "signal 65\n",
+        "unstarted",
         " exit 0\n",
         "exit 0\n\n",
         "",
@@ -744,6 +751,8 @@ fn a_sibling_that_ran_the_test_is_read_whole_before_its_mismatch() {
     refused(&open, &two, 101, "an unfinished sibling with P absent");
     let failed_first = format!("{}{}{EMPTY}", block_failed(PANIC), block_passed("x"));
     refused(&failed_first, RAN, 101, "a run after a failed binary");
+    let detail = libtest(&failed_first, RAN, 101, "kestrike", PATH).detail;
+    assert!(detail.contains("ahead of a later run of it"), "{detail}");
     let whole = format!("{}{}{EMPTY}", block_passed("body ran"), block_passed("x"));
     expect(
         &judged(&whole, 0),
