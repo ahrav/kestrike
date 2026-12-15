@@ -19,6 +19,69 @@ use super::walk::{Directory, RECORDS};
 #[derive(Debug)]
 pub(crate) struct HeldDirectory(File);
 
+/// A directory's mount ID, device and inode, read by one `statx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) mount: u64,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`Place::of`] clears these mask bits from each `statx` answer it reads on the calling thread.
+    pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl Place {
+    const MASK: u32 = libc::STATX_MNT_ID | libc::STATX_INO;
+
+    /// `AT_STATX_DONT_SYNC` lets `statx` use cached attributes when available, which on a network file system
+    /// can save a round trip to its server.
+    ///
+    /// # Errors
+    ///
+    /// `of` propagates `statx` failures and returns `Unsupported` if the kernel omits the mount ID or inode.
+    pub(crate) fn of(held: &File) -> io::Result<Self> {
+        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+        // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
+        // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
+        // one `statx` record.
+        let result = unsafe {
+            libc::statx(
+                held.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
+                Self::MASK,
+                found.as_mut_ptr(),
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the record is plain integers and every byte of it is initialized to zero ahead of the call.
+        let found = unsafe { found.assume_init() };
+        #[cfg(test)]
+        let found = {
+            let mut found = found;
+            found.stx_mask &= !UNREPORTED.get();
+            found
+        };
+        Self::read(&found)
+    }
+
+    pub(super) fn read(found: &libc::statx) -> io::Result<Self> {
+        if found.stx_mask & Self::MASK != Self::MASK {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(Self {
+            mount: found.stx_mnt_id,
+            dev: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+            ino: found.stx_ino,
+        })
+    }
+}
+
 /// # Errors
 ///
 /// `InvalidInput` for an empty name, `.`, `..`, and a name that holds `/` or a NUL byte.
@@ -70,7 +133,6 @@ impl HeldDirectory {
 
     /// The path names the held directory while `self` lives when the resolving thread can follow the link under
     /// `/proc/thread-self/fd` and holds the descriptor at the same number.
-    #[cfg(test)]
     pub(crate) fn anchored(&self) -> std::path::PathBuf {
         Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
     }
@@ -150,6 +212,31 @@ impl HeldDirectory {
     pub(crate) fn subdirectory(&self, name: &OsStr) -> io::Result<Self> {
         let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         self.entry(name, flags, 0).map(Self)
+    }
+
+    /// `parent` opens `..` of the held directory. From a mount's root, `..` leads to the directory above the
+    /// mount point, except where a mount covers that directory: `parent` then returns the covering mount's
+    /// root. At the calling process's root directory, `..` names that root. The lookup needs search permission
+    /// on the held directory.
+    pub(crate) fn parent(&self) -> io::Result<Self> {
+        self.openat(c"..", libc::O_PATH | libc::O_DIRECTORY, 0)
+            .map(Self)
+    }
+
+    /// # Errors
+    ///
+    /// `place` returns the `statx` error, and `Unsupported` when the kernel's answer omits the mount ID or the
+    /// inode.
+    pub(crate) fn place(&self) -> io::Result<Place> {
+        Place::of(&self.0)
+    }
+
+    /// # Errors
+    ///
+    /// `shares_mount` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
+    /// inode for either descriptor.
+    pub(crate) fn shares_mount(&self, other: &File) -> io::Result<bool> {
+        Ok(self.place()?.mount == Place::of(other)?.mount)
     }
 
     /// # Errors

@@ -8,7 +8,7 @@ use crate::failover::report::{
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::status::ShardState;
-use crate::net::ownership::session_of;
+use crate::net::ownership::{ShardGeneration, session_of};
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +203,15 @@ pub(crate) fn entry_of<'a>(
     })
 }
 
+pub(crate) fn admitted_entries<'a>(
+    report: &'a HostReport,
+    action: &'a Action,
+) -> impl Iterator<Item = &'a VolumeEntry> {
+    let (shard, generation, attempts) = action.shard;
+    (report.entries.iter())
+        .filter(move |entry| entry.shard == shard && at_tenure(entry, generation, attempts))
+}
+
 /// The report's owner entry of the record's shard and active volume at the record's tenure.
 pub(crate) fn owner_entry<'a>(
     report: &'a HostReport,
@@ -268,9 +277,13 @@ fn tenure(record: &ShardRecord) -> Option<u64> {
 }
 
 fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
-    entry.tenure.is_some_and(|(generation, epoch)| {
-        generation == record.generation && Some(epoch.get()) == record.attempts.checked_mul(2)
-    })
+    at_tenure(entry, record.generation, record.attempts)
+}
+
+fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
+    entry
+        .tenure
+        .is_some_and(|(at, epoch)| at == generation && Some(epoch.get()) == attempts.checked_mul(2))
 }
 
 /// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other

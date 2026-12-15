@@ -18,8 +18,8 @@ use super::super::super::owner::{Refused, cpus_of};
 use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
-    Binder, HANDOFF, Host, Manifest, OwnerLock, Record, RecordStep, Recorded, held, mappings_path,
-    moved, serial_admitted, spawn_quiet,
+    Binder, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep, Recorded,
+    held, mappings_path, moved, serial_admitted, spawn_quiet,
 };
 use super::{KIND, Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding, SerialRule, SysfsKernel};
@@ -897,25 +897,44 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     let refused = worded(state, "ebs", &nvme_pairs).err().unwrap();
     assert_eq!(refused, "kind ebs: these entries bind nvme or hdd alone");
 
-    let measure = include_str!("../measure.rs");
-    let command = &measure[measure.find("pub(crate) fn command(").unwrap()..];
-    let made = command
-        .find("kind(Binder::new(host, inputs.state.clone()))")
-        .unwrap();
-    let refusal = command
-        .find("Err(reason) => return usage(&reason),\n    };\n    let manifest")
-        .unwrap();
-    assert!(made < refusal && refusal < command.find("settled(&inputs.state, 0)").unwrap());
-    let commands = include_str!("../commands.rs");
-    let ordered = |from: &str, texts: &[&str]| {
-        let body = &commands[commands.find(from).unwrap()..];
+    let ordered = |source: &str, from: &str, texts: &[&str]| {
+        let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
         let body = &body[..body.find("\n}\n").unwrap()];
         let places: Vec<usize> = (texts.iter())
             .map(|text| body.find(text).unwrap_or_else(|| panic!("{from}: {text}")))
             .collect();
         assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "{from}");
     };
+    let measure = include_str!("../measure.rs");
     ordered(
+        measure,
+        "\nfn measured(",
+        &[
+            concat!(
+                "if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {\n",
+                "        return usage(\"measure runs as root in the host's PID namespace\");\n",
+                "    }\n",
+                "    let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {",
+            ),
+            "Err(status) => return status,\n    };\n    let manifest",
+            "settled(&inputs.state, 0)",
+        ],
+    );
+    ordered(
+        measure,
+        "\npub(crate) fn kind_gate(",
+        &[
+            "kind(Binder::new(host, state.to_owned()))",
+            "binder.attached(word)",
+            ".map_err(|reason| usage(&reason))",
+        ],
+    );
+    let gate = &measure[measure.find("\npub(crate) fn kind_gate(").unwrap()..];
+    let gate = &gate[..gate.find("\n}\n").unwrap()];
+    assert_eq!(gate.matches("publish").count(), 0, "{gate}");
+    let commands = include_str!("../commands.rs");
+    ordered(
+        commands,
         "\npub(crate) fn owner_by(",
         &[
             "let (word, _, mut shape) = exercise.kinded(&workload)?;",
@@ -928,6 +947,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         ],
     );
     ordered(
+        commands,
         "\npub(crate) fn start_by<",
         &[
             "outside_state(&exercise.base.state, &given)?;",
@@ -940,6 +960,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         ],
     );
     ordered(
+        commands,
         "\npub(crate) fn stop_by(",
         &[
             "match kind(binder(base), None) {",
@@ -966,6 +987,132 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     assert_eq!(cell.record(), before);
 }
 
+const KIND_GATE: &str = "KESTRIKE_CELL_CASE_KIND_GATE";
+
+#[test]
+fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written()
+ {
+    use super::super::super::commands_tests::{child_of, full_device};
+    use super::super::super::inputs::USAGE;
+    use super::super::super::measure::{kind_gate, queued};
+    use super::super::super::tools_tests::KIND_GATE_ROWS;
+    use std::io::{Read, Seek};
+    use std::os::unix::fs::MetadataExt;
+    type Pairs = Vec<(&'static str, &'static str)>;
+    let alone = |word: &str| format!("kind {word}: these entries bind nvme or hdd alone");
+    let eni = "KESTRIKE_CELL_ENI: the measure command binds no ENI";
+    let kinds: [(DeviceKind, Pairs, &str, &str, Pairs, &str); 2] = [
+        (
+            DeviceKind::Nvme,
+            vec![(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)],
+            "hdd",
+            "kind hdd: KESTRIKE_CELL_SERIAL is stated for nvme unless KESTRIKE_CELL_KIND states hdd",
+            vec![(VOLUME, CACHE_NAME), (SERIAL, "AWS 1")],
+            "KESTRIKE_CELL_SERIAL: 1 to 20 printable ASCII characters with no space and no =",
+        ),
+        (
+            DeviceKind::Hdd,
+            vec![(VOLUME, VOLUME_ID)],
+            "nvme",
+            "kind nvme: KESTRIKE_CELL_SERIAL is unset",
+            vec![(VOLUME, "vol-xyz")],
+            "KESTRIKE_CELL_VOLUME: the volume ID of an st1 volume",
+        ),
+    ];
+    let mut rows: Vec<(DeviceKind, Pairs, &str, Option<String>)> = Vec::new();
+    let with_eni = |pairs: &Pairs| (pairs.iter().copied()).chain([("ENI", "eni-0")]).collect();
+    for (kind, own, other, crossed, unmade, why) in kinds {
+        let word = kind.name();
+        rows.extend([
+            (kind, own.clone(), "ebs", Some(alone("ebs"))),
+            (kind, own.clone(), other, Some(crossed.to_owned())),
+            (kind, own.clone(), "made", Some(alone("made"))),
+            (kind, with_eni(&own), word, Some(eni.to_owned())),
+            (kind, with_eni(&unmade), "ebs", Some(eni.to_owned())),
+            (kind, unmade, "ebs", Some(why.to_owned())),
+            (kind, own, word, None),
+        ]);
+    }
+    if std::env::var_os(KIND_GATE).is_some() {
+        for (kind, pairs, word, refused) in &rows {
+            let (record, serial, identity) = match kind {
+                DeviceKind::Nvme => (Record::local(), LOCAL_SERIAL, INSTANCE_STORAGE),
+                _ => (Record::st1(), VOLUME_SERIAL, EBS),
+            };
+            let cell = Planted::new(&record, serial, identity);
+            record.write(&cell.state);
+            let identity = |path: &Path| {
+                let meta = std::fs::symlink_metadata(path);
+                meta.map(|meta| (meta.file_type(), meta.dev(), meta.ino()))
+                    .ok()
+            };
+            let mappings = mappings_path(&cell.state);
+            let snapshot = || {
+                let record = (cell.record(), identity(&mappings));
+                (listing(&cell.state), identity(&cell.state), record)
+            };
+            let before = snapshot();
+            assert!(before.2.0.is_some(), "{kind:?}: {word}: the planted record");
+            let read = var(pairs);
+            let calls = usize::from(!pairs.iter().any(|(name, _)| *name == "ENI"));
+            let unmade = cell.state.with_file_name("unmade");
+            for state in [&cell.state, &unmade] {
+                let made = std::cell::Cell::new(0);
+                let factory = |binder: Binder| {
+                    made.set(made.get() + 1);
+                    super::measuring(&read, binder)
+                };
+                let (gated, steps) = scripted(Vec::new(), Box::new(|_| {}), || {
+                    queued(|| kind_gate(&read, cell.host.clone(), state, word, &factory))
+                });
+                let gated = gated.map(|binder| {
+                    let host = binder.host().sys().to_owned();
+                    (binder.state_dir().to_owned(), host)
+                });
+                let expected = match refused {
+                    Some(_) => Err(2),
+                    None => Ok((state.clone(), cell.host.sys().to_owned())),
+                };
+                let seen = (gated, made.get(), steps);
+                assert_eq!(seen, (expected, calls, Vec::new()), "{kind:?}: {word}");
+            }
+            let absent = std::fs::symlink_metadata(&unmade).map_err(|error| error.kind());
+            assert_eq!(absent.err(), Some(std::io::ErrorKind::NotFound), "{word}");
+            assert_eq!(snapshot(), before, "{kind:?}: {word}");
+        }
+        return;
+    }
+    assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
+    let gate = |stderr: std::fs::File| {
+        child_of(KIND_GATE_ROWS, |child| {
+            child.env(KIND_GATE, "1").stderr(stderr);
+        })
+    };
+    let scratch = Scratch::new();
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.read(true).write(true).create_new(true);
+    let mut said = options.open(scratch.anchored().join("said")).unwrap();
+    let ended = gate(said.try_clone().unwrap());
+    let refused = rows
+        .iter()
+        .filter_map(|(_, _, _, refused)| refused.as_ref());
+    let lines: String = refused
+        .map(|why| format!("measure: {why}\n{USAGE}\n").repeat(2))
+        .collect();
+    said.rewind().unwrap();
+    let mut told = Vec::new();
+    said.take(lines.len() as u64 + 1)
+        .read_to_end(&mut told)
+        .unwrap();
+    let told = String::from_utf8_lossy(&told);
+    assert_eq!((ended.success(), &*told), (true, &*lines), "{ended}");
+    let unwritten = gate(full_device());
+    assert!(
+        unwritten.success(),
+        "an error stream that takes no byte: {unwritten}"
+    );
+}
+
 #[test]
 fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     let module = module_path!().strip_prefix("kestrike::").unwrap();
@@ -989,6 +1136,13 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
         stated: hdd(),
     };
     assert_eq!(st1.passed(), [named(VOLUME, VOLUME_ID), named(KIND, "hdd")]);
+    let reads = [
+        "KESTRIKE_CELL_VOLUME",
+        "KESTRIKE_CELL_SERIAL",
+        "KESTRIKE_CELL_KIND",
+    ];
+    assert_eq!(local.read_names(), reads);
+    assert_eq!(st1.read_names(), reads);
     let launch = (passed.as_slice(), [].as_slice());
     let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
     let exact = words.iter().position(|word| word == "--exact").unwrap();
@@ -3634,6 +3788,35 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
     assert_eq!((back.0, back.2.as_str()), (None, "pci-stub"));
 }
 
+#[test]
+fn a_local_release_stays_in_the_handoff_it_created_when_a_link_takes_the_name() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = handed.cell.state.clone();
+    let scratch = state.parent().unwrap().to_owned();
+    let handoff = state.join(HANDOFF);
+    let (aside, created) = (scratch.join("aside"), scratch.join("created"));
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::write(aside.join("mappings"), "kept").unwrap();
+    let (name, target, moved_to) = (handoff.clone(), aside.clone(), created.clone());
+    HANDING.set(Some(Box::new(move |reached| {
+        if reached == Handing::Held && !moved_to.exists() {
+            std::fs::rename(&name, &moved_to).unwrap();
+            std::os::unix::fs::symlink(&target, &name).unwrap();
+        }
+    })));
+    let released = freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
+    HANDING.set(None);
+    let left = "release: the handoff directory behind the product's release: AlreadyExists";
+    assert_eq!(released, Err(left.to_owned()));
+    assert!(std::fs::symlink_metadata(&handoff).unwrap().is_symlink());
+    assert_eq!(std::fs::read(aside.join("mappings")).unwrap(), b"kept");
+    assert_eq!(listing(&aside), [std::ffi::OsString::from("mappings")]);
+    assert_eq!(listing(&created), Vec::<std::ffi::OsString>::new());
+    assert_eq!(handed.cell.record(), None);
+    drop(handed.cell.lock());
+}
+
 /// The read ahead of the owner's serve and of stop's first unit stop needs the host's instance: with that identity unread it refuses a record it would otherwise admit and leaves the record's bytes in place.
 #[test]
 fn the_unlocked_read_refuses_a_record_where_the_host_s_identity_is_unread() {
@@ -3820,6 +4003,10 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
     let calls = [
         (
             "\nfn measure_command(",
+            "command(var, &|binder| measuring(var, binder))",
+        ),
+        (
+            "\nfn measuring(",
             "Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)",
         ),
         (
@@ -4087,6 +4274,10 @@ impl Owner for Unbinding<'_> {
 
     fn passed(&self) -> Vec<(String, String)> {
         self.kind.passed()
+    }
+
+    fn read_names(&self) -> Vec<String> {
+        self.kind.read_names()
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -5014,8 +5205,6 @@ fn the_entries_note_states_the_kind_variable_and_the_directly_attached_disk() {
         "While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and check exit 2 unless the disk's stated serial is the serial of its cache name:",
         "and a cache name's serial is the name without its hyphen.",
         "its volume's open and the measure's zeroing refuse it at the persistence profile.",
-        "An st1 volume needs KESTRIKE_CELL_SERIAL unset in its owner unit's environment",
-        "A serial there selects the directly attached disk's row, and the owner refuses the volume's record ahead of its serve: it exits 2 with the record and the device as they stood, and start's unwind attempts the release.",
     ] {
         assert!(note.contains(limit), "{limit}");
     }
@@ -5051,36 +5240,6 @@ fn the_owner_selects_start_s_identity_row_over_a_kind_its_manager_holds() {
             assert_eq!(read_stated(&unit), Ok(stated.clone()), "row {at}: {held}");
         }
     }
-}
-
-#[test]
-fn a_serial_the_manager_holds_selects_the_direct_disk_s_row_for_the_owner_of_an_st1_volume() {
-    let record = Record::st1();
-    let cell = Planted::new(&record, VOLUME_SERIAL, EBS);
-    record.write(&cell.state);
-    let start = cell.local(hdd());
-    assert_eq!(start.recorded_serial(), Ok(Some(VOLUME_SERIAL.to_owned())));
-    let handed = start.passed();
-    let serial = Reader::name(SERIAL);
-    assert!(handed.iter().all(|(set, _)| *set != serial), "{handed:?}");
-    let held = vec![(serial.clone(), DIRECT_SERIAL.to_owned())];
-    let launched = super::super::super::commands::kind_env(held.clone());
-    assert_eq!(launched, held, "the launch owns no serial to unset");
-    let unit = |name: &str| {
-        let set = handed.iter().find(|(set, _)| set == name);
-        let value = set.map(|(_, value)| value.as_str());
-        let value = value.or((name == serial).then_some(DIRECT_SERIAL));
-        value.map(std::ffi::OsString::from)
-    };
-    let owner = read_stated(&unit).unwrap();
-    assert_eq!(
-        (owner.kind, owner.rule, owner.pci),
-        (DeviceKind::Hdd, SerialRule::Stated, (0x1d0f, 0xcd02))
-    );
-    assert_eq!(owner.named("hdd"), Ok(()));
-    let refused = cell.local(owner).recorded_serial();
-    let another = "the mappings file records another serial";
-    assert_eq!(refused, Err(another.to_owned()));
 }
 
 #[test]

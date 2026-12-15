@@ -177,6 +177,8 @@
 //!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
 //!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
 //!   each count a replacement only while its record reads short of retired.
+//!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
+//!   `zone_loop::replace`) raises its alarm with no write and no call.
 //! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
 //!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
 //!   for a volume.
@@ -575,6 +577,7 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !recorded_holder(entry)
         && !unheld
         && !entry.held_restart()
+        && !entry.held_unsent()
 }
 
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
@@ -589,7 +592,7 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
 
 /// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
 /// hold of that entry ([`entry_hold`]). [`owner_hold`] and `Zone::host_side` both name the hold here, so the
-/// survey's row and the gate's view read one definition of it.
+/// survey row and the gate view use `owner_side`'s result; [`owner_hold`] adds `ShardRecords::unsent` to the gate view only.
 #[inline]
 fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
     if records.held {
@@ -598,11 +601,14 @@ fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blo
     owner.and_then(entry_hold)
 }
 
-/// The owner's hold on `records`' shard as the records alone show it ([`owner_side`] over the owner's entry).
+/// `owner_hold` returns `RestartHeld` for `ShardRecords::unsent`, else [`owner_side`]'s result for the owner's entry.
 /// `Zone::assess` names one blocker a shard and answers or ranks other labels ahead of this one, so a reader that
 /// must see the hold under every label reads it here (OWNER-HOLD in `zone_loop::deploy`).
 #[inline]
 pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
+    if records.unsent {
+        return Some(Blocker::RestartHeld);
+    }
     owner_side(records, Zone::owner_entry(records))
 }
 
@@ -2145,18 +2151,23 @@ enum Bar {
     Window,
 }
 
-/// If `Layout::check_created` refuses an open `receipt`'s layout, the zone loop raises an alarm even when the tick's
-/// budgets are exhausted.
+/// The layout refusal that the create step raises for `receipt` ahead of its spend, also on a tick whose budgets
+/// are spent: for an open receipt the refusal of `Layout::check_created`, else the provider refusal `kept` holds
+/// for the receipt's own request and attempt; for an issued receipt the refusal of `Layout::check_floor`, under
+/// which `Reconciler::create_attempt` returns before any provider call.
 pub(super) fn unissuable(
     receipt: &Receipt,
     kept: Option<&(Request, u32, LayoutRefusal)>,
 ) -> Option<LayoutRefusal> {
-    if receipt.phase != Phase::Open {
-        return None;
+    match receipt.phase {
+        Phase::Open => {
+            let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
+            let refused = receipt.layout.check_created().err();
+            refused.or(kept.map(|kept| kept.2))
+        }
+        Phase::Issued => receipt.layout.check_floor().err(),
+        Phase::Created(_) => None,
     }
-    let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
-    let refused = receipt.layout.check_created().err();
-    refused.or(kept.map(|kept| kept.2))
 }
 
 /// LAYOUT-LISTED for the volume `receipt` records as created: the answer of `Layout::check_listed` for the

@@ -51,7 +51,7 @@ fn made(cell: &Cell) -> Vec<(String, VolumeId)> {
 }
 
 /// Shard 1's record before its loss, with shard 2's record at the same time.
-struct Lost {
+pub(super) struct Lost {
     record: ShardRecord,
     other: ShardRecord,
 }
@@ -65,7 +65,7 @@ impl core::ops::Deref for Lost {
 }
 
 /// A designated two-shard zone whose shard 1 then reads its active volume in `error`.
-fn lost_zone() -> (Cell, Lost) {
+pub(super) fn lost_zone() -> (Cell, Lost) {
     let mut cell = Cell::new(4, 2);
     cell.run_until(80, Cell::designated);
     let lost = Lost {
@@ -76,7 +76,7 @@ fn lost_zone() -> (Cell, Lost) {
     (cell, lost)
 }
 
-fn flipped(cell: &Cell, lost: &ShardRecord) -> bool {
+pub(super) fn flipped(cell: &Cell, lost: &ShardRecord) -> bool {
     cell.shard(1).generation > lost.generation
 }
 
@@ -358,7 +358,7 @@ fn a_correlated_loss_holds_until_the_operator_releases_it() {
 }
 
 /// Names a provisioned volume shard 1's spare, attached by host 3, as a spare its receipt did not create.
-fn own_spare_of(cell: &Cell) -> VolumeId {
+pub(super) fn own_spare_of(cell: &Cell) -> VolumeId {
     own_spare_on(cell, crate::failover::sim::host(3))
 }
 
@@ -705,7 +705,7 @@ fn abandon_breach(cell: &Cell, seen_lost: &BTreeSet<VolumeId>) -> Option<VolumeI
 }
 
 /// Runs ticks until shard 1's record names its receipt's created volume spare, and returns that volume.
-fn named(cell: &mut Cell) -> VolumeId {
+pub(super) fn named(cell: &mut Cell) -> VolumeId {
     for _ in 0..60 {
         cell.tick();
         let made = receipt(cell, 1).and_then(|held| held.phase.volume());
@@ -983,7 +983,7 @@ pub(super) fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
 }
 
 /// Ticks until shard 1's replacement record holds its attach event, and returns the replacement.
-fn recorded(cell: &mut Cell) -> VolumeId {
+pub(super) fn recorded(cell: &mut Cell) -> VolumeId {
     for _ in 0..40 {
         let (_, outcomes) = cell.tick();
         let recorded = |outcome: &Outcome| outcome.replaced == Some(Replaced::Recorded);
@@ -996,7 +996,7 @@ fn recorded(cell: &mut Cell) -> VolumeId {
     panic!("no attach record within 40 ticks");
 }
 
-fn attached(cell: &mut Cell) -> VolumeId {
+pub(super) fn attached(cell: &mut Cell) -> VolumeId {
     let replacement = recorded(cell);
     for _ in 0..40 {
         let own = cell
@@ -1495,7 +1495,9 @@ fn the_confirming_read_is_timed_by_surveys_and_not_by_actuations() {
 }
 
 /// `next_settling_read` panics if 120 ticks elapse before a settling read.
-fn next_settling_read(cell: &mut Cell) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
+pub(super) fn next_settling_read(
+    cell: &mut Cell,
+) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
     for _ in 0..120 {
         let (_, outcomes) = cell.tick();
         if let Some(&read) = settled(&outcomes).first() {
@@ -4445,6 +4447,94 @@ fn an_attach_record_write_that_sends_nothing_leaves_the_debt_on_the_host_a_parke
     }
 }
 
+/// An attach record write that returns `Refusal::Unsent` preserves the host's debt charge and the set of unread due volumes.
+/// On the debt's host the volume keeps its one retry for the next plan.
+#[test]
+fn an_unsent_attach_record_write_keeps_the_volume_s_one_retry() {
+    let OneSlot {
+        mut cell,
+        owner,
+        second,
+        ..
+    } = one_slot(false);
+    cell.fixture.headroom.attachments = gauge(61);
+    let mut roomy = cell.survey();
+    let plan = &mut roomy.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    cell.fault_next(Arm::Timeout { commit: false });
+    let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(replace_step(&cell.actuate(&roomy), 3), unknown);
+    cell.now_us += TICK;
+    cell.fixture.headroom.attachments = gauge(62);
+    let retry = [(1, None), (3, Some(owner))];
+    let mut granted = cell.survey();
+    assert_eq!(replace_hosts(&granted), retry);
+    let plan = &mut granted.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    let due = cell.zone.survey.unread.clone();
+    cell.fault_next(Arm::Unsent);
+    let step = replace_step(&cell.actuate(&granted), 3);
+    assert_eq!(attachers(&cell, second), [], "the store holds no event");
+    assert_eq!(charged_hosts(&cell), [(owner, 1)]);
+    let due_behind = cell.zone.survey.unread.clone();
+    cell.now_us += TICK;
+    let (kept, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&kept), retry, "the retry stands");
+    let recorded = (Some(owner), Verdict::Advance, Some(Replaced::Recorded));
+    assert_eq!(replace_step(&outcomes, 3), recorded);
+    assert_eq!(attachers(&cell, second), [owner]);
+    assert_eq!(due_behind, due, "the due volumes");
+    let unsent = (Some(owner), Verdict::Wait(Reason::Store), None);
+    assert_eq!(step, unsent, "the step waits on the store");
+}
+
+/// An attach record write that returns `Refusal::Unsent` on another host leaves the debt on its first host.
+/// After the parked write commits, a survey that cannot read shard 1's replacement record still reserves the
+/// original host's one slot for shard 1.
+#[test]
+fn an_unsent_attach_record_write_leaves_the_debt_on_the_host_a_parked_write_names() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot(false);
+    let mut hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+    let peer = hosts.find(|host| *host != owner).unwrap();
+    cell.fixture.headroom.attachments = gauge(61);
+    let mut roomy = cell.survey();
+    let plan = &mut roomy.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(1));
+    cell.fault_next(Arm::Hold);
+    let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(replace_step(&cell.actuate(&roomy), 1), unknown);
+    assert_eq!(charged_hosts(&cell), [(owner, 1)]);
+    cell.now_us += TICK;
+    activate(&mut cell, peer);
+    cell.drain(owner);
+    let mut moved = cell.survey();
+    assert_eq!(replace_host_of(&moved, 1), Some(peer));
+    let plan = &mut moved.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(1));
+    let due = cell.zone.survey.unread.clone();
+    cell.fault_next(Arm::Unsent);
+    let step = replace_step(&cell.actuate(&moved), 1);
+    assert_eq!(attachers(&cell, first), [], "the first write is parked");
+    assert_eq!(charged_hosts(&cell), [(owner, 1)], "the debt's host");
+    assert_eq!(cell.zone.survey.unread, due, "the due volumes");
+    drop(cell.store().release());
+    assert_eq!(attachers(&cell, first), [owner], "the parked write");
+    cell.now_us += TICK;
+    activate(&mut cell, owner);
+    cell.drain(peer);
+    cell.fixture.headroom.attachments = gauge(62);
+    cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+    let unread = cell.survey();
+    assert_eq!(replace_host_of(&unread, 3), None, "the owner's slot");
+    let unsent = (Some(peer), Verdict::Wait(Reason::Store), None);
+    assert_eq!(step, unsent, "the step waits on the store");
+}
+
 /// A write whose answer leaves an earlier write's commit open keeps its volume due until a survey reads the
 /// record. The owner's pending attach write for shard 1 commits after a restart, and the new loop's write for
 /// the peer answers `Conflict` or a refused condition. With shard 1 omitted and the volume's layout tag gone,
@@ -4837,7 +4927,9 @@ fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() 
         let (_, outcomes) = cell.tick();
         let requested = Some(Replaced::Requested(reply));
         assert_eq!(replace_step(&outcomes, 1).2, requested, "{reply:?}");
-        attachments_of(&mut cell, first).clear();
+        cell.fixture
+            .world
+            .detach(first, super::directory::instance(owner.get()));
         assert_eq!(cell.now_us, first_us + settle_us, "{reply:?}");
         let host = if stands { None } else { Some(owner) };
         let behind = replace_host_of(&cell.survey(), 3);
@@ -5986,7 +6078,7 @@ fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation
 
 /// The handoff targets shard 2 to isolate the gate's response to shard 1's replacement. The deploy phase of the
 /// next actuation determines whether the gate holds shard 2's handoff.
-fn queue_handoff(cell: &mut Cell) {
+pub(super) fn queue_handoff(cell: &mut Cell) {
     use crate::failover::report::ExitOperation;
     use crate::failover::rollout::{Bounds, Command};
     let gate = StandbyGate::qualified();
@@ -6594,7 +6686,7 @@ fn a_flip_another_reconciler_committed_is_not_reported_as_this_step_s() {
 
 /// Arms an uncommitted timeout for the loop's next store write to `key`; the loop keeps running after it. With
 /// `after`, the timeout is armed only once the loop has written that key in the same tick.
-fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
+pub(super) fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
     let faults = cell.faults.clone();
     let arm = move || {
         let mut faults = faults.borrow_mut();
@@ -6695,7 +6787,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
         cell.tick();
         assert_eq!(flipped(&cell, &lost), flips);
         assert_eq!(record_of(&cell, first).state, VolumeState::Active);
-        assert!(cell.zone.displaced.contains(&(shard(1), first)));
+        assert!(cell.zone.displaced.contains_key(&(shard(1), first)));
         *cell.hook.borrow_mut() = None;
         *cell.after.borrow_mut() = None;
         cell.faults.borrow_mut().at = None;
@@ -6707,7 +6799,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
         }
         let written = cell.store().0.borrow().versions(&key).len() - versions;
         let state = record_of(&cell, first).state;
-        let kept = cell.zone.displaced.contains(&(shard(1), first));
+        let kept = cell.zone.displaced.contains_key(&(shard(1), first));
         let expected = match flips {
             true => (VolumeState::Retired, false, 1),
             false => (VolumeState::Active, true, 0),
@@ -6741,7 +6833,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
     }
     assert!(flipped(&cell, &lost));
     assert_eq!(record_of(&cell, first).state, VolumeState::Active);
-    assert!(cell.zone.displaced.contains(&(shard(1), first)));
+    assert!(cell.zone.displaced.contains_key(&(shard(1), first)));
     *cell.hook.borrow_mut() = None;
     *cell.after.borrow_mut() = None;
     cell.faults.borrow_mut().at = None;
@@ -6764,7 +6856,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
             .count();
     }
     assert_eq!(record_of(&cell, first).state, VolumeState::Retired);
-    assert!(!cell.zone.displaced.contains(&(shard(1), first)));
+    assert!(!cell.zone.displaced.contains_key(&(shard(1), first)));
     assert!(waited > 0, "shard 2's kept slot takes its release");
     let census = super::actuate::census_of(cell.store()).unwrap();
     assert_eq!(census.slot(shard(2)), kept);

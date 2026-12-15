@@ -21,7 +21,7 @@ use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
-    handed, handoff_cleared,
+    handed, handoff_cleared, held_state, state_held,
 };
 use crate::bind::{
     self, BindError, BindRequest, DeviceKind, DeviceRequest, IdentityError, Kernel, Mappings,
@@ -551,12 +551,13 @@ impl Steps for Local {
     ) -> Result<(OwnerLock, Environment), Untenured> {
         let refused = |refused: Refused| Untenured::refused(refused.code);
         let lock = OwnerLock::acquire(state).map_err(|_| refused(Refused::new("lock")))?;
+        state_held(Some(&lock), state).map_err(|_| refused(Refused::new("lock")))?;
         let pair = self.host().instance_and_boot();
         let (instance, now) = pair.ok_or_else(|| refused(Refused::new("host")))?;
         let serial = binding.serial();
         let nvme = self.admitted(&lock, (&instance, &now), serial, Some(binding));
         let nvme = nvme.map_err(refused)?;
-        marked(state, boot).map_err(Untenured::marked)?;
+        marked(&held_state(&lock), boot).map_err(Untenured::marked)?;
         let env = started(cpus)(&nvme).map_err(refused)?;
         Ok((lock, env))
     }
@@ -596,6 +597,14 @@ impl Owner for Local {
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    fn read_names(&self) -> Vec<String> {
+        vec![
+            Reader::name(VOLUME),
+            Reader::name(SERIAL),
+            Reader::name(KIND),
+        ]
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -650,13 +659,13 @@ impl Local {
         whole: Option<&Recorded>,
         (kernel, left, ahead): (impl Kernel, Left<'_>, Ahead<'_>),
     ) -> Result<Recorded, String> {
-        let state = lock.0.state_dir();
-        if !fs::canonicalize(self.state_dir()).is_ok_and(|own| own == state) {
+        let state = held_state(&lock);
+        if !fs::canonicalize(self.state_dir()).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
         let (instance, boot) =
             (self.host().instance_and_boot()).ok_or("release: the host's identity")?;
-        marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) =
             (self.admitted_record(&lock, (&instance, &boot), serial, whole))
                 .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
@@ -668,8 +677,9 @@ impl Local {
             let why = "release: the stated serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
-        let dir = handed(&lock, &record)
+        let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
+        let dir = handoff.anchored();
         let copy = bind::mappings_path(&dir);
         let restoring = Restoring::of(self, &admitted, kernel, left).ending(ahead);
         let released = self.binder.product_at(dir.clone(), restoring).release(&[]);
@@ -685,7 +695,7 @@ impl Local {
             true => discarded(&lock, &record),
             false => Ok(()),
         };
-        let cleared = handoff_cleared(&dir).map_err(|error| {
+        let cleared = handoff_cleared(&handoff).map_err(|error| {
             let kind = error.kind();
             format!("the handoff directory behind the product's release: {kind:?}")
         });
@@ -944,10 +954,12 @@ fn owned(var: Var<'_>, binder: Binder, word: Option<&str>) -> Result<Box<dyn Own
     Local::worded(var, binder, word).map(|local| Box::new(local) as Box<dyn Owner>)
 }
 
+fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
+    Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
+}
+
 fn measure_command(var: Var<'_>) -> i32 {
-    command(var, &|binder| {
-        Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
-    })
+    command(var, &|binder| measuring(var, binder))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -1000,11 +1012,6 @@ holds a record of kind hdd to the serial of its volume ID, and a cache name's se
 hyphen.
 A disk whose Identify data reports a volatile write cache binds and is released, and its volume's open and the
 measure's zeroing refuse it at the persistence profile.
-An st1 volume needs KESTRIKE_CELL_SERIAL unset in its owner unit's environment: start hands its owner
-KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_KIND, and the owner reads KESTRIKE_CELL_SERIAL as its unit's environment
-holds it, a value of the service manager's environment included. A serial there selects the directly attached
-disk's row, and the owner refuses the volume's record ahead of its serve: it exits 2 with the record and the
-device as they stood, and start's unwind attempts the release.
 Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
 unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
