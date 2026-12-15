@@ -158,9 +158,15 @@ pub fn tree(root: &Path) -> Judged<String> {
             let entry = entry.map_err(fail)?;
             let kind = entry.file_type().map_err(fail)?;
             let path = below.join(entry.file_name());
-            let shown = path.to_str().ok_or_else(|| {
-                refuse(format!("{} holds a path that is not UTF-8", root.display()))
-            })?;
+            let shown = path
+                .to_str()
+                .filter(|shown| !shown.contains(char::is_control))
+                .ok_or_else(|| {
+                    let root = root.display();
+                    refuse(format!(
+                        "{root} holds a path that is not UTF-8 or holds a control character"
+                    ))
+                })?;
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() {

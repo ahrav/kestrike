@@ -23,10 +23,11 @@ directory of regular files alone and refuses an entry of it that is a directory,
 `.class` or `.jar` file, or no regular file, as it reads them at that moment, since TLC loads
 classes such as `tlc2/overrides/TLCOverrides.class` from below its working directory.
 
-TLC reads its configuration as TLA+ tokens without regard to line breaks, and the judge reads
-it the same way: runs of letters, digits and `_`, with `WF_` and `SF_` at a run's start as
-tokens of their own, string literals with their escapes, and single other characters, with
-`\*` comments skipped. Before any tool starts it refuses (2):
+TLC reads its configuration as TLA+ tokens without regard to line breaks. The judge reads it
+as runs of letters, digits and `_`, with `WF_` and `SF_` at a run's start as tokens of their
+own, string literals with their escapes, and single other characters, with `\*` comments
+skipped; where TLC reads one token of several characters, such as `<-`, the judge reads each
+character as one, and its refusals below are written for that reading. Before any tool starts it refuses (2):
 
 - a `(*` block comment, and a carriage return outside a CRLF line end;
 - a `\` before a letter or a digit, and a `_` after `]`, `>` or `⟩`, tokens that TLC splits

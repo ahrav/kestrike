@@ -27,8 +27,11 @@ elsewhere, such as a sibling file under `verification/statements/`, is refused. 
 declared by a `val` or a `def` in one of these files, and by no `action`, `temporal`, `run`,
 `var`, `const` or `nondet` in any of them; an action named as the invariant is refused,
 though Quint itself runs it and reports it witnessed. The check reads keywords and names
-alone: it shows that I is declared as a value or an operator, and Quint's own lines decide
-whether I is a Boolean state predicate of the module `--main` names.
+alone, across every module of each file read: it shows that I is declared as a value or an
+operator and by no other kind of declaration in those files. It reads neither I's body nor its
+arity, and it runs on the tree before a mutant applies, so a declaration that a mutant changes
+is read as the tree holds it; a name that another module of the same file declares as an
+action is refused, though `--main` names a module where it is a value.
 
 ## The command
 

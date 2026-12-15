@@ -190,8 +190,14 @@ against `jar.sha256` of `verification/tlc/expected.json`), and `node`,
 A live run takes each tool's sha256 again after the last phase and refuses (2)
 a tool that changed. A bare tool name is refused (2) where the `PATH` the
 phases receive holds a relative or empty entry, which a phase would search
-below the copy. A replay refuses (2) a record that holds no sha256, 64
-lowercase hexadecimal digits, for each tool and file the plan names.
+below the copy, and a `tlc` or `quint` plan refuses (2) a bare tool name in a
+live run, since it names each tool it finds by its absolute path. A replay
+refuses (2) a record that holds no sha256, 64 lowercase hexadecimal digits,
+for each tool and artifact the plan names and for each of its inputs. A live
+run writes the sha256 it takes again after the last phase into
+`FILE.evidence/ended.json`, and a replay that credits or names a mismatch
+compares it with the record's starts, as the live run did, and refuses a
+missing one.
 
 The judge reads `PATH` and the tool variables through the environment reader
 `judge` takes, which the binaries fill from the process environment. Each

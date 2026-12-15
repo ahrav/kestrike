@@ -80,6 +80,9 @@ fn starts(plan: &Plan, path: Option<&OsStr>, artifacts: bool) -> Judged<BTreeMap
         if starts.contains_key(start) {
             continue;
         }
+        if plan.located && !start.contains('/') {
+            return Err(refuse(format!("no {start} on PATH")));
+        }
         let entries = path.into_iter().flat_map(std::env::split_paths);
         let relative = entries.into_iter().find(|dir| !dir.is_absolute());
         if let (true, false, Some(dir)) = (executable, start.contains('/'), relative) {
@@ -213,6 +216,19 @@ fn decide(
     live: &mut Live,
 ) -> Judged<Verdict> {
     let plan = &prepared.plan;
+    for probe in &plan.probes {
+        let Some(artifact) = &probe.artifact else {
+            continue;
+        };
+        let (declared, tool) = (&artifact.sha256, probe.tool);
+        let found = starts.get(&artifact.path).and_then(Value::as_str);
+        if found != Some(declared.as_str()) {
+            let found = found.unwrap_or("unrecorded");
+            return Err(refuse(format!(
+                "drift: {tool} is declared at sha256 {declared}; its file holds {found}"
+            )));
+        }
+    }
     for install in &plan.installs {
         let (tool, pin) = (install.tool, &prepared.pins[install.tool]);
         let found = starts.get(tool).and_then(Value::as_str);
@@ -249,16 +265,6 @@ fn decide(
             return Err(refuse(format!(
                 "drift: {tool} is pinned at {pin}; {name} printed `{line}`"
             )));
-        }
-        if let Some(artifact) = &probe.artifact {
-            let (declared, tool) = (&artifact.sha256, probe.tool);
-            let found = starts.get(&artifact.path).and_then(Value::as_str);
-            if found != Some(declared.as_str()) {
-                let found = found.unwrap_or("unrecorded");
-                return Err(refuse(format!(
-                    "drift: {tool} is declared at sha256 {declared}; its file holds {found}"
-                )));
-            }
         }
     }
     if let Some(build) = &plan.build {
@@ -353,19 +359,33 @@ fn live(
     };
     let verdict = decide(lane, prepared, dir, &ran.starts, &mut ran.lines, &mut run)?;
     let after = starts(&prepared.plan, prepared.path.as_deref(), false)?;
-    for (start, digest) in after {
-        let before = ran
-            .starts
-            .get(&start)
-            .and_then(Value::as_str)
-            .unwrap_or("unrecorded");
-        if before != digest {
+    phase::write(
+        &dir.join(ENDED),
+        &format!("{}\n", json!({ "starts": after })),
+    )?;
+    unchanged(&prepared.plan, &ran.starts, &json!(after))?;
+    Ok(verdict)
+}
+
+/// The file named by `ENDED` records the sha256 of each probe tool and install after the final
+/// phase.
+const ENDED: &str = "ended.json";
+
+fn unchanged(plan: &Plan, before: &Value, after: &Value) -> Judged<()> {
+    let tools = plan.probes.iter().map(|probe| probe.argv[0].as_str());
+    for start in tools.chain(plan.installs.iter().map(|install| install.tool)) {
+        let held = |starts: &Value| -> String {
+            let held = starts.get(start).and_then(Value::as_str);
+            held.unwrap_or("unrecorded").to_owned()
+        };
+        let (before, after) = (held(before), held(after));
+        if before != after {
             return Err(refuse(format!(
-                "drift: {start} held sha256 {before} before the phases and {digest} after them"
+                "drift: {start} held sha256 {before} before the phases and {after} after them"
             )));
         }
     }
-    Ok(verdict)
+    Ok(())
 }
 
 /// The phases start each artifact's staged copy, and the sha256 `stage` returns covers the bytes
@@ -431,9 +451,19 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
             return Err(refuse(format!("the evidence records no sha256 of {key}")));
         }
     }
+    let mut held = inputs.as_object().into_iter().flatten();
+    if let Some((path, _)) = held.find(|(_, held)| !held.as_str().is_some_and(tools::sha256)) {
+        return Err(refuse(format!(
+            "the evidence records no sha256 of the input {path}"
+        )));
+    }
     ran.starts = starts.clone();
     let (starts, lines) = (&ran.starts, &mut ran.lines);
-    decide(lane, prepared, dir, starts, lines, &mut |_, _, _, _| Ok(()))
+    let verdict = decide(lane, prepared, dir, starts, lines, &mut |_, _, _, _| Ok(()))?;
+    let ended = ledger::json(&dir.join(ENDED))
+        .map_err(|_| refuse(format!("the evidence holds no readable {ENDED}")))?;
+    unchanged(&prepared.plan, starts, &ended["starts"])?;
+    Ok(verdict)
 }
 
 fn body(prepared: &Prepared, ran: &Ran, verdict: &Verdict) -> Value {

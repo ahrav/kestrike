@@ -258,6 +258,7 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
         read,
         probes,
         installs: Vec::new(),
+        located: true,
         build: Some(selectors.sany(&java, &jar)?),
         run: selectors.tlc(&java, &jar)?,
         dir: "tla",

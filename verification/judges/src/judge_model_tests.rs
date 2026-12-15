@@ -156,6 +156,14 @@ impl Fixture {
             "starts": starts,
         });
         fs::write(dir.join("record.json"), record.to_string()).expect("the record");
+        let mut ended = starts.clone();
+        for probe in &plan.probes {
+            if let Some(artifact) = &probe.artifact {
+                ended.remove(&artifact.path);
+            }
+        }
+        let ended = json!({ "starts": ended });
+        fs::write(dir.join("ended.json"), ended.to_string()).expect("the end record");
         for phased in phases {
             let name = phased.name;
             fs::write(dir.join(format!("{name}.out")), &phased.out).expect("a stream");
@@ -1197,10 +1205,15 @@ fn a_bare_tool_beside_a_relative_or_empty_path_entry_is_refused() {
     fs::create_dir(&bin).expect("a tool directory");
     fs::write(bin.join("java"), "java").expect("a stand-in");
     fs::set_permissions(bin.join("java"), fs::Permissions::from_mode(0o755)).expect("its mode");
-    let plan = fixture
+    let mut plan = fixture
         .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &unset)
         .expect("a plan with a bare java");
     assert_eq!(plan.probes[0].argv[0], "java");
+    let detail = started(&plan, Some(bin.clone().into_os_string()))
+        .expect_err("a model tool its plan found nowhere")
+        .detail;
+    assert_eq!(detail, "no java on PATH");
+    plan.located = false;
     for (path, entry) in [
         (format!("tools:{}", bin.display()), "tools"),
         (format!(":{}", bin.display()), ""),
@@ -1220,7 +1233,10 @@ fn a_bare_tool_beside_a_relative_or_empty_path_entry_is_refused() {
 }
 
 fn live_tlc(java: &str) -> (Fixture, PathBuf, i32, Value) {
-    let fixture = Fixture::new();
+    live_tlc_in(Fixture::new(), java)
+}
+
+fn live_tlc_in(fixture: Fixture, java: &str) -> (Fixture, PathBuf, i32, Value) {
     let tla = fixture.root.join("tla");
     fs::write(tla.join("Device.tla"), "---- MODULE Device ----\n====\n").expect("a model");
     git(&fixture.root, &["init", "--quiet"]);
@@ -1299,4 +1315,146 @@ fn a_tool_that_changes_during_the_phases_is_drift() {
         detail(&key),
         format!("drift: {java} held sha256 {before} before the phases and {after} after them")
     );
+}
+
+#[test]
+fn a_replay_of_tools_that_changed_during_the_phases_or_with_no_end_record_is_refused() {
+    let passed = format!("{}{}", quint::tests::EXAMPLE, quint::tests::PASSED_RUN);
+    let phases = quint_case((&passed, "", "exit 0\n"));
+    let ended = |fixture: &Fixture| fixture.scratch.path().join("evidence/ended.json");
+    let fixture = Fixture::new();
+    let (code, receipt) = replay_after(
+        &fixture,
+        &QUINT,
+        KEYOPS_ROW,
+        quint::tests::KEYOPS,
+        &phases,
+        || {
+            let path = ended(&fixture);
+            let mut end = ledger::json(&path).expect("the end record");
+            end["starts"]["node"] = json!(tree::sha256(b"another node"));
+            fs::write(&path, end.to_string()).expect("a changed end record");
+        },
+    );
+    assert_eq!(code, 2, "{}", detail(&receipt));
+    let (before, after) = (tree::sha256(b"tool"), tree::sha256(b"another node"));
+    assert_eq!(
+        detail(&receipt),
+        format!("drift: node held sha256 {before} before the phases and {after} after them")
+    );
+    let fixture = Fixture::new();
+    let (code, receipt) = replay_after(
+        &fixture,
+        &QUINT,
+        KEYOPS_ROW,
+        quint::tests::KEYOPS,
+        &phases,
+        || fs::remove_file(ended(&fixture)).expect("the end record removed"),
+    );
+    assert_eq!(code, 2, "{}", detail(&receipt));
+    assert_eq!(
+        detail(&receipt),
+        "the evidence holds no readable ended.json"
+    );
+}
+
+#[test]
+fn a_replay_with_a_malformed_input_digest_or_a_drifted_jar_is_refused_before_its_probes() {
+    let passed = format!("{}{}", quint::tests::EXAMPLE, quint::tests::PASSED_RUN);
+    let phases = quint_case((&passed, "", "exit 0\n"));
+    let fixture = Fixture::new();
+    let (code, receipt) = replay_after(
+        &fixture,
+        &QUINT,
+        KEYOPS_ROW,
+        quint::tests::KEYOPS,
+        &phases,
+        || {
+            edited_record(&fixture, |record| {
+                record["inputs"][quint::LOCK] = json!("lock")
+            })
+        },
+    );
+    assert_eq!(code, 2, "{}", detail(&receipt));
+    assert_eq!(
+        detail(&receipt),
+        format!(
+            "the evidence records no sha256 of the input {}",
+            quint::LOCK
+        )
+    );
+    let fixture = Fixture::new();
+    let selectors = device("ServedWhereWritten");
+    let (code, receipt) = replay_after(&fixture, &TLC, DEVICE_ROW, &selectors, &[], || {
+        edited_record(&fixture, |record| {
+            record["starts"]["tla2tools.jar"] = json!(tree::sha256(b"another jar"))
+        })
+    });
+    assert_eq!(code, 2, "{}", detail(&receipt));
+    let declared = tree::sha256(b"jar");
+    let held = tree::sha256(b"another jar");
+    assert_eq!(
+        detail(&receipt),
+        format!("drift: tla2tools is declared at sha256 {declared}; its file holds {held}")
+    );
+}
+
+#[test]
+fn a_live_quint_run_whose_launcher_starts_another_interpreter_is_refused_before_any_phase() {
+    let fixture = Fixture::new();
+    let bin = fixture.scratch.path().join("bin");
+    fs::create_dir(&bin).expect("a tool directory");
+    for (name, text) in [("node", "node"), ("quint", "#!/opt/other/node\n")] {
+        fs::write(bin.join(name), text).expect("a stand-in");
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).expect("its mode");
+    }
+    let (node, quint) = (
+        bin.join("node").into_os_string(),
+        bin.join("quint").into_os_string(),
+    );
+    let env = |asked: &str| match asked {
+        "JUDGE_NODE" => Some(node.clone()),
+        "JUDGE_QUINT" => Some(quint.clone()),
+        _ => None,
+    };
+    let receipt = fixture.scratch.path().join("receipt.json");
+    let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
+    let code = judge(
+        &QUINT,
+        &fixture.root,
+        fixture.words(KEYOPS_ROW, quint::tests::KEYOPS, &tail),
+        &AtomicI32::new(0),
+        &env,
+    );
+    assert_eq!(code, 2);
+    assert!(
+        fs::symlink_metadata(&receipt).is_err(),
+        "no receipt is written"
+    );
+    let evidence = fixture.scratch.path().join("receipt.json.evidence");
+    assert!(
+        fs::symlink_metadata(&evidence).is_err(),
+        "no phase's file is written"
+    );
+}
+
+#[test]
+fn a_live_tlc_run_over_a_tracked_nested_class_is_refused_before_any_phase() {
+    let fixture = Fixture::new();
+    let overrides = fixture.root.join("tla/tlc2/overrides");
+    fs::create_dir_all(&overrides).expect("a package directory");
+    fs::write(overrides.join("TLCOverrides.class"), "class").expect("an inert class");
+    let (fixture, _, code, key) = live_tlc_in(fixture, JAVA_STAND_IN);
+    assert_eq!(code, 2, "{}", detail(&key));
+    assert_eq!(
+        detail(&key),
+        "the copy's tla/tlc2 is a directory, a link, a Java class or jar, or no regular file"
+    );
+    let evidence = fixture.scratch.path().join("receipt.json.evidence");
+    let statuses = fs::read_dir(&evidence)
+        .expect("the evidence")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".status"))
+        .count();
+    assert_eq!(statuses, 0, "no phase ran");
 }

@@ -359,6 +359,7 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
             start: quint.clone(),
             first: LAUNCH,
         }],
+        located: true,
         build: None,
         run: selectors.run(&quint),
         dir: "",
