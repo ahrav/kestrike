@@ -27,6 +27,12 @@ fn a_property_on_a_step_s_first_key_leaves_the_key_column_at_the_property() {
         fis(&["        &key run: >-", FIRST, SECOND]),
         Ok(Some(FOLDED.to_owned()))
     );
+    assert_eq!(
+        command(&format!(
+            "jobs:\n  fis:\n    steps:\n      - &one run: >-\n{FIRST}\n{SECOND}\n"
+        )),
+        Ok(Some(FOLDED.to_owned()))
+    );
     let nested = concat!(
         "jobs:\n  fis:\n    steps:\n",
         "      - &one name: one\n",
@@ -123,9 +129,10 @@ fn an_ambiguous_line_break_anywhere_in_the_text_is_refused() {
         ] {
             assert_eq!(command(&text), Err(refusal.clone()), "{text:?}");
         }
-        let header =
-            format!("jobs:\n  fis:\n    steps:\n      - run: >-{code}\n{FIRST}\n{SECOND}\n");
-        assert!(command(&header).is_err(), "{header:?}");
+        let header = format!(
+            "jobs:\n  fis:\n    steps:\n      - run: >-{code}          bash scripts/rust-lane.sh fis\n"
+        );
+        assert_eq!(command(&header), Err(refusal.clone()), "{header:?}");
     }
     assert_eq!(
         command("jobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n"),
@@ -156,8 +163,9 @@ fn a_flow_or_alias_node_below_a_dash_or_a_steps_key_is_refused() {
     }
     let below = "a step the run reader cannot place, a steps value below its key of another form than a block sequence";
     for node in ["[{run: bash scripts/rust-lane.sh fis}]", "*steps"] {
+        let sound = "jobs:\n  a:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
         assert_eq!(
-            command(&format!("jobs:\n  fis:\n    steps:\n      {node}\n")),
+            command(&format!("{sound}  fis:\n    steps:\n      {node}\n")),
             Err(format!("{below}: {node}")),
             "{node}"
         );
@@ -337,4 +345,88 @@ fn the_credit_step_keeps_each_character_of_its_line_until_the_run_reader_judges_
             "{code:?}"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_credit_step_in_a_job_s_block_scalar_supplies_no_command() {
+    let text = concat!(
+        "name: x\njobs:\n  miri:\n    note: |\n",
+        "      - name: Obligation receipt and credit\n        run: bash scripts/fake.sh\n",
+        "    steps:\n      - name: build\n        run: true\n",
+    );
+    let refusal = std::panic::catch_unwind(|| workflow::credit(text, "miri"))
+        .expect_err("the credit text in the block scalar is refused");
+    let message = refusal.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(
+        message.contains("miri's credit command is the run value of none of its steps"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_document_start_line_opens_the_workflow() {
+    let text = "---\njobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
+    assert_eq!(
+        command(text),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+    assert_eq!(
+        command(&format!("# note\n--- # start\n{}", &text[4..])),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+    assert_eq!(
+        command(&format!("{text}---\n")),
+        Err(format!("{UNKEYED}: ---"))
+    );
+}
+
+#[test]
+fn a_value_another_job_holds_leaves_one_job_s_lanes_readable() {
+    let text = concat!(
+        "jobs:\n  other:\n    steps:\n      - run: \"echo done\"\n",
+        "  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(
+        job_lane_commands(text, "fis").map(|commands| commands.find("fis").map(str::to_owned)),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+    assert_eq!(
+        command(text),
+        Err("a run value the reader cannot read, the run value opens with a YAML indicator: \"echo done\"".to_owned())
+    );
+}
+
+#[test]
+fn the_step_mapping_reader_ends_a_plain_value_at_its_comment() {
+    let job = concat!(
+        "    steps:\n      - name: \"a # b\"\n",
+        "        run: bash scripts/rust-lane.sh fis # note\n",
+        "        if: always()\t# note\n",
+    );
+    let steps = workflow::steps(job).expect("the steps read");
+    assert_eq!(steps[0].get("run"), "bash scripts/rust-lane.sh fis");
+    assert_eq!(steps[0].get("if"), "always()");
+    assert_eq!(steps[0].get("name"), "\"a # b\"");
+}
+
+#[test]
+fn the_unknown_call_scan_refuses_a_value_whose_lane_it_cannot_read() {
+    for planted in [
+        super::CALLS.replace(
+            "run: bash scripts/rust-lane.sh  litmus",
+            "run: \"bash scripts/rust-lane.sh\\x20lane-typo\"",
+        ),
+        super::CALLS.replace(
+            "# scripts/rust-lane.sh has",
+            "# scripts/rust-lane.sh\u{2028}has",
+        ),
+    ] {
+        assert_ne!(planted, super::CALLS);
+        assert!(
+            std::panic::catch_unwind(|| super::unknown_calls(&planted)).is_err(),
+            "{planted}"
+        );
+    }
+    assert!(super::unknown_calls(super::CALLS).is_empty());
 }

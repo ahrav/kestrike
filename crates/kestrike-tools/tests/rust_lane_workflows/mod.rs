@@ -137,7 +137,15 @@ fn unknown_calls(text: &str) -> BTreeSet<String> {
         .iter()
         .flat_map(|(_, steps)| steps.iter().map(|(step, _)| *step))
         .collect();
+    assert_eq!(
+        workflow::foreign(text),
+        None,
+        "the text holds a character the run reader refuses"
+    );
     let values = run_values(text);
+    if let Some(hidden) = values.iter().find(|value| value.hides()) {
+        panic!("the run reader cannot tell which lane a value starts: {hidden:?}");
+    }
     let firsts = values
         .iter()
         .filter_map(|value| groups(&call, &value.text).into_iter().next());

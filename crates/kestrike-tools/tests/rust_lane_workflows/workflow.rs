@@ -241,6 +241,11 @@ impl RunValue {
     pub fn command(&self) -> Result<&str, &'static str> {
         self.refusal.map_or(Ok(self.text.as_str()), Err)
     }
+
+    pub fn hides(&self) -> bool {
+        self.refusal
+            .is_some_and(|refusal| UNPLACED.contains(&refusal) || OPAQUE.contains(&refusal))
+    }
 }
 
 const FLOW_STEP: &str = "a step of a flow or alias form";
@@ -426,7 +431,11 @@ fn mapping_below<'a>(
 }
 
 fn workflow(lines: &[&str], values: &mut Vec<RunValue>) -> Result<(), Unplaced> {
-    let (top, _) = entries(lines, 0, 0, None)?;
+    let start = first(lines, 0, lines.len()).map_or(0, |(index, _)| {
+        let marker = lines[index].strip_prefix("---");
+        index + usize::from(marker.is_some_and(|tail| open(tail.trim_start_matches([' ', '\t']))))
+    });
+    let (top, _) = entries(lines, start, 0, None)?;
     for jobs in top.iter().filter(|entry| entry.name == "jobs") {
         if !open(jobs.tail) {
             return Err((jobs.tail.to_owned(), OTHER_JOBS));
@@ -644,6 +653,12 @@ pub(crate) fn credit(text: &str, job: &str) -> String {
         .command()
         .unwrap_or_else(|refusal| panic!("{job}'s credit step: {refusal}: {body}"));
     assert!(!command.is_empty(), "{job}: {body}");
+    assert!(
+        run_values(text)
+            .iter()
+            .any(|step| step.job == job && step.command() == Ok(command)),
+        "{job}'s credit command is the run value of none of its steps: {command}"
+    );
     command.to_owned()
 }
 
@@ -679,6 +694,9 @@ fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
                 value.text
             ));
         }
+        if job.is_some_and(|job| job != value.job) {
+            continue;
+        }
         let mut calls = lane_calls(&value.text);
         let lane = calls.next().filter(|lane| LANES.contains(lane));
         if let Some(refusal) = value
@@ -689,9 +707,6 @@ fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
                 "a run value the reader cannot read, {refusal}: {}",
                 value.text
             ));
-        }
-        if job.is_some_and(|job| job != value.job) {
-            continue;
         }
         if let Some(behind) = calls.find(|call| LANES.contains(call)) {
             return Err(format!(
@@ -760,6 +775,11 @@ fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
                 return Err(format!("{line:?} repeats the key {name}"));
             }
             let value = found.get(4).map_or("", |value| value.as_str());
+            let value = if value.starts_with(['"', '\'']) {
+                value
+            } else {
+                uncommented(value)
+            };
             entries.push((name.to_owned(), strip_str(value).to_owned(), Vec::new()));
         }
     }
