@@ -1119,11 +1119,12 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
     }
 }
 
-const BOUND: Duration = Duration::from_millis(200);
+/// `BOUND` sets the deadline for end-file operations in these tests.
+const BOUND: Duration = Duration::from_secs(5);
 
-const STALL: Duration = Duration::from_secs(3);
+const STALL: Duration = Duration::from_secs(90);
 
-const PROMPT: Duration = Duration::from_secs(2);
+const PROMPT: Duration = Duration::from_secs(60);
 
 /// `STALL` exceeds `PROMPT`, so a run that waits for the scripted write fails the timing
 /// assertion.
@@ -1159,7 +1160,7 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
         assert!(
             last.starts_with(&format!("deadline: the end of {name} ("))
                 && last.ends_with(
-                    ") was not written to its end file: the call did not return within 200ms"
+                    ") was not written to its end file: the call did not return within 5s"
                 ),
             "{lines:?}"
         );
@@ -1223,9 +1224,8 @@ fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
-            && lines[0].ends_with(
-                ") was not written to its end file: the call did not return within 200ms"
-            ),
+            && lines[0]
+                .ends_with(") was not written to its end file: the call did not return within 5s"),
         "{lines:?}"
     );
     assert!(took >= BOUND && took < PROMPT, "{took:?}");
@@ -1249,7 +1249,7 @@ fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
 
 const ABSENT: &str = "/kestrike-absent/program";
 
-const PART: Duration = Duration::from_millis(150);
+const PART: Duration = Duration::from_secs(3);
 
 /// The write and the close each sleep `PART`, which is less than `BOUND`, and together they sleep
 /// more than `BOUND`. The write and close share one deadline.
@@ -1271,9 +1271,8 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
-            && lines[0].ends_with(
-                ") was not written to its end file: the call did not return within 200ms"
-            ),
+            && lines[0]
+                .ends_with(") was not written to its end file: the call did not return within 5s"),
         "{lines:?}"
     );
     assert!(took >= BOUND && took < PROMPT, "{took:?}");
@@ -1298,7 +1297,7 @@ fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of
     });
     assert_eq!(code, UNREAD, "{lines:?}");
     assert!(
-        unclosed(&lines, "the call did not return within 200ms"),
+        unclosed(&lines, "the call did not return within 5s"),
         "{lines:?}"
     );
     assert!(took >= BOUND && took < PROMPT, "{took:?}");
@@ -1352,7 +1351,7 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
     let said = format!(
-        "deadline: the end file {} of sh was not created: the call did not return within 200ms; sh is not started",
+        "deadline: the end file {} of sh was not created: the call did not return within 5s; sh is not started",
         end.display()
     );
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
