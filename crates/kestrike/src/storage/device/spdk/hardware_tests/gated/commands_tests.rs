@@ -1697,13 +1697,13 @@ pub(super) mod custody {
     use super::super::commands::Records;
     use crate::native::Environment;
 
-    pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
+    pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
     pub(in super::super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
-    pub(in super::super) struct Watched {
-        pub(in super::super) binder: Binder,
-        pub(in super::super) log: Log,
+    pub(super) struct Watched {
+        pub(super) binder: Binder,
+        pub(super) log: Log,
     }
 
     impl Watched {
@@ -1815,7 +1815,7 @@ pub(super) mod custody {
     }
 
     pub(in super::super) struct Cycle {
-        pub(in super::super) root: PathBuf,
+        pub(super) root: PathBuf,
         pub(in super::super) state: PathBuf,
         pub(in super::super) host: Host,
         pub(in super::super) vars: HashMap<String, String>,
@@ -1893,7 +1893,7 @@ pub(super) mod custody {
             std::fs::set_permissions(&wc, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
 
-        pub(in super::super) fn started(&mut self, ordinal: u64) {
+        pub(super) fn started(&mut self, ordinal: u64) {
             let base = self.base();
             let boot = crate::bind::mappings_tests::sample(None).boot;
             let start = start_record(&base, ordinal, &boot, (1_000_000, None, None), true);
@@ -1917,7 +1917,7 @@ pub(super) mod custody {
                 .insert(Reader::name("ORDINAL"), ordinal.to_string());
         }
 
-        pub(in super::super) fn kind(
+        pub(super) fn kind(
             &self,
             log: &Log,
         ) -> impl Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String> {
@@ -1944,11 +1944,11 @@ pub(super) mod custody {
         }
     }
 
-    pub(in super::super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
+    pub(super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
         state::read(state, &record_name("end", ordinal)).unwrap()
     }
 
-    pub(in super::super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
+    pub(super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
         let text = state::read(state, &record_name("open", ordinal))
             .unwrap()
             .unwrap();
