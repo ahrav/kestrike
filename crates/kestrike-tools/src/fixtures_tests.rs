@@ -1345,7 +1345,7 @@ fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
     };
     let trace = read_trace(&regular, &seeded("t", 0), Style::Record, &mut flagged);
     assert!(trace.is_ok(), "the regular trace is read: {trace:?}");
-    let model = super::write::read_model(&regular, &mut flagged);
+    let model = super::write::read_model(&regular, flagged);
     assert_eq!(model, Ok(b"{}".to_vec()));
     let flags = flags.into_inner();
     assert_eq!(flags.len(), 2, "each reader closes its one descriptor");
@@ -1408,7 +1408,7 @@ fn a_trace_or_model_past_the_bound_is_refused() {
     let trace = read_trace(&file, &seeded("t", 0), Style::Record, &mut placed);
     assert_eq!(trace, Err(refusal.clone()));
     assert_eq!(
-        read_model(&file, &mut placed).map(|bytes| bytes.len()),
+        read_model(&file, placed).map(|bytes| bytes.len()),
         Err(refusal)
     );
     assert_eq!(
@@ -1531,23 +1531,23 @@ fn a_failed_read_is_reported_ahead_of_a_failed_close() {
     };
     let mem = Path::new("/proc/self/mem");
     let eio = std::io::Error::from_raw_os_error(libc::EIO);
-    let read = read_model(mem, &mut failing);
+    let read = read_model(mem, failing);
     assert_eq!(read, Err(format!("{}: {eio}", mem.display())));
     let trace = read_trace(mem, &seeded("t", 0), Style::Record, &mut failing);
     assert_eq!(trace, Err(format!("{}: {eio}", mem.display())));
     let stat = Path::new("/proc/self/stat");
     let grew = format!("{}: the file grew while it was read", stat.display());
-    assert_eq!(read_model(stat, &mut failing), Err(grew));
+    assert_eq!(read_model(stat, failing), Err(grew));
     assert_eq!(closes.get(), 3, "each opened file is closed once");
     let scratch = Scratch::new("read-close");
     let opened = fs::File::open(&scratch.0).expect("the directory opens");
-    let drained = crate::fixtures::drained(opened, &mut failing);
+    let drained = crate::fixtures::drained(opened, failing);
     let eisdir = drained.expect_err("a directory fails its read");
     assert_eq!(eisdir.raw_os_error(), Some(libc::EISDIR), "{eisdir}");
     let regular = scratch.0.join("r");
     fs::write(&regular, "abc").expect("the file is written");
     let opened = fs::File::open(&regular).expect("the file opens");
-    let closed = crate::fixtures::drained(opened, &mut failing);
+    let closed = crate::fixtures::drained(opened, failing);
     let closed = closed.expect_err("the close fails after a whole read");
     assert_eq!(closed.to_string(), "the close failed");
     assert_eq!(closes.get(), 5, "`drained` closes each file once");
