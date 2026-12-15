@@ -840,17 +840,16 @@ pub(super) fn misses(
 /// ledger or the report's publication.
 fn judged(
     exercise: &Exercise,
-    start: Option<u64>,
+    start: u64,
     reads: &Reads,
     printed: &str,
-) -> Result<Option<(Value, String)>, String> {
+) -> Result<Option<Result<(Value, String), String>>, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let missed = &reads.missed;
     let workload = exercise.snapshot()?;
     let (pattern, _) = exercise.shaped(&workload)?;
     let (last, opening) = last_open(exercise, &workload)?;
-    let another = start.is_some_and(|start| start != last)
-        || (reads.session.is_some() && reads.session != opening.session);
+    let another = start != last || (reads.session.is_some() && reads.session != opening.session);
     if another {
         return Err(format!(
             "start {last} is another start than the one the standing check read"
@@ -893,7 +892,7 @@ fn judged(
     let (report, verdict) = ruled(&interrupted, reused.as_ref(), read, missed, standing);
     state::publish(dir, &name, format!("{report}\n").as_bytes())
         .map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    verdict.map(|result| Some((result, clock)))
+    Ok(Some(verdict.map(|result| (result, clock))))
 }
 
 /// `ruled` applies the crash's rules to the standing check's `result` and `report` and returns the report with
@@ -982,13 +981,12 @@ pub(super) fn ruled(
     (report, cut.map_or(Ok(result), Err))
 }
 
-/// `void` rewrites the standing check's report of a cycle that [`judged`] refused ahead of [`ruled`]: its `result`
-/// reads null and its `no_result` names `why`. Behind `ruled` the report holds both already, and `void` writes
-/// them again. A report it cannot rewrite is told and stays.
-fn void(dir: &Path, start: Option<u64>, why: &str) {
+/// `void` rewrites the standing check's report of start `start` for a cycle that [`judged`] refused ahead of
+/// [`ruled`]: its `result` reads null and its `no_result` names `why`. A report it cannot rewrite is told and
+/// stays.
+fn void(dir: &Path, start: u64, why: &str) {
     let unread = |error: std::io::Error| format!("{:?}", error.kind());
-    let start = start.ok_or_else(|| "the start history was not read".to_owned());
-    let voided = start.and_then(|last| {
+    let voided: Result<(), String> = Ok(start).and_then(|last| {
         let name = record_name("check", last);
         let text = state::read(dir, &name).map_err(unread)?;
         let text = text.ok_or_else(|| format!("{name} is absent"))?;
@@ -1047,7 +1045,10 @@ pub(crate) fn checking<C: Call>(
         Err(why) => return usage(&why),
     };
     exercise.base.state = commands::pinned(&held);
-    let start = last_start(&exercise.base.state).ok();
+    let start = match last_start(&exercise.base.state) {
+        Ok(start) => start,
+        Err(error) => return failed(&format!("the start history: {:?}", error.kind())),
+    };
     let reads = RefCell::new(Reads::default());
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         connect(exercise, pattern, opening).map(|call| Tap {
@@ -1065,11 +1066,16 @@ pub(crate) fn checking<C: Call>(
     };
     let lines = match verdict {
         Ok(None) => out.write_all(printed.as_bytes()).and_then(|()| out.flush()),
-        Ok(Some((result, clock))) => {
+        Ok(Some(Ok((result, clock)))) => {
             tagged(out, "RESULT", &result.to_string()).and_then(|()| tagged(out, "CLOCK", &clock))
         }
+        Ok(Some(Err(why))) => return failed(&why),
         Err(why) => {
-            void(&exercise.base.state, start, &why);
+            let dir = exercise.base.state.as_path();
+            let later = last_start(dir).ok().filter(|later| *later != start);
+            for ordinal in [Some(start), later].into_iter().flatten() {
+                void(dir, ordinal, &why);
+            }
             return failed(&why);
         }
     };
@@ -1109,7 +1115,7 @@ impl Signals for Systemd {
 struct Killed {
     units: Vec<String>,
     live: Option<usize>,
-    unsaid: Option<String>,
+    unsaid: Vec<String>,
 }
 
 /// `Killing` stands for the cycle's units inside the standing stop. Where the stop ends a unit, `Killing` kills
@@ -1134,7 +1140,9 @@ impl<S: Signals> Units for Killing<'_, '_, S> {
         killed.units.push(unit.to_owned());
         let line = json!({"unit": unit, "signal": "SIGKILL"}).to_string();
         if let Err(error) = tagged(&mut *self.out.borrow_mut(), "KILL", &line) {
-            killed.unsaid = Some(format!("standard output: {:?}", error.kind()));
+            killed
+                .unsaid
+                .push(format!("standard output: {:?}", error.kind()));
         }
         Ok(Stopped::Ended)
     }
@@ -1227,9 +1235,11 @@ pub(crate) fn kill_run<S: Signals>(
     let cuts = [
         (killed.units.is_empty()).then(|| "kill found no unit of the cycle to signal".to_owned()),
         (killed.live != Some(0)).then(|| "a unit stayed live behind the signal".to_owned()),
-        killed.unsaid.clone(),
     ];
-    let cuts: Vec<String> = cuts.into_iter().chain(custody).flatten().collect();
+    let unsaid = killed.unsaid.iter().cloned().map(Some);
+    let cuts: Vec<String> = (cuts.into_iter().chain(custody).chain(unsaid))
+        .flatten()
+        .collect();
     for why in &cuts {
         told(format_args!("{why}"));
     }
