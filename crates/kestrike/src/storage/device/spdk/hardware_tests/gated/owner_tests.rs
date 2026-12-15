@@ -2468,6 +2468,15 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
     }
 }
 
+fn listed(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = (entries.map(|entry| entry.unwrap().file_name()))
+        .map(|name| name.into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 fn exchanged(one: &std::path::Path, other: &std::path::Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let name = |path: &std::path::Path| std::ffi::CString::new(path.as_os_str().as_bytes());
@@ -2534,12 +2543,7 @@ impl<'s> StandIn<'s> {
     }
 
     fn names(&self) -> Vec<String> {
-        let entries = std::fs::read_dir(self.path).unwrap();
-        let mut names: Vec<String> = (entries.map(|entry| entry.unwrap().file_name()))
-            .map(|name| name.into_string().unwrap())
-            .collect();
-        names.sort();
-        names
+        listed(self.path)
     }
 }
 
@@ -2622,18 +2626,12 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
     let held = std::fs::metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
 
-    let listed = || {
-        let entries = std::fs::read_dir(path).unwrap();
-        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
-        names.sort();
-        names
-    };
-    let before = listed();
+    let before = listed(path);
     let missing = path.join("no-directory");
     let refused = StandIn::placed(&missing, None).err();
     let refused = refused.map(|error| error.kind());
     assert_eq!(refused, Some(io::ErrorKind::NotFound));
-    assert_eq!(listed(), before, "the entries beside the refused name");
+    assert_eq!(listed(path), before, "the entries beside the refused name");
 }
 
 #[test]
@@ -2643,12 +2641,6 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuse
     let setup = owner_setup();
     let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
     std::fs::write(state.join("kept"), b"the state's file").unwrap();
-    let listed = |dir: &Path| {
-        let entries = std::fs::read_dir(dir).unwrap();
-        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
-        names.sort();
-        names
-    };
     let stood = || {
         let directory = std::fs::symlink_metadata(&state).ok();
         let directory = directory.map(|directory| (directory.dev(), directory.ino()));
