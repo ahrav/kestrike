@@ -510,9 +510,7 @@ impl Tool {
     /// descriptor, this thread sleeps in `poll` on the descriptor until a
     /// wait through the descriptor settles the tool or fails. If the
     /// deadline comes first, `exit` returns `None`.
-    /// A settled tool gets no wait and returns what settled it. A tool
-    /// without a confirmed descriptor gets the open again with its
-    /// confirming wait.
+    /// A settled tool gets no wait and returns what settled it.
     /// The runner confirms the new descriptor when the retry succeeds and
     /// its wait by PID finds a running child at the tool's PID.
     ///
