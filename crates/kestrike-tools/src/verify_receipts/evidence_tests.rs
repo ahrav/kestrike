@@ -1,11 +1,13 @@
 //! Each case plants an entry the reader refuses beside one it reads, so a reader that follows a
 //! link below its root, or leaves the root by a name, fails here.
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::ffi::CStr;
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::evidence::{opened, read_once};
+use super::evidence::{Status, opened, opened_with, read_once, read_once_with};
 use crate::paths::tests::Scratch;
 
 const LIMIT: u64 = 1 << 10;
@@ -173,9 +175,76 @@ fn a_name_with_no_entry_reads_as_absent_and_the_root_is_opened_as_spelled() {
     assert!(opened(&tree, "plain/held.txt").unwrap().is_some());
 }
 
+fn failing<const ERRNO: i32>(_: Option<&File>, _: &CStr) -> io::Result<libc::mode_t> {
+    Err(io::Error::from_raw_os_error(ERRNO))
+}
+
+#[test]
+fn a_failed_status_read_is_the_fault_of_each_reader_and_no_absent_file() {
+    let planted = Planted::new("evidence-status");
+    let tree = planted.tree();
+    symlink("plain", tree.join("near")).unwrap();
+    // `held.txt` is a file. The open of `held.txt` as a directory fails with `ENOTDIR`, and
+    // `read_once_with` and `opened_with` then call `status`.
+    let name = "held.txt/below";
+    let path = tree.join(name);
+    let rows: [(Status, &str); 3] = [
+        (
+            failing::<{ libc::EACCES }>,
+            "PermissionError: [Errno 13] Permission denied",
+        ),
+        (
+            failing::<{ libc::ENOENT }>,
+            "FileNotFoundError: [Errno 2] No such file or directory",
+        ),
+        (
+            failing::<{ libc::ENOTDIR }>,
+            "NotADirectoryError: [Errno 20] Not a directory",
+        ),
+    ];
+    for (status, line) in rows {
+        let fault = format!("{line}: '{}'", path.display());
+        let read = read_once_with(&tree, name, LIMIT, status).map_err(|fault| fault.to_string());
+        assert_eq!(read, Err(fault.clone()), "{line}");
+        let open = opened_with(&tree, name, status)
+            .map(|file| file.is_some())
+            .map_err(|fault| fault.to_string());
+        assert_eq!(open, Err(fault), "{line}");
+    }
+
+    assert!(opened(&tree, name).unwrap().is_none());
+    assert_eq!(
+        read_once(&tree, name, LIMIT).unwrap_err().to_string(),
+        format!(
+            "NotADirectoryError: [Errno 20] Not a directory: '{}'",
+            path.display()
+        )
+    );
+    assert_eq!(
+        refused(&tree, "near/held.txt"),
+        format!(
+            "OSError: {}: 'near' is a symbolic link",
+            tree.join("near/held.txt").display()
+        )
+    );
+    let denied: Status = failing::<{ libc::EACCES }>;
+    assert_eq!(
+        read_once_with(&tree, "plain/held.txt", LIMIT, denied).unwrap(),
+        b"nested"
+    );
+    assert!(
+        opened_with(&tree, "absent/held.txt", denied)
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_search_only_directory_is_walked_and_one_without_search_is_a_fault() {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
     // SAFETY: `geteuid` takes no argument and always succeeds.
     if unsafe { libc::geteuid() } == 0 {
         return;

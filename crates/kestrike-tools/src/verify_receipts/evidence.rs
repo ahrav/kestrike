@@ -5,7 +5,7 @@
 //! a directory of that tree during the read: the caller keeps every other writer out of the tree.
 //! A component that is a symbolic link is a fault that names it.
 
-use std::ffi::OsStr;
+use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -21,8 +21,8 @@ pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
     spelled(&evidence.join(name))
 }
 
-/// The flags of the open of the root and of each directory below it. On Linux `O_PATH` gives a
-/// descriptor for lookups alone, so a directory needs search permission, as in a path lookup.
+/// The root and each directory along the path use `FOLDER`. On Linux and Android, `O_PATH` gives
+/// a descriptor for lookups alone, so a directory needs search permission, as in a path lookup.
 /// On other targets the directory is opened for reading and needs read permission as well.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const FOLDER: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
@@ -36,7 +36,10 @@ enum Unopened {
     /// components.
     Unnamed,
     System(io::Error),
+    Status(io::Error),
 }
+
+pub(super) type Status = fn(Option<&File>, &CStr) -> io::Result<libc::mode_t>;
 
 /// `entry` opens `part` on the open directory `folder` with [`open_at`] and `flags`, and repeats
 /// an open that a signal interrupts. `reached` is the entry's path below the root.
@@ -49,6 +52,7 @@ fn entry(
     part: &OsStr,
     flags: libc::c_int,
     reached: &Path,
+    status: Status,
 ) -> Result<File, Unopened> {
     let name = c_name(part).map_err(Unopened::System)?;
     let error = loop {
@@ -61,7 +65,7 @@ fn entry(
     let linked = match error.raw_os_error() {
         Some(libc::ELOOP) => true,
         Some(libc::ENOTDIR) => {
-            kind_at(Some(folder), &name).map_err(Unopened::System)? == libc::S_IFLNK
+            status(Some(folder), &name).map_err(Unopened::Status)? == libc::S_IFLNK
         }
         _ => false,
     };
@@ -81,7 +85,7 @@ fn entry(
 ///
 /// The file is an entry of `root`'s own tree while no writer renames a directory of that tree
 /// during the walk: a held directory keeps resolving its entries after a rename moves it.
-fn open(root: &Path, name: &Path) -> Result<File, Unopened> {
+fn open(root: &Path, name: &Path, status: Status) -> Result<File, Unopened> {
     let mut parts = Vec::new();
     for part in name.components() {
         match part {
@@ -101,10 +105,16 @@ fn open(root: &Path, name: &Path) -> Result<File, Unopened> {
     let mut reached = PathBuf::new();
     for part in folders {
         reached.push(part);
-        folder = entry(&folder, part, FOLDER, &reached)?;
+        folder = entry(&folder, part, FOLDER, &reached, status)?;
     }
     reached.push(last);
-    entry(&folder, last, libc::O_NONBLOCK | libc::O_NOCTTY, &reached)
+    entry(
+        &folder,
+        last,
+        libc::O_NONBLOCK | libc::O_NOCTTY,
+        &reached,
+        status,
+    )
 }
 
 /// `fault` is the fault of the file `name` below `root` that [`open`] left unopened: an `OSError`
@@ -131,7 +141,7 @@ fn fault(root: &Path, name: &Path, unopened: Unopened) -> Fault {
                 *spelled(root)
             ),
         ),
-        Unopened::System(error) => Fault::system(&path, &error),
+        Unopened::System(error) | Unopened::Status(error) => Fault::system(&path, &error),
     }
 }
 
@@ -141,9 +151,18 @@ fn fault(root: &Path, name: &Path, unopened: Unopened) -> Fault {
 /// # Errors
 ///
 /// `opened` returns the fault of [`fault`] for every other failed open, including when a
-/// component of `name` is a symbolic link.
+/// component of `name` is a symbolic link, and for a failed `status` call under every `errno`,
+/// `ENOENT` and `ENOTDIR` included.
 pub(super) fn opened(root: &Path, name: impl AsRef<Path>) -> Result<Option<File>, Fault> {
-    match open(root, name.as_ref()) {
+    opened_with(root, name, kind_at)
+}
+
+pub(super) fn opened_with(
+    root: &Path,
+    name: impl AsRef<Path>,
+    status: Status,
+) -> Result<Option<File>, Fault> {
+    match open(root, name.as_ref(), status) {
         Ok(file) => Ok(Some(file)),
         Err(Unopened::System(error))
             if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) =>
@@ -170,7 +189,16 @@ pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, 
 /// `name` is a symbolic link or no entry stands at `name` below `root`, and the fault of
 /// [`read_open`].
 pub(super) fn read_once(root: &Path, name: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>, Fault> {
+    read_once_with(root, name, limit, kind_at)
+}
+
+pub(super) fn read_once_with(
+    root: &Path,
+    name: impl AsRef<Path>,
+    limit: u64,
+    status: Status,
+) -> Result<Vec<u8>, Fault> {
     let name = name.as_ref();
-    let file = open(root, name).map_err(|unopened| fault(root, name, unopened))?;
+    let file = open(root, name, status).map_err(|unopened| fault(root, name, unopened))?;
     read_open(file, &spelled(&root.join(name)), limit)
 }
