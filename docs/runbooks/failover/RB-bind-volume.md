@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -391,12 +391,24 @@ What the read does not see:
   `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
   the check could
   not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
-  on `nvme`; run step 2 and this step again once the starts have stopped. Any other refusal, or a failed driver
+  on `nvme`; run step 2 and this step again once the starts have stopped.
+  `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: a lookup of the mappings record of the other
+  owner whose `--other-state-dir` is that directory found an entry and the tool's read of that record answered
+  `NotFound`, as happens while that owner's bind or release runs, and the tool refused before any device write;
+  run step 2
+  and this step again, with the same `--other-state-dir` arguments, once the other owner's operation has
+  ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no bind or release
+  of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the refusal stays,
+  escalate to `{escalation_owner}` with the output. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`. A
   release reads the other owners' records by the same check (`Binder::release` in `bind/binder.rs`). It returns
   nothing that a process lost to a miss. Nor does it return a store that the count's set of the block size
-  dropped.
+  dropped. A release that prints `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before
+  any restore, for the cause the Deviation states: run it again with the same `--other-state-dir` arguments
+  once the other owner's operation has ended, as that owner's operator confirms when its `kestrike-bind`
+  command returns. Where no bind or release of that owner was running, where its end is not confirmed within
+  `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.

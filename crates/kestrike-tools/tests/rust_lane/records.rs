@@ -10,14 +10,12 @@ use super::Lane;
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
-/// `summary fuzz` under a `bin/rustup` that exits 1, so the launcher builds no tool for the lane's
-/// unguarded start of `lane-summary`: the case asserts exit 1, the launcher's refusal on standard
-/// error, `failed at line` in `evidence/failure.txt` and a `- red: ` entry in `summary.md`.
+/// The `rustup` stub forces `quarantine` down the lane's evidence-writing path.
 #[test]
 fn unguarded_command_failure_writes_evidence() {
     let lane = Lane::new();
     executable(&lane.bin().join("rustup"), "#!/usr/bin/env bash\nexit 1\n");
-    let step = lane.run(lane.lane(top(), Path::new(SCRIPT), &["summary", "fuzz"]));
+    let step = lane.run(lane.lane(top(), Path::new(SCRIPT), &["quarantine"]));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let stood_in = step
         .stderr
