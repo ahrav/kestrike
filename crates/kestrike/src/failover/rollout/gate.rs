@@ -994,13 +994,24 @@ pub struct Gate {
     unkept: bool,
 }
 
-/// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
-/// `current` can be true only when `read_us` is `Some`.
+/// A `Move` represents a standing move outside the gate.
 #[derive(Debug, Clone, Copy)]
 struct Move {
     id: MoveId,
-    read_us: Option<u64>,
-    current: bool,
+    evidence: Evidence,
+}
+
+/// [`Gate::host_moves`] exposes `Evidence` through [`Moving::read_us`], [`Moving::current`] and
+/// [`Moving::refusal`].
+#[derive(Debug, Clone, Copy)]
+enum Evidence {
+    /// `Lapsed` marks ended evidence. The move stands until its `HostMoved`.
+    Lapsed,
+    /// `Earlier` stores the time of the last whole reading from a prior tick.
+    Earlier(u64),
+    /// `Current` stores the time of the latest tick's whole reading. `refusal` stores the first refusal of
+    /// [`Gate::open`] and [`Gate::joins`] on that tick's view ([`Gate::read_starts`]).
+    Current { us: u64, refusal: Option<Reason> },
 }
 
 impl Move {
@@ -1008,14 +1019,13 @@ impl Move {
     const fn lapsed(id: MoveId) -> Self {
         Self {
             id,
-            read_us: None,
-            current: false,
+            evidence: Evidence::Lapsed,
         }
     }
 
     /// `lapse` ends the evidence while the move remains standing.
     fn lapse(&mut self) {
-        *self = Self::lapsed(self.id);
+        self.evidence = Evidence::Lapsed;
     }
 }
 
@@ -1033,8 +1043,10 @@ pub struct Moving {
     /// Whether the move's evidence applies to the gate's latest tick. [`Gate::read_moves`] sets `current` on a
     /// tick that stamps `read_us` and clears it on every other tick. [`Gate::unobserved`] clears `current` too,
     /// so an earlier tick's stamp never reads as the latest tick's evidence.
-    /// [`Gate::host_move`] sets `current` and `read_us` on the tick that accepts the move's `HostMove`.
+    /// [`Gate::host_move`] sets `current` and `read_us` on the tick that records the move. A repeated `HostMove`
+    /// that returns `Accepted` preserves `current` and `read_us`.
     pub current: bool,
+    pub refusal: Option<Reason>,
 }
 
 impl Gate {
@@ -1292,11 +1304,19 @@ impl Gate {
 
     /// The standing moves outside the gate, ascending by host.
     pub fn host_moves(&self) -> impl Iterator<Item = Moving> + '_ {
-        (self.moves.iter()).map(|(&host, held)| Moving {
-            host,
-            id: held.id,
-            read_us: held.read_us.filter(|_| self.rebuilt),
-            current: held.current && self.rebuilt,
+        (self.moves.iter()).map(|(&host, held)| {
+            let (read_us, current, refusal) = match held.evidence {
+                Evidence::Current { us, refusal } if self.rebuilt => (Some(us), true, refusal),
+                Evidence::Earlier(us) if self.rebuilt => (Some(us), false, None),
+                _ => (None, false, None),
+            };
+            Moving {
+                host,
+                id: held.id,
+                read_us,
+                current,
+                refusal,
+            }
         })
     }
 
@@ -1317,6 +1337,7 @@ impl Gate {
             raised = self.latch(observation);
         }
         let (state, reason) = self.advance(observation, &mut admitted);
+        self.read_starts(observation);
         if let Some(shard) = raised {
             self.consume(shard);
         }
@@ -1342,7 +1363,9 @@ impl Gate {
             (None, true) => (State::Held, Some(Reason::Store)),
         };
         for held in self.moves.values_mut() {
-            held.current = false;
+            if let Evidence::Current { us, .. } = held.evidence {
+                held.evidence = Evidence::Earlier(us);
+            }
         }
         let hold_alarm = self.alarm(state, now_us);
         TickOutcome {
@@ -1388,9 +1411,37 @@ impl Gate {
             if observation.host(host).is_none() {
                 held.lapse();
             }
-            held.current = whole && held.read_us.is_some();
-            if held.current {
-                held.read_us = Some(observation.now_us);
+            held.evidence = match held.evidence {
+                Evidence::Lapsed => Evidence::Lapsed,
+                Evidence::Earlier(_) | Evidence::Current { .. } if whole => Evidence::Current {
+                    us: observation.now_us,
+                    refusal: None,
+                },
+                Evidence::Earlier(us) | Evidence::Current { us, .. } => Evidence::Earlier(us),
+            };
+        }
+    }
+
+    fn read_starts(&mut self, observation: &Observation<'_>) {
+        let current = |held: &Move| matches!(held.evidence, Evidence::Current { .. });
+        if !self.moves.values().any(current) {
+            return;
+        }
+        let zone = self.open(observation);
+        let flight = self.flight(observation);
+        let pairs = observation.pairs();
+        let read: Vec<(Host, Option<Reason>)> = (self.moves.iter())
+            .filter(|(_, held)| current(held))
+            .map(|(&host, _)| {
+                let answer = zone.and_then(|()| self.joins(host, observation, &flight, &pairs));
+                (host, answer.err())
+            })
+            .collect();
+        for (host, refusal) in read {
+            if let Some(held) = self.moves.get_mut(&host)
+                && let Evidence::Current { us, .. } = held.evidence
+            {
+                held.evidence = Evidence::Current { us, refusal };
             }
         }
     }
@@ -1883,41 +1934,46 @@ impl Gate {
         if let Err(reason) = self.open(observation) {
             return Decision::Refused(reason);
         }
-        let Some(fact) = observation.host(host) else {
-            return Decision::Refused(Reason::Unknown);
+        let flight = self.flight(observation);
+        if let Err(reason) = self.joins(host, observation, &flight, &observation.pairs()) {
+            return Decision::Refused(reason);
+        }
+        let evidence = Evidence::Current {
+            us: observation.now_us,
+            refusal: None,
         };
+        self.moves.insert(host, Move { id, evidence });
+        Decision::Accepted
+    }
+
+    fn joins(
+        &self,
+        host: Host,
+        observation: &Observation<'_>,
+        flight: &Flight,
+        pairs: &[(Host, Option<Host>)],
+    ) -> Result<(), Reason> {
+        let fact = observation.host(host).ok_or(Reason::Unknown)?;
         if observation.owned(host).next().is_some() {
-            return Decision::Refused(Reason::Owns);
+            return Err(Reason::Owns);
         }
         if !observation.inputs.inventory {
-            return Decision::Refused(Reason::Inventory);
+            return Err(Reason::Inventory);
         }
         let occupied =
             (self.unreleased()).any(|action| action.host == host || target(action) == Some(host));
         if occupied || fact.report.is_some_and(exiting) {
-            return Decision::Refused(Reason::Busy);
+            return Err(Reason::Busy);
         }
-        let flight = self.flight(observation);
         let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
-        let pairs = observation.pairs();
-        if let Err(reason) = room(&pairs, (&flight.hosts, flight.transfers), host, false, caps) {
-            return Decision::Refused(reason);
-        }
+        room(pairs, (&flight.hosts, flight.transfers), host, false, caps)?;
         // The move takes the host down as a restart of the gate does, so each owner the host stands by for passes
         // the check that restart's admission runs for it.
         let guarded = (observation.records()).filter(|record| record.standby == Some(host));
         for record in guarded {
-            if let Err(reason) = owner_ready(record, observation) {
-                return Decision::Refused(reason);
-            }
+            owner_ready(record, observation)?;
         }
-        let held = Move {
-            id,
-            read_us: Some(observation.now_us),
-            current: true,
-        };
-        self.moves.insert(host, held);
-        Decision::Accepted
+        Ok(())
     }
 
     /// `moved` counts hosts with a standing move or a move receipt.
@@ -2164,6 +2220,9 @@ impl Gate {
     /// later color is deliverable under the release's earlier color, where the release's first restored row stands as
     /// the canary ahead of every new candidate.
     ///
+    /// A reason from [`Gate::host_halt`] on `observation` blocks delivery. A zone hold takes precedence when both
+    /// checks return a reason.
+    ///
     /// # Errors
     ///
     /// [`Reason::Unknown`] when `id` names no unreleased action, else the first refusal in the order above.
@@ -2183,6 +2242,9 @@ impl Gate {
             return Err(Reason::Halted);
         }
         if let Some(reason) = self.hold(observation) {
+            return Err(reason);
+        }
+        if let Some(reason) = self.host_halt(observation) {
             return Err(reason);
         }
         let (shard, generation, attempts) = action.shard;
@@ -2277,6 +2339,7 @@ impl Gate {
         }
         // The rows are read in place: a refused retry leaves every row as it stood and an admitted one ends the
         // tick, so no retry changes which of the rows after it read resumed.
+        let unpaired = self.unpaired(observation);
         let mut refused = None;
         for at in 0..self.actions.len() {
             let admitted = &self.actions[at];
@@ -2288,14 +2351,20 @@ impl Gate {
                 return answer;
             }
             refused.get_or_insert(answer);
+            if unpaired {
+                break;
+            }
         }
-        if let Some(answer) = refused {
-            return answer;
+        match refused {
+            Some((State::Verifying, _)) if unpaired => return (State::Held, Some(Reason::Store)),
+            Some(answer) => return answer,
+            None => {}
         }
         self.finish(observation);
         let pending = self.unreleased().next().is_some();
         let Some(started) = &self.wave else {
             return match pending {
+                true if self.withholds(observation) => (State::Held, Some(Reason::Store)),
                 true => (State::Verifying, None),
                 false => (State::Idle, Some(Reason::NoWave)),
             };
@@ -2330,13 +2399,28 @@ impl Gate {
                 }
                 Err(reason) => {
                     first.get_or_insert(reason);
+                    if unpaired {
+                        break;
+                    }
                 }
             }
         }
         match first {
             Some(reason) if !reason.waits() => (State::Held, Some(reason)),
+            Some(_) if unpaired => (State::Held, Some(Reason::Store)),
+            None if self.withholds(observation) => (State::Held, Some(Reason::Store)),
             reason => (State::Verifying, reason),
         }
+    }
+
+    pub(crate) fn unpaired(&self, observation: &Observation<'_>) -> bool {
+        !self.moves.is_empty() && !observation.inputs.inventory
+    }
+
+    fn withholds(&self, observation: &Observation<'_>) -> bool {
+        let store = Err(Reason::Store);
+        self.unpaired(observation)
+            && (self.unreleased()).any(|action| self.deliverable(action.id, observation) == store)
     }
 
     /// Admits the one retry of the resumed action at `at` once its backoff has passed, through the admission checks
@@ -2883,7 +2967,7 @@ impl Gate {
         if self.unkept || self.unnamed(observation, &names) {
             return Err(Reason::Inventory);
         }
-        if !self.moves.is_empty() && !observation.inputs.inventory {
+        if self.unpaired(observation) {
             return Err(Reason::Store);
         }
         Ok(())

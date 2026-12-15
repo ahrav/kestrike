@@ -831,6 +831,48 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
+/// `Gate::deliverable` checks the reported build against the release target using the observation supplied at
+/// delivery time. Host 2's reported digest changes after the gate's last tick, so `gate.halt()` stays `None`.
+/// Delivery requires a release-listed digest whose shard read range covers the target's write range, 2 to 4.
+#[test]
+fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_writes_exclude() {
+    const BEFORE: [u8; 32] = [0x3C; 32];
+    const READER: [u8; 32] = [0x4A; 32];
+    const UNLISTED: [u8; 32] = [0x5B; 32];
+    let current = FormatSet::current();
+    assert_eq!(current.versions(Family::ShardRecord).writes, (2, 4));
+    let with_shard = |versions: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = versions;
+        FormatSet::new(rows).unwrap()
+    };
+    let before = with_shard(Versions::both(2, 3));
+    let reader = with_shard(Versions {
+        reads: (2, 4),
+        writes: (2, 3),
+    });
+    let cases = [
+        ("reads formats 2 to 3", BEFORE, Err(Reason::Incompatible)),
+        ("reads formats 2 to 4", READER, Ok(())),
+        ("has no listed set", UNLISTED, Err(Reason::Digest)),
+    ];
+    for (what, digest, expected) in cases {
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(1, NEW);
+        release.formats.push((BEFORE, before));
+        release.formats.push((READER, reader));
+        let first = tick(&mut gate, &mut world, vec![start(A, release)]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)], "{what}");
+        let restart = first.admitted[0].id;
+        assert_eq!(gate.deliverable(restart, &world.observation()), Ok(()));
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(digest);
+        let unticked = gate.deliverable(restart, &world.observation());
+        assert_eq!(unticked, expected, "{what}");
+        assert_eq!(gate.halt(), None, "{what}");
+    }
+}
+
 /// `planted` writes the format 4 record directly because `SHARD_CREATE_MAX` limits `create_shard` to format 3.
 /// `FormatSet::current` includes format 4 in the `ShardRecord` write range because `bump_bound` preserves it.
 #[test]

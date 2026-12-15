@@ -120,11 +120,21 @@
   [RB-wave](RB-wave.md) steps 5 to 7 and send again after the `Resume`. `Refused` with `host-move`: the
   standby the record names is under the controller's move outside the gate ([RB-wave](RB-wave.md) step 3;
   `Gate::handoff`). Wait for that move's end, which the controller's `Command::HostMoved` records, and send
-  again. `Refused` with `store` on a tick whose `complete.store` reads true: a move outside the gate stands
+  again. `Refused` with `store`: the zone's store input, or the gate's rule beside a move outside the gate, and
+  `complete.store` tells neither from the other. The store input is a failed store read, which reads
+  `complete.store` false, or a directory shard whose record the tick read absent under a slot of the standby
+  census, which reads `complete.store` true (`ShardView::unread`); it holds ahead of every other check of the
+  handoff and clears by itself once the read answers and the record stands ([RB-wave](RB-wave.md) step 4). The
+  rule beside a move: a move outside the gate stands
   under some host of the zone and the gate's view holds no verified inventory of the zone's shard records, so
   the gate cannot show that no shard record pairs that host with the owner host, and it refuses a handoff that
-  every other check admits ([RB-wave](RB-wave.md), What the code does; `Gate::check`). Wait for the
-  `HostMoved` of each standing move and send again. `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
+  every other check admits ([RB-wave](RB-wave.md), What the code does; `Gate::check`). Read the gate's list of
+  moves as it stood on the deciding tick (`Gate::host_moves`; its readback is `TBD - BLOCKS EXECUTION`,
+  [RB-wave](RB-wave.md) Required access). Where it lists no move, the refusal is the store input: wait for it
+  to clear and send again. Where it lists a move, wait for the
+  `HostMoved` of each standing move, which the controller sends once that move has ended and which
+  [RB-wave](RB-wave.md) step 4 escalates where the controller cannot send it, then prove step 1 again and send
+  again; a `store` that repeats with no move standing is the store input. `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
   included (`Gate::check`), so the gate cannot read that shard's pair; or the report the loop holds of any zone
   host, fresh or stale, a retired host's included, lists such a volume, or listed it on an earlier tick of this
@@ -218,13 +228,16 @@
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
-  `resumed`, or `moved` when the record changed. From then on the gate checks the retry on each tick, and its
-  last check refuses the retry `inventory` while a fresh report of the owner host or of the target lists a volume
+  `resumed`, or `moved` when the record changed. From then on the gate checks the retry on each tick, and a
+  late check refuses the retry `inventory` while a fresh report of the owner host or of the target lists a volume
   of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`
   (`Gate::check`), and under each other cause of step 2's `inventory`: the volume listing shows the owner host's
   instance or the target's attached to a volume named under such a shard, or cannot show that volume's
   attachments, the gate holds an unreleased action on such a shard with that action's volume unnamed, or its
-  names passed their bound. The published `gate` pair is the zone's one answer for the tick and names no
+  names passed their bound. Behind those checks the gate refuses the retry `store` beside a move outside the
+  gate on a view without the verified inventory of the zone's shard records, as step 2 states for a first
+  handoff: behind the zone loop that refusal ends only at the `HostMoved` of each standing move, and the store's
+  reads do not clear it ([RB-wave](RB-wave.md) step 4). The published `gate` pair is the zone's one answer for the tick and names no
   action: a latched
   halt and a zone input read ahead of every retry, and of several resumed actions the pair reads the refusal of
   the first in admission order (`Gate::advance`), so `Held` with `inventory` alone does not show that this
