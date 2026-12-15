@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -288,7 +288,8 @@ its checks admit every row, and asks for the retirement again on every other suc
 issuer only where a serving owner past its fencing boundary holds alone at `N_reg` or below, and no ruling or
 operator act stands in for one. On this tree no production binary issues it on any path: the owner's poll
 submits it (`Volume::owner_reclaim` in `storage/volume/authority.rs`) only with a `StandbyGate`, whose
-constructor is test-only ([RB-activation](RB-activation.md)). The takeover's Register
+constructors compile in test builds and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary
+is ([RB-activation](RB-activation.md)). The takeover's Register
 has no room check (`failover/takeover.rs`, step 6): a takeover at a full table registers, leaves `N_reg + 1` until
 its preempt removes the holder's registration, and completes when its preempt follows. The Report buffer holds one
 row above `N_reg`, and a takeover that registered and then stopped before its preempt leaves its own registration,

@@ -1055,6 +1055,8 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build",
             "census",
             "contract",
+            "lab-clippy",
+            "lab-test",
         ]
     );
     let recorded = |name| {
@@ -1187,6 +1189,61 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     assert!(
         margin >= 5 * 60,
         "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
+    );
+}
+
+/// The lab step is the lane's last and sets the lab cfg in the flags of its two commands alone. Each command
+/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the step's `RUSTFLAGS` and the step's own target
+/// directory, and names the owner binary's package with `-p`; the flags deny warnings and carry `lse` on
+/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's flags
+/// ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]` functions of
+/// the binary's lab cases in their file's order. The script names the cfg in that step and in the comment on
+/// `LAB_CASES` alone.
+#[test]
+fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let (_, lab) = lane
+        .split_once("  lab_flags=")
+        .expect("workspace runs the lab step");
+    let step = concat!(
+        "\"--cfg kestrike_lab -D warnings\"\n",
+        "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
+        "  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
+        "    \"${STABLE_CARGO[@]}\")\n",
+        "  echo \"lab: RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target directory $CARGO_TARGET_DIR-lab\"\n",
+        "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
+        "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
+        "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
+        "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
+        "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
+        "  done\n",
+        "  unheld_kept",
+    );
+    assert_eq!(
+        compiled(r"deadline \d+m").replace_all(lab, "deadline Nm"),
+        step
+    );
+    assert_eq!(script.matches("--cfg kestrike_lab").count(), 1);
+    assert_eq!(script.matches("kestrike_lab").count(), 2);
+    let listed = matched(r"(?m)^LAB_CASES=\(([^()]+)\)$", &script);
+    let listed: Vec<&str> = listed
+        .get(1)
+        .expect("group 1 matched")
+        .as_str()
+        .split_whitespace()
+        .collect();
+    let cases = read("crates/kestrike-aws/src/bin/kestrike-owner/lab_tests.rs");
+    let declared: Vec<String> = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases)
+        .into_iter()
+        .map(|case| format!("lab_tests::{case}"))
+        .collect();
+    assert!(!declared.is_empty(), "{cases}");
+    assert_eq!(listed, declared);
+    let main = read("crates/kestrike-aws/src/bin/kestrike-owner/main.rs");
+    assert!(
+        main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),
+        "{main}"
     );
 }
 

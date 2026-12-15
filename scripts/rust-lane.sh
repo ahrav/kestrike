@@ -101,6 +101,11 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+# The owner binary's lab cases, which the workspace lane runs under cfg(kestrike_lab).
+LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
+  lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment)
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
@@ -742,7 +747,7 @@ same_features() {
 }
 
 workspace() {
-  local built library tools_library record began status=0
+  local built library tools_library record began status=0 lab lab_flags lab_case
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -753,8 +758,8 @@ workspace() {
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
+  step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
   # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
   # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
   # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
@@ -770,7 +775,7 @@ workspace() {
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
   # `true` ended with 0.
-  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
+  step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
@@ -817,6 +822,8 @@ workspace() {
   # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
+  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
+  # `tool` step, which finds the binary built, under a second; their deadlines hold above four times those runs.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -890,6 +897,34 @@ workspace() {
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
+  # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
+  # constructors of the host gate and the standby gate compile. Each of its two commands sets the cfg in its own
+  # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
+  # directory of the step's own, so no other command of the lane is built with the cfg and no artifact a later
+  # lane reuses holds it. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
+  # build, so a compiler warning in a lab item of the kernel crate fails the step. Clippy lints the package's
+  # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
+  # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
+  # flags of `.cargo/config.toml`, and the lab cfg is no exemption of the kernel crate's LSE guard, so on aarch64
+  # the flags carry the `lse` target feature. The step runs no doctest: the `compile_fail` doctests that name a
+  # lab constructor pass only where the cfg is unset. A run that selects no case exits 0, so the lane also
+  # requires the passing line of each lab case. The line ahead of the step states its flags, its package and its
+  # target directory in the lane's output.
+  # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
+  # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
+  # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
+  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  lab_flags="--cfg kestrike_lab -D warnings"
+  [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
+  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
+    "${STABLE_CARGO[@]}")
+  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target directory $CARGO_TARGET_DIR-lab"
+  step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
+  step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
+  for lab_case in "${LAB_CASES[@]}"; do
+    grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
+      || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
+  done
   unheld_kept
 }
 

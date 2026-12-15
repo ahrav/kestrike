@@ -5033,7 +5033,9 @@
     "kestrike-aws": {
       "targets": [
         "doc:kestrike_aws",
-        "kestrike_aws"
+        "kestrike_aws",
+        "kestrike_owner",
+        "owner_cli"
       ],
       "required": {
         "kestrike_aws": {

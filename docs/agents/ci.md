@@ -32,7 +32,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `contract.txt` in the evidence and fails without the case's passing
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
-   lacks the line is refused. Cargo starts each test binary of the suite
+   lacks the line is refused. The lane's last step, the lab step for
+   the owner binary's package, is stated at the end of this item. Cargo starts each test binary of the suite
    through the tool `peak-rss`, by the path of the tools' binary that
    the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
    and its `run` records the binary's peak resident
@@ -292,7 +293,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -327,8 +328,11 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
-   launcher's check of the built tools and the tool's start; the lane's
+   ahead of that step's 2 minutes; in a hand run at two Cargo jobs in a
+   runner service's cgroup on an aarch64 host of 16 CPUs `fmt` itself
+   took 25 seconds. The step `tool`'s minute holds the
+   launcher's check of the built tools and the tool's start, which took
+   under a second in that hand run; the lane's
    `tool took` line on the runner class that runs the job is the figure
    to judge that deadline by.
    The suite runs under a watchdog of 140 minutes. In a run on
@@ -428,6 +432,49 @@ Pull requests and pushes to `main` run, in dependency order:
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
    twice that, as each build step's deadline holds twice its build.
+
+   The lab step follows the contract case. Its two commands, the
+   steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
+   `test --bins` for `-p kestrike-aws`, the one package whose
+   `src/bin/` holds the owner binary, each with
+   `CARGO_ENCODED_RUSTFLAGS` unset, `RUSTFLAGS` of
+   `--cfg kestrike_lab -D warnings` and `CARGO_TARGET_DIR` set to the
+   workspace target directory with `-lab` appended. On aarch64 the
+   flags end with `-C target-feature=+lse`: a set `RUSTFLAGS` replaces
+   the flags of `.cargo/config.toml`, and the lab cfg is no exemption
+   of the kernel crate's LSE guard. `kestrike_lab` is the build cfg
+   under which `HostGate::lab` and `StandbyGate::lab` compile. No
+   other command of the lane sets it: the tools crate's case
+   `the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case`
+   holds the script to the one setting. No manifest, Cargo
+   configuration, workflow, unit file or build script sets it either:
+   the kernel crate's `gates_closed_tests` holds the files it reads to
+   that. The lane prints one
+   line ahead of the step with its flags, its package and its target
+   directory, writes the commands' output to `lab-clippy.txt` and
+   `lab-test.txt` in the evidence, and fails without the passing line
+   of each case of `LAB_CASES` in `lab-test.txt`, since a run that
+   selects no case exits 0.
+
+   The step's limits. Under the cfg clippy lints the targets of that
+   one package and the library of each workspace crate it depends on,
+   the kernel crate's among them, so a lab item of the kernel crate's
+   library is held by the compiler's warnings, which the flags deny,
+   and by clippy; the kernel crate's test targets stand outside the
+   build, and no lint reads them under the cfg.
+   The step runs no doctest: the `compile_fail` doctests that name a
+   lab constructor pass only where the cfg is unset, and the default
+   build's doctest run holds them. The lab cases are unit tests of the
+   binary's own target, because a lab build of the package compiles
+   the kernel crate without its test build. The workspace receipt
+   binds neither file of the step, and no obligation record cites a
+   lab case. An artifact in the step's target directory is a lab
+   build: it stays on the host that built it, and no release command
+   reads that directory. In a hand run from an empty target directory
+   at two Cargo jobs, in a cgroup with a runner service's four-CPU
+   quota and 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16
+   CPUs), `lab-clippy` took 24 seconds and `lab-test` 65; they have 2
+   and 3 minutes.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -461,7 +508,7 @@ not run yet is named as one, with the commands it takes.
 | `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
-| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
 | `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool runs the suite, its two listings and then judges, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
@@ -4869,7 +4916,11 @@ pull request that cites a mutation report, follow
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
-  `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
+  `scripts/rust-lane.sh` runs it, and for a lab case of its lab step
+  `CARGO_ENCODED_RUSTFLAGS` unset and
+  `RUSTFLAGS="--cfg kestrike_lab -D warnings"`, with
+  `-C target-feature=+lse` behind them on aarch64 and `CARGO_TARGET_DIR`
+  set to the workspace target directory with `-lab` appended; for a loom lane, `--release`
   with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
   `reproduce-test` build at the lane's 16 codegen units
   (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in

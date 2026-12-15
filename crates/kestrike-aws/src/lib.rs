@@ -5,6 +5,21 @@
 //!
 //! The [`ec2`] module holds the reconciler's EC2 reads over that client
 //! and, in `ec2::VolumeActions`, its create, attach and detach requests.
+//!
+//! The package's binary `kestrike-owner` (`src/bin/kestrike-owner/`), the
+//! owner process of a lab host, refuses every invocation with one line and
+//! exit status 2. The serving composition of `kestrike::host` stands behind
+//! the host gate and the standby gate, whose lab constructors compile under
+//! the lab cfg alone; this library names that cfg nowhere. Naming either lab
+//! constructor in a default build of this library fails to compile:
+//!
+//! ```compile_fail,E0599
+//! let _ = kestrike::host::HostGate::lab;
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let _ = kestrike::failover::reconcile::StandbyGate::lab;
+//! ```
 
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
