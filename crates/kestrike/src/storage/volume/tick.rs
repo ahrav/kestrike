@@ -1,7 +1,6 @@
 //! The bounded tick: apply terminals, verify arrived bytes, deliver outcomes, then submit the next commands of kept grants.
 //!
-//! One call applies at most `terminal_burst` terminals and only while the output has at least two spare slots, folds at most `validate_bytes` bytes into checksums, submits at most `submit_burst` commands, never grows the output and allocates nothing outside the warm bootstrap and an open suffix's delta stage, whose allocations and per-tick work the `volume` module's Tick bounds invariant states.
-//! `validate_bytes` limits how many bytes of arrived reads `serve` folds into checksums per call.
+//! One call applies at most `terminal_burst` terminals and only while the output has at least two spare slots, folds at most `validate_bytes` bytes of arrived reads into checksums in `serve`, submits at most `submit_burst` commands, never grows the output and allocates nothing outside the warm bootstrap and an open suffix's delta stage, whose allocations and per-tick work the `volume` module's Tick bounds invariant states.
 //! The attach bootstrap folds root blocks into checksums outside that budget: the block of a root probe's terminal, the root positions of an atomic area's root area copy (`elsewhere` in `recovery::root`) and the RESET root the metadata step seals.
 //! After the terminals, the metadata step submits the bootstrap's staged command, also on a tick with no read and no terminal; reads take the rest of the submit burst.
 //! An unmapped terminal is counted stale and changes nothing.

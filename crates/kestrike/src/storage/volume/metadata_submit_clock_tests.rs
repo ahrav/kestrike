@@ -45,7 +45,7 @@ const WINDOW: u64 = 1_000;
 /// The command every history stages.
 const PROBE: Target = Target::Probe {
     slot: Slot::A,
-    piece: false,
+    charged: false,
 };
 
 /// A serving clock whose every reading is the value the test last set; `None` is a failed reading.

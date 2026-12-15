@@ -248,7 +248,7 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
     if stage == Stage::ProbeA {
         let expect = Target::Probe {
             slot: super::super::recovery::Slot::A,
-            piece: false,
+            charged: false,
         };
         return rechecks_its_own_reading(
             volume,
@@ -264,7 +264,7 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
     if stage == Stage::ProbeB {
         let expect = Target::Probe {
             slot: super::super::recovery::Slot::B,
-            piece: false,
+            charged: false,
         };
         return rechecks_its_own_reading(
             volume,
