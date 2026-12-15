@@ -85,7 +85,7 @@ impl Fixture {
         fs::write(root.join(PROJECT), project).expect("the project");
         fs::write(root.join("tla/DeviceMC.tla"), MC_TEXT).expect("the checked module");
         fs::write(root.join("tla/Device.cfg"), tlc::tests::DEVICE_CFG).expect("the configuration");
-        fs::write(root.join(tlc::DECLARATION), declaration()).expect("the declaration");
+        fs::write(root.join(tlc::tests::DECLARATION), declaration()).expect("the declaration");
         fs::write(root.join(quint::tests::CASE), CASE_TEXT).expect("the case");
         Fixture { scratch, root }
     }
@@ -108,7 +108,12 @@ impl Fixture {
             lane.selectors,
             self.words(id, selectors, &["--receipt", "r"]),
         );
-        (lane.plan)(&parsed.expect("the words parse").selected, &self.root, env)
+        (lane.plan)(
+            &parsed.expect("the words parse").selected,
+            &self.root,
+            &crate::judge::CONTRACT,
+            env,
+        )
     }
 
     fn inputs(lane: &Lane) -> Value {
@@ -117,13 +122,13 @@ impl Fixture {
                 "tla/Device.tla": tree::sha256(b"model"),
                 "tla/DeviceMC.tla": tree::sha256(MC_TEXT.as_bytes()),
                 "tla/Device.cfg": tree::sha256(tlc::tests::DEVICE_CFG.as_bytes()),
-                tlc::DECLARATION: tree::sha256(declaration().as_bytes()),
+                tlc::tests::DECLARATION: tree::sha256(declaration().as_bytes()),
             })
         } else {
             json!({
                 quint::tests::CASE: tree::sha256(CASE_TEXT.as_bytes()),
                 "quint/keyops.qnt": tree::sha256(b"model"),
-                quint::LOCK: tree::sha256(b"lock"),
+                quint::tests::LOCK: tree::sha256(b"lock"),
             })
         }
     }
@@ -544,7 +549,7 @@ fn a_row_outside_the_lanes_items_is_refused_with_no_receipt() {
 fn evidence_whose_inputs_differ_from_the_files_the_plan_read_is_refused() {
     let fixture = Fixture::new();
     let changed = declaration().replace("Identity.tla", "Other.tla");
-    fs::write(fixture.root.join(tlc::DECLARATION), &changed).expect("a changed declaration");
+    fs::write(fixture.root.join(tlc::tests::DECLARATION), &changed).expect("a changed declaration");
     let plan = fixture
         .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &unset)
         .expect("a plan");
@@ -552,7 +557,7 @@ fn evidence_whose_inputs_differ_from_the_files_the_plan_read_is_refused() {
     assert_eq!(
         plan.read,
         [
-            source(tlc::DECLARATION, &changed),
+            source(tlc::tests::DECLARATION, &changed),
             source("tla/DeviceMC.tla", MC_TEXT),
             source("tla/Device.cfg", tlc::tests::DEVICE_CFG),
         ]
@@ -808,7 +813,7 @@ fn a_replay_against_another_declaration_or_case_is_refused() {
     let checked = tlc::tests::checked();
     let phases = tlc_case(passed, (&checked, "", "exit 0\n"));
     let changed = declaration().replace("Identity.tla", "Other.tla");
-    let declared = fixture.root.join(tlc::DECLARATION);
+    let declared = fixture.root.join(tlc::tests::DECLARATION);
     let (code, key) = replay_after(&fixture, &TLC, DEVICE_ROW, &selectors, &phases, || {
         fs::write(&declared, &changed).expect("a changed declaration")
     });
@@ -905,7 +910,7 @@ fn a_live_tlc_run_judges_the_rewritten_configuration_in_the_copys_models() {
         "TLC checked TypeOK and ServedWhereWritten over 5 distinct states"
     );
     assert_eq!(
-        key["inputs"][tlc::DECLARATION],
+        key["inputs"][tlc::tests::DECLARATION],
         tree::sha256(declaration().as_bytes())
     );
     assert_eq!(
@@ -1029,7 +1034,7 @@ fn a_quint_plan_reads_the_invariants_declaration_and_binds_each_model_it_read() 
     let held = json!({
         quint::tests::CASE: digest(importing),
         "quint/keyops.qnt": digest("module keyops {}\n"),
-        quint::LOCK: digest("lock"),
+        quint::tests::LOCK: digest("lock"),
     });
     bound(&planned, &held).expect("the copy holds each file the plan read");
     fs::write(&model, "module keyops {\n  val other = true\n}\n").expect("a changed model");
@@ -1344,7 +1349,7 @@ fn a_replay_with_a_malformed_input_digest_or_a_drifted_jar_is_refused_before_its
         &phases,
         || {
             edited_record(&fixture, |record| {
-                record["inputs"][quint::LOCK] = json!("lock")
+                record["inputs"][quint::tests::LOCK] = json!("lock")
             })
         },
     );
@@ -1353,7 +1358,7 @@ fn a_replay_with_a_malformed_input_digest_or_a_drifted_jar_is_refused_before_its
         detail(&receipt),
         format!(
             "the evidence records no sha256 of the input {}",
-            quint::LOCK
+            quint::tests::LOCK
         )
     );
     let fixture = Fixture::new();

@@ -5,10 +5,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
-use crate::lanes::{self, Check, Environ, Install, Plan, Probe, Stream};
+use crate::lanes::{self, Check, Contract, Environ, Install, Plan, Probe, Stream};
 use crate::{Judged, Outcome, Verdict, ledger, refuse, tools, tree};
 
-pub const STATEMENTS: &str = "verification/statements/";
+pub const STATEMENTS: &str = "statements/";
 
 /// A case module and the modules it imports, transitively, may import only files
 /// `quint/<name>.qnt`.
@@ -17,8 +17,6 @@ pub const MODELS: &str = "quint/";
 pub const IMPORT: usize = 4096;
 
 pub const IMPORTS: usize = 1024;
-
-pub const LOCK: &str = "verification/quint/package-lock.json";
 
 pub const SELECTORS: [&str; 6] = [
     "--case",
@@ -74,8 +72,8 @@ fn bounded(option: &str, value: &str, most: u64) -> Judged<u64> {
     })
 }
 
-fn case_file(case: &str) -> bool {
-    case.strip_prefix(STATEMENTS).is_some_and(stem)
+fn case_file(case: &str, statements: &str) -> bool {
+    case.strip_prefix(statements).is_some_and(stem)
 }
 
 fn stem(file: &str) -> bool {
@@ -293,7 +291,11 @@ fn declaration(
 
 impl Selectors {
     /// `--case` must name a regular file directly under `root/verification/statements/`.
-    pub fn parse(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Selectors> {
+    pub fn parse(
+        selected: &BTreeMap<String, String>,
+        root: &Path,
+        statements: &str,
+    ) -> Judged<Selectors> {
         let chosen = |flag: &str| lanes::selected(selected, flag);
         let (case, main, invariant) = (chosen("--case"), chosen("--main"), chosen("--invariant"));
         let (seed, samples, steps) = (
@@ -301,12 +303,16 @@ impl Selectors {
             chosen("--max-samples"),
             chosen("--max-steps"),
         );
-        if !case_file(case) {
+        if !case_file(case, statements) {
             return Err(refuse(format!(
-                "--case {case} is not a file {STATEMENTS}<name>.qnt"
+                "--case {case} is not a file {statements}<name>.qnt"
             )));
         }
-        for dir in ["verification", STATEMENTS.trim_end_matches('/')] {
+        let dirs = statements
+            .match_indices('/')
+            .map(|(at, _)| &statements[..at])
+            .filter(|dir| !dir.is_empty());
+        for dir in dirs {
             if !fs::symlink_metadata(root.join(dir)).is_ok_and(|meta| meta.is_dir()) {
                 return Err(refuse(format!("{dir} is no directory of the tree")));
             }
@@ -406,8 +412,13 @@ pub const INSTALL: &str = "quint-install";
 
 pub const LAUNCH: &str = "#!/usr/bin/env node";
 
-pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
-    let selectors = Selectors::parse(selected, root)?;
+pub fn plan(
+    selected: &BTreeMap<String, String>,
+    root: &Path,
+    contract: &Contract,
+    env: &Environ,
+) -> Judged<Plan> {
+    let selectors = Selectors::parse(selected, root, &contract.file(STATEMENTS))?;
     let node = tools::tool(env, "JUDGE_NODE", "node", true)?;
     let overrides = if node.contains('/') {
         let path = tools::search_path(env)?.unwrap_or_default();

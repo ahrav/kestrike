@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::lanes::{self, BINDING, Environ, Lane, Plan, Probe, Stream};
+use crate::lanes::{self, BINDING, Contract, Environ, Lane, Plan, Probe, Stream};
 use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::words::{self, Mode, Words};
 use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tlc, tools, tree, verdict};
@@ -47,6 +47,11 @@ fn judge_digest() -> String {
 
 const LEDGER: &str = "verification/ledger.json";
 const PROJECT: &str = "verification/project.yaml";
+
+pub(crate) const CONTRACT: Contract<'static> = Contract {
+    ledger: LEDGER,
+    project: PROJECT,
+};
 
 struct Prepared {
     words: Words,
@@ -136,7 +141,7 @@ fn bound(plan: &Plan, inputs: &Value) -> Judged<()> {
 fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judged<Prepared> {
     let words = words::parse(lane.selectors, args)?;
     let checkout = ledger::Root::open(root)?;
-    let row = ledger::row(&checkout, LEDGER, &words.row)?;
+    let row = ledger::row(&checkout, CONTRACT.ledger, &words.row)?;
     let launcher = format!("verification/judges/{}-judge", lane.name);
     let judged: Vec<&str> = row.judge().collect();
     let Some((first, rest)) = judged.split_first() else {
@@ -154,14 +159,14 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judg
             "the words `{own}` differ from row {id}'s judge words"
         )));
     }
-    let plan = (lane.plan)(&words.selected, root, env)?;
+    let plan = (lane.plan)(&words.selected, root, &CONTRACT, env)?;
     let tools: Vec<&str> = plan
         .probes
         .iter()
         .map(|probe| probe.tool)
         .chain(plan.installs.iter().map(|install| install.tool))
         .collect();
-    let pins = ledger::pins(&checkout, PROJECT, &tools)?;
+    let pins = ledger::pins(&checkout, CONTRACT.project, &tools)?;
     let target = receipt::target(root, &words.receipt)?;
     let path = searched(&plan, env("PATH"));
     let (mut started, mut located) = (BTreeMap::new(), BTreeMap::new());

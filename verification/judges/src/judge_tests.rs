@@ -119,7 +119,13 @@ impl Fixture {
             ),
         )
         .expect("the words parse");
-        let plan = (lane.plan)(&parsed.selected, &self.root, &|_| None).expect("a plan");
+        let plan = (lane.plan)(
+            &parsed.selected,
+            &self.root,
+            &crate::judge::CONTRACT,
+            &|_| None,
+        )
+        .expect("a plan");
         let dir = self.path(&format!("evidence-{}", phases.len()));
         fs::create_dir(&dir).expect("the evidence directory");
         let record = json!({
@@ -479,7 +485,9 @@ fn one_search_names_the_file_the_judge_hashes_and_the_phase_starts() {
         launched(&workspace_words(), &["--receipt", "r"]),
     )
     .expect("the words parse");
-    let plan = (WORKSPACE.plan)(&parsed.selected, scratch.path(), &|_| None).expect("a plan");
+    let contract = &crate::judge::CONTRACT;
+    let plan = (WORKSPACE.plan)(&parsed.selected, scratch.path(), contract, &|_| None);
+    let plan = plan.expect("a plan");
     let path = OsString::from(format!("{}:{}", first.display(), second.display()));
     let (starts, located) = found(&plan, Some(&path), true).expect("the tools");
     for tool in ["cargo", "rustc"] {

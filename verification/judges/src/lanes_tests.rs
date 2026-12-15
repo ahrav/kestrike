@@ -29,6 +29,7 @@ fn plan(lane: &Lane, words: &str) -> Plan {
     (lane.plan)(
         &parsed.expect("the words parse").selected,
         Path::new("/"),
+        &crate::judge::CONTRACT,
         &|_| None,
     )
     .expect("a plan")

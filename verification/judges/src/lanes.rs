@@ -47,6 +47,21 @@ impl Probe {
 
 pub type Environ<'a> = dyn Fn(&str) -> Option<OsString> + 'a;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contract<'a> {
+    pub ledger: &'a str,
+    pub project: &'a str,
+}
+
+impl Contract<'_> {
+    pub fn file(&self, below: &str) -> String {
+        match Path::new(self.project).parent().and_then(Path::to_str) {
+            None | Some("") => below.to_owned(),
+            Some(dir) => format!("{dir}/{below}"),
+        }
+    }
+}
+
 pub enum Check {
     Libtest { path: String },
     Tlc(tlc::Selectors),
@@ -242,7 +257,7 @@ pub struct Lane {
     pub name: &'static str,
     pub selectors: &'static [&'static str],
     pub bounds: Bounds,
-    pub plan: fn(&BTreeMap<String, String>, &Path, &Environ) -> Judged<Plan>,
+    pub plan: fn(&BTreeMap<String, String>, &Path, &Contract, &Environ) -> Judged<Plan>,
 }
 
 pub(crate) fn words(text: &[&str]) -> Vec<String> {
@@ -345,7 +360,12 @@ fn binding(package: &str, kind: Kind) -> Binding {
     }
 }
 
-fn workspace(chosen: &BTreeMap<String, String>, _: &Path, _: &Environ) -> Judged<Plan> {
+fn workspace(
+    chosen: &BTreeMap<String, String>,
+    _: &Path,
+    _: &Contract,
+    _: &Environ,
+) -> Judged<Plan> {
     let package = package(chosen)?;
     let path = path(chosen)?;
     let target = selected(chosen, "--target");
@@ -384,7 +404,7 @@ fn workspace(chosen: &BTreeMap<String, String>, _: &Path, _: &Environ) -> Judged
     })
 }
 
-fn loom(chosen: &BTreeMap<String, String>, _: &Path, _: &Environ) -> Judged<Plan> {
+fn loom(chosen: &BTreeMap<String, String>, _: &Path, _: &Contract, _: &Environ) -> Judged<Plan> {
     let package = package(chosen)?;
     let path = path(chosen)?;
     let module = selected(chosen, "--module");

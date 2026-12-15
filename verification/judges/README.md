@@ -301,6 +301,13 @@ before they decode it, and `ledger::row` and `ledger::json` refuse a JSON
 document of more than 1,048,576 values, nested ones included, as they
 decode it.
 
+The judge passes each lane's plan the ledger's and the project file's paths
+(`lanes::Contract`, `verification/ledger.json` and
+`verification/project.yaml`), and the `tlc` and `quint` plans name their
+contract files beside the project file: `tlc/expected.json` and the case
+modules' directory `statements/` there, so neither lane holds a path of its
+own under `verification/`.
+
 `receipt::target` takes a receipt path `FILE` whose last component names a
 file, at which no entry stands, and whose directory resolves outside the
 resolved root, and opens that directory. `receipt::reserve` makes

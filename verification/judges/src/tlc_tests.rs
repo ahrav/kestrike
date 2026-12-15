@@ -4,6 +4,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::*;
+
+pub const DECLARATION: &str = "verification/tlc/expected.json";
 use crate::phase::tests::fresh;
 
 pub fn selected(text: &str) -> BTreeMap<String, String> {
@@ -29,7 +31,7 @@ const DECLARED: &str = r#"{"models": {
 
 fn refused(selectors: &str, reason: &str) {
     let declared: Value = serde_json::from_str(DECLARED).expect("a declaration");
-    let detail = Selectors::parse(&selected(selectors), &declared)
+    let detail = Selectors::parse(&selected(selectors), &declared, DECLARATION)
         .expect_err("refused selectors")
         .detail;
     assert_eq!(detail, reason, "{selectors}");
@@ -44,7 +46,8 @@ pub fn device(invariant: &str) -> Selectors {
 
 #[test]
 fn a_listed_conjunct_of_the_named_model_is_selected_with_its_commands() {
-    let chosen = Selectors::parse(&selected(DEVICE), &declaration()).expect("the selectors");
+    let chosen =
+        Selectors::parse(&selected(DEVICE), &declaration(), DECLARATION).expect("the selectors");
     assert_eq!(chosen, device("ServedWhereWritten"));
     assert_eq!(chosen.module(), "DeviceMC");
     assert_eq!(chosen.checked(), "Device.ServedWhereWritten.judge.cfg");
@@ -100,7 +103,7 @@ fn typeok_or_safety_listed_as_a_conjunct_is_refused() {
         serde_json::from_str(r#"{"models": {"Device.tla": ["TypeOK", "Safety", "WF_Safe"]}}"#)
             .expect("a declaration");
     let text = "--model tla/DeviceMC.tla --config tla/Device.cfg --invariant WF_Safe";
-    let detail = Selectors::parse(&selected(text), &declared)
+    let detail = Selectors::parse(&selected(text), &declared, DECLARATION)
         .expect_err("a name TLC splits")
         .detail;
     assert_eq!(
@@ -109,7 +112,7 @@ fn typeok_or_safety_listed_as_a_conjunct_is_refused() {
     );
     for name in ["TypeOK", "Safety"] {
         let text = format!("--model tla/DeviceMC.tla --config tla/Device.cfg --invariant {name}");
-        let detail = Selectors::parse(&selected(&text), &declared)
+        let detail = Selectors::parse(&selected(&text), &declared, DECLARATION)
             .expect_err("a listed TypeOK or Safety")
             .detail;
         assert_eq!(
@@ -152,7 +155,7 @@ fn typeok_another_models_operator_and_an_unlisted_model_are_refused() {
     );
     let chosen = |text: &str| {
         let declared: Value = serde_json::from_str(DECLARED).expect("a declaration");
-        Selectors::parse(&selected(text), &declared).expect("listed selectors")
+        Selectors::parse(&selected(text), &declared, DECLARATION).expect("listed selectors")
     };
     let identity = "--model tla/IdentityMC.tla --config tla/Identity.cfg --invariant ExactBinding";
     assert_eq!(chosen(identity).invariant(), "ExactBinding");
@@ -494,7 +497,8 @@ fn models_dir(root: &Path) -> PathBuf {
 fn the_copy_gets_the_rewritten_configuration_beside_the_models() {
     let scratch = fresh();
     let dir = models_dir(scratch.path());
-    let chosen = Selectors::parse(&selected(DEVICE), &declaration()).expect("the selectors");
+    let chosen =
+        Selectors::parse(&selected(DEVICE), &declaration(), DECLARATION).expect("the selectors");
     chosen
         .prepare(scratch.path())
         .expect("the rewritten configuration");

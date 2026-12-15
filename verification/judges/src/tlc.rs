@@ -6,10 +6,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::lanes::{self, Artifact, Check, Environ, Plan, Probe, Stream};
+use crate::lanes::{self, Artifact, Check, Contract, Environ, Plan, Probe, Stream};
 use crate::{Judged, Outcome, Verdict, ledger, phase, refuse, tools, tree};
 
-pub const DECLARATION: &str = "verification/tlc/expected.json";
+pub const DECLARED: &str = "tlc/expected.json";
 
 pub const SELECTORS: [&str; 3] = ["--model", "--config", "--invariant"];
 
@@ -101,7 +101,11 @@ fn operator(name: &str) -> bool {
 }
 
 impl Selectors {
-    pub fn parse(selected: &BTreeMap<String, String>, declaration: &Value) -> Judged<Selectors> {
+    pub fn parse(
+        selected: &BTreeMap<String, String>,
+        declaration: &Value,
+        declared: &str,
+    ) -> Judged<Selectors> {
         let model = lanes::selected(selected, "--model");
         let config = lanes::selected(selected, "--config");
         let invariant = lanes::selected(selected, "--invariant");
@@ -119,23 +123,23 @@ impl Selectors {
             .get("models")
             .and_then(|models| models.get(&key))
             .and_then(Value::as_array)
-            .ok_or_else(|| refuse(format!("{DECLARATION} lists no conjuncts of {key}")))?;
+            .ok_or_else(|| refuse(format!("{declared} lists no conjuncts of {key}")))?;
         if !conjuncts
             .iter()
             .any(|listed| listed.as_str() == Some(invariant))
         {
             return Err(refuse(format!(
-                "{invariant} is no Safety conjunct of {key} in {DECLARATION}"
+                "{invariant} is no Safety conjunct of {key} in {declared}"
             )));
         }
         if !operator(invariant) {
             return Err(refuse(format!(
-                "{invariant} of {DECLARATION} is no TLA+ operator name"
+                "{invariant} of {declared} is no TLA+ operator name"
             )));
         }
         if ["TypeOK", "Safety"].contains(&invariant) {
             return Err(refuse(format!(
-                "{invariant} of {DECLARATION} is no single conjunct: the judge checks TypeOK \
+                "{invariant} of {declared} is no single conjunct: the judge checks TypeOK \
                  beside it, and Safety is their conjunction"
             )));
         }
@@ -217,10 +221,16 @@ impl Selectors {
     }
 }
 
-pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
-    let bytes = ledger::read(&root.join(DECLARATION))?;
-    let declaration = ledger::parse(&bytes, Path::new(DECLARATION))?;
-    let selectors = Selectors::parse(selected, &declaration)?;
+pub fn plan(
+    selected: &BTreeMap<String, String>,
+    root: &Path,
+    contract: &Contract,
+    env: &Environ,
+) -> Judged<Plan> {
+    let at = contract.file(DECLARED);
+    let bytes = ledger::read(&root.join(&at))?;
+    let declaration = ledger::parse(&bytes, Path::new(&at))?;
+    let selectors = Selectors::parse(selected, &declaration, &at)?;
     let declared = declaration
         .get("jar")
         .and_then(|jar| jar.get("sha256"))
@@ -228,7 +238,7 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
         .filter(|sha| {
             sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         })
-        .ok_or_else(|| refuse(format!("{DECLARATION} declares no jar.sha256")))?;
+        .ok_or_else(|| refuse(format!("{at} declares no jar.sha256")))?;
     let java = tools::tool(env, "JUDGE_JAVA", "java", true)?;
     let jar = tools::tool(env, "JUDGE_TLA_TOOLS_JAR", "tla2tools.jar", false)?;
     let probes = vec![
@@ -252,7 +262,7 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
             }),
         },
     ];
-    let mut read = vec![(DECLARATION.to_owned(), tree::sha256(&bytes))];
+    let mut read = vec![(at, tree::sha256(&bytes))];
     for source in [
         format!("tla/{}.tla", selectors.module()),
         format!("tla/{}.cfg", selectors.model),

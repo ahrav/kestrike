@@ -2,6 +2,10 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use super::*;
+
+pub const STATEMENTS_AT: &str = "verification/statements/";
+
+pub const LOCK: &str = "verification/quint/package-lock.json";
 use crate::phase::tests::{Scratch, fresh};
 use crate::tlc::tests::selected as words;
 
@@ -14,7 +18,7 @@ pub const MODULE: &str = "module keyopsSafety {\n  val safety = true\n  val _saf
 
 pub fn tree() -> Scratch {
     let scratch = fresh();
-    let statements = scratch.path().join(STATEMENTS);
+    let statements = scratch.path().join(STATEMENTS_AT);
     fs::create_dir_all(&statements).expect("the statements directory");
     fs::write(scratch.path().join(CASE), MODULE).expect("a case module");
     scratch
@@ -22,12 +26,12 @@ pub fn tree() -> Scratch {
 
 fn selected(text: &str) -> Selectors {
     let scratch = tree();
-    Selectors::parse(&words(text), scratch.path()).expect("the selectors")
+    Selectors::parse(&words(text), scratch.path(), STATEMENTS_AT).expect("the selectors")
 }
 
 fn refused(text: &str, reason: &str) {
     let scratch = tree();
-    let detail = Selectors::parse(&words(text), scratch.path())
+    let detail = Selectors::parse(&words(text), scratch.path(), STATEMENTS_AT)
         .expect_err("refused selectors")
         .detail;
     assert_eq!(detail, reason, "{text}");
@@ -161,7 +165,7 @@ fn a_case_outside_the_statements_or_a_malformed_selector_is_refused() {
     let link = scratch.path().join("verification/statements/linked.qnt");
     symlink(scratch.path().join(CASE), &link).expect("a link");
     let linked = with(CASE, "verification/statements/linked.qnt");
-    let detail = Selectors::parse(&words(&linked), scratch.path())
+    let detail = Selectors::parse(&words(&linked), scratch.path(), STATEMENTS_AT)
         .expect_err("a linked case")
         .detail;
     assert_eq!(
@@ -182,8 +186,9 @@ fn a_linked_statements_directory_is_refused() {
     .expect("a case");
     let root = scratch.path().join("root");
     fs::create_dir_all(root.join("verification")).expect("the verification directory");
-    symlink(&elsewhere, root.join(STATEMENTS.trim_end_matches('/'))).expect("a linked directory");
-    let detail = Selectors::parse(&words(KEYOPS), &root)
+    symlink(&elsewhere, root.join(STATEMENTS_AT.trim_end_matches('/')))
+        .expect("a linked directory");
+    let detail = Selectors::parse(&words(KEYOPS), &root, STATEMENTS_AT)
         .expect_err("a linked directory")
         .detail;
     assert_eq!(
@@ -193,7 +198,7 @@ fn a_linked_statements_directory_is_refused() {
     let linked = scratch.path().join("linked");
     fs::create_dir(&linked).expect("a root");
     symlink(root.join("verification"), linked.join("verification")).expect("a link");
-    let detail = Selectors::parse(&words(KEYOPS), &linked)
+    let detail = Selectors::parse(&words(KEYOPS), &linked, STATEMENTS_AT)
         .expect_err("a linked parent")
         .detail;
     assert_eq!(detail, "verification is no directory of the tree");
@@ -209,7 +214,7 @@ fn declared(case: &str, models: &[(&str, &str)], invariant: &str) -> Judged<Sele
         fs::write(scratch.path().join(MODELS).join(name), text).expect("a model");
     }
     let text = KEYOPS.replace("--invariant safety", &format!("--invariant {invariant}"));
-    Selectors::parse(&words(&text), scratch.path())
+    Selectors::parse(&words(&text), scratch.path(), STATEMENTS_AT)
 }
 
 #[test]
@@ -419,7 +424,7 @@ fn an_import_outside_the_models_directory_is_refused() {
         scratch.path().join("quint/keyops.qnt"),
     )
     .expect("a link");
-    let detail = Selectors::parse(&words(KEYOPS), scratch.path())
+    let detail = Selectors::parse(&words(KEYOPS), scratch.path(), STATEMENTS_AT)
         .expect_err("a linked model")
         .detail;
     assert_eq!(
@@ -429,11 +434,11 @@ fn an_import_outside_the_models_directory_is_refused() {
     fs::remove_file(scratch.path().join("quint/keyops.qnt")).expect("the link");
     fs::remove_dir(scratch.path().join(MODELS)).expect("the models directory");
     symlink(
-        scratch.path().join(STATEMENTS),
+        scratch.path().join(STATEMENTS_AT),
         scratch.path().join("quint"),
     )
     .expect("a linked directory");
-    let detail = Selectors::parse(&words(KEYOPS), scratch.path())
+    let detail = Selectors::parse(&words(KEYOPS), scratch.path(), STATEMENTS_AT)
         .expect_err("a linked models directory")
         .detail;
     assert_eq!(detail, "quint is no directory of the tree");
@@ -854,7 +859,7 @@ fn a_main_module_that_the_case_file_does_not_declare_is_refused() {
     fs::create_dir(scratch.path().join(MODELS)).expect("the models directory");
     fs::write(scratch.path().join(MODELS).join("keyops.qnt"), keyops).expect("a model");
     let text = KEYOPS.replace("--main keyopsSafety", "--main keyops");
-    let detail = Selectors::parse(&words(&text), scratch.path())
+    let detail = Selectors::parse(&words(&text), scratch.path(), STATEMENTS_AT)
         .expect_err("a module of a model")
         .detail;
     assert_eq!(
@@ -863,8 +868,8 @@ fn a_main_module_that_the_case_file_does_not_declare_is_refused() {
     );
     let quoted = "module keyopsSafety {\n  val safety = \"module keyops\" != \"\"\n}\n";
     fs::write(scratch.path().join(CASE), quoted).expect("a case module");
-    assert!(Selectors::parse(&words(&text), scratch.path()).is_err());
-    assert!(Selectors::parse(&words(KEYOPS), scratch.path()).is_ok());
+    assert!(Selectors::parse(&words(&text), scratch.path(), STATEMENTS_AT).is_err());
+    assert!(Selectors::parse(&words(KEYOPS), scratch.path(), STATEMENTS_AT).is_ok());
 }
 
 #[test]
@@ -911,7 +916,8 @@ fn a_hash_bang_line_a_bare_carriage_return_or_a_glued_number_is_refused() {
 #[test]
 fn a_mutant_that_changes_the_declaration_or_imports_is_read_again_on_the_copy() {
     let scratch = tree();
-    let chosen = Selectors::parse(&words(KEYOPS), scratch.path()).expect("the selectors");
+    let chosen =
+        Selectors::parse(&words(KEYOPS), scratch.path(), STATEMENTS_AT).expect("the selectors");
     chosen
         .prepare(scratch.path())
         .expect("the copy as the tree holds it");
@@ -953,7 +959,8 @@ fn an_integer_val_named_as_the_invariant_is_not_credited() {
     let scratch = tree();
     let module = "module keyopsSafety {\n  val safety = 1\n}\n";
     fs::write(scratch.path().join(CASE), module).expect("a case module");
-    let chosen = Selectors::parse(&words(KEYOPS), scratch.path()).expect("a declared val");
+    let chosen =
+        Selectors::parse(&words(KEYOPS), scratch.path(), STATEMENTS_AT).expect("a declared val");
     let found = verdict(1, "", NOT_BOOLEAN, &chosen);
     assert_eq!(found.outcome, Outcome::ToolFailure, "{}", found.detail);
 }
