@@ -1934,6 +1934,9 @@ fn paired(report: &super::Report, shard: u32) -> Option<impl Iterator<Item = (&S
     let (Some((id, versions)), None) = (histories.next(), histories.next()) else {
         return None;
     };
+    if versions.iter().any(|record| record.shard != *id) {
+        return None;
+    }
     let stored = stored_versions(report, *id, versions.len())?;
     Some(versions.iter().zip(stored.iter().copied()))
 }

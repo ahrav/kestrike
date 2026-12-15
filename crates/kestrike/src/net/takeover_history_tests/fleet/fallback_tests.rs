@@ -280,6 +280,16 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         None,
         "a capture that landed ahead of its Publish"
     );
+    let mut misfiled = named(Some(Some(published - 1)));
+    let other = misfiled.shards[(FAULTED + 1) % misfiled.shards.len()]
+        .placement
+        .shard;
+    misfiled.evidence.histories[FAULTED].1[0].shard = other;
+    assert_eq!(
+        hosts::checkpoint_outcome(&misfiled),
+        unpublished,
+        "a capture read through a history row that holds another shard's record"
+    );
     for (name, landed) in [
         ("no capture row", None),
         ("a capture row with no landing", Some(None)),
