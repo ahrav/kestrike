@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::exact_child::{self, ExactChild, Outcome};
-use crate::seccomp::{filter_count, install, status_bytes};
+use crate::seccomp::{filter_count, install, link_of, status_bytes};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const EXIT_DEADLINE: Duration = Duration::from_secs(15);
@@ -501,7 +501,7 @@ fn listening(filter: &[libc::sock_filter]) -> OwnedFd {
     // call, during which the kernel reads and copies both.
     let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, address, 0, 0, 0) };
     let number = libc::c_int::try_from(installed).expect("a listener number fits an int");
-    let link = fs::read_link(format!("/proc/thread-self/fd/{number}"));
+    let link = link_of(number);
     let notifies = link
         .as_ref()
         .is_ok_and(|link| link.as_os_str() == "anon_inode:seccomp notify");

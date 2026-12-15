@@ -40,7 +40,7 @@ use std::io::{Read, Seek, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -509,7 +509,11 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let sentinel = private.join("sentinel");
     let held = (!child).then(|| {
         fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
-        let directory = File::open(&private).unwrap();
+        let directory = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&private)
+            .unwrap();
         let mut held = fs::OpenOptions::new()
             .read(true)
             .write(true)

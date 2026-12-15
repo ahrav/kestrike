@@ -298,7 +298,7 @@ pub(crate) fn status_bytes(
 /// notify`, takes 25 bytes.
 const LINK_BYTES: usize = 64;
 
-fn link_of(listener: RawFd) -> io::Result<PathBuf> {
+pub(crate) fn link_of(listener: RawFd) -> io::Result<PathBuf> {
     let path = CString::new(format!("/proc/thread-self/fd/{listener}"))?;
     let mut link = [0_u8; LINK_BYTES];
     // SAFETY: `readlinkat` reads the NUL-terminated `path` and writes at
