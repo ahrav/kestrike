@@ -123,7 +123,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   releases and admits nothing, delivers no request on that tick, the tick of an
   accepted removal included (`Gate::deliverable`), and records no listed owner; it marks each recorded owner
   the directory omits as kept and reads the tick's names as every tick does (`Gate::name`), so the gate drops
-  no owner and no name at the bound. It also keeps each reading against what the gate holds: a record that
+  no owner and no name at the bound. It also keeps each reading against what the gate holds: a member that
+  the directory lists under another host of the wave's color is owed by that host from then on
+  (`Gate::follow`); a record that
   names a moved host owner, or a view without that host, lapses the host's move, and the tick stamps no move
   (`Gate::read_moves`); and an action's exit that a fresh report reads resumed in place, and a handoff's write
   that it reads refused or its target that it reads as a takeover, stand against that action on the ticks

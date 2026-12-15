@@ -70,7 +70,8 @@
 //!   refuses the tick and reports [`State::Held`] with [`Reason::Inventory`], or the latched halt, or the rebuild
 //!   wait. A refused tick verifies, releases and admits no action, delivers no request ([`Gate::deliverable`]),
 //!   and records no listed owner. It keeps each reading against what the gate holds: it marks each baseline the
-//!   view omits as kept, reads the tick's names (NAMED, SUPERSEDED), lapses a standing move on a reading against
+//!   view omits as kept, follows each member to the host of the wave's color that the view lists it under
+//!   (COMPLETE), reads the tick's names (NAMED, SUPERSEDED), lapses a standing move on a reading against
 //!   it and stamps none (OUTSIDE), keeps a resume in place and a transfer's refusal or takeover that the
 //!   tick's reports show ([`Latched::against`]), and latches the first halt its view shows ([`Gate::passing`])
 //!   other than a takeover, an action past its progress bound and a second resume, which the first tick that
@@ -1751,6 +1752,7 @@ impl Gate {
             })
             .collect();
         self.mark(observation);
+        self.follow(observation);
         for admitted in &mut self.actions {
             if admitted.progress != Progress::Unverified {
                 continue;

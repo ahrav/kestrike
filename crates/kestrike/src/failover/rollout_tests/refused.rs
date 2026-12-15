@@ -332,3 +332,47 @@ fn a_refused_tick_answers_a_copy_of_a_move_s_commands_and_ends_no_move() {
     assert_eq!(copies.decisions, [Decision::Accepted, refused]);
     assert_eq!(gate.host_moves().count(), 0);
 }
+
+/// Shard 5 is a member of color A's wave and holds its restart on host 1 when host 2, of the same color, takes it
+/// over. A refused tick is the only tick that lists the shard under host 2, and the view omits the shard behind
+/// it. The refused tick followed the member to host 2, so the restart on host 1 completes it no more: the wave
+/// holds, and the owed members name the shard under host 2.
+#[test]
+fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() {
+    let mut world = World::new();
+    apart(&mut world, 5);
+    let extra = crowd(&mut world);
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let mut pending = first.admitted;
+    let mut order = Vec::new();
+    while order.last() != Some(&(2, 2)) {
+        world.later(20);
+        for action in pending.drain(..) {
+            world.complete(&action);
+        }
+        let outcome = tick(&mut gate, &mut world, Vec::new());
+        order.extend(admitted_pairs(&outcome));
+        pending.extend(outcome.admitted);
+        assert!(order.len() <= 2, "{order:?}");
+    }
+    assert_eq!(order, [(1, 5), (2, 2)]);
+    let mut taken = world.records[&shard(5)];
+    taken.owner = host(2);
+    taken.attempts += 1;
+    world.put(taken);
+    world.omitted.clone_from(&extra);
+    let (over, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(over, [HELD]);
+    world.omitted = vec![shard(5)];
+    let (reads, admitted) = run(&mut gate, &mut world, pending, 4);
+    assert_eq!(admitted, []);
+    assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
+    assert_eq!(reads.last(), Some(&HELD));
+    let handed = gate.members().unwrap();
+    let member = handed.colors[0]
+        .1
+        .iter()
+        .find(|member| member.shard == shard(5));
+    assert_eq!(member.map(|member| member.owner), Some(host(2)));
+}
