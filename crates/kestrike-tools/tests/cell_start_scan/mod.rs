@@ -149,23 +149,29 @@ fn definition(text: &str) -> Result<String, String> {
     Ok(item.mac.tokens.to_string())
 }
 
-/// `Defines` records whether a file holds a macro item with the identifier `head_form` at any
-/// depth of its items.
-#[derive(Default)]
-struct Defines(bool);
-
-impl<'ast> Visit<'ast> for Defines {
-    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
-        self.0 |= item
-            .ident
-            .as_ref()
-            .is_some_and(|ident| ident == "head_form");
-        visit::visit_item_macro(self, item);
-    }
+/// `defines` matches the token sequence `macro_rules ! head_form` or `as head_form` at any depth
+/// in `tokens`, including inside macro calls.
+fn defines(tokens: TokenStream) -> bool {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let named = |tree: &TokenTree, word: &str| match tree {
+        TokenTree::Ident(ident) => ident.unraw() == word,
+        _ => false,
+    };
+    let bang = |tree: &TokenTree| matches!(tree, TokenTree::Punct(sign) if sign.as_char() == '!');
+    let defined = trees.windows(3).any(|three| {
+        named(&three[0], "macro_rules") && bang(&three[1]) && named(&three[2], "head_form")
+    });
+    let renamed = trees
+        .windows(2)
+        .any(|two| named(&two[0], "as") && named(&two[1], "head_form"));
+    let inner =
+        |tree: &TokenTree| matches!(tree, TokenTree::Group(group) if defines(group.stream()));
+    defined || renamed || trees.iter().any(inner)
 }
 
-/// `defining` appends the `.rs` paths under `directory` that [`Defines`] marks to `found` in path
-/// order. It strips the `top` prefix when present and otherwise keeps the entry path.
+/// `defining` appends the `.rs` paths under `directory` whose tokens [`defines`] matches to
+/// `found` in path order. It strips the `top` prefix when present and otherwise keeps the entry
+/// path.
 fn defining(directory: &Path, top: &Path, found: &mut Vec<String>) -> std::io::Result<()> {
     let mut entries = fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(fs::DirEntry::path);
@@ -174,10 +180,12 @@ fn defining(directory: &Path, top: &Path, found: &mut Vec<String>) -> std::io::R
         if entry.file_type()?.is_dir() {
             defining(&path, top, found)?;
         } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let file = syn::parse_file(&fs::read_to_string(&path)?);
-            let mut defines = Defines::default();
-            defines.visit_file(&file.map_err(std::io::Error::other)?);
-            if defines.0 {
+            let named = |error: &dyn std::fmt::Display| {
+                std::io::Error::other(format!("{}: {error}", path.display()))
+            };
+            let text = fs::read_to_string(&path).map_err(|error| named(&error))?;
+            let tokens = text.parse::<TokenStream>().map_err(|error| named(&error))?;
+            if defines(tokens) {
                 let named = path.strip_prefix(top).unwrap_or(&path);
                 found.push(named.display().to_string());
             }
@@ -200,22 +208,6 @@ fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_no
     assert_eq!(definition(rows::HEAD_FORM), Ok(arm));
     let start = tokens("($($tokens:tt)*) => {};");
     assert_eq!(definition(&read("binding_start.rs")), Ok(start));
-    let mut defined = Vec::new();
-    defining(&cell, &cell, &mut defined).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
-    let top =
-        crate::pre_push_checks::push::fresh(crate::scratch_support::scratch_root(), "head-form-");
-    let nested = "mod inner {\n    macro_rules! head_form {\n        () => {};\n    }\n}\n";
-    let made = DirBuilder::new().mode(0o700).create(top.join("inner"));
-    let mut planted = Vec::new();
-    let walked = made
-        .and_then(|()| fs::write(top.join("inner/nested.rs"), nested))
-        .and_then(|()| defining(&top, &top, &mut planted));
-    fs::remove_dir_all(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
-    assert_eq!(
-        walked.map(|()| planted).map_err(|e| e.to_string()),
-        Ok(vec!["inner/nested.rs".to_owned()])
-    );
     let mut failed = Vec::new();
     for (row, (held, planted, expected)) in rows::HEAD_FORM_PLANTS.into_iter().enumerate() {
         let planted = rows::HEAD_FORM.replacen(held, planted, 1);
@@ -227,6 +219,31 @@ fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_no
         }
     }
     assert_eq!(failed, Vec::<String>::new());
+}
+
+#[test]
+fn the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth() {
+    let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
+    let mut defined = Vec::new();
+    defining(&cell, &cell, &mut defined).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
+    let top =
+        crate::pre_push_checks::push::fresh(crate::scratch_support::scratch_root(), "head-form-");
+    let nested = "mod inner {\n    macro_rules! head_form {\n        () => {};\n    }\n}\n";
+    let wrapped = "head_form! {\n    macro_rules! r#head_form {\n        () => {};\n    }\n}\n";
+    let made = DirBuilder::new().mode(0o700).create(top.join("inner"));
+    let mut planted = Vec::new();
+    let walked = made
+        .and_then(|()| fs::write(top.join("inner/nested.rs"), nested))
+        .and_then(|()| fs::write(top.join("inner/wrapped.rs"), wrapped))
+        .and_then(|()| fs::write(top.join("other.rs"), "macro_rules! head_formed {}\n"))
+        .and_then(|()| fs::write(top.join("renamed.rs"), "use super::other as head_form;\n"))
+        .and_then(|()| defining(&top, &top, &mut planted));
+    fs::remove_dir_all(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
+    let planted = walked.map(|()| planted).map_err(|error| error.to_string());
+    let expected = ["inner/nested.rs", "inner/wrapped.rs", "renamed.rs"].map(str::to_owned);
+    assert_eq!(planted, Ok(expected.to_vec()));
 }
 
 #[derive(Default)]
