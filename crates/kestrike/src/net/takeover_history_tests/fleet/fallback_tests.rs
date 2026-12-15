@@ -804,6 +804,28 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         None,
         "a conforming drop of a replacement generation ahead of a later flip"
     );
+    let other = legal.shards[FAULTED + 1].placement.shard;
+    let elsewhere = |report: &mut Report| {
+        replaced_twice(report);
+        let records = versions(report);
+        let named = records[records.len() - 3];
+        let published = named.checkpoint.expect("the second publisher's checkpoint");
+        report.evidence.drops.push(Dropped {
+            shard: other,
+            tenure: tenure_of(&named),
+            checkpoint: published,
+            version: 0,
+            cause: saved,
+        });
+    };
+    assert_eq!(
+        rule(&elsewhere),
+        Some(Verdict::Fail(
+            hosts::CHECKPOINT,
+            format!("shard {}", other.get())
+        )),
+        "a later shard's receipt of the publisher's tenure fails that shard and no publication of this one"
+    );
     let returned = |report: &mut Report| {
         let replacement = flip_to(report, next);
         flip_to(report, third);
@@ -840,6 +862,34 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         flip_to(report, third);
         append(report, &[cold]);
         replaced(report);
+    };
+    let republished = |report: &mut Report| {
+        replaced(report);
+        let cleared = *versions(report).last().expect("the clear");
+        let session = (cleared.generation.get() << 32) | (u64::from(cleared.attempts) * 2);
+        let again = crate::failover::records::NamedCheckpoint { session, ..seed };
+        let named = ShardRecord {
+            checkpoint: Some(again),
+            ..cleared
+        };
+        let bumped = ShardRecord {
+            attempts: named.attempts + 1,
+            ..named
+        };
+        let emptied = hosts::emptied(&bumped);
+        let before = append(report, &[named, bumped, emptied]);
+        report.evidence.captures[FAULTED].push((again, 0, Some(before)));
+        let clearing = tenure_of(&emptied);
+        let activated = &mut report.shards[FAULTED].activated;
+        assert!(activated.contains(&(tenure_of(&named), named.owner)));
+        activated.push((clearing, emptied.owner));
+        report.evidence.drops.push(Dropped {
+            shard: emptied.shard,
+            tenure: clearing,
+            checkpoint: again,
+            version: before + 3,
+            cause: saved,
+        });
     };
     let clocked = |report: &mut Report| {
         flip(report);
@@ -881,7 +931,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         report.evidence.drops.pop();
     };
     type Edit<'e> = &'e dyn Fn(&mut Report);
-    let edits: [(&str, Edit<'_>); 10] = [
+    let edits: [(&str, Edit<'_>); 11] = [
         (
             "a clear in a run behind a higher generation, its checkpoint published",
             &returned,
@@ -893,6 +943,10 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         (
             "a clear in a run that follows a lower generation behind a higher one",
             &behind_an_earlier_run,
+        ),
+        (
+            "a publication under the session of the tenure a recorded drop names",
+            &republished,
         ),
         ("a replacement's clear behind a clock refusal", &clocked),
         ("a replacement's clear with no recorded drop", &unrecorded),

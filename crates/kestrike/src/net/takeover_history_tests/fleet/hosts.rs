@@ -2280,7 +2280,12 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         let published = |record: &ShardRecord| {
             capturing
                 && record.checkpoint.is_some_and(|named| {
+                    let refused = (report.evidence.drops.iter()).any(|drop| {
+                        drop.shard == *shard
+                            && super::degraded::fence_of(drop.tenure) == named.session
+                    });
                     named.session <= own(record)
+                        && !refused
                         && (activated.iter())
                             .any(|(tenure, _)| super::degraded::fence_of(*tenure) == named.session)
                         && captured_by(report, shard.get(), named).is_some()
