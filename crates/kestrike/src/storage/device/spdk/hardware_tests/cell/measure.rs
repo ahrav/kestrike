@@ -535,7 +535,8 @@ pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
     claimed_by(state, line, super::ledger::linked, state::sync_directory)
 }
 
-/// [`claimed_by`] links the written file at `CLAIM_MARK` before it calls `identity_link`, and keeps the mark on `Left`.
+/// [`claimed_by`] links the written file at `CLAIM_MARK` before it calls `identity_link`, and keeps the mark where the
+/// identity's verdict is `Left`.
 const CLAIM_MARK: &str = "cell-identity.tmp";
 
 /// `claimed_by` returns `Ok(true)` where the verdict's directory sync succeeded and the identity's name then holds the
@@ -620,9 +621,10 @@ pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Un
 }
 
 /// `claim_mark` checks the opened file's kind and link count even if another entry replaces [`CLAIM_MARK`] after the
-/// open. For a regular file with multiple links, `claim_mark` returns `Left` if the contents equal `line.as_bytes()` and
-/// `Refused` otherwise. `claim_mark` returns `Ok(None)` for `NotFound` on open and `Left` for other open errors,
-/// nonregular files, or metadata or read errors.
+/// open. For a regular file with one link, `claim_mark` returns `Ok(Some(mark))`. For a regular file of any other link
+/// count, `claim_mark` returns `Left` if the contents equal `line.as_bytes()` and `Refused` otherwise. `claim_mark`
+/// returns `Ok(None)` for `NotFound` on open and `Left` for other open errors, nonregular files, or metadata or read
+/// errors.
 fn claim_mark(state: &Path, line: &str) -> Result<Option<File>, Unclaimed> {
     let left = |why: String| Unclaimed::Left(format!("{CLAIM_MARK} {why}"));
     let unread = |error: io::Error| left(format!("is unread: {error}"));
@@ -652,8 +654,8 @@ fn claim_mark(state: &Path, line: &str) -> Result<Option<File>, Unclaimed> {
     }
 }
 
-/// `unmarked` identifies the cut claim's mark to [`state::unlinked`] by both [`CLAIM_MARK`] and the file opened by
-/// [`claim_mark`], and returns `Left` where that removal fails.
+/// `unmarked` returns the error of [`claim_mark`] unchanged. It identifies a cut claim's mark to [`state::unlinked`] by
+/// both [`CLAIM_MARK`] and the file opened by [`claim_mark`], and returns `Left` where that removal fails.
 fn unmarked(state: &Path, mark: Result<Option<File>, Unclaimed>) -> Result<(), Unclaimed> {
     let Some(cut) = mark? else {
         return Ok(());
