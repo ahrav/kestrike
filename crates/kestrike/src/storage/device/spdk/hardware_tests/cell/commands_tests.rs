@@ -783,6 +783,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
     const UNREAD: &str = "the block node is unread: the clock is unread behind the release";
     const UNTIMED: &str = "the clock is unread behind the block node's read";
     const SHORT: &str = "the block node's read answered Short 512";
+    const LATE: &str = "the block node's read returned at or past the end of its limit";
     let _quiet = super::binding::spawn_quiet();
     let rows = [
         (
@@ -792,6 +793,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             None,
             Some((1, 5)),
+            None,
         ),
         (
             "no node",
@@ -800,6 +802,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             Some(UNRETURNED),
             Some((4, 10)),
+            None,
         ),
         (
             "a short read",
@@ -808,6 +811,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             Some(SHORT),
             Some((1, 4)),
+            None,
         ),
         (
             "an unread end",
@@ -816,6 +820,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             None,
             Some((1, 5)),
+            None,
         ),
         (
             "a zero end",
@@ -824,6 +829,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             None,
             Some((1, 5)),
+            None,
         ),
         (
             "an end the release passes",
@@ -832,6 +838,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             None,
             Some((1, 5)),
+            None,
         ),
         (
             "no reading behind the release",
@@ -840,6 +847,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(1),
             Some(UNREAD),
             Some((0, 1)),
+            None,
         ),
         (
             "no reading behind the read",
@@ -848,6 +856,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(5),
             Some(UNTIMED),
             Some((1, 5)),
+            None,
         ),
         (
             "the owner's read",
@@ -856,27 +865,52 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             Some(UNRETURNED),
             None,
+            None,
+        ),
+        (
+            "a release that moves the clock past the parting's end",
+            Some(END),
+            Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+            Some(("release", 20_000_000)),
+        ),
+        (
+            "a whole read at its window's end",
+            Some(END),
+            Some(WHOLE_READ),
+            None,
+            Some(LATE),
+            Some((1, 5)),
+            Some(("read", WINDOW_END - 1_000_000)),
         ),
     ];
-    for (row, until, answer, unread_at, said, figures) in rows {
+    for (row, until, answer, unread_at, said, figures, moves) in rows {
         for through_parted in [true, false] {
             let bound = Bound::on("nvme");
             let (base, binding) = parting_on(&bound);
             let state = bound.state.as_path();
             let (_, boot) = bound.mappings.pair();
-            let binder = Told(
-                bound.binder(),
-                Ok(None),
-                Default::default(),
-                Seams::default(),
-            );
+            let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let readings = std::cell::Cell::new(0);
+            let moved = |at: u64| now.store(at, Ordering::SeqCst);
+            let behind_release = || {
+                if let Some(("release", at)) = moves {
+                    moved(at);
+                }
+            };
+            let seams = Seams {
+                released: Some(&behind_release),
+                ..Seams::default()
+            };
+            let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
             assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
-            let (now, readings) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
             let clock = || {
                 readings.set(readings.get() + 1);
                 match Some(readings.get()) == unread_at {
                     true => None,
-                    false => stepped(&now),
+                    false => Some(now.fetch_add(1_000_000, Ordering::SeqCst) + 1_000_000),
                 }
             };
             let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
@@ -887,7 +921,13 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                     (SERIAL, &binding),
                     "{row}: the read's serial and record"
                 );
-                let node: NodeRead = Box::new(move || answer.map(str::to_owned));
+                let (now, read_at) = (now.clone(), moves.filter(|(step, _)| *step == "read"));
+                let node: NodeRead = Box::new(move || {
+                    if let Some((_, at)) = read_at {
+                        now.store(at, Ordering::SeqCst);
+                    }
+                    answer.map(str::to_owned)
+                });
                 answer.is_some().then_some(node)
             };
             let hand = Hand {
@@ -937,7 +977,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 let resolved = behind.iter().all(|step| *step == "resolved");
                 assert!(resolved, "{row}: {steps:?}");
                 assert!(
-                    now.get() >= WINDOW_END,
+                    now.load(Ordering::SeqCst) >= WINDOW_END,
                     "{row}: the polls ran to the end of the read's limit"
                 );
                 continue;
@@ -13437,6 +13477,7 @@ fn start_spells_its_executable_as_the_path_s_utf_8_or_refuses_it() {
 #[derive(Default)]
 struct Seams<'h> {
     hook: Option<&'h dyn Fn()>,
+    released: Option<&'h dyn Fn()>,
     passed: &'h [(&'h str, &'h str)],
     case: Option<&'static str>,
     bind: Option<&'h dyn Fn() -> Result<Option<Recorded>, super::binding::Unbound>>,
@@ -13553,6 +13594,9 @@ impl super::commands::Owner for Told<'_> {
         });
         let released =
             super::commands::Owner::release_within(&self.0, lock, serial, whole, left, ahead);
+        if let Some(behind) = self.3.released {
+            behind();
+        }
         if released
             .as_ref()
             .is_err_and(|why| why.ends_with("the mappings file: mappings-volume"))
