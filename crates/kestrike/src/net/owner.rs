@@ -5922,6 +5922,7 @@ const EMPTY: Outgoing<'static, 'static> = Outgoing {
     payload: [Payload::EMPTY, Payload::EMPTY],
 };
 
+/// `under_session` uses `u64::MAX` as the header sequence to signal `SessionReject::Exhausted`.
 #[inline]
 fn under_session(sessions: &mut Sessions, ring: &KeyRing, frame: &Out<'_, '_>) -> Option<Header> {
     let (owner_nonce, client_nonce) = sessions.nonces(frame.peer)?;
