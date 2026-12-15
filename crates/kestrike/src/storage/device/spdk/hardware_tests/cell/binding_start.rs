@@ -282,7 +282,7 @@ pub(crate) fn admitted_volume(
     admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
 }
 
-/// `Handing` names the three points at which `release_under` and `handed` run their test hook.
+/// `Handing` identifies the release's test-hook checkpoints.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handing {
