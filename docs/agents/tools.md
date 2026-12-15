@@ -80,8 +80,9 @@ as it stands, which the row `values that hold lines like records` shows. On ever
    to the pinned toolchain's full name `<pin>-<host>`, as the list named it, and `RUSTUP_AUTO_INSTALL=0`.
    For this build it clears `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTDOCFLAGS`,
    `CARGO_ENCODED_RUSTDOCFLAGS`, every `CARGO_PROFILE_*`, every `CARGO_BUILD_*` except `CARGO_BUILD_JOBS`,
-   every `CARGO_TARGET_*` (`CARGO_TARGET_DIR` included), `RUSTDOC`, `RUSTC_WRAPPER` and
-   `RUSTC_WORKSPACE_WRAPPER`, and keeps the rest. It then sets `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER`
+   every `CARGO_TARGET_*` (`CARGO_TARGET_DIR` included), `RUSTDOC`, `RUSTC_WRAPPER`,
+   `RUSTC_WORKSPACE_WRAPPER` and `KESTRIKE_MEASURE_INSTALL_RUN`, which a test build of `kestrike` reads at
+   compile time for the warm load's install tick, and keeps the rest. It then sets `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER`
    to `/usr/bin/env`, which outranks a wrapper a Cargo configuration file names and starts rustc with the
    same arguments and environment. Cargo keeps its cache of rustc's answers in
    `target/tools/.rustc_info.json` only when each wrapper is a file it can hash, and the empty value, which

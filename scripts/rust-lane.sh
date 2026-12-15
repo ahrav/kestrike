@@ -16,7 +16,8 @@ unset BASH_ENV ENV || {
   printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2
   exit 2
 }
-unset KESTRIKE_MEASURE_INSTALL_RUN || {
+unset -n KESTRIKE_MEASURE_INSTALL_RUN && unset -v KESTRIKE_MEASURE_INSTALL_RUN &&
+  [[ -z ${KESTRIKE_MEASURE_INSTALL_RUN+set} ]] || {
   printf 'rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane starts would take its install tick\n' >&2
   exit 2
 }

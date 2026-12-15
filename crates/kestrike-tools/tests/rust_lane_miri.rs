@@ -516,28 +516,36 @@ fn a_startup_file_named_in_bash_env_runs_in_the_lane_s_own_shell_alone() {
 
 #[test]
 fn a_caller_s_measure_install_tick_reaches_no_build_the_lane_starts() {
-    let lane = Lane::new();
-    let corpus = Corpus::load("miri");
-    let mut command = step(&lane, "miri");
-    command
-        .env("KESTRIKE_MEASURE_INSTALL_RUN", "shipped")
-        .env("STUB_ENV", lane.path("cargo-env.txt"))
-        .env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"))
-        .env("STUB_RUN_EXIT", "101");
-    configure_corpus(&lane, &mut command, &corpus, false, "");
-    let got = lane.run(command);
-    assert_eq!(got.code, Some(1), "{got:?}");
-    assert_eq!(miri_calls(&lane).len(), 5, "{got:?}");
-    let dump = lane.read("cargo-env-dump.txt");
-    assert!(
-        dump.contains("\nPATH=") || dump.starts_with("PATH="),
-        "{dump}"
-    );
-    let reached: Vec<_> = dump
-        .lines()
-        .filter(|line| line.starts_with("KESTRIKE_MEASURE_INSTALL_RUN="))
-        .collect();
-    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
+    for startup in [None, Some("declare -n KESTRIKE_MEASURE_INSTALL_RUN\n")] {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        let mut command = step(&lane, "miri");
+        command
+            .env("KESTRIKE_MEASURE_INSTALL_RUN", "shipped")
+            .env("STUB_ENV", lane.path("cargo-env.txt"))
+            .env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"))
+            .env("STUB_RUN_EXIT", "101");
+        if let Some(text) = startup {
+            lane.tree()
+                .create(Path::new("startup.sh"), text.as_bytes())
+                .unwrap();
+            command.env("BASH_ENV", lane.path("startup.sh"));
+        }
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        assert_eq!(got.code, Some(1), "{startup:?}: {got:?}");
+        assert_eq!(miri_calls(&lane).len(), 5, "{startup:?}: {got:?}");
+        let dump = lane.read("cargo-env-dump.txt");
+        assert!(
+            dump.contains("\nPATH=") || dump.starts_with("PATH="),
+            "{startup:?}: {dump}"
+        );
+        let reached: Vec<_> = dump
+            .lines()
+            .filter(|line| line.starts_with("KESTRIKE_MEASURE_INSTALL_RUN="))
+            .collect();
+        assert_eq!(reached, Vec::<&str>::new(), "{startup:?}: {dump}");
+    }
 }
 
 #[test]
