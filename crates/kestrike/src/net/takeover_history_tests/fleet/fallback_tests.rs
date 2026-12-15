@@ -599,6 +599,31 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     };
     assert_eq!(hosts::situations(&legal), both(true));
     assert_eq!(hosts::fallback_witnesses(&legal, true), both(true));
+    let preceded = |generation: crate::net::ownership::ShardGeneration| {
+        altered(&|report| {
+            let ahead = ShardRecord {
+                generation,
+                ..versions(report)[0]
+            };
+            report.evidence.histories[FAULTED].1.insert(1, ahead);
+            let stored = &mut report.evidence.shard_versions[FAULTED].1;
+            let last = *stored.last().expect("a stored version");
+            stored.push(last + 1);
+            drop(report, &|drop| drop.version += 1);
+        })
+    };
+    let seeded_generation = versions(&legal)[0].generation;
+    let higher = crate::net::ownership::ShardGeneration::new(seeded_generation.get() + 1);
+    assert_eq!(
+        hosts::fallback_witnesses(&preceded(seeded_generation), true),
+        both(true),
+        "a second version of the seeded generation between the seed and the drop"
+    );
+    assert_eq!(
+        hosts::fallback_witnesses(&preceded(higher.expect("a next generation")), true),
+        both(false),
+        "a version of a higher generation between the seed and the drop"
+    );
     let earlier = seed.session - 2;
     assert!(earlier as u32 > 0);
     let admitted = resessioned(earlier);
