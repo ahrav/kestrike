@@ -337,6 +337,15 @@ fn a_refused_build_leaves_no_published_executable() {
     for name in NAMES {
         assert!(!out.join(name).exists(), "{name}");
     }
+    let linked = Scratch::new("linked-target");
+    let elsewhere = linked.0.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("made");
+    std::os::unix::fs::symlink(&elsewhere, linked.0.join("target")).expect("linked");
+    let refusal = built(&linked.0, Path::new("absent.md"), false, Duration::ZERO)
+        .expect_err("a linked target is refused");
+    assert!(refusal.contains("target is no directory"), "{refusal}");
+    let made = fs::read_dir(&elsewhere).expect("lists").count();
+    assert_eq!(made, 0, "the build made an entry behind the link");
 }
 
 #[test]
@@ -413,6 +422,10 @@ fn unpublishing_removes_the_four_names_and_refuses_a_directory() {
     }
     fs::create_dir(scratch.0.join("driver")).expect("a directory stands");
     assert!(unpublish(&scratch.0).is_err_and(|refusal| refusal.contains("is a directory")));
+    let file = scratch.0.join("file");
+    fs::write(&file, b"").expect("written");
+    let beyond = crate::custody::remove_entry(&file.join("measure"));
+    assert!(beyond.is_err_and(|refusal| refusal.contains("cannot be read")));
 }
 
 #[test]
@@ -506,7 +519,30 @@ fn a_descendant_that_holds_the_output_open_ends_at_the_deadline_with_its_group()
         Duration::from_secs(1),
     )
     .expect_err("the open output is refused");
-    assert!(refusal.contains("held its output open"), "{refusal}");
+    let reason = "held its output open past 1 seconds";
+    assert!(refusal.ends_with(reason), "{refusal}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(gone(pid_in(&pidfile)));
+}
+
+#[test]
+fn a_leader_that_closes_its_output_and_runs_on_ends_at_the_deadline() {
+    let scratch = Scratch::new("runs-on");
+    let pidfile = scratch.0.join("leader");
+    let script = format!(
+        "echo $$ > '{}'; exec > /dev/null; sleep 60",
+        pidfile.display()
+    );
+    let started = Instant::now();
+    let refusal = bounded(
+        Path::new("/bin/sh"),
+        &["-c", &script],
+        Capture::Stdout,
+        65536,
+        Duration::from_secs(1),
+    )
+    .expect_err("the leader runs past its limit");
+    assert!(refusal.ends_with("ran past 1 seconds"), "{refusal}");
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(gone(pid_in(&pidfile)));
 }
@@ -561,7 +597,7 @@ fn a_timeout_ends_the_group_with_no_program_on_the_path() {
                 Duration::from_secs(1),
             )
             .expect_err("the deadline passes");
-            assert!(refusal.contains("past 1 seconds"), "{case}: {refusal}");
+            assert!(refusal.ends_with("past 1 seconds"), "{case}: {refusal}");
             let pid = pid_in(&pidfile);
             assert!(
                 gone(pid),
@@ -604,6 +640,10 @@ fn a_line_past_the_limit_is_refused_and_a_line_at_it_is_read() {
     let refused = lines(&over[..], |_| count += 1);
     assert!(refused.is_err_and(|error| error.to_string().contains("passes")));
     assert_eq!(count, 0);
+    let last = vec![b'a'; LINE_LIMIT];
+    let mut seen = Vec::new();
+    lines(&last[..], |line| seen.push(line.len())).expect("a last line at the limit is read");
+    assert_eq!(seen, [LINE_LIMIT]);
 }
 
 #[test]

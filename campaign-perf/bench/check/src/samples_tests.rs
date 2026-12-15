@@ -119,6 +119,11 @@ fn a_cut_or_malformed_file_is_refused_at_its_line() {
         read(cut),
         Err(Fault::Line(last, "a last line with no line feed"))
     );
+    let widest = format!("{whole}{}", " ".repeat(LINE_LIMIT));
+    assert_eq!(
+        read(&widest),
+        Err(Fault::Line(last + 1, "a last line with no line feed"))
+    );
     for row in [
         "[41,41,45,\"get\",1,8192,\"hits\"]",
         "[41,41,45,\"get\",1,8192]",

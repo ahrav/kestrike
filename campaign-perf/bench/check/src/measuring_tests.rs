@@ -594,6 +594,10 @@ fn the_run_directory_takes_mode_0700_through_its_descriptor_and_a_swapped_name_i
         .mode()
         & 0o7777;
     assert_eq!(mode, 0o755);
+    fs::remove_file(&state).expect("removed");
+    fs::create_dir(&state).expect("another directory stands at the name");
+    let refusal = private_dir(&state, &held).expect_err("the name names another directory");
+    assert!(refusal.contains("another entry"), "{refusal}");
     let linked = scratch.0.join("linked-root");
     std::os::unix::fs::symlink(&root, &linked).expect("linked");
     let refusal = made(&linked, &linked.join("late")).expect_err("a linked root is refused");
