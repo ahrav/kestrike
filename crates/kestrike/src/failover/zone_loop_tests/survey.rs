@@ -172,12 +172,15 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
     }
 }
 
-/// A listing row of `volume`, in use, attached to `instances`.
 fn listed(volume: VolumeId, instances: &[u64]) -> ListedVolume {
+    let state = match instances.is_empty() {
+        true => ListedVolumeState::Available,
+        false => ListedVolumeState::InUse,
+    };
     ListedVolume {
         volume,
         condition: VolumeCondition {
-            state: ListedVolumeState::InUse,
+            state,
             status: VolumeStatus::Ok,
         },
         attachments: (instances.iter())
@@ -2453,6 +2456,10 @@ fn the_volume_listing_decides_a_recorded_attach_phase() {
     let mut unreadable = listed(volume(1), &[OWNER]);
     unreadable.attachments.push(String::new());
     scene.volumes = vec![unreadable];
+    assert_eq!(phase(&scene), unlisted);
+    let mut unattached = listed(volume(1), &[]);
+    unattached.condition.state = ListedVolumeState::InUse;
+    scene.volumes = vec![unattached];
     assert_eq!(phase(&scene), unlisted);
     scene.volumes = vec![listed(volume(1), &[OWNER])];
     assert_eq!(
