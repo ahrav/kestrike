@@ -57,6 +57,8 @@ const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7c
 
 const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The SHA-256 of [`PLAN_TEXT`].
+const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
 
 fn plan() -> Plan {
     Plan::read(PLAN_TEXT).unwrap()
@@ -553,16 +555,23 @@ fn exchange(fill: bool, data: &[usize]) -> (Vec<usize>, Vec<usize>) {
 /// the datagrams of the rows' exchanges, at the lengths this file states for each class.
 #[test]
 fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
-    let edged = Plan {
-        object_bytes: vec![16_336, 8145, 241_011, 8192],
-        ..plan()
-    };
-    // A steady span of another length than the rate parts' second: the tape is read for its own span.
-    let longer = Plan {
-        steady_s: 3,
-        ..plan()
-    };
-    for (plan, lengths) in [(longer, data_lengths(false)), (edged, data_lengths(true))] {
+    // The plan whose objects end at a payload's edge, and one with a steady span of another length than the rate
+    // parts' second, for which the tape is read for its own span. Each is read from its text and carries that
+    // text's digest.
+    let sizes = (
+        "object_bytes 8192 15743 241011 8076",
+        "object_bytes 16336 8145 241011 8192",
+    );
+    let edged = Plan::read(&PLAN_TEXT.replace(sizes.0, sizes.1)).unwrap();
+    let longer = Plan::read(&PLAN_TEXT.replace("steady_s 1", "steady_s 3")).unwrap();
+    let digests = (
+        "bcab410d88174097379bb17f80ad35c99b85eb23f83dbe03211be6b468860cf5",
+        "0496985ecac84e6a8d52b2ab81e83721624c3151e74a03b63500f0c00aeefbd1",
+    );
+    for (plan, lengths, digest) in [
+        (longer, data_lengths(false), digests.0),
+        (edged, data_lengths(true), digests.1),
+    ] {
         let ((mut pinger, responder), probes) = ends();
         let responder = RefCell::new(responder);
         let clock = stepped(|_| responder.borrow_mut().answer());
@@ -578,7 +587,7 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
         .unwrap();
         let text = String::from_utf8(out).unwrap();
         let header = format!(
-            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1]}}}}"
+            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\"}}}}"
         );
         assert_eq!(text.lines().next(), Some(header.as_str()));
         let read = parts(&text);
@@ -1272,6 +1281,16 @@ use crate::net::serving::Serving;
 use crate::storage::{Buffer, EngineBudget, PoolKind};
 ";
     assert_eq!(crate_uses(text), crate_uses(named));
+    // Outside the crate the file names the standard library and the digest of the plan's text alone.
+    let outside = text.lines().filter(|line| {
+        line.starts_with("use ")
+            && !line.starts_with("use crate::")
+            && !line.starts_with("use super::")
+    });
+    for line in outside {
+        let named = line.starts_with("use std::") || line == "use sha2::{Digest, Sha256};";
+        assert!(named, "raw_wire.rs names another crate: {line}");
+    }
     // An item of the file's top level opens its line; an indented `use` is read as code.
     let code = text
         .lines()
@@ -1645,4 +1664,44 @@ fn the_samples_oracle_holds_each_part_to_one_close() {
         let read = std::panic::catch_unwind(|| parts(&broken).len());
         assert!(read.is_err(), "a part that closes no time or twice");
     }
+}
+
+/// The samples header names the plan a run was made under: `facts` holds, as its last member, the SHA-256 of
+/// the plan's text as the reader was handed it. The fixture plan and a plan whose classes take the same DATA
+/// datagrams give header lines that differ in that member alone, and a text with the same figures that lacks
+/// its last line's end is another plan.
+#[test]
+fn the_header_names_the_plan_by_the_digest_of_its_text() {
+    let edged = "0496985ecac84e6a8d52b2ab81e83721624c3151e74a03b63500f0c00aeefbd1";
+    let sizes = (
+        "object_bytes 8192 15743 241011 8076",
+        "object_bytes 16336 8145 241011 8192",
+    );
+    let plans = [
+        (plan(), PLAN_SHA256),
+        (
+            Plan::read(&PLAN_TEXT.replace(sizes.0, sizes.1)).unwrap(),
+            edged,
+        ),
+    ];
+    for (plan, digest) in &plans {
+        assert_eq!(plan.sha256, *digest);
+        let ((mut pinger, _responder), _probes) = ends();
+        let mut out = Vec::new();
+        let rows = reserved(plan, &tape()).unwrap();
+        let inputs = (plan, &tape(), COMMIT);
+        run(&mut pinger, inputs, rows, &stepped(|_| {}), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let header = format!(
+            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\"}}}}"
+        );
+        assert_eq!(text.lines().next(), Some(header.as_str()));
+    }
+    let unended = Plan::read(PLAN_TEXT.trim_end()).unwrap();
+    assert_ne!(unended.sha256, PLAN_SHA256);
+    let figures = Plan {
+        sha256: PLAN_SHA256.to_owned(),
+        ..unended
+    };
+    assert_eq!(figures, plan(), "the same figures");
 }

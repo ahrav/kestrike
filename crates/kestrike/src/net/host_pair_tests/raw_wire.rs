@@ -62,7 +62,9 @@
 //!   a part runs inside that memory.
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
-//! names the commit under `built_from` and states under `facts` each class's DATA datagrams. The parts `open`,
+//! names the commit under `built_from` and states under `facts` each class's DATA datagrams and, as
+//! `plan_sha256`, the SHA-256 of the plan file's bytes as the pinger read them, so a reader that holds the
+//! workload tells a samples file made under its plan from one made under another. The parts `open`,
 //! `hit-1`, `hit`, `fill-1` and `fill` follow, each opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed
 //! by `{"part":NAME,"end_us":N}` around its rows `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds
 //! the tape's open section for `steady_s` in the tape's order, a key of the population as a hit and a key above
@@ -87,6 +89,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
 
 // The expansion of `dataplane!` names, at its call site, `Arc`, `ArenaRegistration`, `DmaPolicy`,
 // `EngineBudget`, `Host`, `PacketMempool`, `PacketPool`, `RECEIVE`, `RESERVE`, `Unexpected`, `arena`,
@@ -168,7 +172,8 @@ const PLAN: [&str; 8] = [
 
 /// The figures of the plan the wire runs by: each class's object and metadata bytes, the population, the depth of
 /// the rate parts and the parts' seconds. The plan is one line for each name of [`PLAN`], the name and its values
-/// separated by single spaces.
+/// separated by single spaces. `sha256` is the SHA-256 of the plan's text as the reader was handed it, in 64
+/// lowercase hexadecimal digits, which the samples header states.
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     object_bytes: Vec<u64>,
@@ -177,6 +182,7 @@ struct Plan {
     concurrency: u64,
     steady_s: u64,
     saturation_s: u64,
+    sha256: String,
 }
 
 impl Plan {
@@ -221,6 +227,10 @@ impl Plan {
             },
             steady_s: number(5)?,
             saturation_s: number(6)?,
+            sha256: {
+                let digest = Sha256::digest(text.as_bytes());
+                digest.iter().map(|byte| format!("{byte:02x}")).collect()
+            },
         };
         if !matches!(value(7)?, "true" | "false") {
             return Err("the plan's raw_flush is neither true nor false".to_owned());
@@ -1019,9 +1029,10 @@ fn run<'a, D: Datagrams<'a>>(
         .map(|total| datagrams(*total).to_string())
         .collect();
     let header = format!(
-        "{{\"raw\":\"wire\",{},\"built_from\":\"{commit}\",\"facts\":{{\"data_datagrams\":[{}]}}}}",
+        "{{\"raw\":\"wire\",{},\"built_from\":\"{commit}\",\"facts\":{{\"data_datagrams\":[{}],\"plan_sha256\":\"{}\"}}}}",
         tape.members,
-        counts.join(",")
+        counts.join(","),
+        plan.sha256
     );
     let mut pinger = Pinger::new(end, totals, rows);
     if pinger.room < tape.open.len() {
