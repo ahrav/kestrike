@@ -2226,7 +2226,9 @@ quint_judge() {
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
   local kind=run lead word found
-  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
+  # The lane must read HEAD from the checkout that `judge-quint sources` checks.
+  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt
@@ -2359,8 +2361,16 @@ quint() {
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
-  # An empty revision represents an unborn HEAD to `judge-quint sources`.
-  head=$("${own[@]}" git show-ref --verify --hash HEAD 2>/dev/null) || head=
+  # An empty revision represents an unborn HEAD to `judge-quint sources`. `LC_ALL=C` keeps Git's failure line
+  # untranslated for the comparison. The lane aborts on any other `show-ref` failure.
+  if head=$("${own[@]}" LC_ALL=C git show-ref --verify --hash HEAD 2>&1); then
+    [[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
+      || fail "git show-ref printed no commit ID for HEAD: ${head%%$'\n'*}"
+  elif [ "$head" = "fatal: 'HEAD' - not a valid ref" ]; then
+    head=
+  else
+    fail "git show-ref could not read the checkout's commit: ${head%%$'\n'*}"
+  fi
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"

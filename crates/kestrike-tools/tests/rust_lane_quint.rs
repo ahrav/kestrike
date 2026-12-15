@@ -1866,6 +1866,44 @@ fn a_checkout_that_moves_to_another_commit_while_the_runner_runs_ends_the_lane()
     assert!(absent(&directory), "the lane removes its build");
 }
 
+/// The lane succeeds when `GIT_OBJECT_DIRECTORY` points to an empty directory. A `show-ref` that
+/// exits 128 with a line other than Git's for an unborn HEAD, or that prints a second line beside
+/// the commit ID, ends the lane with exit 1 and no further call of the judge.
+#[test]
+fn the_lane_reads_head_without_an_exported_object_directory_and_ends_at_a_read_that_fails() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let empty = lane.path("objects");
+    directory(&empty, 0o700);
+    let mut exported = quint(&lane, &root, &["quint", "1"]);
+    exported.env("GIT_OBJECT_DIRECTORY", &empty);
+    let step = lane.run(exported);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    let rows = [
+        (
+            "echo 'fatal: the stand-in reads no ref' >&2; exit 128",
+            "git show-ref could not read the checkout's commit: fatal: the stand-in reads no ref\n",
+        ),
+        (
+            "echo 'warning: the stand-in adds a line'; exec \"$STUB_GIT\" \"$@\"",
+            "git show-ref printed no commit ID for HEAD: warning: the stand-in adds a line\n",
+        ),
+    ];
+    for (body, failure) in rows {
+        let script = format!(
+            "#!/bin/bash\ncase \" $* \" in *\" show-ref \"*) {body} ;; esac\nexec \"$STUB_GIT\" \"$@\"\n"
+        );
+        executable(&lane.bin().join("git"), &script);
+        let mut unread = quint(&lane, &root, &["quint", "1"]);
+        unread.env("STUB_GIT", which("git"));
+        let step = lane.run(unread);
+        assert_eq!(step.code, Some(1), "{body}: {}", shown(&step));
+        assert_eq!(calls(&lane), REACHED, "{body}");
+        assert_eq!(lane.read("evidence/failure.txt"), failure, "{body}");
+    }
+}
+
 /// With an unborn HEAD and a tag named `HEAD`, the lane passes an empty `--revision` argument to
 /// `judge-quint sources`.
 #[test]
