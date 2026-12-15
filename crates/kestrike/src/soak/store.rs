@@ -43,7 +43,7 @@ use crate::bind::{Mappings, NvmeBinding, OwnerLock};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::device::{Exclusion, exclusion};
+use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable,
     Version, Watermark, WatermarkLog, Write,
@@ -442,29 +442,32 @@ pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, S
 }
 
 fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
-    use crate::storage::device::Unattached;
-    let unattached = crate::storage::device::unattached(nvme);
-    if unattached == Some(Unattached::Kind) {
-        return Err(format!(
-            "the mappings record kind {}, which the driver does not attach",
-            nvme.kind
-        ));
+    let broken = unattached(nvme);
+    if broken == Some(Unattached::Kind) {
+        return Err(refusal(Unattached::Kind, nvme));
     }
     let volume = VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
-    match unattached {
-        Some(Unattached::Identity) => Err(format!(
+    broken.map_or(Ok(volume), |rule| Err(refusal(rule, nvme)))
+}
+
+fn refusal(rule: Unattached, nvme: &NvmeBinding) -> String {
+    match rule {
+        Unattached::Kind => format!(
+            "the mappings record kind {}, which the driver does not attach",
+            nvme.kind
+        ),
+        Unattached::Identity => format!(
             "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
             nvme.kind, nvme.serial, nvme.volume
-        )),
-        Some(Unattached::Namespace) => Err(format!(
+        ),
+        Unattached::Namespace => format!(
             "the mappings record namespace ID {:#x}, which names no single namespace",
             nvme.nsid
-        )),
-        Some(Unattached::Geometry) => Err(format!(
+        ),
+        Unattached::Geometry => format!(
             "the mappings record sector size {} and capacity {}, which no attach accepts",
             nvme.sector_size, nvme.capacity
-        )),
-        Some(Unattached::Kind) | None => Ok(volume),
+        ),
     }
 }
 
@@ -750,9 +753,7 @@ impl Draw {
                 if mapped.nvme.as_ref() != Some(&*nvme) {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }
-                attachable(&nvme)?;
-                let volume =
-                    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+                let volume = attachable(&nvme)?;
                 let (dir, owner) = store_dir(lock)?;
                 (open_in(dir, owner, &volume, reach(&nvme))?, own)
             }
