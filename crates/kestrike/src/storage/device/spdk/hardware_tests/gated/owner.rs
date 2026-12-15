@@ -502,8 +502,8 @@ impl Scope<'_> {
         format!("cell-open.{}", self.ordinal)
     }
 
-    /// `loaded` publishes `cell-loaded.<ordinal>`: the checkpoint the tenure's recovery loaded, null for an open
-    /// that loaded none.
+    /// `loaded` publishes `cell-loaded.<ordinal>`: the checkpoint the warm source of the tenure's recovery names,
+    /// null for an open that loaded none.
     fn loaded(&self, checkpoint: Option<NamedCheckpoint>) -> Result<(), String> {
         let of = (self.run.as_str(), self.cycle, self.ordinal);
         let named = checkpoint.map(super::instants::Checkpoint::from);
@@ -1468,8 +1468,8 @@ where
                 .capturing(policy, EngineBudget::unlimited())
                 .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
         });
-        // Bound behind the duties, so it drops ahead of them on every path and no drop of the lane joins a thread
-        // that waits in its hook.
+        // Bound behind the duties, so it drops ahead of them where this frame unwinds and no drop of the lane joins
+        // a thread that waits in its hook.
         let unhold = super::instants::Unhold;
         let link = std::rc::Rc::clone(&net);
         let wire = Wire::new(
@@ -1587,12 +1587,13 @@ where
             None => released,
         };
         let client = duties.ok().map(|duties| {
+            // Ahead of the hook: an unwind from it drops this closure's parameter, the duties, ahead of its captures.
+            drop(unhold);
             LANE_ENDS.with(|ends| {
                 if let Some(ends) = ends.borrow_mut().as_mut() {
                     ends();
                 }
             });
-            drop(unhold);
             duties.end()
         });
         if let Write::Running = write {

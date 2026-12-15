@@ -363,7 +363,7 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 /// owner then does only what the later ask wants.
 ///
 /// The owner answers an ask for a pass once it let one go, which waits for the tenure's first Publish and, behind
-/// a released pass, for the idle pass; beside a pass that is owed or held it answers at once and lets none go. A
+/// a released pass, for the idle pass; beside a pass let go and not released it answers at once and lets none go. A
 /// tenure that no pass instant armed has no pass to let go and answers with its record.
 ///
 /// # Errors
@@ -406,8 +406,8 @@ impl From<NamedCheckpoint> for Checkpoint {
     }
 }
 
-/// The record `cell-loaded.<ordinal>` that a gated start writes ahead of its open record: the checkpoint its
-/// recovery loaded, null for an open that loaded none.
+/// The record `cell-loaded.<ordinal>` that a gated start writes ahead of its open record: the checkpoint that the
+/// warm source of its recovery names, null for an open that loaded none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Loaded {
@@ -419,7 +419,7 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
-    /// The record of start `ordinal` of `run` and `cycle`, whose recovery loaded `checkpoint`.
+    /// The record of start `ordinal` of `run` and `cycle`, whose warm source named `checkpoint`.
     pub(crate) fn of(
         (run, cycle, ordinal): (&str, u64, u64),
         checkpoint: Option<Checkpoint>,
@@ -602,6 +602,8 @@ pub(crate) fn watching(watch: Watch) -> Watching {
 /// `Unhold` tells the thread's watch that its tenure ended when it drops: a lane that a pass instant holds ends
 /// its job by unwinding it (LANE-ENDS-UNWOUND of `passes`). The tenure binds one behind its duties and drops it
 /// ahead of the join of the lane, so an unwind that drops the duties finds no lane thread waiting in its hook.
+/// Where a closure takes the duties as its parameter, the guard drops as that closure's first statement: an
+/// unwind drops a closure's parameter ahead of what it captured.
 #[must_use = "the tenure's holds end when this guard drops"]
 pub(super) struct Unhold;
 
