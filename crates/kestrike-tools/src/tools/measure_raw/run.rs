@@ -182,8 +182,9 @@ as null, and a publication left behind can still install cell-record, as its dia
 Exit 0 once the lines are written whole ahead of the limit's last second, with no process of
 the run alive. Exit 1 for a refusal, with standard output empty, and where the lines are not
 written whole inside the limit: standard output may then hold part of them, and cell-record
-states exit 0. Exit 2 for a command line of another form, a variable that is unset or of
-another form, or a target other than 64-bit Linux on x86-64 or aarch64, with this text.
+states exit 0. Exit 2 for a command line of another form or a variable that is unset or of
+another form, with this text, and on a target other than 64-bit Linux on x86-64 or aarch64,
+where the command is not built, with one line.
 The command makes no cell-unstopped and no bind.lock.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
