@@ -5716,13 +5716,19 @@ Abstractions:
   a clear whose version rose above the mark by no more than its value did.
   The second is a named record above the mark behind an observed unnamed
   one, in that record's generation or a later one, whose capturing value
-  lies below the observed record's value. The model leaves out five terms
+  lies below the observed record's value. The model leaves out six terms
   of that check. A named record above the mark behind an observed named one
   that names an earlier capture is refused in the model through the adopted
-  floor alone. A named record at the marked version behind an observed
-  unnamed one follows from no store event of the model. The client clears
-  only a capture of a session that a tenure activated, and the model clears
-  a capture of value 0 or of the flip's value as any other. The client holds
+  floor alone. A record at the marked version and value that names a
+  checkpoint, behind an observed unnamed record or behind an observed record
+  that named another checkpoint, follows from no store event of the model.
+  The client clears only a capture of a session that a tenure activated, and
+  the model clears
+  a capture of value 0 or of the flip's value as any other. The client reads
+  the generation of an observed named record from that record, and the model
+  from the capturing session's value: behind an observed record that names a
+  capture of an earlier generation, the model's presence term admits a record
+  above the mark with no checkpoint, which the client refuses. The client holds
   a named record of a later generation than the observed one to its own
   generation's base, behind a named and behind an unnamed observation; behind
   an unnamed observation the model holds it to that record's value, and
@@ -5733,10 +5739,11 @@ Abstractions:
   than one version in a later one; the model asks no version gain of a
   name, and its lost-write arm reaches a later generation's name one
   version above the mark, which the model admits and the client refuses. A
-  checkpoint is its capturing value and capture number, so the adopted
-  checkpoint under another slot or unit count and a cleared record's cut and
-  suffix are outside the model. The drop's own conditions on the tenure
-  and the refused checkpoint are the writer's, outside the model.
+  checkpoint is its capturing value and capture number, so the adopted or
+  the observed checkpoint under another slot or unit count and a cleared
+  record's cut and suffix are outside the model. The drop's own conditions
+  on the tenure and the refused checkpoint are the writer's, outside the
+  model.
 - A process that only reads adopts nothing, as in the client: the run
   `watermark-run-early-clear-refused` rests on the observed checkpoint, and
   `watermark-run-restarted-reader-holds-no-presence` holds that the next
