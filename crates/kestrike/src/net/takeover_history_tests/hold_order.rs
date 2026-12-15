@@ -178,7 +178,11 @@ fn run(others: u64, arrangement: u8) -> Seen {
             serving.capture_pass();
             serving.quiesce();
             // The fill joins the retained set on its payload unit.
-            world.join_fill(serving, MEMBER);
+            let joined = world.join_fill(serving, MEMBER);
+            assert!(
+                joined,
+                "premise: the member is resident at the tenure's end"
+            );
             let served = serving.read_all(world);
             (pending, served, covered(serving, &member, PUBLISHED))
         },

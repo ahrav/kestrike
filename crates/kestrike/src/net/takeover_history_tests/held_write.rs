@@ -136,12 +136,9 @@ struct Seen {
     outcome: MetadataOutcome,
     report: crate::storage::RecoveryReport,
     ends: Vec<(u64, u64)>,
-    /// The successor's GETs: each hit with its bytes, the hits whose bytes are not their label's, the misses, and
-    /// the objects that ended any other way.
-    hits: Vec<(u8, Vec<u8>)>,
-    inexact: Vec<u8>,
-    missed: Vec<u8>,
-    unserved: Vec<u8>,
+    /// The successor's tenure and its GETs.
+    successor: Tenure,
+    gets: Gets,
     /// The world's judgment of the whole history.
     judged: Result<Vec<Preserved>, Verdict>,
 }
@@ -149,7 +146,7 @@ struct Seen {
 impl Seen {
     /// The objects the successor served, ascending.
     fn served(&self) -> Vec<u8> {
-        let mut served: Vec<u8> = self.hits.iter().map(|(n, _)| *n).collect();
+        let mut served: Vec<u8> = self.gets.hits.iter().map(|(n, _)| *n).collect();
         served.sort_unstable();
         served
     }
@@ -210,12 +207,6 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
         (outcome, report, ends)
     };
     let (outcome, report, ends) = serve(&mut world, taken, Source::Named, loaded);
-    let Gets {
-        hits,
-        inexact,
-        missed,
-        unserved,
-    } = gets(&world, successor);
     let at = unit as usize * IO_UNIT;
     Seen {
         unit,
@@ -228,10 +219,8 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
         outcome,
         report,
         ends,
-        hits,
-        inexact,
-        missed,
-        unserved,
+        successor,
+        gets: gets(&world, successor),
         judged: world.judged(),
     }
 }
@@ -344,7 +333,10 @@ fn journal(
     }
     let landed = if arm == Arm::Lost { below } else { FILLS.len() };
     for n in &FILLS[..landed] {
-        world.join_fill(serving, *n);
+        assert!(
+            world.join_fill(serving, *n),
+            "premise: fill {n} is resident at the kill"
+        );
     }
     (unit, Some(lsn))
 }
@@ -445,7 +437,8 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
         assert!(published, "premise: the owner publishes the fill");
         serving.capture_pass();
         serving.quiesce();
-        world.join_fill(serving, FILL);
+        let joined = world.join_fill(serving, FILL);
+        assert!(joined, "premise: the fill is resident at the kill");
         return world.units(FILL).1;
     }
     let (key, sizes) = (object_key(FILL), (METADATA as usize, BODY as usize));
@@ -521,22 +514,23 @@ fn arms(kind: Kind, root: u64) -> [Seen; 3] {
             seen.named,
             "{name}: the record names the capturing tenure's checkpoint"
         );
-        let survivors = (1..=4).all(|n| seen.hits.iter().any(|(of, _)| *of == n));
+        let survivors = (1..=4).all(|n| seen.gets.hits.iter().any(|(of, _)| *of == n));
         assert!(
             survivors,
             "{name}: the successor serves the objects of the named checkpoint: {:?}",
             seen.served()
         );
         assert!(
-            seen.inexact.is_empty() && seen.unserved.is_empty(),
+            seen.gets.inexact.is_empty() && seen.gets.unserved.is_empty(),
             "{name}: every hit returns its label's exact bytes and every GET hits or misses: {:?} {:?}",
-            seen.inexact,
-            seen.unserved
+            seen.gets.inexact,
+            seen.gets.unserved
         );
-        let kept = seen.hits.len() as u32;
+        let kept = seen.gets.hits.len() as u32;
         let accounted = seen.judged.as_ref().is_ok_and(|accounts| {
             accounts.last().is_some_and(|account| {
-                (account.members, account.served) == (kept, kept) && account.excused.is_empty()
+                (account.tenure, account.members, account.served) == (seen.successor, kept, kept)
+                    && account.excused.is_empty()
             })
         });
         assert!(
@@ -563,7 +557,11 @@ fn journal_arms(root: u64) -> String {
     let block = completed.lsn.expect("the journal history names its block");
     for (arm, whole) in [("Completed", &completed), ("Landed", &landed)] {
         assert_eq!(
-            (whole.served(), &whole.missed, whole.report.warm.installed),
+            (
+                whole.served(),
+                &whole.gets.missed,
+                whole.report.warm.installed
+            ),
             ((1..=7).collect(), &Vec::new(), 7),
             "{arm} under root {root}: every fill is served"
         );
@@ -575,7 +573,7 @@ fn journal_arms(root: u64) -> String {
     }
     let kept = 4 + below as u8;
     assert_eq!(
-        (lost.served(), &lost.missed, lost.report.warm.installed),
+        (lost.served(), &lost.gets.missed, lost.report.warm.installed),
         (
             (1..=kept).collect(),
             &FILLS[below..].to_vec(),
@@ -603,7 +601,7 @@ fn checkpoint_arms(root: u64) -> String {
     );
     for (arm, held) in [("Landed", &landed), ("Lost", &lost)] {
         assert!(
-            held.hits == completed.hits && held.missed.is_empty(),
+            held.gets.hits == completed.gets.hits && held.gets.missed.is_empty(),
             "{arm} under root {root}: the successor serves the bytes the sibling's serves"
         );
         assert_eq!(
@@ -626,7 +624,7 @@ fn payload_arms(root: u64) -> String {
     );
     for (arm, held) in [("Landed", &landed), ("Lost", &lost)] {
         assert_eq!(
-            (held.served(), &held.missed, held.report.warm.installed),
+            (held.served(), &held.gets.missed, held.report.warm.installed),
             (vec![1, 2, 3, 4], &vec![FILL], 4),
             "{arm} under root {root}: the unpublished fill answers missing and nothing else does"
         );
@@ -643,7 +641,12 @@ fn payload_arms(root: u64) -> String {
 fn control(root: u64) -> &'static str {
     let seen = run(Kind::Payload, Arm::Strayed, Pick::of(root, Kind::Payload));
     assert_eq!(
-        (seen.outcome, seen.served(), &seen.missed, &seen.unserved),
+        (
+            seen.outcome,
+            seen.served(),
+            &seen.gets.missed,
+            &seen.gets.unserved
+        ),
         (
             MetadataOutcome::Open,
             vec![2, 3, 4],
@@ -682,9 +685,9 @@ fn line(root: u64) -> String {
 ///
 /// # Errors
 ///
-/// A refused root list, or one line for each root whose run panicked: the root, `unsuccessful` for a premise that
-/// did not form or `failed` for a judgment, and the panic's location and text. Every root runs, whatever the roots
-/// before it did.
+/// A refused root list, or one line for each root whose run panicked: the root, `unsuccessful` where the panic's
+/// text holds `premise:`, the prefix of every premise's message, or `failed` for any other panic, and the panic's
+/// location and text. Every root runs, whatever the roots before it did.
 pub(crate) fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
     each_root(roots, line)
 }

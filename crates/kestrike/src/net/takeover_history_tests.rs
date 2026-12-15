@@ -1068,17 +1068,19 @@ impl World {
         }
     }
 
-    /// Joins the fill of object `n` that `serving`'s tenure published to the retained set on its payload unit, as
-    /// the cycle histories' `join_fills` records a FILL of a tenure that reached its boundary: the tenure's suffix
-    /// holds the fill's record on the media, which a later load replays.
-    fn join_fill(&mut self, serving: &Serving<'_>, n: u8) {
+    /// Joins the fill of object `n` that `serving`'s tenure published to the retained set on its payload unit: a
+    /// fill of a tenure that reached its boundary has its suffix record on the media, which a later load replays.
+    /// Returns `false`, and joins nothing, for a fill the tenure no longer holds resident, which has a removal
+    /// record after it.
+    fn join_fill(&mut self, serving: &Serving<'_>, n: u8) -> bool {
         let fingerprint = (serving.storage.fingerprint_of(&object_key(n)))
             .expect("premise: the fill's key routes")
             .2;
         let resident = serving.resident();
-        let unit = (resident.iter().find(|(of, _)| *of == fingerprint))
-            .expect("premise: the fill is resident")
-            .1 as u32;
+        let Some(&(_, unit)) = resident.iter().find(|(of, _)| *of == fingerprint) else {
+            return false;
+        };
+        let unit = unit as u32;
         let object = self.objects.iter_mut().find(|object| object.n == n);
         object.expect("premise: the published fill").units = Some((unit, unit));
         self.events.push(Event::Captured {
@@ -1087,6 +1089,7 @@ impl World {
             units: (unit, unit),
             cut: CUT,
         });
+        true
     }
 
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the activations,
