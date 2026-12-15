@@ -46,8 +46,8 @@ use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded,
-    HugepageSize, InitError, NodeMask, OsCode, PoolKind, PoolSpec, Region, ReleaseBlocked,
-    Released, RetainedMapping, ValidatedBufferConfig,
+    HugepageSize, InitError, InitPhase, NodeMask, OsCode, PoolKind, PoolSpec, Region,
+    ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
 };
 
 /// The acquisition order.
@@ -151,13 +151,8 @@ const CORE: u32 = 5;
 /// The bus-master enable of a PCI function's command register.
 const BUS_MASTER: u16 = 0x0004;
 
-/// The mapping [`Plant::KeptMapping`] reports kept.
-const KEPT: RetainedMapping = RetainedMapping {
-    region: Region::Buffers,
-    base: 1 << 21,
-    len: 1 << 21,
-    code: OsCode(libc::EBUSY),
-};
+/// The code the planted unmap refusals return.
+const KEPT: OsCode = OsCode(libc::EBUSY);
 
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
@@ -312,17 +307,28 @@ impl Stages<TestPlatform> for Scripted {
             overlap();
         }
         if self.script.up(Stage::Arena) {
-            let kept = self.script.plants(Plant::KeptMapping);
-            return Err(ArenaFailure {
-                error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
-                retained: kept.then_some(KEPT),
-            });
+            if !self.script.plants(Plant::KeptMapping) {
+                return Err(ArenaFailure {
+                    error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
+                    retained: None,
+                });
+            }
+            // The map succeeds, the first population fails, and the rollback's unmap is refused.
+            for (op, code) in [(Op::Populate, OsCode(libc::EIO)), (Op::Unmap, KEPT)] {
+                platform.fail_at(Fail {
+                    op,
+                    ordinal: 1,
+                    code,
+                    region: None,
+                });
+            }
+            return BufferArena::initialize(config, platform, budget);
         }
         if self.script.plants(Plant::Unmappable) {
             platform.fail_at(Fail {
                 op: Op::Unmap,
                 ordinal: 1,
-                code: KEPT.code,
+                code: KEPT,
                 region: None,
             });
         }
@@ -1534,28 +1540,47 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
 #[test]
 fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
     let arena = ReleaseStage::ArenaRelease;
+    let kept = |process: &Process| {
+        let memory = process.memory.as_ref().expect("a start ran");
+        let &[(base, len)] = memory.mapped().as_slice() else {
+            panic!("the start maps one range");
+        };
+        assert_eq!(memory.ranges(Op::Unmap), [(base, len)]);
+        RetainedMapping {
+            region: Region::Buffers,
+            base,
+            len,
+            code: KEPT,
+        }
+    };
     let mut process = Process::new();
     let (ended, log) = process.served(None, Some(Plant::Unmappable));
     ended.body.expect("the start reached its body");
-    let held = ended.release.expect_err("the kernel kept the mapping");
-    let kept = matches!(held.cause, Cause::Mapping(mapping) if mapping.code == KEPT.code);
-    assert!(kept, "{held:?}");
     let down = DOWN.map(|(stage, _)| stage);
-    assert_eq!((held.stage, &held.ran[..]), (arena, &down[..11]));
+    let held = Held {
+        stage: arena,
+        cause: Cause::Mapping(kept(&process)),
+        ran: down[..11].to_vec(),
+    };
+    assert_eq!(ended.release, Err(held));
     assert_eq!(downs(&log), down);
-    assert_eq!(process.unmaps(), 1, "the one unmap call was refused");
     assert_eq!(process.supervisor.requests(), 0);
 
     let mut process = Process::new();
     let (ended, log) = process.served(Some(Stage::Arena), Some(Plant::KeptMapping));
+    let kept = kept(&process);
     let failure = ArenaFailure {
-        error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
-        retained: Some(KEPT),
+        error: InitError::Os {
+            phase: InitPhase::Populate,
+            region: Region::Buffers,
+            code: OsCode(libc::EIO),
+        },
+        retained: Some(kept),
     };
     assert_eq!(ended.body, Err(StartError::Arena(failure)));
     let held = Held {
         stage: arena,
-        cause: Cause::Mapping(KEPT),
+        cause: Cause::Mapping(kept),
         ran: Vec::new(),
     };
     assert_eq!(ended.release, Err(held));
