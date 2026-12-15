@@ -573,6 +573,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, and the probe's two waits of 10 seconds in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is a background group whose line `exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` names `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps exit with for the same signals; over a start each trap reads the status of the script's `wait` for the tool in `$?` and exits with 125 for the tool's 125, and the exit trap ends the script with 125 where its own wait for the tool returns 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
+| `crates/kestrike-tools/src/tools/measure_pair/gate.rs` | `crates/kestrike/src/net/host_pair_tests/hit_gate.rs` | The layout of the hit gate's samples file, which the cache crate's client cell writes and the tool `measure-pair` reads. `write_samples` of the cache crate's file writes one header object of ten members (`workload`, `records` as a list of `[body, metadata]` sizes, `weights`, `rate`, `requests`, `seed`, `previous`, `slots`, `source` and `started_unix_ms`), then one line `[intended_us, attempted_us, admitted_us, end_us, record, stratum, source]` a GET in request order, each ended by a line feed; `Plan::intended_us` places request `i` at `floor(i * 1,000,000 / rate)` microseconds behind the first, and `Plan::record` draws its record from the first SplitMix64 output of the state `seed + i` over the workload's weights. `read` of the Rust module holds a file to those ten members, to one line a request, to that schedule and to that draw, through `HEADER_KEYS`, `parse`, `Sample` and `draw` of `crates/kestrike-tools/src/hit_gate/`, the items the hit gate's judge holds the same file to in `bound_samples` of `crates/kestrike-tools/src/hit_gate/binding.rs`. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/measure_pair/gate_tests.rs` make their file with the judge's `draw`, the cache crate's case `the_schedule_draws_records_by_the_workload_weights` pins its own draws and intended sends, and the first run of the tool on a file the cell wrote is the measurement cell's. A change of the layout in the cache crate's file changes `HEADER_KEYS` or the readers of both the judge and this module. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
@@ -2868,7 +2869,7 @@ refusal.
 ## The tool measure-pair
 
 ```sh
-bash scripts/tool.sh measure-pair lines --workload FILE --samples FILE [--targets FILE]
+bash scripts/tool.sh measure-pair lines --workload FILE --samples FILE [--targets FILE] [--record FILE] [--member NAME=NUMBER]...
 ```
 
 The tool reads one samples file of the host pair into the `MEASURE` lines of the workload file's kind,
@@ -2876,7 +2877,8 @@ lines on standard output and notes on standard error. It is the judge of the end
 kind `io2`, which the entry of 2026-12-15 on the tool under "What is committed" in `docs/DECISIONS.md`
 records, and it takes no word for the class of a run. The workload file is read by `Workload::read`
 and a targets file by `Targets::read` of `crates/kestrike-tools/src/measure/`, each up to 1 MiB, and
-the samples file up to 8 GiB, each as a regular file read whole.
+the samples file up to 8 GiB, each as a regular file read whole. The tool runs on Linux, where the hit
+gate's module is built; on another system it exits 2 with `measure-pair: error: the run needs Linux`.
 
 The first line of the samples file names its form. An object whose `form` is 2 is a measuring driver's
 file: a header, the phases `load`, `steady` and `saturation`, each between its opening and its closing
@@ -2894,9 +2896,20 @@ requests in flight in `load` or in `saturation`; a saturation phase shorter than
 closing line whose counts are not the rows': `hits` counts the hit rows, `compared_bytes` sums their
 `compared`, `fills` counts the acknowledged fill rows and `read_back` the acknowledged fills of
 `steady`. A file that holds no closing line is refused, and so is one that ends in a `failed` line,
-with that line's phase, key, cause and offset in the refusal. A first line of the open-loop hit gate's
-form, an object with `workload`, `records` and `rate`, is a usage fault: the command reads form 2
-alone. Any other first line is refused.
+with that line's phase, key, cause and offset in the refusal.
+
+An object with `workload`, `records` and `rate` is the file of the open-loop hit gate's client cell,
+`net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate` of the cache crate: one
+header object and one line `[intended_us, attempted_us, admitted_us, end_us, record, stratum, source]`
+a GET. `read` of `gate.rs` reads it through the hit gate judge's own items (`parse`, `Sample`,
+`latency_us`, `lag_us`, `draw`, `HEADER_KEYS` of `crates/kestrike-tools/src/hit_gate/`) and refuses it
+unless the header holds its ten members; its `workload` is `request-weighted`; its `records` and
+`weights` are the workload file's body sizes, metadata sizes and weights; its `rate` is
+`requests_per_second`; its `requests` is `rate * steady_s`; its `seed` is one of the workload's; the
+file holds one line a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind
+line 0; and line `i`'s record is `draw(seed, i, weights)`. Its lines hold no count of compared bytes:
+the cell gives a GET the stratum `hit` only behind its own comparison of every returned byte. Any other
+first line is refused.
 
 A driver's file gives seven lines, `MEASURE {"target": "<kind>.<row>", "value": V, "low": L, "high": H}`:
 `hit-latency-p50`, `-p90` and `-p99` over the steady hits, `hit-latency-large-p99` over the steady hits
@@ -2907,16 +2920,34 @@ row's value stands at the nearest rank `ceil(q * n)` and its `low` and `high` at
 `measure::bounds::ranks`; a throughput row's `low` and `high` are the least and the greatest rate among
 ten equal parts of its phase. A row with no counting sample, or with no rank on one side of the
 interval, gives a note and no line, and one note counts the samples that are neither a hit nor an
-acknowledged fill. Where the header's `members` holds names, every line carries them as
-`"members": {...}` ahead of its closing brace, in the header's order. With `--targets FILE` the tool
+acknowledged fill. The hit gate's file gives the four hit-latency lines alone, over its samples of the
+stratum `hit`. Where the header's `members` holds names, every line carries them as
+`"members": {...}` ahead of its closing brace, in the header's order; beside the hit gate's file each
+`--member NAME=NUMBER` word adds one member, in the words' order, and the word is refused beside a
+driver's file. With `--targets FILE` the tool
 prints a line only for a row the targets file holds and a note for each row left out.
 
+`--record FILE` creates FILE new, ahead of the lines, and refuses an entry that stands there. The
+record is one JSON object on one line that no line reads: `form` (2, or `"hit-gate"`),
+`workload_sha256`, `seed`, `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` in
+microseconds), `outcomes` and `owners` (the count of rows by outcome and by the owner that answered),
+`sizes` (for each body size the count and the nearest-rank p50, p90, p99 and p99.9, in microseconds,
+of the steady hits and of the acknowledged steady fills, each quantile `hit_gate::quantile`), `lag_us`
+(the largest first attempt less intended send among the steady GET rows), `rates` (the rows a second
+of each closed-loop phase), `in_flight` (the largest count of requests in flight in each phase) and,
+for the hit gate's form, `slots` and under `comparison` the sentence on the cell's byte comparison.
+The lines and the notes are the same with and without the word. A write of the record that fails
+behind its creation can leave part of the object at FILE.
+
 The tool exits 0 once the lines are written whole, a targets file of no row included; 1 for an input
-refused or unread, with standard output empty; 2 for a usage fault or a target other than 64-bit Linux
-on x86-64 or aarch64; and 3 where a write of the lines returns an error.
+refused or unread and for a record not written, with standard output empty; 2 for a usage fault or a
+target other than 64-bit Linux on x86-64 or aarch64; and 3 where a write of the lines returns an error,
+with a record standing.
 
 The cases stand beside the tool's files and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape
-of a small workload of the kind `io2`, in a scratch directory. `schedule_tests.rs` changes one point
-of that file for each refusal, `rows_tests.rs` holds each figure to the samples of the file, and each of
-the two files holds one control, a case that plants a fault and must fail by its named assertion.
+of a small workload of the kind `io2` and a file in the hit gate's form for the same workload, in a
+scratch directory. `schedule_tests.rs` and `gate_tests.rs` change one point of a file for each refusal,
+`rows_tests.rs` holds each figure to the samples of the file, and `schedule_tests.rs` and
+`rows_tests.rs` each hold one control, a case that plants a fault and must fail by its named assertion.
+No case reads a file the cell wrote: the first run of the tool on one is the measurement cell's.

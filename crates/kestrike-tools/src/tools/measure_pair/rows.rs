@@ -9,7 +9,8 @@
 //! `fill-throughput` the acknowledged fills of the load phase: the value is their body bytes over
 //! the phase's span, and `low` and `high` are the least and the greatest rate among ten equal
 //! parts of the span, a request counting in the part its end falls in. A row with no counting
-//! sample, or with no rank on one side of the interval, gives a note and no line.
+//! sample, or with no rank on one side of the interval, gives a note and no line. The hit gate's
+//! file, whose GETs all stand in one steady phase, gives the four hit-latency rows alone.
 
 use super::run::{Run, Stage};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
@@ -17,7 +18,8 @@ use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
 
-/// The rows of a driver's file, in the order of its lines.
+/// The rows of a driver's file, in the order of its lines; the hit gate's file gives the first
+/// four.
 pub(super) static ROWS: [&str; 7] = [
     "hit-latency-p50",
     "hit-latency-p90",
@@ -60,6 +62,10 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     let large = steady(Outcome::Hit).filter(|hit| hit.bytes == workload.large_object_bytes());
     let large = sorted(large_p99, large.map(|hit| hit.latency_us))?;
     figures.quantile(large_p99, P99, &large);
+    if !run.driven {
+        let kind = workload.kind();
+        return Ok(Verdict::new(kind, &ROWS[..4], figures.lines, figures.notes));
+    }
     let fills = sorted(fill_p99, steady(Outcome::Acked).map(|fill| fill.latency_us))?;
     figures.quantile(fill_p99, P99, &fills);
     figures.throughput(hit_rate, run, Stage::Saturation, Outcome::Hit);

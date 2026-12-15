@@ -1,6 +1,7 @@
-//! The fixtures of the tool's cases: a small workload file of the kind `io2` and a samples file
-//! in the driver's form made from the workload's tape, as the file's lines so that a case changes
-//! one point of it, and a scratch directory for a case's files.
+//! The fixtures of the tool's cases: a small workload file of the kind `io2`, a samples file in
+//! the hit gate's form and one in the driver's form made from the workload's tape, each as the
+//! file's lines so that a case changes one point of it, and a scratch directory for a case's
+//! files.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -9,6 +10,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use super::command::{Ended, ended};
+use crate::hit_gate;
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
@@ -120,6 +122,36 @@ impl Desk {
         args.extend(more.iter().map(OsString::from));
         ended(&args)
     }
+}
+
+/// The lines of a samples file in the hit gate's form for [`WORKLOAD`] and [`SEED`]: the header
+/// with its members in the cell's order, then one GET a request, every 400th of them a miss, a
+/// refusal and an error in turn and the others hits, no two samples of one latency.
+pub(crate) fn gate() -> Vec<String> {
+    let workload = workload();
+    let rate = workload.requests_per_second();
+    let requests = rate * workload.steady_s();
+    let mut lines = vec![format!(
+        "{{\"previous\":\"none\",\"rate\":{rate},\"records\":[[8192,48],[15743,48],[241011,48],\
+         [8076,0]],\"requests\":{requests},\"seed\":{SEED},\"slots\":2,\"source\":0,\
+         \"started_unix_ms\":1700000000000,\"weights\":[1,1,1,1],\"workload\":\"request-weighted\"}}"
+    )];
+    for i in 0..requests {
+        let intended = 5_000_000 + i * 1_000_000 / rate;
+        let (attempted, admitted) = (intended + i % 3, intended + i % 3 + i % 2);
+        let end = admitted + 300 + 4 * (i * 7919 % 4001);
+        let record = hit_gate::draw(SEED, i, workload.weights()).expect("the weights sum above 0");
+        let stratum = match i % 400 {
+            7 => "miss",
+            8 => "refused",
+            9 => "error",
+            _ => "hit",
+        };
+        lines.push(format!(
+            "[{intended},{attempted},{admitted},{end},{record},\"{stratum}\",0]"
+        ));
+    }
+    lines
 }
 
 /// The lines of a driver's samples file for [`WORKLOAD`] and [`SEED`], made from the workload's

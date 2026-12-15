@@ -1,6 +1,6 @@
-//! What a samples file gives the figures: one [`Request`] a row, in the file's order, with the
-//! phases the file opens; and two helpers over those rows, the count of requests in flight and
-//! the text of a JSON object.
+//! What a samples file of either form gives the figures and the record: one [`Request`] a row,
+//! in the file's order, with the phases the file opens; and two helpers over those rows, the
+//! count of requests in flight and the text of a JSON object.
 
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -25,15 +25,22 @@ impl Stage {
     }
 }
 
-/// One request as the figures read it.
+/// One request as the figures and the record read it. `start_us <= end_us`, both on the file's
+/// sample clock.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Request {
     pub(super) stage: Stage,
+    pub(super) fill: bool,
     pub(super) outcome: Outcome,
+    /// The index of the owner endpoint that answered, where one did.
+    pub(super) owner: Option<u64>,
     /// The body size of the object's class.
     pub(super) bytes: u64,
     /// The end less the intended send.
     pub(super) latency_us: u64,
+    /// The first attempt less the intended send.
+    pub(super) lag_us: u64,
+    pub(super) start_us: u64,
     pub(super) end_us: u64,
 }
 
@@ -48,11 +55,20 @@ impl Request {
 /// each request ends at or behind the begin of its stage's span.
 #[derive(Debug)]
 pub(super) struct Run {
+    /// Whether a measuring driver wrote the file; otherwise the hit gate's cell did.
+    pub(super) driven: bool,
+    pub(super) seed: u64,
+    /// The client's wall clock, in microseconds since the Unix epoch, where the sample clock
+    /// starts.
+    pub(super) zero_unix_us: u64,
     /// The members each line carries, in the order the run names them.
     pub(super) members: Vec<(String, u64)>,
-    /// `begin_us` and `end_us` of each phase the file opens.
+    /// `begin_us` and `end_us` of each phase the file opens: the three of a driver's file, none
+    /// of the hit gate's.
     pub(super) spans: Vec<(Stage, u64, u64)>,
     pub(super) requests: Vec<Request>,
+    /// The request slots the hit gate's header states.
+    pub(super) slots: Option<u64>,
 }
 
 /// The largest count of requests in flight at one instant among `spans`, each a request's

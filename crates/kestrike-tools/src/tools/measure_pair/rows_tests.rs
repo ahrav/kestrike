@@ -1,6 +1,6 @@
 //! The nearest-rank property of the latency lines, with its control, and the throughput lines.
 
-use super::super::fixtures::{Desk, driver, errored, member, rows};
+use super::super::fixtures::{Desk, driver, errored, gate, member, rows};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 
@@ -66,10 +66,10 @@ fn nearest_rank_held(out: &str, figures: &[Figure<'_>]) {
     }
 }
 
-/// On the driver fixture's latencies, each latency line's value is the sample at the nearest
-/// rank and its bounds the samples at the two ranks of the 95 percent interval: on the fixture's
-/// 2,401 steady hits, where no `q * n` is whole, and with one hit ended as an error, where 2,400
-/// hits make each `q * n` a whole rank.
+/// On each fixture's latencies, each latency line's value is the sample at the nearest rank and
+/// its bounds the samples at the two ranks of the 95 percent interval: on the driver fixture's
+/// 2,401 steady hits, where no `q * n` is whole, with one hit ended as an error, where 2,400
+/// hits make each `q * n` a whole rank, and on the four hit rows of the hit gate's fixture.
 #[test]
 fn each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks() {
     let base = driver();
@@ -81,6 +81,19 @@ fn each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks() {
         assert_eq!(ended.code, 0, "{:?}", ended.err);
         nearest_rank_held(&ended.out, &latency_rows(&samples(&driver)));
     }
+    let gate = gate();
+    let ended = Desk::new().lines(&gate, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let hits = |mark: &str| {
+        let marked = gate[1..].iter().filter(|line| line.contains(mark));
+        let mut sorted: Vec<u64> = marked
+            .map(|line| number(line, 3) - number(line, 0))
+            .collect();
+        sorted.sort_unstable();
+        sorted
+    };
+    let hits = [hits("\"hit\""), hits(",2,\"hit\""), Vec::new()];
+    nearest_rank_held(&ended.out, &latency_rows(&hits)[..4]);
 }
 
 /// The planted mutation: the nearest rank's ceiling division replaced by a floor division. The

@@ -83,18 +83,26 @@ impl Driven {
         let requests = staged().flat_map(|(stage, span)| {
             span.entries.iter().map(move |entry| Request {
                 stage,
+                fill: entry.fill,
                 outcome: entry.outcome,
+                owner: entry.owner,
                 bytes: entry.bytes,
                 latency_us: entry.end_us - entry.intended_us,
+                lag_us: entry.attempted_us - entry.intended_us,
+                start_us: entry.start_us,
                 end_us: entry.end_us,
             })
         });
         Run {
+            driven: true,
+            seed: self.seed,
+            zero_unix_us: self.zero_unix_us,
             members: self.members.clone(),
             spans: staged()
                 .map(|(stage, span)| (stage, span.begin_us, span.end_us))
                 .collect(),
             requests: requests.collect(),
+            slots: None,
         }
     }
 }

@@ -4,13 +4,13 @@
 //! a refused input holds no line by construction; [`run`] writes them.
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::run::object;
-use super::{NAME, driven, rows, schedule};
+use super::{NAME, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::targets::Targets;
@@ -20,24 +20,33 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 
 const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [--targets FILE]
+                           [--record FILE] [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
-measuring driver's file, which gives seven lines. The file is refused where its header, its rows
-or its counts differ from the tape of the workload file and the header's seed, where it holds no
-closing line, and where it ends in a failed line, which the refusal names. A samples file of the
-open-loop hit gate's client cell, whose first line holds workload, records and rate, is a usage
-fault: the command reads the driver's form alone.
+measuring driver's file, which gives seven lines, and an object with workload, records and rate
+is the file of the open-loop hit gate's client cell, which gives the four hit-latency lines.
+A driver's file is refused where its header, its rows or its counts differ from the tape of the
+workload file and the header's seed, where it holds no closing line, and where it ends in a
+failed line, which the refusal names. The hit gate's file is refused where its header differs
+from the workload file, where it holds another count of lines than its header plans, and where a
+line's intended send or record is off the schedule its rate and seed give.
 --targets prints a line only for a row the targets file holds, with a note for each row left
-out.
-Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard
-output empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64.
-Exit 3 where a write of the lines returns an error; standard output may then hold part of them.";
+out. --member adds one member to every line of the hit gate's file and is refused beside a
+driver's file, whose header names the run's members. --record creates FILE new, ahead of the
+lines, with one JSON object of the run's counts, its table by object size and its closed-loop
+rates; an entry at FILE is refused, and a failed write can leave part of the object there.
+Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
+not written, with standard output empty. Exit 2 for a usage fault or a target other than 64-bit
+Linux on x86-64 or aarch64. Exit 3 where a write of the lines returns an error; standard output
+may then hold part of them, and a record stands.";
 
 #[derive(Debug)]
 struct Asked {
     workload: PathBuf,
     samples: PathBuf,
     targets: Option<PathBuf>,
+    record: Option<PathBuf>,
+    members: Vec<(String, u64)>,
 }
 
 /// A run's exit status, the text for standard output and the lines for standard error.
@@ -69,16 +78,21 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 
 pub(super) fn ended(args: &[OsString]) -> Ended {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let usage = |reason: String| (2, String::new(), vec![format!("{NAME}: {reason}\n{USAGE}")]);
     let (code, out, err) = match input::admit(os, arch, args, arguments) {
-        Err(reason) => usage(reason),
+        Err(reason) => (2, String::new(), vec![format!("{NAME}: {reason}\n{USAGE}")]),
         Ok(asked) => match judged(&asked) {
-            Err((2, reason)) => usage(reason),
-            Err((code, reason)) => (code, String::new(), vec![format!("{NAME}: {reason}")]),
+            Err(reason) => (1, String::new(), vec![format!("{NAME}: {reason}")]),
             Ok((out, notes)) => (0, out, notes),
         },
     };
     Ended { code, out, err }
+}
+
+/// The member of a `--member` word, `NAME=NUMBER` with a name and a whole number.
+fn member(word: &OsString) -> Option<(String, u64)> {
+    let (name, number) = word.to_str()?.rsplit_once('=')?;
+    let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    (!name.is_empty() && digits).then(|| Some((name.to_owned(), number.parse().ok()?)))?
 }
 
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
@@ -87,23 +101,39 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         Some((word, _)) => return Err(format!("unknown word {word:?}")),
         None => return Err("the word is missing".to_owned()),
     };
-    let [workload, samples, targets] =
-        input::flags(rest, ["--workload", "--samples", "--targets"])?;
+    let (mut members, mut others) = (Vec::<(String, u64)>::new(), Vec::new());
+    let mut words = rest.iter();
+    while let Some(flag) = words.next() {
+        if flag != "--member" {
+            others.push(flag.clone());
+            others.extend(words.next().cloned());
+            continue;
+        }
+        let named = words.next().and_then(member);
+        let named = named.ok_or("--member takes NAME=NUMBER, a name and a whole number")?;
+        if members.iter().any(|(name, _)| *name == named.0) {
+            return Err(format!("--member names {:?} twice", named.0));
+        }
+        members.push(named);
+    }
+    let names = ["--workload", "--samples", "--targets", "--record"];
+    let [workload, samples, targets, record] = input::flags(&others, names)?;
     Ok(Asked {
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         samples: PathBuf::from(samples.ok_or("--samples is missing")?),
         targets: targets.map(PathBuf::from),
+        record: record.map(PathBuf::from),
+        members,
     })
 }
 
-/// The lines and the notes of `asked`.
+/// The lines and the notes of `asked`, with its record created where it names one.
 ///
 /// # Errors
 ///
-/// An exit status with its reason: 2 for a samples file in the hit gate's form, and 1 for every
-/// other input refused or unread.
-fn judged(asked: &Asked) -> Result<(String, Vec<String>), (u8, String)> {
-    let named = |path: &Path, reason: String| (1u8, format!("{path:?}: {reason}"));
+/// The reason of an input refused or unread, or of a record not written.
+fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
+    let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
         .map_err(|refusal| named(&asked.workload, refusal.to_string()))?;
@@ -129,18 +159,21 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), (u8, String)> {
         return Err(refused("line 1 is no JSON object".to_owned()));
     };
     let holds = |key: &str| header.iter().find(|(name, _)| name == key);
-    if !matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
-        let gated = ["workload", "records", "rate"];
-        if gated.iter().all(|key| holds(key).is_some()) {
-            let unread = "the file is in the hit gate's form, and the command reads form 2 alone";
-            return Err((2, format!("{:?}: {unread}", asked.samples)));
+    let gated = ["workload", "records", "rate"];
+    let run = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
+        if !asked.members.is_empty() {
+            let named = "--member stands beside a driver's file, whose header names its members";
+            return Err(refused(named.to_owned()));
         }
+        let driven = driven::read(&bytes).map_err(refused)?;
+        schedule::held(&workload, &driven).map_err(refused)?;
+        driven.run()
+    } else if gated.iter().all(|key| holds(key).is_some()) {
+        gate::read(&bytes, &workload, &asked.members).map_err(refused)?
+    } else {
         return Err(refused("line 1 is no header of a samples form".to_owned()));
-    }
-    let driven = driven::read(&bytes).map_err(refused)?;
+    };
     drop(bytes);
-    schedule::held(&workload, &driven).map_err(refused)?;
-    let run = driven.run();
     let verdict = rows::lines(&workload, &run).map_err(refused)?;
     let verdict = match targets {
         Some((path, targets)) => verdict
@@ -148,9 +181,22 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), (u8, String)> {
             .map_err(|refusal| named(path, refusal.to_string()))?,
         None => verdict,
     };
+    if let Some(path) = &asked.record {
+        created(path, &record::text(&workload, &run))?;
+    }
     let notes = verdict.notes().iter();
     let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
     Ok((membered(&verdict.text(), &run.members), notes))
+}
+
+/// Creates the record at `path`, which holds no entry, with `text`.
+fn created(path: &Path, text: &str) -> Result<(), String> {
+    let created = OpenOptions::new().write(true).create_new(true).open(path);
+    let written = created.and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    written.map_err(|error| format!("{path:?}: the record is not written: {error}"))
 }
 
 /// `text` with `members` as the last member of each line's object, where the run names any.
