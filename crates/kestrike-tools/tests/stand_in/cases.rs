@@ -128,6 +128,7 @@ fn a_slow_writer_times_out_without_replacing_the_leaf() {
     let writer = std::cell::Cell::new(0);
     let error = install_with(&leaf, b"", 0o711, "exec /bin/sleep 3", limit, |child| {
         writer.set(child.id());
+        Ok(())
     })
     .expect_err("the slow writer needs to be killed");
     assert!(began.elapsed() >= limit);
