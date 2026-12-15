@@ -849,3 +849,82 @@ fn an_unknown_retired_state_write_is_resumed_by_a_retired_record_of_either_write
         assert!(cell.zone.owed.is_empty(), "own {own}");
     }
 }
+
+/// A survey that ends a stale entry frees its slot of the bound. Shard 2's replacement is recorded and its active
+/// volume lists `in_use` again. Shard 1's first replacement is abandoned, and the retirement of its second
+/// commits nothing: the entry it leaves is the loop's `OWED_MAX`th, beside `OWED_MAX - 1` witnesses under listed
+/// shards that hold no record, and a hold then latches over shard 1's receipt. Shard 2's replacement then lists
+/// `error`. Its abandon raises no `Owed`: it retires the volume and opens attempt 2, every witness stays, and
+/// shard 1's receipt stays held over a record short of retired.
+#[test]
+fn a_survey_that_ends_a_stale_entry_admits_another_shard_s_abandon_at_the_bound() {
+    let mut config = config_of(8);
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[1], layout, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let recorded_second = Some((Verdict::Advance, Some(Replaced::Recorded)));
+    let other = (0..40).any(|_| step_of(&mut cell, 2) == recorded_second);
+    assert!(other, "shard 2's replacement is recorded");
+    let other = receipt(&cell, 2)
+        .and_then(|held| held.phase.volume())
+        .unwrap();
+    cell.fixture.world.volume(before[1].active, in_use());
+    cell.tick();
+    cell.fixture.world.volume(before[0].active, error());
+    let first = recorded(&mut cell);
+    cell.fixture.world.volume(first, error());
+    let abandons = (0..40).any(|_| step_of(&mut cell, 1) == ABANDONED);
+    assert!(abandons, "shard 1's first replacement is abandoned");
+    let second = recorded(&mut cell);
+    let minted = rejection(&cell, first);
+    let unstarted = |number: usize| shard(100 + u32::try_from(number).unwrap());
+    relist(&mut cell, |shards| {
+        let listed = shards[0];
+        shards.extend((1..OWED_MAX).map(|number| {
+            let shard = unstarted(number);
+            crate::failover::zone_loop::directory::ShardEntry { shard, ..listed }
+        }));
+    });
+    let held = receipt(&cell, 1).unwrap();
+    for number in 1..OWED_MAX {
+        let retired = peer(&cell).retire_spare(shard(1), &minted).unwrap();
+        let owing = Owing {
+            request: held.request,
+            attempt: 1,
+            volume: first,
+            retired: Some(retired),
+        };
+        assert!(cell.zone.owed.insert(unstarted(number), owing).is_none());
+    }
+    cell.fixture.world.volume(second, error());
+    let unknown = answers(&cell, Arm::Timeout { commit: false });
+    assert_eq!(retiring(&mut cell, second, unknown), UNKNOWN);
+    assert_eq!(cell.zone.owed.len(), OWED_MAX);
+    let latched = peer(&cell).latch(&StandbyGate::qualified(), held.request);
+    assert!(latched.unwrap().value().held);
+    let stale = receipt(&cell, 1);
+    cell.fixture.world.volume(other, error());
+    let mut steps = Vec::new();
+    for _ in 0..40 {
+        let step = step_of(&mut cell, 2);
+        steps.push(step);
+        if step == ABANDONED {
+            break;
+        }
+    }
+    let refused = Some((Verdict::Alarm(Reason::Owed), None));
+    assert!(!steps.contains(&refused), "{steps:?}");
+    assert_eq!(steps.last(), Some(&ABANDONED), "{steps:?}");
+    assert_eq!(record_of(&cell, other).state, VolumeState::Retired);
+    let next = receipt(&cell, 2).map(|held| (held.attempt, held.phase));
+    assert_eq!(next, Some((2, Phase::Open)));
+    assert_eq!(cell.zone.owed.len(), OWED_MAX - 1);
+    let kept = (1..OWED_MAX).all(|number| cell.zone.owed.contains_key(&unstarted(number)));
+    assert!(kept, "every witness stays");
+    assert_eq!(receipt(&cell, 1), stale);
+    assert!(record_of(&cell, second).state < VolumeState::Retired);
+}
