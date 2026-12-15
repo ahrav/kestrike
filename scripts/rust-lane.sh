@@ -110,16 +110,18 @@ case ${1:-} in
 esac
 # The `kani` and `kani-compare` lanes enable `noclobber` before the script installs the stop handler's trap.
 # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-case ${1:-} in kani | kani-compare) set -o noclobber ;; esac
-# The `kani-compare` lane owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
+# Each of the two lanes owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
 # explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
 OWN_SUMMARY=
-if [ "${1:-}" = kani-compare ]; then
-  if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
-    OWN_SUMMARY=$EVIDENCE/summary.md
-    export GITHUB_STEP_SUMMARY=/dev/null
-  fi
-fi
+case ${1:-} in
+  kani | kani-compare)
+    set -o noclobber
+    if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+      OWN_SUMMARY=$EVIDENCE/summary.md
+      export GITHUB_STEP_SUMMARY=/dev/null
+    fi
+    ;;
+esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -337,7 +339,7 @@ fail() {
   fi
   if [ -z "${OWN_SUMMARY-}" ]; then
     printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
-  elif unwritten=$(command -p rm -f -- "$OWN_SUMMARY" 2>&1); then
+  elif unwritten=$(set +h; command -p rm -f -- "$OWN_SUMMARY" 2>&1); then
     unwritten=$({ set -o noclobber; printf -- '- red: %s\n' "$1" > "$OWN_SUMMARY"; } 2>&1) \
       || echo "rust-lane.sh: the lane could not create summary.md in the evidence for its refusal: $unwritten" >&2
   else
@@ -1755,6 +1757,7 @@ kani() {
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
     "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
+  [ -z "$OWN_SUMMARY" ] || rm -f -- "$OWN_SUMMARY"
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.

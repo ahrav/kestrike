@@ -25,6 +25,8 @@ use crate::rust_lane::fixture::{INIT, git, git_env};
 
 pub(super) const HANG: Duration = Duration::from_secs(120);
 
+const RUN: Duration = Duration::from_secs(300);
+
 /// `ignoring` sets `signal` to `SIG_IGN` in `command`'s child. The child runs its `pre_exec`
 /// closures in the order of their registration.
 pub(super) fn ignoring(command: &mut Command, signal: libc::c_int) {
@@ -253,10 +255,17 @@ impl BatchLane {
         ignored: &[libc::c_int],
     ) -> Run {
         cleared(&self.lane.path("kani-runs.txt"));
-        self.lane.run_within(
-            self.command_from(options, profile, overrides, ignored),
-            Duration::from_secs(300),
-        )
+        self.lane
+            .run_within(self.command_from(options, profile, overrides, ignored), RUN)
+    }
+
+    /// `run_unnamed` starts the lane with `GITHUB_STEP_SUMMARY` unset, so the lane's summary is
+    /// `summary.md` in its evidence directory.
+    pub(super) fn run_unnamed(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
+        cleared(&self.lane.path("kani-runs.txt"));
+        let mut command = self.command(profile, overrides);
+        command.env_remove("GITHUB_STEP_SUMMARY");
+        self.lane.run_within(command, RUN)
     }
 
     pub(super) fn planned(&self, profile: &str) -> &[Vec<String>] {
@@ -272,7 +281,7 @@ impl BatchLane {
         cleared(&self.lane.path("kani-runs.txt"));
         let mut command = self.command(profile, overrides);
         command.current_dir(start).env("PWD", start);
-        self.lane.run_within(command, Duration::from_secs(300))
+        self.lane.run_within(command, RUN)
     }
 
     pub(super) fn ran(&self) -> Vec<Vec<String>> {

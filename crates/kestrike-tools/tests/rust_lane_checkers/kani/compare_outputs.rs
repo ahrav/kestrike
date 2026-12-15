@@ -11,7 +11,10 @@ use super::super::{
     BINARY, absent, borrowed, checkout, items, made, member, names, parsed, private_top, quoted,
     read_file, run_file, string, written,
 };
-use super::left::{Left, assert_own_file, assert_stopped_in_the_lock_digest, fifo};
+use super::left::{
+    EARLIER_LINE, Left, SUMMARY, assert_failed_provision_spared, assert_own_file,
+    assert_own_summary_replaced, assert_stopped_in_the_lock_digest, fifo,
+};
 use super::{KANI, LIMIT, kani_command, kani_toolchain, tools_in};
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
@@ -45,8 +48,6 @@ fn outputs() -> impl Iterator<Item = &'static str> {
 }
 
 const KEPT: &str = "token-of-the-link-s-target";
-
-const SUMMARY: &str = "summary.md";
 
 const USAGE: &str = "usage: rust-lane.sh kani-compare HARNESS...\n";
 
@@ -415,35 +416,19 @@ fn a_comparison_leaves_no_file_of_an_earlier_comparison_in_its_evidence_director
 fn assert_summary_replaced(kind: Left, harnessed: bool) {
     let row = format!("{kind:?}, a harness given: {harnessed}");
     let fixture = Comparison::new();
-    let (kept, summary) = (
-        fixture.lane.path("outside.md"),
-        fixture.evidence.join(SUMMARY),
-    );
-    made(&fixture.evidence);
-    kind.plant(&kept, &summary, "- an earlier line\n");
     let harnesses: &[&str] = if harnessed {
         &[fixture.harness.as_str()]
     } else {
         &[]
     };
-    let step = fixture.run_unnamed(harnesses, "compared\n", &[]);
-    assert!(
-        kind.intact(&kept, "- an earlier line\n"),
-        "{row}: the lane wrote through the entry left at {SUMMARY}: {step:?}"
-    );
-    assert_eq!(step.code, Some(1), "{row}: {step:?}");
-    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    let failure = assert_own_summary_replaced(&fixture.lane, &fixture.evidence, kind, &row, || {
+        fixture.run_unnamed(harnesses, "compared\n", &[])
+    });
     if harnessed {
         fixture.assert_judged("compared\n", &row);
     } else {
         assert_eq!(failure, USAGE, "{row}");
     }
-    assert_own_file(&summary, &row);
-    assert_eq!(read_file(&summary), format!("- red: {failure}"), "{row}");
-    assert!(
-        absent(&fixture.lane.path(SUMMARY)),
-        "{row}: the lane wrote a summary outside its evidence directory"
-    );
 }
 
 #[test]
@@ -471,7 +456,7 @@ fn a_comparison_that_passes_leaves_no_summary_of_an_earlier_refusal() {
         fixture.evidence.join(SUMMARY),
     );
     made(&fixture.evidence);
-    Left::Symbolic.plant(&kept, &summary, "- an earlier line\n");
+    Left::Symbolic.plant(&kept, &summary, EARLIER_LINE);
     executable(
         &fixture.top.join("scripts/tool.sh"),
         &format!(
@@ -485,7 +470,7 @@ fn a_comparison_that_passes_leaves_no_summary_of_an_earlier_refusal() {
     let step = fixture.run_unnamed(&[fixture.harness.as_str()], "compared\n", &[]);
     assert_eq!(step.code, Some(0), "{step:?}");
     assert_eq!(read_file(&fixture.evidence.join("exit.txt")), "0\n");
-    assert_eq!(read_file(&kept), "- an earlier line\n");
+    assert_eq!(read_file(&kept), EARLIER_LINE);
     for name in [SUMMARY, "failure.txt"] {
         assert!(
             absent(&fixture.evidence.join(name)),
@@ -498,15 +483,12 @@ fn a_comparison_that_passes_leaves_no_summary_of_an_earlier_refusal() {
 fn a_summary_that_the_caller_names_keeps_its_lines_and_takes_the_refusal_by_append() {
     let fixture = Comparison::new();
     let named = fixture.lane.path(SUMMARY);
-    written(&named, "- an earlier line\n");
+    written(&named, EARLIER_LINE);
     let step = fixture.run("compared\n", &[]);
     assert_eq!(step.code, Some(1), "{step:?}");
     fixture.assert_judged("compared\n", "a named summary");
     let failure = read_file(&fixture.evidence.join("failure.txt"));
-    assert_eq!(
-        read_file(&named),
-        format!("- an earlier line\n- red: {failure}")
-    );
+    assert_eq!(read_file(&named), format!("{EARLIER_LINE}- red: {failure}"));
     assert!(
         absent(&fixture.evidence.join(SUMMARY)),
         "the lane wrote a summary of its own beside the one the caller named"
@@ -526,7 +508,7 @@ fn a_provision_that_fails_writes_through_no_link_made_at_the_evidence_s_own_summ
         fixture.lane.path("planted"),
         fixture.evidence.join(SUMMARY),
     );
-    written(&kept, "- an earlier line\n");
+    written(&kept, EARLIER_LINE);
     let mut command = fixture.command(
         &[],
         &[fixture.harness.as_str()],
@@ -542,27 +524,7 @@ fn a_provision_that_fails_writes_through_no_link_made_at_the_evidence_s_own_summ
         .env_remove("GITHUB_STEP_SUMMARY")
         .env_remove("STUB_RUN");
     let step = fixture.lane.run_within(command, LIMIT);
-    assert_eq!(step.code, Some(1), "{step:?}");
-    assert!(!absent(&done), "the stand-in planted nothing: {step:?}");
-    let provision = read_file(&fixture.evidence.join("provision.txt"));
-    assert!(
-        provision.contains("::error::rust-lane.sh failed at line "),
-        "the provisioning child printed no refusal of its own: {provision}"
-    );
-    assert_eq!(
-        read_file(&kept),
-        "- an earlier line\n",
-        "a refusal went through the link made at {SUMMARY}: {step:?}"
-    );
-    assert_own_file(&summary, "a failed provision");
-    assert_eq!(
-        read_file(&summary),
-        "- red: provision failed; see provision.txt in the evidence\n"
-    );
-    assert!(
-        absent(&fixture.lane.path(SUMMARY)),
-        "the lane wrote a summary outside its evidence directory"
-    );
+    assert_failed_provision_spared(&fixture.lane, &fixture.evidence, &kept, &done, &step);
 }
 
 #[test]

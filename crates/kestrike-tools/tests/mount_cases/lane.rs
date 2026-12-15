@@ -1307,9 +1307,10 @@ fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the
 /// 5.2 searches the standard path. The stand-in `rm` on `PATH` appends its arguments to
 /// rm-calls.txt. Invoking the stand-in by name before `fail` caches its path under `rm` in Bash's
 /// command hash. If `fail` resolves `rm` to the cached stand-in, the stale `failure.txt` remains,
-/// and rm-calls.txt names that file.
-#[test]
-fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
+/// and rm-calls.txt names that file. With `owned`, `fail` owns `summary.md` in the evidence
+/// directory. If `fail` resolves `rm` to the cached stand-in for `summary.md`, the stale
+/// `summary.md` remains, and rm-calls.txt names that file.
+fn assert_fail_unlinks_by_the_standard_path_s_rm(owned: bool) {
     let scratch = Scratch::new();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
@@ -1322,9 +1323,14 @@ fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PWD/rm-calls.txt\"\n",
     );
     let reason = "a refusal of the lane";
-    let prelude = "rm -f -- \"$EVIDENCE/primed\"\n";
+    let mut prelude = "rm -f -- \"$EVIDENCE/primed\"\n".to_owned();
+    if owned {
+        fs::write(evidence.join("summary.md"), "- a stale line\n")
+            .expect("the stale summary is written");
+        prelude.push_str("OWN_SUMMARY=$EVIDENCE/summary.md\n");
+    }
     let Ran { code, out, err } =
-        refusing_behind(&scratch.0, &evidence, reason, prelude, Some(&bin))
+        refusing_behind(&scratch.0, &evidence, reason, &prelude, Some(&bin))
             .expect("fail ended within 20 seconds");
     assert_eq!(
         (code, out, err),
@@ -1338,6 +1344,25 @@ fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
         entry(&evidence.join("failure.txt")),
         format!("a file of 1 links holding {:?}", format!("{reason}\n"))
     );
+    if owned {
+        assert_eq!(
+            entry(&evidence.join("summary.md")),
+            format!(
+                "a file of 1 links holding {:?}",
+                format!("- red: {reason}\n")
+            )
+        );
+    }
+}
+
+#[test]
+fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
+    assert_fail_unlinks_by_the_standard_path_s_rm(false);
+}
+
+#[test]
+fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_owned_summary() {
+    assert_fail_unlinks_by_the_standard_path_s_rm(true);
 }
 
 /// `staging` is a `command` function for `refusing_behind`: it records in staged.txt the name

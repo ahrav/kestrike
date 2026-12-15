@@ -17,7 +17,10 @@ use super::super::{
 };
 use super::KANI;
 use super::fixture::{BatchLane, HANG, ignoring};
-use super::left::{Left, assert_own_file, assert_stopped_in_the_lock_digest};
+use super::left::{
+    EARLIER_LINE, Left, SUMMARY, assert_failed_provision_spared, assert_own_file,
+    assert_own_summary_replaced, assert_stopped_in_the_lock_digest,
+};
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
 use crate::pre_push_checks::push::{Run, signal, which};
@@ -1109,6 +1112,102 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
             "{name}: the lane wrote through the link"
         );
     }
+}
+
+const REFUSED: &str = "the Kani judgment refused: ";
+
+fn assert_summary_replaced(kind: Left) {
+    let row = format!("{kind:?}");
+    let fixture = BatchLane::new();
+    let failure = assert_own_summary_replaced(&fixture.lane, &fixture.evidence, kind, &row, || {
+        fixture.run_unnamed("pr", &[("STUB_FAIL", &fixture.pr[0][0])])
+    });
+    assert!(failure.starts_with(REFUSED), "{row}: {failure}");
+}
+
+#[test]
+fn a_link_left_at_the_kani_lane_s_own_summary_keeps_its_target_s_bytes() {
+    for kind in [Left::Symbolic, Left::Hard, Left::Dangling] {
+        assert_summary_replaced(kind);
+    }
+}
+
+/// Opening the summary FIFO for append blocks until a reader opens it.
+#[test]
+fn a_fifo_left_at_the_kani_lane_s_own_summary_is_replaced_by_a_file() {
+    assert_summary_replaced(Left::Fifo);
+}
+
+#[test]
+fn a_kani_run_that_passes_leaves_no_summary_of_an_earlier_refusal() {
+    let fixture = BatchLane::new();
+    let summary = fixture.evidence.join(SUMMARY);
+    let step = fixture.run_unnamed("pr", &[("STUB_FAIL", &fixture.pr[0][0])]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    assert!(failure.starts_with(REFUSED), "{failure}");
+    assert_eq!(read_file(&summary), format!("- red: {failure}"));
+    let step = fixture.run_unnamed("pr", &[]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert_eq!(
+        member(&fixture.report(&step), "code"),
+        &count(0),
+        "{step:?}"
+    );
+    for name in [SUMMARY, "failure.txt"] {
+        assert!(
+            !exists(&fixture.evidence.join(name)),
+            "{name} of the refused run stands beside the run that passed: {step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_summary_that_the_caller_names_keeps_its_lines_and_takes_the_kani_lane_s_refusal_by_append() {
+    let fixture = BatchLane::new();
+    let named = fixture.lane.path(SUMMARY);
+    written(&named, EARLIER_LINE);
+    let step = fixture.run("pr", &[("STUB_FAIL", &fixture.pr[0][0])]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = read_file(&fixture.evidence.join("failure.txt"));
+    assert!(failure.starts_with(REFUSED), "{failure}");
+    assert_eq!(read_file(&named), format!("{EARLIER_LINE}- red: {failure}"));
+    assert!(
+        !exists(&fixture.evidence.join(SUMMARY)),
+        "the lane wrote a summary of its own beside the one the caller named"
+    );
+}
+
+/// The stand-in `cargo` links the lane's own `summary.md` to `outside.md` and exits 7, which
+/// fails the provisioning child's install. The child's refusal and the lane's must leave
+/// `outside.md` unchanged.
+#[test]
+fn a_kani_provision_that_fails_writes_through_no_link_made_at_the_lane_s_own_summary() {
+    let fixture = BatchLane::new();
+    let complete = fixture
+        .lane
+        .path(&format!("home/.cache/kestrike-kani/{KANI}/home/complete"));
+    fs::remove_file(&complete).unwrap_or_else(|error| panic!("{}: {error}", complete.display()));
+    executable(
+        &fixture.lane.bin().join("cargo"),
+        "#!/usr/bin/env bash\n: > \"$STUB_DONE\"\nln -s \"$STUB_KEPT\" \"$STUB_LINK\"\nexit 7\n",
+    );
+    let (kept, done, summary) = (
+        fixture.lane.path("outside.md"),
+        fixture.lane.path("planted"),
+        fixture.evidence.join(SUMMARY),
+    );
+    written(&kept, EARLIER_LINE);
+    let path = |path: &std::path::Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+    let step = fixture.run_unnamed(
+        "pr",
+        &[
+            ("STUB_KEPT", &path(&kept)),
+            ("STUB_LINK", &path(&summary)),
+            ("STUB_DONE", &path(&done)),
+        ],
+    );
+    assert_failed_provision_spared(&fixture.lane, &fixture.evidence, &kept, &done, &step);
 }
 
 #[test]

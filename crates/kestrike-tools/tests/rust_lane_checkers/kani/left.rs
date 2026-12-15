@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use super::super::{absent, made, read_file, written};
 use super::fixture::HANG;
 use crate::chaos_receipt_replay::defaulted;
-use crate::pre_push_checks::push::signal;
+use crate::pre_push_checks::push::{Run, signal};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
 
@@ -66,6 +66,71 @@ pub(super) fn assert_own_file(path: &Path, row: &str) {
         entry.file_type().is_file() && entry.nlink() == 1,
         "{row}: {} is no file of the lane's own",
         path.display()
+    );
+}
+
+pub(super) const SUMMARY: &str = "summary.md";
+
+pub(super) const EARLIER_LINE: &str = "- an earlier line\n";
+
+pub(super) fn assert_own_summary_replaced(
+    lane: &Lane,
+    evidence: &Path,
+    kind: Left,
+    row: &str,
+    refused: impl FnOnce() -> Run,
+) -> String {
+    let (kept, summary) = (lane.path("outside.md"), evidence.join(SUMMARY));
+    made(evidence);
+    kind.plant(&kept, &summary, EARLIER_LINE);
+    let step = refused();
+    assert!(
+        kind.intact(&kept, EARLIER_LINE),
+        "{row}: the lane wrote through the entry left at {SUMMARY}: {step:?}"
+    );
+    assert_eq!(step.code, Some(1), "{row}: {step:?}");
+    let failure = read_file(&evidence.join("failure.txt"));
+    assert_own_file(&summary, row);
+    assert_eq!(read_file(&summary), format!("- red: {failure}"), "{row}");
+    assert!(
+        absent(&lane.path(SUMMARY)),
+        "{row}: the lane wrote a summary outside its evidence directory"
+    );
+    failure
+}
+
+/// `step` records the run of a lane that owns `evidence/summary.md`. During that run, a stand-in
+/// created `done`, linked the summary to `kept`, and failed the provisioning child. `kept` must
+/// still hold [`EARLIER_LINE`], and the summary must be a single-link regular file holding only
+/// the lane's refusal line.
+pub(super) fn assert_failed_provision_spared(
+    lane: &Lane,
+    evidence: &Path,
+    kept: &Path,
+    done: &Path,
+    step: &Run,
+) {
+    let summary = evidence.join(SUMMARY);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(!absent(done), "the stand-in planted nothing: {step:?}");
+    let provision = read_file(&evidence.join("provision.txt"));
+    assert!(
+        provision.contains("::error::rust-lane.sh failed at line "),
+        "the provisioning child printed no refusal of its own: {provision}"
+    );
+    assert_eq!(
+        read_file(kept),
+        EARLIER_LINE,
+        "a refusal went through the link made at {SUMMARY}: {step:?}"
+    );
+    assert_own_file(&summary, "a failed provision");
+    assert_eq!(
+        read_file(&summary),
+        "- red: provision failed; see provision.txt in the evidence\n"
+    );
+    assert!(
+        absent(&lane.path(SUMMARY)),
+        "the lane wrote a summary outside its evidence directory"
     );
 }
 
