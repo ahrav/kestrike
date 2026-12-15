@@ -1569,3 +1569,80 @@ fn a_part_holds_at_most_the_rows_the_tool_reads_of_a_part() {
     assert!(5 * PART_ROWS < u64::from(u32::MAX));
     assert_eq!(PART_ROWS * size_of::<Stamp>() as u64, 512 << 20);
 }
+
+/// SPAN: a part runs inside the rows' storage, and a request waits for a free slot. A rate part that fills the
+/// storage starts no further exchange, though its second goes on: it holds the storage's rows, which stand
+/// where they stood, and ends with every exchange ended. With all 1,024 slots in flight, a start sends nothing
+/// and takes no sequence and no row, though the storage and the link hold more, and the request starts once a
+/// slot is free.
+#[test]
+fn a_part_stops_at_its_storage_and_a_request_waits_for_a_free_slot() {
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    let clock = stepped(|_| far.borrow_mut().answer());
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(8));
+    let (room, stood) = (pinger.rows.capacity(), pinger.rows.as_ptr());
+    assert_eq!(pinger.room, room);
+    let (begin_us, end_us) = pinger.closed(&[row(0, 0, 0)], false, 2, 1_000_000, &clock);
+    assert!(end_us - begin_us >= 1_000_000, "the part lasts its second");
+    assert_eq!(
+        (
+            pinger.rows.len(),
+            pinger.rows.capacity(),
+            pinger.rows.as_ptr()
+        ),
+        (room, room, stood),
+        "the storage's rows, where they stood"
+    );
+    assert_eq!((pinger.live, pinger.free.len()), (0, SLOTS as usize));
+    assert!(pinger.rows.iter().all(|row| !row.lost));
+    assert!(!pinger.start(false, 0, &clock), "no row is free");
+    assert_eq!(*probes[0].sent.borrow(), vec![HEADER_LEN; room]);
+    assert_eq!(pinger.sequence as usize, room);
+    drop(pinger);
+    let ((mut near, mut far), probes) = ends_over(2 * SLOTS as usize);
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(2 * SLOTS as usize));
+    let clock = stepped(|_| {});
+    for _ in 0..SLOTS {
+        assert!(pinger.start(false, 0, &clock));
+    }
+    assert!(!pinger.start(false, 0, &clock), "no slot is free");
+    let stands = |pinger: &Pinger<'_, '_, '_, _>| {
+        let sent = probes[0].sent.borrow().len();
+        (sent, pinger.sequence, pinger.rows.len(), pinger.live)
+    };
+    assert_eq!(stands(&pinger), (1024, 1024, 1024, 1024));
+    bare(&mut far, (DATA, 7, 8), (8076, 0));
+    pinger.receive(&clock);
+    assert!(pinger.start(false, 0, &clock), "slot 7 is free");
+    assert_eq!(stands(&pinger), (1025, 1025, 1025, 1024));
+    let reused = &pinger.end.slots[7];
+    assert_eq!((reused.sequence, reused.row), (1025, 1024));
+}
+
+/// The oracle of a samples text holds each part to one closing line: a text without the close of its first or
+/// of its last part, and one that closes a part twice, are no samples text, and the text they are cut from is.
+#[test]
+fn the_samples_oracle_holds_each_part_to_one_close() {
+    let ((mut pinger, responder), _probes) = ends();
+    let responder = RefCell::new(responder);
+    let clock = stepped(|_| responder.borrow_mut().answer());
+    let mut out = Vec::new();
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let inputs = (&plan(), &tape(), COMMIT);
+    run(&mut pinger, inputs, rows, &clock, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(parts(&text).len(), 5);
+    let closes: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("end_us"))
+        .collect();
+    let unclosed = text.replacen(&format!("{}\n", closes[0]), "", 1);
+    let unended = text.replacen(&format!("{}\n", closes[4]), "", 1);
+    let twice = format!("{text}{}\n", closes[4]);
+    for broken in [unclosed, unended, twice] {
+        assert_ne!(broken, text);
+        let read = std::panic::catch_unwind(|| parts(&broken).len());
+        assert!(read.is_err(), "a part that closes no time or twice");
+    }
+}
