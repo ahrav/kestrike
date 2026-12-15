@@ -418,9 +418,9 @@ struct World {
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
-/// unit's, which stay on the media. Both kinds are lying faults of the simulated device, outside its contract. The
-/// read that takes a lie covers the listed unit alone ([`World::arm_lies`]), so the lie is no wider than the unit
-/// of its damage row.
+/// unit's, which stay on the media. Both kinds are lying faults of the simulated device: its report claims success
+/// over bytes other than the ones a write stored. The read that takes a lie covers the listed unit alone
+/// ([`World::arm_lies`]), so the lie is no wider than the unit of its damage row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Lie {
     /// `Fault::CorruptSuccess`: every byte of the read is changed.
@@ -930,14 +930,21 @@ impl World {
 
     /// Lists a misdirected read of checkpoint data unit `unit` and lands the copy that the read returns on the
     /// media's last unit, whose number it returns. That unit lies past the volume, so no command of a tenure names
-    /// it. The copy differs from `unit` in byte `byte` of its counted rows alone: its header is the unit's own and
-    /// passes its checks, and its payload fails the header's chunk checksum.
+    /// it, and it holds one copy, so a world lists one such lie. The copy differs from `unit` in byte `byte` of its
+    /// counted rows alone: its header is the unit's own and passes its checks, and its payload fails the header's
+    /// chunk checksum.
     ///
     /// # Panics
     ///
-    /// When `claim_header` rejects the unit's header, the unit's payload fails the header's chunk checksum before
-    /// the change or passes it behind, or `byte` lies past the unit's counted rows.
+    /// When the world already lists a misdirected read, `claim_header` rejects the unit's header, the unit's
+    /// payload fails the header's chunk checksum before the change or passes it behind, or `byte` lies past the
+    /// unit's counted rows.
     fn lie_about_unit(&mut self, unit: u32, byte: usize) -> u32 {
+        let listed = |(_, lie): &(u32, Lie)| matches!(lie, Lie::Misdirected { .. });
+        assert!(
+            !self.lies.iter().any(listed),
+            "one misdirected read a world"
+        );
         let from = (self.a.media.borrow().len() / IO_UNIT) as u32 - 1;
         let mut copy = self.unit(unit);
         let (header, chunk_crc) = checked_unit(unit, &copy);
@@ -988,8 +995,8 @@ impl World {
             let fault = match lie {
                 Lie::Corrupt => Fault::CorruptSuccess,
                 Lie::Misdirected { from } => {
-                    let copied = self.unit(from) != self.unit(unit);
-                    assert!(copied, "the copy of unit {unit} on unit {from} equals it");
+                    let differs = self.unit(from) != self.unit(unit);
+                    assert!(differs, "the copy of unit {unit} on unit {from} equals it");
                     let source = u64::from(from) * IO_UNIT as u64;
                     Fault::MisdirectedRead { source }
                 }
@@ -4927,7 +4934,8 @@ fn taken_over_under_lies(
 /// retained entry outside every damage set was lost on host loss" (`net/world_tests/narrate/rules.rs`).
 ///
 /// Every arm runs C's takeover of a [`suffixed`] shard of the drawn objects whose two suffixes are certified
-/// ([`taken_over_under_lies`]), and the arms differ in the lie alone ([`Drawn`]):
+/// ([`taken_over_under_lies`]), and the arms differ in the lie ([`Drawn`]) and, for the control, in the reader's
+/// plant:
 ///
 /// - `Honest`: the load opens and installs every member, each member serves its exact bytes, object 2 under its
 ///   second label, the evicted object 3 misses, and the history passes with no member excused.
@@ -4983,9 +4991,13 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
             // Object 2 serves from the replacement's record wherever its captured row lies, and the evicted object
             // 3 is no member.
             let on_unit: Vec<u8> = world.rows_on(unit).map(|object| object.n).collect();
-            let lies = |n: &u8| arm == Lying::Unit && *n != 2 && on_unit.contains(n);
-            let (lost, kept): (Vec<u8>, Vec<u8>) = members.iter().copied().partition(lies);
-            assert_eq!(lost.is_empty(), arm == Lying::Honest, "{name}: {lost:?}");
+            let loses = |n: &u8| arm == Lying::Unit && *n != 2 && on_unit.contains(n);
+            let (lost, kept): (Vec<u8>, Vec<u8>) = members.iter().copied().partition(loses);
+            assert_eq!(
+                lost.is_empty(),
+                arm == Lying::Honest,
+                "{name}: the lied unit holds a member's row, in the unit arm alone: {lost:?}"
+            );
             assert_eq!(
                 (outcome, &served),
                 (MetadataOutcome::Open, &kept),
@@ -5061,13 +5073,11 @@ fn a_lied_checkpoint_unit_loses_its_rows_alone_and_a_lied_certified_block_refuse
     let lost = "a retained entry outside every damage set was lost on host loss";
     let drawn = LYING_ROOTS.map(|root| {
         let drawn = Drawn::of(root);
-        (drawn.count, drawn.data, drawn.recorded)
+        let field = drawn.byte % ENTRY_BYTES;
+        (drawn.count, drawn.data, field, drawn.recorded)
     });
-    assert_eq!(
-        drawn,
-        [(46, 1, 3), (44, 2, 3), (42, 2, 2)],
-        "the pinned draws"
-    );
+    let pinned = [(46, 1, 54, 3), (44, 2, 52, 3), (42, 2, 56, 2)];
+    assert_eq!(drawn, pinned, "the pinned draws");
     for root in LYING_ROOTS {
         assert_eq!(lying_read(root, Lying::Honest), None, "root {root}");
         assert_eq!(lying_read(root, Lying::Unit), None, "root {root}");
@@ -5089,7 +5099,7 @@ fn control_a_reader_that_loads_nothing_behind_a_lied_checkpoint_unit_loses_membe
 }
 
 /// A listed lie that no read of the bootstrap covers stops its history: the warm bootstrap reads no payload unit,
-/// so the lie is never armed and no damage row stands for a fault that did not apply.
+/// so the lie is never armed, and no history is judged with a listed lie that did not apply.
 #[test]
 #[should_panic(expected = "the bootstrap read no unit of")]
 fn a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history() {
