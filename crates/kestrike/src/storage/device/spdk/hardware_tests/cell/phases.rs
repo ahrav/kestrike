@@ -98,12 +98,12 @@ pub(crate) enum Stretch {
 
 /// A bench carries a run's stretches over its device and draws the sessions of its opens between them. An open takes its sessions from the last draw through [`CellRig::authority`].
 pub(crate) trait Bench<'a> {
-    /// The runner uses the admitted directory for zeroing, opens, and owner-file operations. A store-backed bench rejects `dir` if it resolves to a different directory and returns the session store's state directory on success.
+    /// When [`Bench::held`] returns `None`, the runner uses the admitted directory for zeroing, opens, and owner-file operations. A store-backed bench rejects `dir` if it resolves to a different directory and returns the session store's state directory on success.
     fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
         Ok(dir.to_owned())
     }
 
-    /// `Some` holds the path of a descriptor the bench keeps open on the admitted directory. Each zeroing then runs through [`zero_held`] on that path.
+    /// `Some` holds the path of a descriptor the bench keeps open on the admitted directory. Each zeroing then runs through [`zero_held`] on that path, and each open, with the owner-file and scope writes of its tenure, resolves its names through that path.
     fn held(&self) -> Option<PathBuf> {
         None
     }
