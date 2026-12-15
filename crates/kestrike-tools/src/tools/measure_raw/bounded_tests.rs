@@ -6,6 +6,41 @@ use super::*;
 const PATIENT: Duration = Duration::from_secs(30);
 
 #[test]
+fn a_wait_to_an_instant_ends_at_that_instant_however_late_it_begins() {
+    let begun = Instant::now();
+    let cutoff = begun + Duration::from_millis(300);
+    std::thread::sleep(Duration::from_millis(200));
+    let calls = std::cell::Cell::new(0_u32);
+    let waited = until(cutoff, &|| false, || {
+        calls.set(calls.get() + 1);
+        Ok(None::<u8>)
+    });
+    assert_eq!(waited.expect("the step gives no error"), None);
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_millis(500),
+        "{took:?}"
+    );
+    assert!(calls.get() > 1, "the wait polls its step up to the instant");
+
+    let past = Instant::now();
+    let value = until(past, &|| true, || Ok(Some(7_u8)));
+    assert_eq!(
+        value.expect("the step gives no error"),
+        Some(7),
+        "a value comes ahead of a passed instant and a stop"
+    );
+    let refused = || Err::<Option<u8>, _>(io::Error::from_raw_os_error(libc::EINVAL));
+    let failed = until(past, &|| true, refused).expect_err("the step's error comes first");
+    assert_eq!(failed.raw_os_error(), Some(libc::EINVAL));
+
+    let (begun, far) = (Instant::now(), Instant::now() + Duration::from_secs(600));
+    let stopped = until(far, &|| true, || Ok(None::<u8>));
+    assert_eq!(stopped.expect("the step gives no error"), None);
+    assert!(begun.elapsed() < PATIENT, "a stop ends the wait");
+}
+
+#[test]
 fn a_call_that_does_not_return_by_its_cutoff_is_left_on_its_thread() {
     let begun = Instant::now();
     let cutoff = begun + Duration::from_millis(200);

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::bounded::until;
 use super::image::Image;
 use crate::environ::Environ;
 use crate::process::{self, FIRST_PAUSE, Held, Interrupt, POLL};
@@ -175,9 +176,8 @@ fn launched(
             _ => None,
         }
     };
-    let left = bound.saturating_duration_since(Instant::now());
     let recorded = || interrupt.recorded().is_some();
-    let waited = process::polled(left, POLL, &recorded, || Ok(taken(false)));
+    let waited = until(bound, &recorded, || Ok(taken(false)));
     let started = match waited {
         Ok(Some(started)) => Some(started),
         Ok(None) | Err(_) => taken(true),
@@ -476,8 +476,8 @@ pub(super) fn ended(
     patience: &Patience,
 ) -> Result<(u8, Vec<u8>), String> {
     let name = started.name.clone();
-    let left = bound.saturating_duration_since(Instant::now());
-    let waited = process::exited_within(&mut started.child, left, Some(interrupt))
+    let recorded = || interrupt.recorded().is_some();
+    let waited = until(bound, &recorded, || started.child.try_wait())
         .map_err(|error| format!("the exit of {name} is not read: {error}; it may run"))?;
     let Some(status) = waited else {
         let cause = match interrupt.recorded() {

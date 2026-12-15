@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Instant;
 
-use crate::process::{self, Interrupt, POLL};
+use crate::process::{FIRST_PAUSE, Interrupt, POLL};
 
 #[derive(Clone)]
 pub(super) struct Watch {
@@ -42,6 +42,25 @@ pub(super) enum Unfinished {
     Lost,
 }
 
+pub(super) fn until<T>(
+    cutoff: Instant,
+    ended: &dyn Fn() -> bool,
+    mut step: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    let mut pause = FIRST_PAUSE;
+    loop {
+        if let Some(value) = step()? {
+            return Ok(Some(value));
+        }
+        let left = cutoff.saturating_duration_since(Instant::now());
+        if left.is_zero() || ended() {
+            return Ok(None);
+        }
+        thread::sleep(pause.min(left));
+        pause = pause.saturating_mul(2).min(POLL);
+    }
+}
+
 pub(super) fn within<T: Send + 'static>(
     cutoff: Instant,
     stop: &dyn Fn() -> bool,
@@ -57,9 +76,8 @@ pub(super) fn within<T: Send + 'static>(
     let worker = thread::Builder::new()
         .spawn(move || work(&watch))
         .map_err(Unfinished::Unstarted)?;
-    let wait = cutoff.saturating_duration_since(Instant::now());
     let finished = || Ok(worker.is_finished().then_some(()));
-    let waited = process::polled(wait, POLL, stop, finished);
+    let waited = until(cutoff, stop, finished);
     if let Ok(Some(())) = waited {
         return worker.join().map_err(|_| Unfinished::Lost);
     }
