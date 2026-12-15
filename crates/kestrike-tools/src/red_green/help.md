@@ -110,7 +110,8 @@ it is quoted for. The header and the end of a block each bound a match, so
 an `--expect` text matches inside one block, outside the blocks that block
 holds, or outside every block. A block whose `ID` is longer than 4,096
 bytes holds no searchable line, and neither does a block whose header
-stands inside eight open blocks. A line that opens with `| ` outside a
+stands inside eight open blocks; a header among the lines of such a block
+opens no block. A line that opens with `| ` outside a
 block is read whole.
 libtest's note that a should_panic test did not panic stays searchable as
 that failure's own diagnostic. Every other line counts, the test's own prints

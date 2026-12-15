@@ -451,6 +451,26 @@ fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
             "{length}"
         );
     }
+    let long = "\u{e9}".repeat(NAMED / 2 + 1);
+    assert_eq!(long.len(), 4098, "the bound counts bytes");
+    let inside = format!(
+        "{}{long}\n| {}a::b\n| | {EXPECT}\n{EXPECT}",
+        QUOTED[0], QUOTED[0]
+    );
+    assert_eq!(
+        unframed(inside.as_bytes(), &Text::from(TEST)),
+        Text::from(format!("\0\n\0\n\0\n\0\n{EXPECT}")),
+        "a header inside a block past the bound opens no block"
+    );
+    let nested = block(&format!(
+        "| {}{long}\n| | {EXPECT}\n| {EXPECT}\n",
+        QUOTED[1]
+    ));
+    assert_eq!(
+        unframed(nested.as_bytes(), &Text::from(TEST)),
+        Text::from(format!("\0\n\0\n\0\n\0\n{EXPECT}\n\0\n")),
+        "a header past the bound inside a block"
+    );
 }
 
 /// When a header opens a block inside [`NESTED`] open blocks, `unframed` replaces each quoted line
