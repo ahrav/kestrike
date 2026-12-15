@@ -365,11 +365,15 @@ missing one.
 
 The judge reads `PATH` and the tool variables through the environment reader
 `judge` takes, which the binaries fill from the process environment. Each
-phase takes `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
-`SPDK_PKG_CONFIG_PATH` from the process environment, with the plan's own
-`PATH` where it sets one, and the scratch directory stands under the
-process's `TMPDIR`; a caller whose reader differs from the process
-environment gets tool digests for the files its reader names.
+phase takes `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
+`SPDK_PKG_CONFIG_PATH` from the process environment and `PATH` from the
+reader, the plan's own `PATH` where it sets one, and the scratch directory
+stands under the process's `TMPDIR`. One search on that `PATH` names each
+probed tool: the judge takes the sha256 of the file it finds, and every
+phase whose first word is that tool starts that file by its absolute path
+alone, with the bare word kept as `argv[0]`, so a first candidate that
+carries an execute bit and cannot run leaves the phase unstarted (2), where
+a search of its own would go on to the next candidate.
 
 ## Deadlines and bounds
 

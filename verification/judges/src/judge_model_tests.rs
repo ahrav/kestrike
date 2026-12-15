@@ -886,7 +886,7 @@ fn a_live_tlc_run_judges_the_rewritten_configuration_in_the_copys_models() {
     fs::write(bin.join("java"), JAVA_STAND_IN).expect("a stand-in");
     fs::set_permissions(bin.join("java"), fs::Permissions::from_mode(0o755)).expect("its mode");
     fs::write(bin.join("tla2tools.jar"), "jar").expect("a jar");
-    let path = bin.clone().into_os_string();
+    let path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
     let env = |asked: &str| (asked == "PATH").then(|| path.clone());
     let receipt = fixture.scratch.path().join("receipt.json");
     let selectors = device("ServedWhereWritten");
@@ -1220,7 +1220,7 @@ fn live_tlc_in(fixture: Fixture, java: &str) -> (Fixture, PathBuf, i32, Value) {
     for companion in ["CommunityModules-deps.jar", "CommunityModules.jar"] {
         fs::write(bin.join(companion), "companion").expect("a companion jar");
     }
-    let path = bin.clone().into_os_string();
+    let path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
     let env = |asked: &str| (asked == "PATH").then(|| path.clone());
     let receipt = fixture.scratch.path().join("receipt.json");
     let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];

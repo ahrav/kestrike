@@ -97,6 +97,7 @@ pub enum Sink {
 pub struct Phase<'a> {
     pub name: &'a str,
     pub argv: &'a [String],
+    pub program: Option<&'a Path>,
     pub cwd: &'a Path,
     pub env: &'a [(String, String)],
     pub seconds: u64,
@@ -107,6 +108,7 @@ pub struct Context<'a> {
     pub dir: &'a Path,
     pub grace: u64,
     pub stop: &'a AtomicI32,
+    pub path: Option<&'a std::ffi::OsStr>,
 }
 
 pub fn file(dir: &Path, name: &str, suffix: &str) -> PathBuf {
@@ -686,11 +688,15 @@ fn noter(
     })
 }
 
-fn environment(phase: &Phase) -> Vec<(OsString, OsString)> {
+fn environment(phase: &Phase, context: &Context) -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = PASSED
         .iter()
         .filter_map(|key| std::env::var_os(key).map(|value| (OsString::from(key), value)))
         .collect();
+    if let Some(path) = context.path {
+        env.retain(|(held, _)| held != "PATH");
+        env.push((OsString::from("PATH"), path.to_owned()));
+    }
     for (key, value) in phase.env {
         env.retain(|(held, _)| held != key.as_str());
         env.push((key.into(), value.into()));
@@ -725,8 +731,8 @@ const NEXT: [libc::c_int; 6] = [
     libc::ETIMEDOUT,
 ];
 
-fn command(program: &str, args: &[String], phase: &Phase) -> Command {
-    let env = environment(phase);
+fn command(program: &str, args: &[String], phase: &Phase, context: &Context) -> Command {
+    let env = environment(phase, context);
     let mut command = Command::new(program);
     command
         .args(args)
@@ -737,7 +743,10 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let paths = candidates(program, &env, phase.cwd);
+    let paths = match phase.program {
+        Some(located) => cstring(located.as_os_str()).into_iter().collect(),
+        None => candidates(program, &env, phase.cwd),
+    };
     let words = |text: OsString| CString::new(text.into_vec()).unwrap_or_default();
     let argv: Vec<CString> = std::iter::once(OsString::from(program))
         .chain(args.iter().map(OsString::from))
@@ -875,7 +884,7 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
     let mut err = create(&file(dir, name, "err"))?;
     let pgid = create(&file(dir, name, "pgid"))?;
     (seams.opened)();
-    let mut command = command(program, args, phase);
+    let mut command = command(program, args, phase, context);
     if phase.sink == Sink::File {
         let handed = |opened: &File, suffix: &str| -> Judged<Stdio> {
             let shown = file(dir, name, suffix);

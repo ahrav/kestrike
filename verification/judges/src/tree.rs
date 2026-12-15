@@ -101,6 +101,7 @@ pub(crate) fn git(args: &[&str], cwd: &Path, context: &Context, seconds: u64) ->
     let step = Phase {
         name: &name,
         argv: &argv,
+        program: None,
         cwd,
         env: &env,
         seconds,

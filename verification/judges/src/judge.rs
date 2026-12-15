@@ -55,6 +55,7 @@ struct Prepared {
     pins: BTreeMap<String, String>,
     target: receipt::Target,
     starts: BTreeMap<String, String>,
+    located: BTreeMap<String, PathBuf>,
     path: Option<OsString>,
 }
 
@@ -66,6 +67,12 @@ fn searched(plan: &Plan, inherited: Option<OsString>) -> Option<OsString> {
 }
 
 fn starts(plan: &Plan, path: Option<&OsStr>, artifacts: bool) -> Judged<BTreeMap<String, String>> {
+    found(plan, path, artifacts).map(|(starts, _)| starts)
+}
+
+type Found = (BTreeMap<String, String>, BTreeMap<String, PathBuf>);
+
+fn found(plan: &Plan, path: Option<&OsStr>, artifacts: bool) -> Judged<Found> {
     let tools = plan
         .probes
         .iter()
@@ -76,7 +83,7 @@ fn starts(plan: &Plan, path: Option<&OsStr>, artifacts: bool) -> Judged<BTreeMap
         .filter(|_| artifacts)
         .filter_map(|probe| probe.artifact.as_ref())
         .map(|artifact| (artifact.path.as_str(), false));
-    let mut starts = BTreeMap::new();
+    let (mut starts, mut located) = (BTreeMap::new(), BTreeMap::new());
     for (start, executable) in tools.chain(files) {
         if starts.contains_key(start) {
             continue;
@@ -94,6 +101,9 @@ fn starts(plan: &Plan, path: Option<&OsStr>, artifacts: bool) -> Judged<BTreeMap
         }
         let found = tools::located(start, path, executable)?;
         starts.insert(start.to_owned(), tools::digest(&found)?);
+        if executable {
+            located.insert(start.to_owned(), found);
+        }
     }
     for install in &plan.installs {
         let found = tools::located(&install.start, path, true)?;
@@ -107,7 +117,7 @@ fn starts(plan: &Plan, path: Option<&OsStr>, artifacts: bool) -> Judged<BTreeMap
         let package = tools::package(&found)?;
         starts.insert(install.tool.to_owned(), tools::tree(&package)?);
     }
-    Ok(starts)
+    Ok((starts, located))
 }
 
 fn bound(plan: &Plan, inputs: &Value) -> Judged<()> {
@@ -154,12 +164,12 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judg
     let pins = ledger::pins(&checkout, PROJECT, &tools)?;
     let target = receipt::target(root, &words.receipt)?;
     let path = searched(&plan, env("PATH"));
-    let mut started = BTreeMap::new();
+    let (mut started, mut located) = (BTreeMap::new(), BTreeMap::new());
     if !matches!(words.mode, Mode::Replay(_)) {
         if words.mode == Mode::Mutant && row.mutant.is_none() {
             return Err(refuse(format!("row {} has no mutant", words.row)));
         }
-        started = starts(&plan, path.as_deref(), true)?;
+        (started, located) = found(&plan, path.as_deref(), true)?;
         receipt::reserve(&target)?;
     }
     Ok(Prepared {
@@ -169,6 +179,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judg
         pins,
         target,
         starts: started,
+        located,
         path,
     })
 }
@@ -406,6 +417,7 @@ fn live(
             dir: &evidence,
             grace: lane.bounds.grace,
             stop,
+            path: None,
         },
         scratch: scratch.path(),
         probe: lane.bounds.probe,
@@ -452,6 +464,7 @@ fn live(
         dir: &evidence,
         grace: lane.bounds.grace,
         stop,
+        path: prepared.path.as_deref(),
     };
     let dir = evidence.as_path();
     let clock = &mut ran.clock;
@@ -471,9 +484,11 @@ fn live(
             .iter()
             .map(|word| staged.get(word).map_or(word, |(path, _)| path).clone())
             .collect();
+        let program = prepared.located.get(&argv[0]).map(PathBuf::as_path);
         let step = Phase {
             name,
             argv: &argv,
+            program,
             cwd: &cwd,
             env: &env,
             seconds,

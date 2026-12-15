@@ -19,6 +19,7 @@ fn stand_in(
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds,
@@ -28,6 +29,7 @@ fn stand_in(
         dir: scratch.path(),
         grace,
         stop,
+        path: None,
     };
     let began = Instant::now();
     let status = run(&phase, &context, &mut Clock::default()).expect("the phase runs");
@@ -205,6 +207,7 @@ fn a_program_that_cannot_start_is_unstarted() {
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds: 60,
@@ -215,6 +218,7 @@ fn a_program_that_cannot_start_is_unstarted() {
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let status = run(&phase, &context, &mut Clock::default()).expect("the phase is recorded");
     assert_eq!(status, Status::Unstarted);
@@ -230,6 +234,7 @@ fn a_phase_sees_the_passed_variables_and_its_own_alone() {
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &env,
         seconds: 60,
@@ -240,6 +245,7 @@ fn a_phase_sees_the_passed_variables_and_its_own_alone() {
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let status = run(&phase, &context, &mut Clock::default()).expect("the phase runs");
     assert_eq!(status, Status::Exited(0));
@@ -285,6 +291,7 @@ fn refused_with(
     let phase = Phase {
         name,
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds,
@@ -295,6 +302,7 @@ fn refused_with(
         dir: scratch.path(),
         grace,
         stop: &stop,
+        path: None,
     };
     let verdict = run(&phase, &context, &mut Clock::default()).expect_err("a refused phase");
     assert_eq!(
@@ -368,6 +376,7 @@ fn a_stop_flag_of_another_signal_is_refused_before_the_spawn_and_stops_a_running
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds: 60,
@@ -377,6 +386,7 @@ fn a_stop_flag_of_another_signal_is_refused_before_the_spawn_and_stops_a_running
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let detail = run(&phase, &context, &mut Clock::default())
         .expect_err("a refused phase")
@@ -467,6 +477,7 @@ fn helper() {
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd,
         env: &env,
         seconds: 60,
@@ -477,6 +488,7 @@ fn helper() {
         dir: &dir,
         grace: 10,
         stop,
+        path: None,
     };
     let ran = run(&phase, &context, &mut Clock::default());
     if let Some((halt, storm)) = storm {
@@ -697,6 +709,7 @@ fn with_seams_in(
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds,
@@ -707,6 +720,7 @@ fn with_seams_in(
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let began = Instant::now();
     let status = run_with(&phase, &context, &mut Clock::default(), seams);
@@ -772,6 +786,7 @@ fn a_deadline_already_passed_stops_the_group_at_the_first_poll() {
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let past = Instant::now()
         .checked_sub(Duration::from_secs(5))
@@ -856,6 +871,7 @@ fn an_exited_child_stays_unreaped_until_the_last_signal_to_its_group() {
         let phase = Phase {
             name: "stand-in",
             argv: &argv,
+            program: None,
             cwd: scratch.path(),
             env: &[],
             seconds: 2,
@@ -865,6 +881,7 @@ fn an_exited_child_stays_unreaped_until_the_last_signal_to_its_group() {
             dir: scratch.path(),
             grace: 1,
             stop: &stop,
+            path: None,
         };
         let began = Instant::now();
         let ran = scope.spawn(move || run(&phase, &context, &mut Clock::default()));
@@ -912,6 +929,7 @@ fn a_phase_runs_in_its_directory_and_the_clock_spans_the_phases() {
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let mut clock = Clock::default();
     let argv = vec!["pwd".to_owned()];
@@ -919,6 +937,7 @@ fn a_phase_runs_in_its_directory_and_the_clock_spans_the_phases() {
         let phase = Phase {
             name,
             argv: &argv,
+            program: None,
             cwd: scratch.path(),
             env: &[],
             seconds: 60,
@@ -964,6 +983,7 @@ fn a_leader_another_waiter_reaps_leaves_no_member_of_its_group_running() {
         let phase = Phase {
             name: "stand-in",
             argv: &argv,
+            program: None,
             cwd: scratch.path(),
             env: &[],
             seconds: 20,
@@ -973,6 +993,7 @@ fn a_leader_another_waiter_reaps_leaves_no_member_of_its_group_running() {
             dir: scratch.path(),
             grace: 10,
             stop: &stop,
+            path: None,
         };
         let began = Instant::now();
         let ran = scope.spawn(move || run(&phase, &context, &mut Clock::default()));
@@ -1110,6 +1131,7 @@ fn a_spawn_diagnostic_that_cannot_sync_is_refused() {
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds: 60,
@@ -1120,6 +1142,7 @@ fn a_spawn_diagnostic_that_cannot_sync_is_refused() {
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let seams = Seams {
         record: failing,
@@ -1230,6 +1253,7 @@ fn a_stop_or_deadline_at_the_first_look_at_an_ended_child_is_recorded_as_the_sto
             dir: scratch.path(),
             grace: 10,
             stop: &stop,
+            path: None,
         };
         let deadline = Instant::now() + Duration::from_secs(ahead);
         let (status, _) = watch(
@@ -1284,6 +1308,7 @@ fn a_traced_childs_stop_is_no_end() {
         dir: scratch.path(),
         grace: 1,
         stop: &stop,
+        path: None,
     };
     let deadline = Instant::now() + Duration::from_secs(1);
     let (status, _) = watch(
@@ -1367,6 +1392,7 @@ fn a_stop_raised_while_the_files_are_created_starts_nothing() {
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds: 60,
@@ -1376,6 +1402,7 @@ fn a_stop_raised_while_the_files_are_created_starts_nothing() {
         dir: scratch.path(),
         grace: 10,
         stop: &RAISED,
+        path: None,
     };
     let seams = Seams {
         opened: raise,
@@ -1428,6 +1455,7 @@ fn a_leader_another_waiter_reaps_after_its_exit_was_seen_is_refused() {
         let phase = Phase {
             name: "stand-in",
             argv: &argv,
+            program: None,
             cwd: scratch.path(),
             env: &[],
             seconds: 2,
@@ -1437,6 +1465,7 @@ fn a_leader_another_waiter_reaps_after_its_exit_was_seen_is_refused() {
             dir: scratch.path(),
             grace: 1,
             stop: &stop,
+            path: None,
         };
         let began = Instant::now();
         let ran = scope.spawn(move || run(&phase, &context, &mut Clock::default()));
@@ -1653,6 +1682,7 @@ fn a_program_with_no_interpreter_line_is_unstarted_and_runs_no_shell() {
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &[],
         seconds: 60,
@@ -1663,6 +1693,7 @@ fn a_program_with_no_interpreter_line_is_unstarted_and_runs_no_shell() {
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let status = run(&phase, &context, &mut Clock::default()).expect("the phase runs");
     assert_eq!(status, Status::Unstarted);
@@ -1713,6 +1744,7 @@ fn a_leader_that_leaves_its_group_takes_the_sigkill_itself() {
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd: scratch.path(),
         env: &env,
         seconds: 2,
@@ -1723,6 +1755,7 @@ fn a_leader_that_leaves_its_group_takes_the_sigkill_itself() {
         dir: scratch.path(),
         grace: 1,
         stop: &stop,
+        path: None,
     };
     let status = run(&phase, &context, &mut Clock::default()).expect("the phase runs");
     let leader = pgid(&scratch);
@@ -1821,6 +1854,7 @@ fn named_run(scratch: &Scratch, cwd: &Path, program: &str, path: &str) -> Status
     let phase = Phase {
         name: "stand-in",
         argv: &argv,
+        program: None,
         cwd,
         env: &env,
         seconds: 60,
@@ -1831,6 +1865,7 @@ fn named_run(scratch: &Scratch, cwd: &Path, program: &str, path: &str) -> Status
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     run(&phase, &context, &mut Clock::default()).expect("the phase runs")
 }
@@ -1884,6 +1919,7 @@ fn sunk(
     let phase = Phase {
         name: "stand-in",
         argv,
+        program: None,
         cwd: scratch.path(),
         env,
         seconds: 60,
@@ -1894,6 +1930,7 @@ fn sunk(
         dir: scratch.path(),
         grace,
         stop: &stop,
+        path: None,
     };
     let began = Instant::now();
     let ran = run_with(&phase, &context, &mut Clock::default(), seams);
@@ -2339,4 +2376,54 @@ fn a_judge_that_runs_as_pid_1_is_refused_before_any_file() {
     let detail = status.expect_err("a refused phase").detail;
     assert!(detail.contains("the judge runs as PID 1"), "{detail}");
     assert_eq!(entries(&scratch), 0);
+}
+
+#[test]
+fn a_located_program_starts_alone_under_its_bare_word_and_the_readers_path() {
+    let scratch = fresh();
+    let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+    program(&first, "tool", "#!/nonexistent/interpreter\necho first\n");
+    program(&second, "tool", "#!/bin/sh\necho \"second $0 $PATH\"\n");
+    let path = format!("{}:{}", first.display(), second.display());
+    let argv = vec!["tool".to_owned()];
+    let stop = AtomicI32::new(0);
+    let reader = std::ffi::OsString::from(&path);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+        path: Some(&reader),
+    };
+    let run = |name: &str, argv: &[String], program: Option<&Path>| {
+        let phase = Phase {
+            name,
+            argv,
+            program,
+            cwd: scratch.path(),
+            env: &[],
+            seconds: 60,
+            sink: Sink::Pipe,
+        };
+        run(&phase, &context, &mut Clock::default()).expect("the phase runs")
+    };
+    let located = first.join("tool");
+    assert_eq!(run("located", &argv, Some(&located)), Status::Unstarted);
+    let shown = std::fs::read_to_string(scratch.path().join("located.err")).expect("the err");
+    assert!(
+        shown.starts_with("tool: No such file or directory"),
+        "{shown}"
+    );
+    assert_eq!(run("searched", &argv, None), Status::Exited(0));
+    let printed = std::fs::read_to_string(scratch.path().join("searched.out")).expect("the out");
+    assert_eq!(
+        printed,
+        format!("second {} {path}\n", second.join("tool").display())
+    );
+    let shell: Vec<String> = ["tool", "-c", "echo $0"].map(str::to_owned).into();
+    assert_eq!(
+        run("named", &shell, Some(Path::new("/bin/sh"))),
+        Status::Exited(0)
+    );
+    let printed = std::fs::read_to_string(scratch.path().join("named.out")).expect("the out");
+    assert_eq!(printed, "tool\n");
 }

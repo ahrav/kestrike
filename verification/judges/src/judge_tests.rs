@@ -458,6 +458,37 @@ fn launched(words: &[String], tail: &[&str]) -> Vec<OsString> {
         .collect()
 }
 
+#[test]
+fn one_search_names_the_file_the_judge_hashes_and_the_phase_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = fresh();
+    let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+    for (dir, text) in [
+        (&first, "#!/nonexistent/interpreter\n"),
+        (&second, "#!/bin/sh\n"),
+    ] {
+        fs::create_dir(dir).expect("a tool directory");
+        for tool in ["cargo", "rustc"] {
+            fs::write(dir.join(tool), text).expect("a stand-in");
+            let mode = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(dir.join(tool), mode).expect("its mode");
+        }
+    }
+    let parsed = words::parse(
+        WORKSPACE.selectors,
+        launched(&workspace_words(), &["--receipt", "r"]),
+    )
+    .expect("the words parse");
+    let plan = (WORKSPACE.plan)(&parsed.selected, scratch.path(), &|_| None).expect("a plan");
+    let path = OsString::from(format!("{}:{}", first.display(), second.display()));
+    let (starts, located) = found(&plan, Some(&path), true).expect("the tools");
+    for tool in ["cargo", "rustc"] {
+        assert_eq!(located[tool], first.join(tool), "{tool}");
+        let held = tree::sha256(b"#!/nonexistent/interpreter\n");
+        assert_eq!(starts[tool], held, "{tool}");
+    }
+}
+
 fn refused(fixture: &Fixture, lane: &Lane, words: &[String], tail: &[&str], reason: &str) {
     let receipt = fixture.path("refused.json");
     let mut tail = tail.to_vec();
@@ -838,6 +869,7 @@ fn a_git_step_stopped_before_its_output_is_incomplete() {
         dir: scratch.path(),
         grace: 10,
         stop: &stop,
+        path: None,
     };
     let verdict = tree::git(&["status"], scratch.path(), &context, 60).expect_err("a stop");
     assert_eq!(
@@ -978,6 +1010,7 @@ fn a_tracked_path_in_the_target_directory_is_refused() {
             dir: &evidence,
             grace: 10,
             stop: &stop,
+            path: None,
         },
         scratch: scratch.path(),
         probe: 60,
@@ -1023,6 +1056,7 @@ fn copied_inputs(scratch: &Scratch, name: &str, readme: &str) -> BTreeMap<String
             dir: &evidence,
             grace: 10,
             stop: &stop,
+            path: None,
         },
         scratch: &evidence,
         probe: 60,
@@ -1064,6 +1098,7 @@ fn copy_helper() {
             dir: &evidence,
             grace: 10,
             stop: &stop,
+            path: None,
         },
         scratch: &evidence,
         probe: 60,
