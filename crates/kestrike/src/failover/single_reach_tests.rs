@@ -1064,6 +1064,23 @@ fn single_reach_check_release_on_a_failed_release() {
     assert_eq!(shard_now(&store).attempts, 4);
 }
 
+/// The hold identifies the whole `LocalRecord`, including its host ID.
+#[test]
+fn the_host_local_double_refuses_a_read_or_release_of_another_record_than_its_hold_s() {
+    let written = restart_fixture::sample().0.unwrap();
+    let other = LocalRecord::fresh(written.binding().clone(), written.pair().key, || {
+        Some([0x77; 16])
+    })
+    .unwrap();
+    assert_ne!(other, written);
+    let mut local = Locals::holding(written, true);
+    local.record = Some(other.clone());
+    assert_eq!(local.held(&other), Err(Local::Binding));
+    assert_eq!(local.release_held(&other), Err(AdmissionError::Binding));
+    assert_eq!(local.release_hold(&other), Err(AdmissionError::Binding));
+    assert!(local.stands(), "the hold stands");
+}
+
 /// The release's rule reads a record that names nothing: a checkpoint, ancestry or both keep the hold. The codec
 /// refuses a suffix at `E = 0`, so the fresh sequence's own confirmed record reaches the rule with ancestry only
 /// from a store that returns one, and the rule is read here on values.

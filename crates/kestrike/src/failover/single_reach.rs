@@ -245,13 +245,14 @@ pub struct Restart<'a> {
 
 impl Restart<'_> {
     /// ```
+    /// use kestrike::failover::restart::LocalSource;
     /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
     /// use kestrike::storage::store::{Client, Store, WatermarkLog};
     ///
     /// fn run<S: Store, L: WatermarkLog>(
     ///     restart: &Restart<'_>,
     ///     client: &mut Client<S, L>,
-    ///     local: &impl HoldSource,
+    ///     local: &(impl LocalSource + HoldSource),
     ///     device: &mut impl Device,
     /// ) {
     ///     let _ = restart.run(client, local, device);
@@ -260,7 +261,7 @@ impl Restart<'_> {
     ///
     /// ```compile_fail,E0277
     /// use kestrike::failover::restart::LocalSource;
-    /// use kestrike::failover::single_reach::{Device, Restart};
+    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
     /// use kestrike::storage::store::{Client, Store, WatermarkLog};
     ///
     /// fn run<S: Store, L: WatermarkLog>(
