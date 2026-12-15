@@ -13148,6 +13148,20 @@ fn a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_th
         super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
         return;
     }
+    let (out, err) = full_out_child(case, FULL_OUT);
+    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
+    assert_eq!(lines_of(&out, ENDED), [unwound.as_str()], "{out}\n{err}");
+    assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
+    assert_eq!(lines_of(&out, "RELEASE"), Vec::<&str>::new(), "{out}");
+    assert_eq!(
+        err.matches("cell: standard output: TimedOut").count(),
+        2,
+        "the OPEN line's write and the RELEASE line's: {err}"
+    );
+}
+
+/// `full_out_child` runs `case` in a child with environment variable `name` set to `"1"`, `TMPDIR` set to a fresh scratch directory and a created file as standard error. It returns the child's standard output and standard error, and panics unless the child exits successfully.
+fn full_out_child(case: &str, name: &str) -> (String, String) {
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let (scratch, fixtures) = (Scratch::new(), Scratch::new());
     let mut created = std::fs::OpenOptions::new();
@@ -13157,21 +13171,128 @@ fn a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_th
     let (status, out) = child_read(
         case,
         |child| {
-            child.env(FULL_OUT, "1").stderr(err);
+            child.env(name, "1").stderr(err);
             child.env("TMPDIR", fixtures.path());
         },
         true,
     );
     let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
     assert!(status.success(), "{case}: {status}\n{err}");
-    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
-    assert_eq!(lines_of(&out, ENDED), [unwound.as_str()], "{out}\n{err}");
-    assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
+    (out, err)
+}
+
+/// When stop's `RELEASE` write times out on a full pipe, `stop_by` returns 1 and the lifecycle lock is free. The kind's release runs once, the mappings record is gone, and standard output contains zero `RELEASE` lines.
+#[test]
+fn a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free() {
+    use super::binding::{Binder, Host, mappings_path};
+    use super::commands::{Owner, stop_by};
+    const FULL_OUT: &str = "KESTRIKE_CELL_CASE_FULL_OUT_STOP";
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free",
+    );
+    if std::env::var_os(FULL_OUT).is_some() {
+        let _quiet = super::binding::spawn_quiet();
+        let system = Host::system();
+        let scratch = private_scratch();
+        let state = scratch.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+        let mut base = base(&state);
+        base.limit_s = 1;
+        let admitted = system.in_initial_pid_namespace().ok() == Some(true)
+            && ruled(&base, euid(), (0, &system)).is_ok();
+        let ended = match admitted {
+            false => "skipped".to_owned(),
+            true => {
+                let (rooted, _) = releasable_stop_fixture(scratch.path(), &base);
+                let steps = Steps::default();
+                let kind = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+                    let binder = Binder::new(rooted.clone(), state.clone());
+                    let told = Told(binder, Ok(None), steps.clone(), Seams::default());
+                    Ok(Box::new(told))
+                };
+                let caller = (euid(), (0, &system));
+                let mut units = Counted(0);
+                let full = FullOut::begin(case);
+                let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
+                drop(full);
+                let free = lifecycle(&state).is_ok();
+                let standing = mappings_path(&state).exists();
+                format!("{exit} {:?} {standing} {free}", released_steps(&steps))
+            }
+        };
+        super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
+        return;
+    }
+    let (out, err) = full_out_child(case, FULL_OUT);
+    if lines_of(&out, ENDED) == ["skipped"] {
+        eprintln!("skipped: stop's release needs a caller the guard admits");
+        return;
+    }
+    let stopped = "1 [\"release whole\"] false true";
+    assert_eq!(lines_of(&out, ENDED), [stopped], "{out}\n{err}");
     assert_eq!(lines_of(&out, "RELEASE"), Vec::<&str>::new(), "{out}");
     assert_eq!(
         err.matches("cell: standard output: TimedOut").count(),
-        2,
-        "the OPEN line's write and the RELEASE line's: {err}"
+        1,
+        "the RELEASE line's write: {err}"
+    );
+}
+
+#[test]
+fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock()
+{
+    use super::binding::{Binder, INSTANCE, Manifest};
+    const FULL_OUT: &str = "KESTRIKE_CELL_CASE_FULL_OUT_HAND_BACK";
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock",
+    );
+    if std::env::var_os(FULL_OUT).is_some() {
+        let (scratch, mut vars) = launchable();
+        let root = scratch.path();
+        vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+        let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
+        let (admitted, _) = Record::sample().standing(Check::Current).unwrap();
+        planted(&host, "nvme1", admitted.bdf(), SERIAL, EBS);
+        on_driver(&host, admitted.bdf(), "nvme");
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let exercise = Exercise::read(&var).unwrap();
+        let manifest = Manifest::read(&exercise.base.wc_manifest, euid()).unwrap();
+        let other = Record::sample().swapped(THIRD_SERIAL, REPLACED_AT);
+        let (other, _) = other.standing(Check::Current).unwrap();
+        let misbound = || Ok(Some(other.clone()));
+        let seams = Seams {
+            bind: Some(&misbound),
+            ..Seams::default()
+        };
+        let binder = Binder::new(host.clone(), exercise.base.state.clone());
+        let binder = Told(binder, Ok(None), Steps::default(), seams);
+        let clocks = ((Some(1), None, None), true);
+        let digest = loaded_digest();
+        let inputs = (&exercise, &manifest, digest.as_str());
+        let mut units = Marking(root, Vec::new());
+        let caller = (euid(), &host);
+        let held = state_held(&exercise.base.state, euid()).unwrap();
+        let launched = super::commands::launched;
+        let full = FullOut::begin(case);
+        let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        drop(full);
+        let free = lifecycle(&root.join("state")).is_ok();
+        let ended = format!("{exit} {free}");
+        super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
+        return;
+    }
+    let (out, err) = full_out_child(case, FULL_OUT);
+    assert_eq!(lines_of(&out, ENDED), ["1 true"], "{out}\n{err}");
+    assert_eq!(lines_of(&out, "RELEASE"), Vec::<&str>::new(), "{out}");
+    let misbound = "cell: bind: the bound volume is not the admitted controller and namespace";
+    assert_eq!(err.matches(misbound).count(), 1, "{err}");
+    assert_eq!(
+        err.matches("cell: standard output: TimedOut").count(),
+        1,
+        "the RELEASE line's write: {err}"
     );
 }
 
