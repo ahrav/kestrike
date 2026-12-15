@@ -582,6 +582,72 @@ fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
 }
 
 #[test]
+fn a_comparison_arm_reads_which_of_its_command_and_its_supervisor_sigkill_ended() {
+    let rows = [
+        (
+            "self",
+            "signal 9\n",
+            "compare-without ended with 137: SIGKILL ended the command, and its supervisor stated \
+             that end",
+        ),
+        (
+            "supervisor",
+            "",
+            "compare-without ended with 137 and no end of its command stated: SIGKILL ended the \
+             supervisor, and the command may still run",
+        ),
+    ];
+    for (killed, end, line) in rows {
+        let lane = Lane::new();
+        let toolchain = kani_toolchain(&lane);
+        let run = run_file(&lane, "compared\n");
+        let declared = parsed(&checkout("verification/kani/expected.json"));
+        let harness = string(&items(member(&declared, "compared"))[0]);
+        let evidence = lane.path("evidence");
+        let mut env = borrowed(&toolchain);
+        env.extend([
+            ("RUNNER_TEMP", lane.dir().as_os_str()),
+            ("STUB_RUN", run.as_os_str()),
+            ("STUB_RUN_KILL", OsStr::new(killed)),
+        ]);
+        let root = tools_in(private_top(&lane));
+        let words = ["kani-compare", harness.as_str()];
+        let step = kani_lane(
+            &lane,
+            &root,
+            &words,
+            &env,
+            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+        );
+        assert_eq!(step.code, Some(1), "{killed}: {}", step.stderr);
+        assert_eq!(
+            (
+                read_file(&evidence.join("compare-without.exit")).as_str(),
+                read_file(&evidence.join("compare-without.end")).as_str()
+            ),
+            ("137\n", end),
+            "{killed}"
+        );
+        // The lane continues to `compare-with` and the judge after `compare-without` exits with
+        // 137.
+        assert_eq!(
+            (
+                read_file(&evidence.join("compare-with.exit")).as_str(),
+                read_file(&evidence.join("exit.txt")).as_str()
+            ),
+            ("137\n", "2\n"),
+            "{killed}"
+        );
+        let said: Vec<_> = step
+            .stdout
+            .lines()
+            .filter(|said| said.starts_with("compare-without ended with 137"))
+            .collect();
+        assert_eq!(said, [line], "{killed}: {}", step.stdout);
+    }
+}
+
+#[test]
 fn the_kani_lane_clears_every_target_scoped_cargo_override() {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
