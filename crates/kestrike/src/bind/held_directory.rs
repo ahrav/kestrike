@@ -125,6 +125,10 @@ impl HeldDirectory {
     }
 
     /// `link_metadata` returns the metadata of the entry itself: for a symbolic link, the link's own.
+    ///
+    /// # Errors
+    ///
+    /// `link_metadata` returns `NotFound` for an absent entry and preserves the kind of each metadata read error.
     pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
         self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
             .metadata()
