@@ -1,12 +1,13 @@
 use std::io::{self, Write};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use super::tests::{
     Wire, attachment, endpoint, inline, release, restarted_at, turns, warm_volume_with,
 };
 use super::{Attachment, Custody, Handover, Unbrought, bring_up};
+use crate::exact_child::{self, ExactChild};
 use crate::failover::report::alarm_tests::controls::{self, Twin};
 use crate::failover::report::alarm_tests::{fired_on_entries, signal_on_entry};
 use crate::failover::report::{RecoveryStatus, RefusedLoad, VolumeEntry};
@@ -29,7 +30,6 @@ use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::storage;
 use crate::storage::{EngineBudget, LoadCause, LoadRefusal};
 
-const CHILD: &str = "KESTRIKE_CLOCK_LINE_CHILD";
 const IN_CHILD: &str = "host::serve::clock_line_tests::a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_behind_the_child_s_exit";
 const KEYS: [&str; 12] = [
     "line",
@@ -347,7 +347,8 @@ fn a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_be
  {
     let numbered = Incarnation::new(9).expect("a valid incarnation");
     let reason = ClockReason::MissingInput(ClockInput::Segment);
-    if std::env::var_os(CHILD).is_some() {
+    if exact_child::is_child(IN_CHILD) {
+        exact_child::report(&exact_child::entered(IN_CHILD));
         let run = (std::process::id(), numbered);
         let world = world(false);
         let ended = incarnation(
@@ -357,36 +358,27 @@ fn a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_be
             &mut io::stderr(),
         );
         held_for_the_clock(&ended, reason);
+        // The supervisor splits the capture at each line feed. The held line equals the parent's
+        // expectation only where its own line feed separates it from this line.
+        eprintln!("the bring-up returned");
         return;
     }
-    let spawning = crate::bind::fixture::spawn_quiet();
-    let child = Command::new(std::env::current_exe().expect("the test executable"))
-        .args(["--exact", IN_CHILD, "--test-threads=1", "--nocapture"])
-        .env(CHILD, "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the child starts");
-    drop(spawning);
+    let child = ExactChild::spawn(IN_CHILD, &[]).expect("the child starts");
     let run = (child.id(), numbered);
-    let output = child.wait_with_output().expect("the child's exit");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{:?}: {stdout}", output.status);
+    let (outcome, stderr) = child.finish_observed(Instant::now() + Duration::from_secs(60));
     assert!(
-        stdout.contains(&format!("test {IN_CHILD} ... ok")),
-        "the child ran the case: {stdout}"
+        exact_child::credited(IN_CHILD, &outcome),
+        "the child ran the case: {outcome:?}"
     );
-    let stderr = String::from_utf8(output.stderr).expect("the child's standard error is text");
-    let lines: Vec<&str> = (stderr.split_inclusive('\n'))
+    let lines: Vec<&str> = (stderr.iter().map(String::as_str))
         .filter(|line| line.starts_with("line=held-load "))
         .collect();
     let world = world(false);
     let ended = incarnation(&world, untrusted(Untrusted::Missing), run, &mut Vec::new());
     assert_eq!(
         lines,
-        [line(ended.renewed, run, reason).as_str()],
-        "{stderr}"
+        [line(ended.renewed, run, reason).trim_end_matches('\n')],
+        "{stderr:?}"
     );
 }
 
