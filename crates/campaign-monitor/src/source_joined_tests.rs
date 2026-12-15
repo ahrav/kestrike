@@ -130,6 +130,12 @@ type Watch = (OwnedFd, u32);
 /// the listener returned, with the calling thread's ID. A thread ends with
 /// `exit`; a process ends with `exit_group`, which the filter lets through.
 /// The kernel holds a reported call until the listener's reader answers it.
+///
+/// `watched` requires the thread's filter count to rise by one across the
+/// call and the returned descriptor's link to read
+/// `anon_inode:seccomp notify`. Where either fails, it writes each read's
+/// result to standard error and calls `_exit` with status `EXIT_FAILURE`
+/// before taking ownership of the returned descriptor.
 fn watched() -> Watch {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: code as u16,

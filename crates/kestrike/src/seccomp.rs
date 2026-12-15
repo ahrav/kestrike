@@ -9,17 +9,22 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// Installs `filter` on the calling thread with `flags` and returns the
 /// listener if `flags` is `SECCOMP_FILTER_FLAG_NEW_LISTENER`.
 ///
-/// A listener install checks that this call added `filter` and returned its
-/// listener: the thread's count of filters rises by one across the call, and
-/// the link of `/proc/thread-self/fd/<n>` is `anon_inode:seccomp notify`,
-/// where `n` is the returned value. The count is the `Seccomp_filters` field
-/// of `/proc/thread-self/status`, so a listener install requires a kernel
-/// that reports that field.
+/// Each install requires the thread's filter count to rise by one across
+/// the call. The count is the `Seccomp_filters` field of
+/// `/proc/thread-self/status`, so an install requires a kernel that reports
+/// that field. An earlier filter can return 0 for `seccomp`, so `install`
+/// uses the filter-count increase to confirm installation. A listener
+/// install also requires that the link of `/proc/thread-self/fd/<n>` is
+/// `anon_inode:seccomp notify`, where `n` is the returned value.
 ///
-/// After `seccomp` returns, the thread makes both reads under `filter`: it
-/// opens, sizes, reads and closes the status file, and reads one link. A
-/// caller that asks for a listener passes a filter that allows these calls.
-/// A filter that reports one of them blocks `install` at that call.
+/// After `seccomp` returns, the thread reads the filter count under
+/// `filter` through a status descriptor opened before the call. A listener
+/// install also reads the listener descriptor's link. For `install` to
+/// finish, `filter` must permit its post-install `read` and `close` calls;
+/// for a listener install, `filter` must also permit the thread to read the
+/// listener descriptor's link. If `filter` requests a listener notification
+/// for one of these calls, `install` waits at that call for the listener's
+/// response.
 ///
 /// When the check fails, `install` writes the premise and each read's result
 /// to standard error and ends the process with `_exit` and status
@@ -32,9 +37,10 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 /// A caller's filter that reports the write to standard error blocks the
 /// failed install at that write.
 ///
-/// The allocator can call `brk` while `install` reads
-/// `/proc/thread-self/status` under `filter`. A caller's filter that reports
-/// `brk` blocks `install` at that call.
+/// On a thread that allocates from glibc's main arena, the allocator can
+/// grow that arena with `brk` while `install` reads the status under
+/// `filter`. A caller's filter that reports `brk` blocks `install` at that
+/// call.
 ///
 /// # Panics
 ///

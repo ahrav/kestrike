@@ -1888,6 +1888,8 @@ fn an_open_fails_where_proc_numbers_another_namespace() {
 fn mounted(source: &Path, target: &Path, kind: &std::ffi::CStr, flags: libc::c_ulong) {
     let [from, onto] =
         [source, target].map(|path| CString::new(path.as_os_str().as_bytes()).unwrap());
+    // SAFETY: `from`, `onto` and `kind` are NUL-terminated and valid
+    // through the call, and the data pointer is null.
     let bound = unsafe {
         libc::mount(
             from.as_ptr(),

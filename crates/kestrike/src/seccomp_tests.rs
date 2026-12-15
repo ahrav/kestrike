@@ -134,7 +134,7 @@ fn a_listener_install_exits_where_seccomp_returns_a_listener_the_thread_holds() 
         let (count, link) = (filters(), fs::read_link("/proc/thread-self/fd/0"));
         let link = link.expect("descriptor 0 has a link");
         exact_child::report(&format!(
-            "reads filters Some(Ok({count})) then Ok({count}), descriptor 0 names Ok({link:?})"
+            "reads filters Ok({count}) then Ok({count}), descriptor 0 names Ok({link:?})"
         ));
         install(&allow, LISTENER);
         panic!("the listener install returned");
