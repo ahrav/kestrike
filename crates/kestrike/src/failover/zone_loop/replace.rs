@@ -148,7 +148,8 @@
 //!   rejection by another reconciler leaves the receipt for the operator. If the loop keeps the entry after a
 //!   retired-state write returns `StoreError::Unknown`, the entry resumes on a retired record from either
 //!   writer: when that write committed nothing and another reconciler's rejection retires the volume ahead of
-//!   the next survey, the loop moves the receipt as for its own abandon. A retired-state write that returned
+//!   the next survey that reads the shard's records, the loop moves the receipt as for its own abandon.
+//!   A retired-state write that returned
 //!   `StoreError::Unknown` can commit after the next survey reads the record. That survey reads the record
 //!   short of retired and ends the entry, and this loop then reads the receipt over its own retirement as a
 //!   rejection, which waits for the operator until the volume reads lost on a complete loss run

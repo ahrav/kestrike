@@ -7,6 +7,7 @@ use crate::failover::records::{VolumeId, VolumeState};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::replace::{OWED_MAX, Owing, Replaced};
+use crate::failover::zone_loop::sources::Unreachable;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
@@ -847,6 +848,72 @@ fn an_unknown_retired_state_write_is_resumed_by_a_retired_record_of_either_write
         let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
         assert_eq!(next, Some((2, Phase::Open)), "own {own}");
         assert!(cell.zone.owed.is_empty(), "own {own}");
+    }
+}
+
+/// Each variant names how a survey comes to hold no records of shard 1.
+#[derive(Debug, Clone, Copy)]
+enum Stalled {
+    /// A failed read of the replacement record leaves the shard in the view with `records` set to `Err`.
+    Unread,
+    /// A failed directory read leaves the observation with `zone` set to `Err`.
+    Unviewed,
+}
+
+/// A witnessless `owed` entry stands until a survey reads its shard's records (ABANDON-OWED).
+#[test]
+fn an_unknown_retired_state_write_stands_until_a_survey_reads_its_shard_s_records() {
+    for stalled in [Stalled::Unread, Stalled::Unviewed] {
+        let (mut cell, _) = lost_zone();
+        let replacement = recorded(&mut cell);
+        cell.fixture.world.volume(replacement, error());
+        let unknown = answers(&cell, Arm::Timeout { commit: false });
+        let failed = retiring(&mut cell, replacement, unknown);
+        assert_eq!(failed, UNKNOWN, "{stalled:?}");
+        assert!(record_of(&cell, replacement).state < VolumeState::Retired);
+        for tick in 0..3 {
+            let from = cell.fixture.world.events().len();
+            let survey = match stalled {
+                Stalled::Unread => {
+                    cell.faults.borrow_mut().unread = Some(Key::Volume(replacement));
+                    let survey = cell.survey();
+                    cell.faults.borrow_mut().unread = None;
+                    survey
+                }
+                Stalled::Unviewed => {
+                    (cell.zone).survey(Err(Unreachable), &mut cell.fixture.world, cell.now_us)
+                }
+            };
+            let unread = match (&survey.observation().zone, stalled) {
+                (Ok(view), Stalled::Unread) => {
+                    (view.shards.iter()).any(|held| held.shard == shard(1) && held.records.is_err())
+                }
+                (Err(_), Stalled::Unviewed) => true,
+                _ => false,
+            };
+            assert!(
+                unread,
+                "{stalled:?}, tick {tick}: the survey holds records of shard 1"
+            );
+            cell.actuate(&survey);
+            cell.after_actuate();
+            let witnessed = (cell.zone.owed.get(&shard(1))).map(|owing| owing.retired.is_some());
+            assert_eq!(witnessed, Some(false), "{stalled:?}, tick {tick}");
+            assert_eq!(writes(&cell, from), [], "{stalled:?}, tick {tick}");
+            if tick == 1 {
+                let rejected = rejection(&cell, replacement);
+                peer(&cell).retire_spare(shard(1), &rejected).unwrap();
+                assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+            }
+        }
+        cell.fixture.world.volume(replacement, in_use());
+        let from = cell.fixture.world.events().len();
+        assert_eq!(step_of(&mut cell, 1), ABANDONED, "{stalled:?}");
+        let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+        assert_eq!(writes(&cell, from), sent, "{stalled:?}");
+        let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+        assert_eq!(next, Some((2, Phase::Open)), "{stalled:?}");
+        assert!(cell.zone.owed.is_empty(), "{stalled:?}");
     }
 }
 
