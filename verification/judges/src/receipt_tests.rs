@@ -402,3 +402,102 @@ fn a_file_size_limit_below_a_record_or_receipt_refuses_it() {
     assert!(!fits(1, 0));
     room(1 << 20, "record").expect("this worker's file-size limit is infinite or large");
 }
+
+#[test]
+fn each_rollback_names_what_became_of_the_receipt() {
+    static REMOVED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+    fn removing(_: &File) -> io::Result<()> {
+        let path = REMOVED
+            .lock()
+            .map_err(|_| io::Error::other("a poisoned lock"))?
+            .clone();
+        if let Some(path) = path {
+            fs::remove_file(&path)?;
+        }
+        Err(io::Error::other("a failed sync"))
+    }
+    fn never(_: &File) -> io::Result<()> {
+        Err(io::Error::other("a failed sync"))
+    }
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let file = scratch.path().join("removed.json");
+    let stood = target(&root, &file).expect("a target");
+    *REMOVED.lock().expect("the lock") = Some(file.clone());
+    let syncs = Syncs {
+        dir: removing,
+        ..SYNCS
+    };
+    let detail = failed(published(&stood, &json!({"key": 1}), syncs).expect_err("a removal"));
+    assert!(
+        detail.ends_with("and another process removed it"),
+        "{detail}"
+    );
+    let file = scratch.path().join("unsynced.json");
+    let stood = target(&root, &file).expect("a target");
+    let syncs = Syncs {
+        dir: never,
+        ..SYNCS
+    };
+    let detail = failed(published(&stood, &json!({"key": 1}), syncs).expect_err("no sync"));
+    assert!(
+        detail.ends_with("the judge removed it again, and that removal did not sync"),
+        "{detail}"
+    );
+    assert!(!file.exists());
+    assert_eq!(rollbacks(scratch.path()), 0);
+}
+
+#[test]
+fn an_evidence_or_directory_sync_that_fails_before_the_link_leaves_no_receipt() {
+    fn never(_: &File) -> io::Result<()> {
+        Err(io::Error::other("a failed sync"))
+    }
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    for (name, syncs) in [
+        (
+            "evidence.json",
+            Syncs {
+                evidence: never,
+                ..SYNCS
+            },
+        ),
+        (
+            "dir.json",
+            Syncs {
+                dir: never,
+                ..SYNCS
+            },
+        ),
+    ] {
+        let file = scratch.path().join(name);
+        let stood = target(&root, &file).expect("a target");
+        reserve(&stood).expect("the evidence directory");
+        let detail = failed(published(&stood, &json!({"key": 1}), syncs).expect_err("a sync"));
+        assert!(
+            detail.contains("the evidence directory: a failed sync"),
+            "{name}: {detail}"
+        );
+        assert!(!file.exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_link_at_the_receipt_or_its_evidence_name_is_refused() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let dangling = scratch.path().join("dangling.json");
+    std::os::unix::fs::symlink(scratch.path().join("none"), &dangling).expect("a link");
+    let detail = failed(target(&root, &dangling).err().expect("a link at FILE"));
+    assert!(!detail.is_empty());
+    let file = scratch.path().join("shelved.json");
+    let stood = target(&root, &file).expect("a target");
+    std::os::unix::fs::symlink(scratch.path(), scratch.path().join("shelved.json.evidence"))
+        .expect("a link at FILE.evidence");
+    let detail = failed(reserve(&stood).expect_err("a link at the evidence name"));
+    assert!(detail.contains("File exists"), "{detail}");
+}
