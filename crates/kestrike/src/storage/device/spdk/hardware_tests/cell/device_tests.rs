@@ -5429,3 +5429,30 @@ fn a_reset_refuses_and_reports_a_mount_below_its_directory_and_leaves_that_tree(
     assert_eq!(left, [format!("{}: {boundary}", deeper.display())]);
     assert!(deeper.join("made").is_file(), "the tree below the boundary");
 }
+
+#[test]
+fn a_held_path_names_an_entry_below_its_fixture_and_refuses_a_path_outside_it_or_above_a_name() {
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let root = scratch.path();
+    assert_eq!(scratch.held_at(root), scratch.anchored());
+    let below = scratch.held_at(&root.join("into/deeper"));
+    assert_eq!(below, scratch.anchored().join("into/deeper"));
+    let outside = [
+        root.join(".."),
+        root.join("into/../.."),
+        root.join("into/../other"),
+        root.parent().unwrap().to_owned(),
+        other.path().to_owned(),
+    ];
+    for path in outside {
+        let held = || scratch.held_at(&path);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(held));
+        let told = refused.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+        let stands = format!(
+            "{} stands outside the fixture {}",
+            path.display(),
+            root.display()
+        );
+        assert_eq!(told, Err(Some(stands)), "{}", path.display());
+    }
+}

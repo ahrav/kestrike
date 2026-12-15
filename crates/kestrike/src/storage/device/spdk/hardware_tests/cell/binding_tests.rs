@@ -13184,6 +13184,9 @@ fn a_bound_fixture_whose_root_names_another_directory_writes_its_records_into_th
     let below = std::path::Path::new("state");
     let held = super::device_tests::beside_a_substitute(&root, below, || {
         bound.other_at(&bound.state.join("aside"));
+        super::state::publish(&bound.held(), "made", b"made\n").unwrap();
     });
-    assert!(held.contains(&"aside".into()), "{held:?}");
+    for name in ["aside", "made"] {
+        assert!(held.contains(&name.into()), "{name}: {held:?}");
+    }
 }

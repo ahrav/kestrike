@@ -4743,3 +4743,49 @@ fn the_ebs_owner_s_preflight_refuses_a_record_of_kind_nvme_and_of_kind_hdd() {
         assert_eq!(Owner::recorded_serial(&binder), expected, "{kind}");
     }
 }
+
+#[test]
+fn a_planted_cell_whose_root_names_another_directory_writes_its_record_into_the_state_directory_it_holds()
+ {
+    use super::super::super::device_tests::beside_a_substitute;
+    let record = Record::local();
+    let cell = Planted::new(&record, LOCAL_SERIAL, INSTANCE_STORAGE);
+    let root = cell.state.parent().unwrap().to_owned();
+    let held = beside_a_substitute(&root, Path::new("state"), || {
+        record.write(&cell.held());
+        std::fs::write(cell.held_at(&cell.state.join("aside")), b"made").unwrap();
+    });
+    let mappings = mappings_path(&cell.state);
+    for name in [mappings.file_name().unwrap(), "aside".as_ref()] {
+        assert!(held.contains(&name.to_owned()), "{name:?}: {held:?}");
+    }
+}
+
+#[test]
+fn a_kinds_cycle_whose_root_names_another_directory_writes_its_record_into_the_state_directory_it_holds()
+ {
+    use super::super::super::device_tests::beside_a_substitute;
+    let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    let cycle = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
+    let root = cycle.state.parent().unwrap().to_owned();
+    let held = beside_a_substitute(&root, Path::new("state"), || {
+        Record::local().write(&cycle.held());
+    });
+    let mappings = mappings_path(&cycle.state);
+    let name = mappings.file_name().unwrap().to_owned();
+    assert!(held.contains(&name), "{name:?}: {held:?}");
+}
+
+#[test]
+fn an_exercised_cell_whose_root_names_another_directory_writes_its_record_into_the_directory_it_holds()
+ {
+    use super::super::super::device_tests::beside_a_substitute;
+    let cell = Exercised::of(VOLUME_SERIAL);
+    let root = cell.state().to_owned();
+    let held = beside_a_substitute(&root, Path::new(""), || {
+        Record::sample().write(&cell.held());
+    });
+    let mappings = mappings_path(cell.state());
+    let name = mappings.file_name().unwrap().to_owned();
+    assert!(held.contains(&name), "{name:?}: {held:?}");
+}

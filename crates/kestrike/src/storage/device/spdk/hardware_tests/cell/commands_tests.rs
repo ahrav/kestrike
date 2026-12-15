@@ -16149,3 +16149,17 @@ fn fill_and_check_refuse_another_seed_or_key_count_than_the_gated_start_s_record
     assert_eq!(exit, 0, "{out}");
     assert_eq!(tagged(&out, "RESULT").unwrap()["ok"], true, "{out}");
 }
+
+#[test]
+fn a_cell_whose_root_names_another_directory_writes_its_records_into_the_state_directory_it_holds()
+{
+    let cell = Cell::beside(Opened::Cold);
+    let root = cell.dir().parent().unwrap().to_owned();
+    let held = super::device_tests::beside_a_substitute(&root, Path::new("state"), || {
+        state::publish(&cell.held(), "cell-pattern", b"made\n").unwrap();
+        std::fs::write(cell.held_at(&cell.dir().join("aside")), b"made").unwrap();
+    });
+    for name in ["cell-pattern", "aside"] {
+        assert!(held.contains(&name.into()), "{name}: {held:?}");
+    }
+}
