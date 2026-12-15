@@ -1618,7 +1618,7 @@ const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \\",
     "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \\",
-    "  digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
+    "  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
     "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT",
@@ -1633,29 +1633,30 @@ const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBU
 const PATTERNS: &str = "    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL | CARGO_BUILD_TARGET)";
 const REFUSED: &str = r#"      printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
 const SCANNED: &str = r#"done <<<"$exported""#;
-const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >&6"#;
+const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >&5"#;
 const PRINTED: &str = concat!(
     "printf 'trees %s\\n%s  %s\\n%s  %s\\n%s  codegen-units=1\\n' \"${copy##*/measure-}\" \"${digest%% *}\" \"${copy##*/}\" \\",
     "\n",
     r#"  "${second%% *}" "${kept##*/}" "${counts%% *}""#,
 );
 const COUNTS: &str = concat!(
-    "counts=\"$(sha256sum < \"$copy\")\" && cmp -s -- \"$copy.units\" - <<<\"${counts%% *}  codegen-units=1\" \\",
+    "counts=\"$(sha256sum < /dev/fd/7)\" && cmp -s -- /dev/fd/5 - <<<\"${counts%% *}  codegen-units=1\" \\",
     "\n",
     r#"  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }"#,
 );
 const PROBED: &str = r#"test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }"#;
 const INSTALLED: [&str; 2] = [
-    r#"regular "$copy" "$kept" "$pair" "$copy.units" \"#,
-    r#"  || { printf '%s, %s, %s or %s is no regular file\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }"#,
+    r#"owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \"#,
+    r#"  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }"#,
 ];
-const BOUND: &str = r#"test "$(sha256sum < "$kept")" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }"#;
+const BOUND: &str = r#"test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }"#;
+const KEEP: &str = r#"test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
 const PAIRED: [&str; 2] = [
-    r#"cmp -s -- "$pair" - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \"#,
+    r#"cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \"#,
     r#"  || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }"#,
 ];
 const SOWN: &str = r#"  trap 'owned "$seeded" "$sown" || seeded=; owned "$closure" "$noted" || closure=; rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT"#;
-const UNSEEDED: &str = r#"    if ! owned "$kind/start-form.lock" "$sown" && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi"#;
+const UNSEEDED: &str = r#"    if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi"#;
 const STANDING: &str = r#"  test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }"#;
 macro_rules! hold {
     () => {
@@ -1677,7 +1678,7 @@ const LISTING: &str = concat!(
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
 );
 
-const PLACED: [&str; 9] = [
+const PLACED: [&str; 13] = [
     concat!(
         "The start form uses the start commit's source with the cell harness, built at one codegen unit rather than ",
         "its own manifest's default of sixteen; the head form also uses one unit, and both measured executables are ",
@@ -1712,10 +1713,30 @@ const PLACED: [&str; 9] = [
         "the kind's lock; the final names stand as they stood.",
     ),
     concat!(
-        "Ahead of its removal the trap clears each variable whose staging name holds another entry than the file ",
-        "whose device and inode the block recorded for it, or holds no entry, so the trap removes no entry that ",
-        "another party puts at a name the block has vacated, by a rename that took effect and then reported a ",
-        "failure included, or at a name whose exclusive create was refused.",
+        "Ahead of its removal the trap clears each variable whose staging name, or the earlier copy's fresh ",
+        "name, holds another entry than the file whose device and inode the block recorded for it, holds no entry ",
+        "or cannot be read, so the trap removes no entry that another party puts at a name the block has vacated, ",
+        "by a rename that took effect and then reported a failure included, or at a name whose exclusive create ",
+        "was refused.",
+    ),
+    concat!(
+        "Each read of a name that the trap makes has three outcomes: the name holds the file whose device and ",
+        "inode the block recorded, it holds another entry or none, or the read failed.",
+    ),
+    concat!(
+        "Where the read of either final name fails, the trap moves nothing and leaves both final names and the ",
+        "earlier measure copy under its fresh name as they stand.",
+    ),
+    concat!(
+        "Where the count file's rename returns one, or the pair file's rename fails ahead of its effect, the ",
+        "earlier pair file stands, whose check the new copy fails unless its bytes equal the earlier copy's; where ",
+        "the pair file's rename took effect and then reported a failure, this run's pair file stands under its ",
+        "final name.",
+    ),
+    concat!(
+        "An entry that another party put at either name stands, and so does a name whose read fails: a second ",
+        "reader with the same `into`, whose exclusive create is refused at a name the first reader created, ",
+        "removes nothing.",
     ),
     concat!(
         "A link planted at a staging name therefore takes no byte and no mode change at its target: the open ends ",
@@ -1960,7 +1981,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     ];
     let measure_copy: &[&str] = &[
         r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
-        r#"set -C; exec 7> "$staged"; set +C"#,
+        r#"set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C"#,
         r#"fresh "$staged" 7"#,
         r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
         r#"cp -- "$measured" /dev/fd/7"#,
@@ -1974,7 +1995,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     ];
     let binder_copy: &[&str] = &[
         r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
-        r#"set -C; exec 8> "$paired"; set +C"#,
+        r#"set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C"#,
         r#"fresh "$paired" 8"#,
         r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
         r#"cp -- "$binder" /dev/fd/8"#,
@@ -1986,10 +2007,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let seeding: &[&str] = &[
         r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#,
         r#"  closure="$(mktemp -u "$kind/closure.XXXXXX")""#,
-        r#"  set -C; exec 7> "$seeded"; set +C"#,
+        r#"  set -C; mask="$(umask)"; umask 077; exec 7> "$seeded"; umask "$mask"; set +C"#,
         r#"  fresh "$seeded" 7"#,
         r#"  sown="$(stat -L -c %d:%i /dev/fd/7)""#,
-        r#"  set -C; exec 8> "$closure"; set +C"#,
+        r#"  set -C; mask="$(umask)"; umask 077; exec 8> "$closure"; umask "$mask"; set +C"#,
         r#"  fresh "$closure" 8"#,
         r#"  noted="$(stat -L -c %d:%i /dev/fd/8)""#,
         "  cp Cargo.lock /dev/fd/7",
@@ -2125,24 +2146,24 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let tail = [
         r#"plain "$copy" "$kept" "$pair" "$copy.units""#,
         r#"summed="$(mktemp -u "$kind/pair.XXXXXX")""#,
-        r#"set -C; exec 6> "$summed"; set +C"#,
+        r#"set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C"#,
         r#"fresh "$summed" 6"#,
         r#"filed="$(stat -L -c %d:%i /dev/fd/6)""#,
         r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6"#,
         "chmod 0644 /dev/fd/6",
-        "exec 6<&-",
+        "exec 6< /dev/fd/6",
         r#"counted="$(mktemp -u "$kind/units.XXXXXX")""#,
-        r#"set -C; exec 6> "$counted"; set +C"#,
-        r#"fresh "$counted" 6"#,
-        r#"tallied="$(stat -L -c %d:%i /dev/fd/6)""#,
+        r#"set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C"#,
+        r#"fresh "$counted" 5"#,
+        r#"tallied="$(stat -L -c %d:%i /dev/fd/5)""#,
         COUNTED,
-        "chmod 0644 /dev/fd/6",
-        "exec 6<&-",
+        "chmod 0644 /dev/fd/5",
+        "exec 5< /dev/fd/5",
         IGNORED,
-        r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; aside="$(stat -c %d:%i -- "$earlier")"; }"#,
+        KEEP,
         r#"mv -f -T "$staged" "$copy"; staged="#,
         r#"mv -f -T "$paired" "$kept"; paired="#,
-        r#"rm -f -- ${earlier:+"$earlier"}; earlier="#,
+        r#"if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier="#,
         r#"mv -f -T "$counted" "$copy.units"; counted="#,
         r#"mv -f -T "$summed" "$pair""#,
         "trap - EXIT",
@@ -2282,7 +2303,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let ignored = format!("{IGNORED}\n");
     let restored = format!("{UNIGNORED}\n");
     let binder = "mv -f -T \"$paired\" \"$kept\"; paired=\n";
-    let keep = "test ! -e \"$copy\" || { earlier=\"$(mktemp \"$kind/measure.XXXXXX\")\"; ln -f -T \"$copy\" \"$earlier\"; aside=\"$(stat -c %d:%i -- \"$earlier\")\"; }\n";
+    let keep = format!("{KEEP}\n");
     let measure = "mv -f -T \"$staged\" \"$copy\"; staged=\n";
     let moved = (
         format!("{ignored}{keep}{measure}{binder}"),
@@ -2345,7 +2366,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ("exec 7< /dev/fd/7\n", "", key),
         ("exec 8< /dev/fd/8\n", "", key),
         (
-            "set -C; exec 7> \"$staged\"; set +C\n",
+            "set -C; mask=\"$(umask)\"; umask 077; exec 7> \"$staged\"; umask \"$mask\"; set +C\n",
             "exec 7< \"$staged\"\n",
             key,
         ),
@@ -2381,11 +2402,15 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ("fresh \"$staged\" 7\n", "", key),
         ("fresh \"$paired\" 8\n", "", key),
         ("fresh \"$summed\" 6\n", "", key),
-        ("fresh \"$counted\" 6\n", "", key),
-        ("set -C; exec 6> \"$summed\"; set +C\n", "", key),
+        ("fresh \"$counted\" 5\n", "", key),
         (
-            ">&6\nchmod 0644 /dev/fd/6\nexec 6<&-\ncounted=",
-            ">| \"$summed\"\nchmod 0644 \"$summed\"\nexec 6<&-\ncounted=",
+            "set -C; mask=\"$(umask)\"; umask 077; exec 6> \"$summed\"; umask \"$mask\"; set +C\n",
+            "",
+            key,
+        ),
+        (
+            ">&6\nchmod 0644 /dev/fd/6\nexec 6< /dev/fd/6\ncounted=",
+            ">| \"$summed\"\nchmod 0644 \"$summed\"\nexec 6< /dev/fd/6\ncounted=",
             key,
         ),
         (
@@ -2619,7 +2644,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (
-            " aside=\"$(stat -c %d:%i -- \"$earlier\")\"; }\n",
+            " owned \"$earlier\" \"$aside\" || { printf '%s does not hold the earlier copy of %s\\n' \"$earlier\" \"$copy\" >&2; earlier= aside=; false; }; }\n",
             " }\n",
             key,
         ),
@@ -2968,21 +2993,21 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  set -C; exec 8> \"$closure\"; set +C\n",
+            "  set -C; mask=\"$(umask)\"; umask 077; exec 8> \"$closure\"; umask \"$mask\"; set +C\n",
             "",
             key,
         ),
         (
             first,
             true,
-            "  set -C; exec 7> \"$seeded\"; set +C\n",
+            "  set -C; mask=\"$(umask)\"; umask 077; exec 7> \"$seeded\"; umask \"$mask\"; set +C\n",
             "",
             key,
         ),
         (
             first,
             true,
-            "  set -C; exec 7> \"$seeded\"; set +C\n",
+            "  set -C; mask=\"$(umask)\"; umask 077; exec 7> \"$seeded\"; umask \"$mask\"; set +C\n",
             "  exec 7< \"$seeded\"\n",
             key,
         ),
@@ -3101,7 +3126,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "    if ! owned \"$kind/start-form.lock\" \"$sown\" && owned ",
+            "    if owned \"$kind/start-form.lock\" \"$sown\"; test \"$?\" = 1 && owned ",
             "    if owned ",
             key,
         ),
@@ -3130,14 +3155,14 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "tallied=\"$(stat -L -c %d:%i /dev/fd/6)\"\n",
+            "tallied=\"$(stat -L -c %d:%i /dev/fd/5)\"\n",
             "",
             key,
         ),
         (
             later,
             false,
-            "tallied=\"$(stat -L -c %d:%i /dev/fd/6)\"\n",
+            "tallied=\"$(stat -L -c %d:%i /dev/fd/5)\"\n",
             "",
             key,
         ),
@@ -3554,7 +3579,14 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "owned",
         &[
             "owned() {",
-            r#"  test -n "$2" && test "$(stat -c %d:%i -- "$1" 2>/dev/null)" = "$2""#,
+            "  local found",
+            r#"  test -n "$2" || return 1"#,
+            r#"  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then"#,
+            r#"    test "$found" = "$2" || return 1"#,
+            "    return 0",
+            "  fi",
+            r#"  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2"#,
+            "  return 1",
             "}",
         ],
     );
@@ -3563,11 +3595,16 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "undo",
         &[
             "undo() {",
-            r#"  if owned "$copy" "$made" && ! owned "$kept" "$mated"; then"#,
+            "  local copy_read=0 kept_read=0",
+            r#"  owned "$copy" "$made" || copy_read=$?"#,
+            r#"  owned "$kept" "$mated" || kept_read=$?"#,
+            r#"  if test "$copy_read:$kept_read" = 0:1; then"#,
             r#"    if test -z "$earlier"; then rm -f -- "$copy" || :"#,
             r#"    elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi"#,
             "    earlier=",
             "  fi",
+            r#"  case "$copy_read:$kept_read" in *2*) earlier= ;; esac"#,
+            r#"  owned "$earlier" "$aside" || earlier="#,
             r#"  owned "$staged" "$made" || staged="#,
             r#"  owned "$paired" "$mated" || paired="#,
             r#"  owned "$summed" "$filed" || summed="#,
@@ -3581,7 +3618,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "fresh",
         &[
             "fresh() {",
-            r#"  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {"#,
+            r#"  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1"):600" = "$(stat -L -c %d:%i:1:0:%a "/dev/fd/$2")" || {"#,
             r#"    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }"#,
             "}",
         ],
@@ -3590,8 +3627,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ("plain", 6),
         ("regular", 4),
         ("fresh", 4),
-        ("owned", 3),
-        ("undo", 12),
+        ("owned", 10),
+        ("undo", 17),
     ] {
         assert_eq!(function(first, name).lines().count(), count, "{name}");
     }
@@ -3610,7 +3647,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "trap '' PIPE XFSZ",
         "set -e -o pipefail",
         "shopt -u nocasematch",
-        r#"set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root"#,
+        r#"set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root made mated mask"#,
         r#"unset -n "${@:5}""#,
         r#"unset -v "${@:5}""#,
         r#"test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }"#,
@@ -3660,21 +3697,39 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"test "$name" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }"#,
         r#"case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$held/$pair" >&2; false ;; esac"#,
         r#"rows="$(printf '%s' "${rows%x}")""#,
-        "name=\"$(sed -e 's/^[0123456789abcdef]\\{64\\}  //' <<<\"$rows\")\"",
+        "name=\"$(sed -e 's/^[0123456789abcdef]\\{64\\}  //' -e t -e 's/^/!/' <<<\"$rows\")\"",
         "test \"$name\" = \"$measure\"$'\\n'\"$binder\"",
         r#"given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)""#,
         "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {",
         r#"  printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }"#,
-        "set -C",
-        r#"exec 7> "$into/$measure" 8> "$into/$binder" || { set +C; rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
-        "set +C",
-        r#"test -f /dev/fd/7 && test -f /dev/fd/8 && cat -- "$held/$measure" >&7 && cat -- "$held/$binder" >&8 \"#,
+        "owned() {",
+        "  local found",
+        r#"  test -n "$2" || return 1"#,
+        r#"  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then"#,
+        r#"    test "$found" = "$2" || return 1"#,
+        "    return 0",
+        "  fi",
+        r#"  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2"#,
+        "  return 1",
+        "}",
+        "dropped() {",
+        r#"  if owned "$into/$measure" "$made"; then rm -f -- "$into/$measure"; fi"#,
+        r#"  if owned "$into/$binder" "$mated"; then rm -f -- "$into/$binder"; fi"#,
+        "}",
+        r#"made= mated= mask="$(umask)""#,
+        "set -C; umask 077",
+        r#"exec 7> "$into/$measure""#,
+        r#"test -f /dev/fd/7 && made="$(stat -L -c %d:%i /dev/fd/7)" || false"#,
+        r#"exec 8> "$into/$binder" || { dropped; false; }"#,
+        r#"umask "$mask"; set +C"#,
+        "test -f /dev/fd/8 && mated=\"$(stat -L -c %d:%i /dev/fd/8)\" && test \"$(stat -L -c %a /dev/fd/7 /dev/fd/8)\" = 600$'\\n'600 \\",
+        r#"  && cat -- "$held/$measure" >&7 && cat -- "$held/$binder" >&8 \"#,
         r#"  && chmod 0755 /dev/fd/7 /dev/fd/8 && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
-        r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
+        "  dropped; false; }",
         r#"cmp -s -- "$held/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {"#,
-        r#"  rm -f -- "$into/$measure" "$into/$binder""#,
+        "  dropped",
         r#"  printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }"#,
-        r#"printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
+        r#"printf '%s  codegen-units=1\n' "${rows%% *}" || { dropped; false; }"#,
         ")",
     ];
     assert_eq!(read, wanted);
@@ -5693,10 +5748,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         trees!(),
         ".sha256\"\n",
         "staged= paired= earlier= summed= counted= made= mated=\ntrap undo EXIT\n",
-        "staged=\"$(mktemp -u \"$kind/measure.XXXXXX\")\"\nset -C; exec 7> \"$staged\"; set +C\n",
+        "staged=\"$(mktemp -u \"$kind/measure.XXXXXX\")\"\nset -C; mask=\"$(umask)\"; umask 077; exec 7> \"$staged\"; umask \"$mask\"; set +C\n",
         "made=\"$(stat -L -c %d:%i /dev/fd/7)\"\necho \"$BUILD-measure\" >&7\nexec 7< /dev/fd/7\n",
         "digest=\"$(sha256sum < /dev/fd/7)\"\n",
-        "paired=\"$(mktemp -u \"$kind/bind.XXXXXX\")\"\nset -C; exec 8> \"$paired\"; set +C\n",
+        "paired=\"$(mktemp -u \"$kind/bind.XXXXXX\")\"\nset -C; mask=\"$(umask)\"; umask 077; exec 8> \"$paired\"; umask \"$mask\"; set +C\n",
         "mated=\"$(stat -L -c %d:%i /dev/fd/8)\"\necho \"$BUILD-binder\" >&8\nexec 8< /dev/fd/8\n",
         "second=\"$(sha256sum < /dev/fd/8)\"\n",
     );
@@ -6208,28 +6263,142 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         std::fs::write(victim, "victim\n").unwrap();
         std::fs::set_permissions(victim, PermissionsExt::from_mode(0o600)).unwrap();
     }
-    let behind = "flock() {\n  command flock \"$@\" || return\n  \
-                  ln -s \"$VICTIM_MEASURE\" \"$into/$measure\" && ln -s \"$VICTIM_BINDER\" \"$into/$binder\"\n}\n";
+    let stood = |victim: &std::path::Path| {
+        let meta = std::fs::symlink_metadata(victim).ok();
+        let mode = meta.map(|meta| meta.permissions().mode() & 0o7777);
+        (std::fs::read_to_string(victim).ok(), mode)
+    };
+    let untouched = (Some("victim\n".to_owned()), Some(0o600));
+    let planted =
+        |put: &str| format!("flock() {{\n  command flock \"$@\" || return\n  {put}\n}}\n");
+    for (name, victim, at) in [
+        (MEASURE, &victims[0], "$measure"),
+        (BINDER, &victims[1], "$binder"),
+    ] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let behind = planted(&format!("ln -s \"$VICTIM\" \"$into/{at}\""));
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
+            ("VICTIM", victim.as_os_str()),
+        ];
+        let (code, output) = ran(&renames, &[behind.as_str(), reader(), "\n"].concat(), &set);
+        let refused = format!("{}/{name}{REFUSED_OPEN}", into.display());
+        assert_eq!(
+            (
+                code,
+                output.lines().any(|line| line.ends_with(&refused)),
+                stood(victim),
+                held_by(&into),
+            ),
+            (
+                Some(1),
+                true,
+                untouched.clone(),
+                vec![(name.to_owned(), "no regular file".to_owned())]
+            ),
+            "a link put at {name} in `into` behind the reader's check: the shell refuses that open, \
+             the link's target keeps its bytes and mode, and the link alone stands: {output}"
+        );
+        assert!(quiet(&output), "a count line behind a refusal: {output}");
+    }
+    for (name, at) in [(MEASURE, "$measure"), (BINDER, "$binder")] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let behind = planted(&format!("echo the other reader copy > \"$into/{at}\""));
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
+        ];
+        let (code, output) = ran(&renames, &[behind.as_str(), reader(), "\n"].concat(), &set);
+        assert_eq!(
+            (code, held_by(&into)),
+            (
+                Some(1),
+                vec![(name.to_owned(), "the other reader copy".to_owned())]
+            ),
+            "a second reader's copy put at {name} in the same `into` behind the check: the \
+             reader removes the copy it created alone, and the other copy stands: {output}"
+        );
+        assert!(quiet(&output), "a count line behind a refusal: {output}");
+    }
+    let modes = dir.join("modes");
+    let recorded = "cat() {\n  test $# != 2 || test \"$1\" != -- || command stat -c %a -- \"$into/$measure\" \
+                    \"$into/$binder\" >> \"$MODES\" || return 1\n  command cat \"$@\"\n}\n";
+    for (row, stub, code, modes_read) in [
+        (
+            "under a umask of 0002",
+            "umask 0002\n",
+            Some(0),
+            "600\n600\n600\n600\n",
+        ),
+        (
+            "under a umask of 0002 that the reader cannot narrow",
+            "umask 0002\numask() { :; }\n",
+            Some(1),
+            "",
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let _ = std::fs::remove_file(&modes);
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
+            ("MODES", modes.as_os_str()),
+        ];
+        let script = [stub, recorded, reader(), "\n"].concat();
+        let (ended, output) = ran(&renames, &script, &set);
+        let left = match code {
+            Some(0) => taken("twelfth"),
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            (
+                ended,
+                std::fs::read_to_string(&modes).unwrap_or_default(),
+                held_by(&into)
+            ),
+            (code, modes_read.to_owned(), left),
+            "{row}: each copy reads mode 0600 ahead of its first write, or the reader ends ahead of \
+             it: {output}"
+        );
+    }
+    let pair_rows = std::fs::read_to_string(kind.join(PAIR)).unwrap();
+    let (measure_row, binder_row) = pair_rows.split_once('\n').expect("two rows");
+    let bare = format!("{MEASURE}\n{binder_row}");
+    std::fs::write(kind.join(PAIR), &bare).unwrap();
+    let unsummed = dir.join("unsummed-receipt");
+    let bare_rows = bare.trim_end();
+    let head_of = bare_rows.split_once(' ').expect("a space").0;
+    std::fs::write(
+        &unsummed,
+        format!("trees {TREES}\n{bare_rows}\n{head_of}  codegen-units=1\n"),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::create_dir(&into).unwrap();
     let set = [
         ("kind", kind.as_os_str()),
         ("trees", os(TREES)),
         ("into", into.as_os_str()),
-        ("receipt", kept.as_os_str()),
-        ("VICTIM_MEASURE", victims[0].as_os_str()),
-        ("VICTIM_BINDER", victims[1].as_os_str()),
+        ("receipt", unsummed.as_os_str()),
     ];
-    let (code, output) = ran(&renames, &[behind, reader(), "\n"].concat(), &set);
-    let stood = victims.each_ref().map(|victim| {
-        let meta = std::fs::symlink_metadata(victim).ok();
-        let mode = meta.map(|meta| meta.permissions().mode() & 0o7777);
-        (std::fs::read_to_string(victim).ok(), mode)
-    });
-    let untouched = (Some("victim\n".to_owned()), Some(0o600));
+    let copying = "cat() { echo a copy starts >&2; command cat \"$@\"; }\n";
+    let (code, output) = ran(&renames, &[copying, reader(), "\n"].concat(), &set);
+    std::fs::write(kind.join(PAIR), format!("{measure_row}\n{binder_row}")).unwrap();
     assert_eq!(
-        (code, stood),
-        (Some(1), [untouched.clone(), untouched]),
-        "a link put at each copy's name in `into` behind the reader's check: each link's target \
-         keeps its bytes and mode: {output}"
+        (code, output.contains("a copy starts"), held_by(&into)),
+        (Some(1), false, Vec::new()),
+        "a pair file whose measure row carries no digest, under a receipt of the same rows: the \
+         reader ends ahead of any copy: {output}"
     );
     assert!(quiet(&output), "a count line behind a refusal: {output}");
     let (local, decoy) = (dir.join("local"), dir.join("decoy"));
@@ -10145,6 +10314,39 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                 "block {at}, `${name}`: a fresh that calls `stat` a second time and passes over its \
                  failure leaves two records: {output}"
             );
+            let modes = dir.join(format!("modes-{at}-{name}"));
+            let recorded = "eval \"checked () $(declare -f fresh | tail -n +2)\"\nfresh() {\n  \
+                            command stat -c %a -- \"$1\" >> \"$MODES\" || return 1\n  checked \"$@\"\n}\n";
+            for (row, masked, code, mode) in [
+                ("masked", "umask 0002\n", Some(0), "600\n"),
+                ("unmasked", "umask 0002\numask() { :; }\n", Some(1), "664\n"),
+            ] {
+                let kind = dir.join(format!("kind-{at}-{name}-{row}"));
+                std::fs::create_dir(&kind).unwrap();
+                let _ = std::fs::remove_file(&modes);
+                let set = [
+                    ("KIND", kind.as_os_str()),
+                    ("MEASURED", measured.as_os_str()),
+                    ("BINDER", binder.as_os_str()),
+                    ("MODES", modes.as_os_str()),
+                ];
+                let script = [options, fresh, masked, recorded, named, staging, &renamed].concat();
+                let (ended, output) = ran(dir, &script, &set);
+                let staged = format!("{}/{pattern}.", kind.display());
+                let refused = |line: &str| line.contains(&staged) && line.ends_with(REFUSED_CHECK);
+                let final_name = std::fs::symlink_metadata(kind.join("final")).is_ok();
+                assert_eq!(
+                    (
+                        ended,
+                        std::fs::read_to_string(&modes).unwrap_or_default(),
+                        output.lines().any(refused),
+                        final_name,
+                    ),
+                    (code, mode.to_owned(), code == Some(1), code == Some(0)),
+                    "block {at}, `${name}` under a umask of 0002, {row}: the staged file reads mode \
+                     0600 at the check, ahead of any write, or the check ends the block: {output}"
+                );
+            }
         }
     }
     let shared = Scratch::under(std::path::Path::new("/dev/shm"));
@@ -10252,14 +10454,8 @@ fn a_staging_name_swapped_for_another_executable_behind_its_write_never_runs_and
         let tail = block[from + 1..]
             .strip_suffix("\n)")
             .expect("the block's end");
-        for (row, how, said) in [
-            ("1", "the measure copy", "does not hold the digest of "),
-            (
-                "2",
-                "the binder's copy",
-                "does not hold the bytes of the copied binder",
-            ),
-        ] {
+        let said = " does not hold the file this block staged for it";
+        for (row, how) in [("1", "the measure copy"), ("2", "the binder's copy")] {
             let kind = dir.join(format!("kind-{at}-{row}"));
             std::fs::create_dir(&kind).unwrap();
             let (held_ran, swapped_ran) = (
@@ -10328,7 +10524,7 @@ fn the_earlier_copy_s_hard_link_replaces_a_link_at_its_staging_name_and_enters_n
         let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
         let keep = block
             .lines()
-            .find(|line| line.starts_with("test ! -e \"$copy\" || { earlier="))
+            .find(|line| line.starts_with("test ! -e \"$copy\" || { aside="))
             .expect("the keep line");
         for (row, how, put, code) in [
             (
@@ -10357,7 +10553,8 @@ fn the_earlier_copy_s_hard_link_replaces_a_link_at_its_staging_name_and_enters_n
             let outside_held = (identity(&namesake), "outside\n".to_owned(), 1);
             let set = [("KIND", kind.as_os_str()), ("OUTSIDE", outside.as_os_str())];
             let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" earlier=\n";
-            let script = [options, &planted(put), named, keep, "\n"].concat();
+            let owned = function(block, "owned");
+            let script = [options, owned, &planted(put), named, keep, "\n"].concat();
             let (ended, output) = ran(dir, &script, &set);
             let stood = (
                 identity(&namesake),
@@ -10434,6 +10631,18 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
         "  if test \"$3\" = \"$earlier\"; then printf 'other\\n' > \"$3\"; fi\n}\n",
     );
     let swapped = "command rm -f -- \"$earlier\"\nprintf 'foreign\\n' > \"$earlier\"\n";
+    let unread = |name: &str, refusing: bool| {
+        let (ahead, behind) = match refusing {
+            true => ("", "  command mv \"$@\"\n"),
+            false => ("  command mv \"$@\" || return\n", ""),
+        };
+        format!(
+            "mv() {{\n{ahead}  case \"${{!#}}\" in */bind-t-h)\n    stat() {{ case \"${{!#}}\" in */{name}) return 1 ;; \
+             esac; command stat \"$@\"; }}\n    return 1 ;;\n  esac\n{behind}}}\n"
+        )
+    };
+    let relinked = "ln() {\n  command ln \"$@\" || return\n  command rm -f -- \"${!#}\"\n  \
+                    printf 'foreign\\n' > \"${!#}\"\n}\n";
     let fresh_name = |name: &str| {
         let rest = name.strip_prefix("measure.");
         rest.is_some_and(|rest| {
@@ -10469,7 +10678,7 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
             found.unwrap_or_else(|| panic!("block {at}: {start}"))
         };
         let (keep, made, mated) = (
-            line("test ! -e \"$copy\" || { earlier="),
+            line("test ! -e \"$copy\" || { aside="),
             line("made=\"$(stat "),
             line("mated=\"$(stat "),
         );
@@ -10589,6 +10798,60 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                     ("measure.held", "staged"),
                 ]),
             ),
+            (
+                "unread-kept",
+                "both renames made, the binder's reported as failed, and the read of the binder's final name failing",
+                true,
+                unread("bind-t-h", false),
+                "",
+                &both,
+                entries(&[binder, staged, ("measure.XXXXXX", "standing")]),
+            ),
+            (
+                "unread-kept-none",
+                "both renames made, the binder's reported as failed, and the read of the binder's final name failing, with no earlier copy",
+                false,
+                unread("bind-t-h", false),
+                "",
+                &both,
+                entries(&[binder, staged]),
+            ),
+            (
+                "unread-copy",
+                "the binder's rename refused and the read of the measure copy's final name failing",
+                true,
+                unread("measure-t-h", true),
+                "",
+                &both,
+                entries(&[staged, ("measure.XXXXXX", "standing")]),
+            ),
+            (
+                "unread-earlier",
+                "the binder's rename refused and the read of the earlier copy's fresh name failing",
+                true,
+                unread("measure.??????", true),
+                "",
+                &both,
+                entries(&[staged, ("measure.XXXXXX", "standing")]),
+            ),
+            (
+                "unread-paired",
+                "the binder's rename refused and the read of the binder's staging name failing",
+                true,
+                unread("bind.held", true),
+                "",
+                &both,
+                entries(&[("bind.held", "binder"), standing]),
+            ),
+            (
+                "relinked",
+                "another file put at the earlier copy's fresh name between the keep's link and its read",
+                true,
+                relinked.to_owned(),
+                "",
+                &both,
+                entries(&[standing, ("measure.XXXXXX", "foreign")]),
+            ),
         ] {
             let kind = dir.join(format!("kind-{at}-{row}"));
             std::fs::create_dir(&kind).unwrap();
@@ -10650,7 +10913,7 @@ fn a_file_put_at_a_staging_name_behind_its_rename_stands_at_the_shell_s_end() {
         let held = [
             "exec 6< \"$summed\"\n".to_owned(),
             line(block, "filed=\"$(stat "),
-            "exec 6< \"$counted\"\n".to_owned(),
+            "exec 5< \"$counted\"\n".to_owned(),
             line(block, "tallied=\"$(stat "),
         ];
         let script = [
@@ -10756,12 +11019,12 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
             line(block, "mated=\"$(stat "),
             "exec 6< \"$summed\"\n".to_owned(),
             line(block, "filed=\"$(stat "),
-            "exec 6< \"$counted\"\n".to_owned(),
+            "exec 5< \"$counted\"\n".to_owned(),
             line(block, "tallied=\"$(stat "),
         ];
         let renames = between(
             block,
-            "test ! -e \"$copy\" || { earlier=",
+            "test ! -e \"$copy\" || { aside=",
             "mv -f -T \"$summed\" \"$pair\"\n",
         );
         let script = [
@@ -10793,6 +11056,40 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
             let how =
                 format!("block {at}, the rename from `{vacated}` made and then reported as failed");
             rows.push((how, script.clone(), vacated, files.to_vec(), left));
+        }
+        let earlier_pair = ("pair-t-h.sha256", "earlier pair");
+        for (stub, how, left) in [
+            (
+                reporting,
+                "the pair file's rename made and then reported as failed: this run's pair file stands",
+                vec![binder, copy, count, pair],
+            ),
+            (
+                refusing,
+                "the pair file's rename refused: the earlier pair file stands",
+                vec![binder, copy, count, earlier_pair],
+            ),
+        ] {
+            let script = [
+                options,
+                &helpers.concat(),
+                stub,
+                named,
+                &line(block, "staged= paired= earlier= "),
+                &line(block, "trap undo EXIT"),
+                &held.concat(),
+                renames,
+            ]
+            .concat();
+            let mut made = files.to_vec();
+            made.push(earlier_pair);
+            rows.push((
+                format!("block {at}, {how}"),
+                script,
+                "pair.held",
+                made,
+                left,
+            ));
         }
         let opened = [
             options,
@@ -10896,6 +11193,130 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
             (Some(1), left),
             "{how}: the cleanup removes a staging name only while it holds the file the block recorded: {output}"
         );
+    }
+}
+
+#[test]
+fn the_final_check_reads_each_final_name_s_identity_and_the_bytes_through_the_block_s_descriptors()
+{
+    let [first, later] = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let line = |block: &str, start: &str| {
+        let found = block.lines().find(|line| line.starts_with(start));
+        [found.unwrap_or_else(|| panic!("{start}")), "\n"].concat()
+    };
+    let (measure, binder) = ("staged\n", "binder\n");
+    let (measure_sum, binder_sum) = (sha256_of(measure.as_bytes()), sha256_of(binder.as_bytes()));
+    let rows = format!("{measure_sum}  measure-t-h\n{binder_sum}  bind-t-h\n");
+    let units = format!("{measure_sum}  codegen-units=1\n");
+    let named = concat!(
+        "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" pair=\"$KIND/pair-t-h.sha256\" ",
+        "sums=sums\n",
+    );
+    let staged = concat!(
+        "staged=\"$KIND/measure.held\" paired=\"$KIND/bind.held\" ",
+        "summed=\"$KIND/pair.held\" counted=\"$KIND/units.held\"\n",
+        "exec 7< \"$staged\" 8< \"$paired\" 6< \"$summed\" 5< \"$counted\"\n",
+        "digest=\"$(sha256sum < /dev/fd/7)\" second=\"$(sha256sum < /dev/fd/8)\"\n",
+    );
+    let swapping = |swap: &str| {
+        format!(
+            "trap() {{\n  builtin trap \"$@\" || return\n  test \"$1:$2\" != -:HUP || {{ {swap}; }}\n}}\n"
+        )
+    };
+    let same = |name: &str| {
+        format!(
+            "command cp -- \"{name}\" \"$KIND/same\" && command mv -f -T \"$KIND/same\" \"{name}\""
+        )
+    };
+    let said = " does not hold the file this block staged for it";
+    for (at, block) in [first, later].into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let helpers = [function(block, "owned"), function(block, "undo")].concat();
+        let held = [
+            staged.to_owned(),
+            line(block, "made=\"$(stat "),
+            line(block, "mated=\"$(stat "),
+            line(block, "filed=\"$(stat "),
+            line(block, "tallied=\"$(stat "),
+        ]
+        .concat();
+        let from = block
+            .find(&format!("\n{IGNORED}\n"))
+            .expect("the ignored signals")
+            + 1;
+        let tail = block[from..].strip_suffix("\n)").expect("the block's end");
+        let swaps = [
+            ("no swap", ":".to_owned(), Some(0), false),
+            (
+                "the binder's final name replaced by a file of the same bytes",
+                same("$kept"),
+                Some(1),
+                true,
+            ),
+            (
+                "the measure copy's final name replaced by a file of the same bytes",
+                same("$copy"),
+                Some(1),
+                true,
+            ),
+            (
+                "the pair file replaced by a file of the same bytes",
+                same("$pair"),
+                Some(1),
+                true,
+            ),
+            (
+                "the count file replaced by a file of the same bytes",
+                same("$copy.units"),
+                Some(1),
+                true,
+            ),
+            (
+                "the binder's final name replaced by a sparse file of one tebibyte",
+                "command rm -f -- \"$kept\" && command truncate -s 1T -- \"$kept\"".to_owned(),
+                Some(1),
+                true,
+            ),
+        ];
+        for (row, (how, swap, code, refused)) in swaps.into_iter().enumerate() {
+            let kind = dir.join(format!("kind-{at}-{row}"));
+            std::fs::create_dir(&kind).unwrap();
+            for (name, text) in [
+                ("measure.held", measure),
+                ("bind.held", binder),
+                ("pair.held", rows.as_str()),
+                ("units.held", units.as_str()),
+            ] {
+                std::fs::write(kind.join(name), text).unwrap();
+            }
+            let script = [
+                options,
+                &helpers,
+                &swapping(&swap),
+                named,
+                &line(block, "staged= paired= earlier= "),
+                &line(block, "trap undo EXIT"),
+                &held,
+                tail,
+                "\n",
+            ]
+            .concat();
+            let set = [("KIND", kind.as_os_str())];
+            let bound = ["timeout", "-k", "5", "30"];
+            let (ended, output) = ran_under(dir, &script, &set, &bound);
+            assert_eq!(
+                (
+                    ended,
+                    output.contains(said),
+                    output.lines().any(|line| line.starts_with("trees ")),
+                ),
+                (code, refused, !refused),
+                "block {at}, {how}: the final check reads each final name once, without following a \
+                 link, and the bytes through the block's descriptors, within 30 seconds: {output}"
+            );
+        }
     }
 }
 
@@ -11432,7 +11853,7 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         "  test -f \"$held/$name\"",
         "test -f \"$held/$measure.units\"",
         "rows=\"$(head -c 4096 -- \"$held/$pair\"",
-        "test -f /dev/fd/7 && test -f /dev/fd/8 && cat -- \"$held/$measure\"",
+        "  && cat -- \"$held/$measure\"",
         "cmp -s -- \"$held/$measure.units\"",
     ];
     for read in reads {

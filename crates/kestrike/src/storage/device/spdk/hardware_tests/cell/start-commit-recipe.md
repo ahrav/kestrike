@@ -297,7 +297,7 @@ hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
-  digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
@@ -478,18 +478,30 @@ regular() {
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
 fresh() {
-  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1"):600" = "$(stat -L -c %d:%i:1:0:%a "/dev/fd/$2")" || {
     printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
 }
 owned() {
-  test -n "$2" && test "$(stat -c %d:%i -- "$1" 2>/dev/null)" = "$2"
+  local found
+  test -n "$2" || return 1
+  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then
+    test "$found" = "$2" || return 1
+    return 0
+  fi
+  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2
+  return 1
 }
 undo() {
-  if owned "$copy" "$made" && ! owned "$kept" "$mated"; then
+  local copy_read=0 kept_read=0
+  owned "$copy" "$made" || copy_read=$?
+  owned "$kept" "$mated" || kept_read=$?
+  if test "$copy_read:$kept_read" = 0:1; then
     if test -z "$earlier"; then rm -f -- "$copy" || :
     elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
     earlier=
   fi
+  case "$copy_read:$kept_read" in *2*) earlier= ;; esac
+  owned "$earlier" "$aside" || earlier=
   owned "$staged" "$made" || staged=
   owned "$paired" "$mated" || paired=
   owned "$summed" "$filed" || summed=
@@ -548,10 +560,10 @@ else
   trap 'owned "$seeded" "$sown" || seeded=; owned "$closure" "$noted" || closure=; rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
   seeded="$(mktemp -u "$kind/start-form.XXXXXX")"
   closure="$(mktemp -u "$kind/closure.XXXXXX")"
-  set -C; exec 7> "$seeded"; set +C
+  set -C; mask="$(umask)"; umask 077; exec 7> "$seeded"; umask "$mask"; set +C
   fresh "$seeded" 7
   sown="$(stat -L -c %d:%i /dev/fd/7)"
-  set -C; exec 8> "$closure"; set +C
+  set -C; mask="$(umask)"; umask 077; exec 8> "$closure"; umask "$mask"; set +C
   fresh "$closure" 8
   noted="$(stat -L -c %d:%i /dev/fd/8)"
   cp Cargo.lock /dev/fd/7
@@ -561,7 +573,7 @@ else
   exec 7<&- 8<&-
   mv -T "$closure" "$kind/closure.txt"; closure=
   mv -T "$seeded" "$kind/start-form.lock" || {
-    if ! owned "$kind/start-form.lock" "$sown" && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi
+    if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi
     false; }
   trap - EXIT
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}"
@@ -595,7 +607,7 @@ copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pai
 staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
-set -C; exec 7> "$staged"; set +C
+set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
 fresh "$staged" 7
 made="$(stat -L -c %d:%i /dev/fd/7)"
 cp -- "$measured" /dev/fd/7
@@ -607,7 +619,7 @@ digest="$(sha256sum < /dev/fd/7)"
 binder="$(CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp -u "$kind/bind.XXXXXX")"
-set -C; exec 8> "$paired"; set +C
+set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C
 fresh "$paired" 8
 mated="$(stat -L -c %d:%i /dev/fd/8)"
 cp -- "$binder" /dev/fd/8
@@ -627,35 +639,35 @@ if regular "$copy" "$kept" "$pair"; then
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp -u "$kind/pair.XXXXXX")"
-set -C; exec 6> "$summed"; set +C
+set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C
 fresh "$summed" 6
 filed="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
 chmod 0644 /dev/fd/6
-exec 6<&-
+exec 6< /dev/fd/6
 counted="$(mktemp -u "$kind/units.XXXXXX")"
-set -C; exec 6> "$counted"; set +C
-fresh "$counted" 6
-tallied="$(stat -L -c %d:%i /dev/fd/6)"
-printf '%s  codegen-units=1\n' "${digest%% *}" >&6
-chmod 0644 /dev/fd/6
-exec 6<&-
+set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C
+fresh "$counted" 5
+tallied="$(stat -L -c %d:%i /dev/fd/5)"
+printf '%s  codegen-units=1\n' "${digest%% *}" >&5
+chmod 0644 /dev/fd/5
+exec 5< /dev/fd/5
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; aside="$(stat -c %d:%i -- "$earlier")"; }
+test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
-rm -f -- ${earlier:+"$earlier"}; earlier=
+if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
 mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-regular "$copy" "$kept" "$pair" "$copy.units" \
-  || { printf '%s, %s, %s or %s is no regular file\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
-counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
+owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \
+  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
+counts="$(sha256sum < /dev/fd/7)" && cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
 test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
-test "$(sha256sum < "$kept")" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
-cmp -s -- "$pair" - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
+test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
+cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
   || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
@@ -682,7 +694,7 @@ hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
-  digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
@@ -799,18 +811,30 @@ regular() {
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
 fresh() {
-  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1"):600" = "$(stat -L -c %d:%i:1:0:%a "/dev/fd/$2")" || {
     printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
 }
 owned() {
-  test -n "$2" && test "$(stat -c %d:%i -- "$1" 2>/dev/null)" = "$2"
+  local found
+  test -n "$2" || return 1
+  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then
+    test "$found" = "$2" || return 1
+    return 0
+  fi
+  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2
+  return 1
 }
 undo() {
-  if owned "$copy" "$made" && ! owned "$kept" "$mated"; then
+  local copy_read=0 kept_read=0
+  owned "$copy" "$made" || copy_read=$?
+  owned "$kept" "$mated" || kept_read=$?
+  if test "$copy_read:$kept_read" = 0:1; then
     if test -z "$earlier"; then rm -f -- "$copy" || :
     elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
     earlier=
   fi
+  case "$copy_read:$kept_read" in *2*) earlier= ;; esac
+  owned "$earlier" "$aside" || earlier=
   owned "$staged" "$made" || staged=
   owned "$paired" "$mated" || paired=
   owned "$summed" "$filed" || summed=
@@ -899,7 +923,7 @@ copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-
 staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
-set -C; exec 7> "$staged"; set +C
+set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
 fresh "$staged" 7
 made="$(stat -L -c %d:%i /dev/fd/7)"
 cp -- "$measured" /dev/fd/7
@@ -911,7 +935,7 @@ digest="$(sha256sum < /dev/fd/7)"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp -u "$kind/bind.XXXXXX")"
-set -C; exec 8> "$paired"; set +C
+set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C
 fresh "$paired" 8
 mated="$(stat -L -c %d:%i /dev/fd/8)"
 cp -- "$binder" /dev/fd/8
@@ -930,35 +954,35 @@ if regular "$copy" "$kept" "$pair"; then
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp -u "$kind/pair.XXXXXX")"
-set -C; exec 6> "$summed"; set +C
+set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C
 fresh "$summed" 6
 filed="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
 chmod 0644 /dev/fd/6
-exec 6<&-
+exec 6< /dev/fd/6
 counted="$(mktemp -u "$kind/units.XXXXXX")"
-set -C; exec 6> "$counted"; set +C
-fresh "$counted" 6
-tallied="$(stat -L -c %d:%i /dev/fd/6)"
-printf '%s  codegen-units=1\n' "${digest%% *}" >&6
-chmod 0644 /dev/fd/6
-exec 6<&-
+set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C
+fresh "$counted" 5
+tallied="$(stat -L -c %d:%i /dev/fd/5)"
+printf '%s  codegen-units=1\n' "${digest%% *}" >&5
+chmod 0644 /dev/fd/5
+exec 5< /dev/fd/5
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; aside="$(stat -c %d:%i -- "$earlier")"; }
+test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
-rm -f -- ${earlier:+"$earlier"}; earlier=
+if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
 mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-regular "$copy" "$kept" "$pair" "$copy.units" \
-  || { printf '%s, %s, %s or %s is no regular file\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
-counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
+owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \
+  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
+counts="$(sha256sum < /dev/fd/7)" && cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
 test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
-test "$(sha256sum < "$kept")" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
-cmp -s -- "$pair" - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
+test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
+cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
   || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
@@ -977,14 +1001,17 @@ copy of the lock file, where an entry stands at the receipt's name while the kin
 It takes the two digests from its own bytes outside the kind's directory: the working copy of the lock in
 the start tree, and the listing's output, hashed from the one stream that it stages. It stages both files
 through descriptors: it takes a fresh name for each with `mktemp -u` and creates the lock's staging file on
-descriptor 7 and the listing's on descriptor 8, each once, by the shell's open for writing under `set -C`.
+descriptor 7 and the listing's on descriptor 8, each once, by the shell's open for writing under `set -C`
+and under the umask 077, which it sets ahead of the open and restores behind it.
 That open creates the file where no entry stands at the name. Where a FIFO or a device stands there, or a
 link to one, it opens that entry; at every other entry, a regular file, a directory or another link, it
 ends the block with the shell's own message, so an entry planted at a staging name ahead of the open
 takes no write. The block then ends with a message where the file open on either
 descriptor is no regular file, where either staging name, read once without following a link, names
-another entry than that file, or where that file has a second name or holds a byte, since the open
-created it empty with one name; the check holds the name to the descriptor at the moment of that read.
+another entry than that file, or where that file has a second name, holds a byte or has another mode
+than 0600, since the open created it empty with one name at that mode; a default access control list on
+`$kind` gives the created file another mode and so ends the block there. The check holds the name to the
+descriptor at the moment of that read.
 Behind both checks it has `cp` write
 the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
 the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
@@ -1077,7 +1104,7 @@ checkout does not read clean, and where `target` in it is a symbolic link:
 trap '' PIPE XFSZ
 set -e -o pipefail
 shopt -u nocasematch
-set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root
+set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root made mated mask
 unset -n "${@:5}"
 unset -v "${@:5}"
 test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
@@ -1127,21 +1154,39 @@ name="$(printf '%s' "$rows" | wc -c)"
 test "$name" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }
 case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$held/$pair" >&2; false ;; esac
 rows="$(printf '%s' "${rows%x}")"
-name="$(sed -e 's/^[0123456789abcdef]\{64\}  //' <<<"$rows")"
+name="$(sed -e 's/^[0123456789abcdef]\{64\}  //' -e t -e 's/^/!/' <<<"$rows")"
 test "$name" = "$measure"$'\n'"$binder"
 given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)"
 test "$given" = "trees $trees"$'\n'"$rows"$'\n'"${rows%% *}  codegen-units=1"$'\n'x || {
   printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }
-set -C
-exec 7> "$into/$measure" 8> "$into/$binder" || { set +C; rm -f -- "$into/$measure" "$into/$binder"; false; }
-set +C
-test -f /dev/fd/7 && test -f /dev/fd/8 && cat -- "$held/$measure" >&7 && cat -- "$held/$binder" >&8 \
+owned() {
+  local found
+  test -n "$2" || return 1
+  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then
+    test "$found" = "$2" || return 1
+    return 0
+  fi
+  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2
+  return 1
+}
+dropped() {
+  if owned "$into/$measure" "$made"; then rm -f -- "$into/$measure"; fi
+  if owned "$into/$binder" "$mated"; then rm -f -- "$into/$binder"; fi
+}
+made= mated= mask="$(umask)"
+set -C; umask 077
+exec 7> "$into/$measure"
+test -f /dev/fd/7 && made="$(stat -L -c %d:%i /dev/fd/7)" || false
+exec 8> "$into/$binder" || { dropped; false; }
+umask "$mask"; set +C
+test -f /dev/fd/8 && mated="$(stat -L -c %d:%i /dev/fd/8)" && test "$(stat -L -c %a /dev/fd/7 /dev/fd/8)" = 600$'\n'600 \
+  && cat -- "$held/$measure" >&7 && cat -- "$held/$binder" >&8 \
   && chmod 0755 /dev/fd/7 /dev/fd/8 && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
-  rm -f -- "$into/$measure" "$into/$binder"; false; }
+  dropped; false; }
 cmp -s -- "$held/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
-  rm -f -- "$into/$measure" "$into/$binder"
+  dropped
   printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }
-printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$into/$binder"; false; }
+printf '%s  codegen-units=1\n' "${rows%% *}" || { dropped; false; }
 )
 ```
 
@@ -1169,22 +1214,31 @@ read's own and the one byte `x` behind it, and the block ends, with a message, w
 the count that `wc` prints, and the names that `sed` leaves of the rows, each into a variable ahead of its
 compare, so it ends where either program exits with another status than 0. It ends
 where the lock file is missing, and where the pair file holds anything but two rows, the measure copy's final name and then
-the binder's, each behind a SHA-256 value and two spaces; empty lines behind the second row end nothing
+the binder's, each behind a SHA-256 value and two spaces, so a row that carries no digest keeps a `!` ahead
+of its name in the names `sed` leaves and ends the block there; empty lines behind the second row end nothing
 below that bound. It copies both files into
-`$into` and takes the SHA-256 of each copy there. It creates each copy once under its name in `$into`, on
-descriptors 7 and 8, by the shell's open for writing under `set -C`, which ends the block at an entry put
+`$into` and takes the SHA-256 of each copy there. It creates each copy once under its name in `$into`, the
+measure copy on descriptor 7 and then the binder's on descriptor 8, each by the shell's open for writing
+under `set -C` and under the umask 077, which it sets ahead of the first open and restores to the caller's
+value behind the second, which ends the block at an entry put
 at either name behind its check of `into`, a link to a regular file or to a directory included; a FIFO or a
 device there, or one that a link there names, it opens as it finds it, and at a FIFO with no reader it
-waits, with the kind's lock held. It ends where the file open on either descriptor is no regular file, and it writes each copy
+waits, with the kind's lock held. It ends where the file open on either descriptor is no regular file.
+Behind each open it records the device and inode of the file on the descriptor where that file is a
+regular file: the open creates a regular file, and an entry it finds there is a FIFO or a device. It ends
+where either file has another mode than 0600, which the open gives a file it creates under that umask and
+which a default access control list on `into` changes, ahead of any write. It writes each copy
 with `cat` through its descriptor and sets both modes through `/dev/fd/7` and `/dev/fd/8`, so the target
-of a link put at a copy's name keeps its bytes and its mode. It ends, with both names in `$into` removed,
-where an open, a copy or a mode change fails or
-either digest is not the value the pair file names. Behind that check and under the same lock it compares the
+of a link put at a copy's name keeps its bytes and its mode. It ends where an open, a copy or a mode
+change fails or either digest is not the value the pair file names, and as it ends it removes each name
+in `$into` whose entry, read without following a link, is the file it recorded there. An entry that
+another party put at either name stands, and so does a name whose read fails: a second reader with the
+same `into`, whose exclusive create is refused at a name the first reader created, removes nothing. Behind that check and under the same lock it compares the
 count file `$held/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
-`codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
+`codegen-units=1`: it ends, with the copies it created removed and then a message, where the count file's bytes are not
 that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed
 rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last, and where that
-print fails it removes both copies and ends; it ignores SIGPIPE and SIGXFSZ from its first line, so a print
+print fails it removes the copies it created and ends; it ignores SIGPIPE and SIGXFSZ from its first line, so a print
 to a pipe whose reader has gone, or to a file past a file-size limit, is such a failure. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
 ahead of any name it makes from the value, where `trees` has another form, the empty value included. Its
@@ -1194,7 +1248,7 @@ directory under the block's working directory: the block puts `./` ahead of it, 
 It ends where that name is a symbolic link, and then resolves it once, with `cd -P` and `pwd -P`, to its
 physical path. Its checks, its copy, its `cd` for the digests and its cleanup name that one path, so a value
 that holds a link followed by `..` puts the copies and their digests in one directory. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask
-that strips execute bits; where that fails it removes both names and ends. Behind a pass the reader uses the two
+that strips execute bits; where that fails it removes the copies it created and ends. Behind a pass the reader uses the two
 files in `$into`, and a measured run takes the printed line for its notes.
 
 The block takes `receipt` as a required input and has one form. Ahead of the lock it ends where `receipt` is
@@ -1241,8 +1295,8 @@ copies. It ends, with a message, where `target` in the
 working directory is a symbolic link, since the launcher builds the tools under `target/tools` there.
 It starts the launcher by the working directory's physical path, in a subshell whose umask it first
 sets to keep the owner's read, write and search bits, so a build of the tools under a caller's umask
-that strips them makes directories its Cargo can enter; the copies and every other command of the
-block run under the caller's umask. The block holds its checkout to that checkout's own `HEAD` and
+that strips them makes directories its Cargo can enter; every command of the block but the two creates
+of the copies runs under the caller's umask. The block holds its checkout to that checkout's own `HEAD` and
 reads no commit id of its own: which commit that is stays the caller's.
 
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
@@ -1406,10 +1460,11 @@ as no pair.
   holds the whole listing. A block that ends between its staging and the lock file's rename removes each
   staging name that holds the file it staged there, by the device and inode it recorded from the file's
   descriptor behind `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
-  name the exclusive create was refused included. Where the lock file's rename returns a failure, the block
+  name the exclusive create was refused and a name whose read fails included. Where the lock file's rename returns a failure, the block
   removes `$kind/closure.txt` where that name holds the listing it staged and `$kind/start-form.lock`
   holds another entry or none, and leaves both final names where `$kind/start-form.lock` holds the lock
-  file it staged, as a rename that took effect and then reported a failure leaves them. A block that ends behind both renames
+  file it staged, as a rename that took effect and then reported a failure leaves them, or where the read
+  of `$kind/start-form.lock` fails. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
   receipt stands and the kind's two files are the ones it names. The next
   run of this block then ends at `git worktree add`, since the start tree
@@ -1531,7 +1586,8 @@ as no pair.
   the pair file, and in a first build the lock file and the listing) through a descriptor, and both blocks
   need `/dev/fd/<N>` to resolve, for the shell and for the commands it starts, as Linux's link to
   `/proc/self/fd` gives it. It takes each staging name with `mktemp -u` and creates the file once on a
-  descriptor, by the shell's open for writing under `set -C`: the open creates the file where no entry
+  descriptor, by the shell's open for writing under `set -C` and under the umask 077, which it sets ahead
+  of the open and restores to the caller's value behind it, so the open creates the file at mode 0600: the open creates the file where no entry
   stands at the name, opens a FIFO or a device that stands there or that a link there names, and ends the
   block with the shell's own message at every other entry, a regular file, a directory or another link. The
   open, each write through `/dev/fd/<N>` and the read-only open of an executable's copy below are opens of
@@ -1546,8 +1602,9 @@ as no pair.
   descriptor 9 and so releases the kind's lock; the final names stand as they stood. The function `fresh` then ends the block with
   the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
   which a FIFO or a device the open admitted is, where the staging name, read once without following a
-  link, names another entry than the descriptor's file, or where that file has a second name or a byte,
-  since the open created the file empty with one name. The check holds the name to the descriptor at the
+  link, names another entry than the descriptor's file, or where that file has a second name, a byte or
+  another mode than 0600, since the open created the file empty with one name at that mode; a default
+  ACL on `$kind` gives the created file another mode, so the block ends there. The check holds the name to the descriptor at the
   moment of that read. The block then writes the file and sets its mode through
   `/dev/fd/<N>`, which on Linux opens the descriptor's file again whatever entry the name then holds, or
   writes through the descriptor itself. The
@@ -1558,8 +1615,9 @@ as no pair.
   Behind `fresh` it records the device and inode of each file it stages from the file's descriptor, for the
   rollback and for the trap's removal of the staging names; it lists and probes the measure copy as
   `/dev/fd/7` and takes both copies' SHA-256 through `/dev/fd/7` and `/dev/fd/8`, so the probes and the
-  digests read the files the block wrote whatever entry the staging names then hold. The count file and
-  the pair file each close their descriptor ahead of the next file; a first build checks the lock file and
+  digests read the files the block wrote whatever entry the staging names then hold. The pair file stays
+  on descriptor 6 and the count file on descriptor 5, each opened again read-only through `/dev/fd/<N>`
+  behind its mode and held to the block's end; a first build checks the lock file and
   the listing ahead of either write and closes both descriptors together behind both modes, as the
   section "The kind's receipt" states. A link planted at a staging name therefore takes no byte and no
   mode change at its target: the open ends the block at a link to a regular file, to a directory or to no
@@ -1585,47 +1643,60 @@ as no pair.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
   read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
-  a link or as anything but a regular file. Where an earlier measure copy stands, the
-  block keeps it under a fresh name in `$kind` while it renames, and records the device and inode of the
-  entry at that fresh name. From the line ahead of that keep to the
+  a link or as anything but a regular file. Where an earlier measure copy stands, the block records its
+  device and inode from its final name and keeps it under a fresh name in `$kind` while it renames, by a
+  hard link, and ends, with a message and ahead of the renames, where that fresh name does not hold the
+  file whose device and inode it recorded, with the entry there left as it stands; behind both renames it removes the fresh name where that name
+  holds that file. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
   alone does not end bash while a child runs. Behind that rename and the
   trap's disarm it restores the twelve, ahead of the lines that print the digests, so a block held at its
   output ends at a signal. Where the block ends with the measure copy's final name holding the file it
-  wrote, by the device and inode it recorded, and the binder's final name holding no file it wrote, as a
+  wrote, by the device and inode it recorded, and the binder's final name holding another entry or none, as a
   binder rename that failed ahead of its effect, a measure rename that took effect and then reported a
   failure, or a
   binder staging name gone ahead of its rename leaves it, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. The trap puts back only an entry at the fresh name with
   the device and inode the keep recorded; where another entry stands there, the trap moves nothing and
-  leaves that entry and the new copy as they stand. Where putting it back
+  leaves that entry and the new copy as they stand. Each read of a name that the trap makes has three
+  outcomes: the name holds the file whose device and inode the block recorded, it holds another entry or
+  none, or the read failed. The function `owned` reads absence from a listing of the name's directory by
+  `find` that exits 0 and names no entry of that name, so it reads no message. Where the read of either
+  final name fails, the trap moves nothing and leaves both final names and the earlier measure copy under
+  its fresh name as they stand. Where putting it back
   fails too, the earlier measure copy stays in `$kind` under its fresh name; where the removal fails, the
   new copy stays under its final name; in each case the trap goes on to remove the staging files. Behind
   the put-back, whatever its status, and behind the rename of each staging file but the pair file and the
   first build's lock file, whose renames the trap's disarm follows, the block clears the variable that
-  holds the name. Ahead of its removal the trap clears each variable whose staging name holds another
-  entry than the file whose device and inode the block recorded for it, or holds no entry, so the trap removes no
+  holds the name. Ahead of its removal the trap clears each variable whose staging name, or the earlier
+  copy's fresh name, holds another entry than the file whose device and inode the block recorded for it,
+  holds no entry or cannot be read, so the trap removes no
   entry that another party puts at a name the block has vacated, by a rename that took effect and then
   reported a failure included, or at a name whose exclusive create was refused. Behind both renames the block
   renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and last the pair file
   `$kind/pair-<T>-<H>.sha256`, staged under a fresh name, which holds the pair's two digests in the form of
-  `sha256sum` with the two final names relative to `$kind`. Where either of those two renames fails, the
-  block ends with an error and the earlier pair file stands, whose check the new copy fails unless its bytes
-  equal the earlier copy's; the count file then stands as the earlier run or this one left it, and the block
+  `sha256sum` with the two final names relative to `$kind`. Where either of those two renames returns a
+  failure, the block ends with an error. Where the count file's rename returns one, or the pair file's
+  rename fails ahead of its effect, the earlier pair file stands, whose check the new copy fails unless its
+  bytes equal the earlier copy's; where the pair file's rename took effect and then reported a failure,
+  this run's pair file stands under its final name. The count file then stands as the earlier run or this one left it, and the block
   prints the count only after both renames succeed. The block of "Reading a pair" ends at a count file that
   is not the line of its measure copy's digest, so a count file left from another build's bytes passes no
   reader. Where the two final names and the pair file stand at a block's tail, the block takes the SHA-256
   of the two copies by their own names, compares that text with the pair file, says whether the earlier pair
   passes its check and goes on, since its renames replace the pair. It opens no name that a row of that file
   holds.
-- Behind the pair file's rename and the restore of the twelve signals the block reads the four final names
-  once more and ends, with a message and ahead of its digests and its receipt, where one of them is a link
-  or no regular file, where the count file is not the line of the probed digest, where the measure copy's
-  or the binder's final name holds other bytes than the SHA-256 the block took through its descriptor, and
-  where the pair file holds other bytes than its two rows. A staging name exchanged for a file of other
+- Behind the pair file's rename and the restore of the twelve signals the block reads each of the four
+  final names once more, without following a link, and ends, with a message and ahead of its digests and
+  its receipt, where one of them holds another entry than the file the block staged for it, by the device
+  and inode it recorded, or where that read fails. It then reads the four files through the descriptors
+  it holds, 7, 8, 6 and 5, and ends where the count file is not the line of the probed digest, where the
+  measure copy or the binder holds other bytes than the SHA-256 the block took through its descriptor, and
+  where the pair file holds other bytes than its two rows, so a link at a final name to a file of the same
+  bytes ends the block as well. A staging name exchanged for a file of other
   bytes, or for a link, between its write and its rename therefore ends the block with no receipt, though the renames have put
   that file under its final name; the probes ran the file the block wrote and no other. The compare says
   what the names held at that read alone: a file put under a final name behind it is a reader's to find,
