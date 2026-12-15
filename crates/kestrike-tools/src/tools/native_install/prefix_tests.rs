@@ -339,7 +339,13 @@ fn a_listing_that_fails_at_its_open_or_at_its_first_read_is_refused() {
 fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
     let scratch = Scratch::new("prefix-modes");
     let root = &scratch.0;
-    for name in ["mode-0300/lib", "mode-0600", "mode-0500", "mode-0555"] {
+    for name in [
+        "mode-0300/lib",
+        "mode-0600",
+        "mode-0500",
+        "mode-0555",
+        "empty",
+    ] {
         fs::create_dir_all(root.join(name)).unwrap();
     }
     let archive = root.join("mode-0300/lib/librte_net_stale.a");
@@ -356,16 +362,21 @@ fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
             eprintln!(
                 "a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it: this process \
                  lists a mode 0300 directory, as root does, so the modes bind nothing and the \
-                 four rows are skipped"
+                 five rows are skipped"
             );
             return;
         }
         let shown = root.display();
         let unwritable = "is no directory this user can search and write";
+        let permission_denied = io::Error::from_raw_os_error(libc::EACCES);
         let ahead = |head: &str| Answer::RefusedAhead(head.to_owned());
         for (name, answer) in [
             ("mode-0300", ahead("cannot be listed: ")),
             ("mode-0600/under", ahead("cannot be resolved: ")),
+            (
+                "mode-0600/../empty",
+                Answer::Refused(format!("cannot be resolved: {permission_denied}")),
+            ),
             (
                 "mode-0500",
                 Answer::Refused(format!(
@@ -383,7 +394,7 @@ fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
         }
     }
     assert_eq!(fs::read_to_string(&archive).unwrap(), "!<arch>\n");
-    for name in ["mode-0600", "mode-0500", "mode-0555"] {
+    for name in ["mode-0600", "mode-0500", "mode-0555", "empty"] {
         let mut entries = fs::read_dir(root.join(name)).unwrap();
         assert!(entries.next().is_none(), "{name}");
     }

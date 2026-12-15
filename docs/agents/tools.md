@@ -2991,7 +2991,8 @@ one line for a PREFIX outside this rule:
   `file/../empty`, therefore fails with `ENOTDIR` on every target, also where the C library's `realpath`
   simplifies `file/..` lexically and resolves the sibling `empty`. A spelling over the kernel's path
   limit, `PATH_MAX`, fails with `ENAMETOOLONG`, also where its resolved path is short, as `empty` with
-  `/.` repeated behind it.
+  `/.` repeated behind it. A `..` behind a directory the real user cannot search, as `locked/../empty`,
+  fails with `EACCES`, also where glibc's `realpath` resolves the sibling `empty`.
 
 `build` configures, installs, measures and records under the printed path. Where that path differs
 from PREFIX as spelled, `build-inputs.txt` ends with the line `prefix PREFIX resolves to PATH`. Neither
@@ -3008,8 +3009,9 @@ hold each acceptance and refusal on directories of their own. The rows of a list
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
 and a guard returns each mode to 0700 ahead of the scratch tree's removal. One case gives `resolved_by`
 the stand-in `lexical` in the place of `canonicalize`, which resolves `..` from the components of the
-path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case and the
-row of the spelling over the path limit fail on Linux where the lookup is taken out of `resolved_by`.
+path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case, the
+row of the spelling over the path limit and, where the modes bind, the row of a `..` behind the mode
+0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the build case of
