@@ -1193,13 +1193,31 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
 
 /// The reader opens the headers the two raw cases' own fixtures hold for the small workload and its seed 1,
 /// literal for literal: the volume's at a transfer that takes the large object whole and at half of it, and
-/// the wire's.
+/// the wire's. It refuses each of them where the digest is that of the small plan with its objects at a
+/// payload's edge, 16,336, 8,145, 241,011 and 8,192 bytes, which give the same datagrams and commands: the
+/// header a case writes where it ran by that plan under the small workload's tape.
 #[test]
 fn the_reader_opens_the_headers_the_raw_cases_fixtures_hold() {
     let small = Workload::read(SMALL.as_bytes()).unwrap();
     let members = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
     let planned =
         r#""plan_sha256":"e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5""#;
+    let edged =
+        r#""plan_sha256":"0496985ecac84e6a8d52b2ab81e83721624c3151e74a03b63500f0c00aeefbd1""#;
+    let small_plan = "object_bytes 8192 15743 241011 8076
+metadata_bytes 48 48 48 0
+population_objects 4
+volume_gib 1
+concurrency 2
+steady_s 1
+saturation_s 1
+raw_flush false
+";
+    let edged_plan = small_plan.replace("8192 15743 241011 8076", "16336 8145 241011 8192");
+    for (plan, member) in [(small_plan, planned), (edged_plan.as_str(), edged)] {
+        let digest = sha256::hex(plan.as_bytes());
+        assert_eq!(format!("\"plan_sha256\":\"{digest}\""), member);
+    }
     let volume = |transfer: u64, large: u64| {
         format!(
             "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{planned}}}}}\n"
@@ -1216,6 +1234,13 @@ fn the_reader_opens_the_headers_the_raw_cases_fixtures_hold() {
         let opened = Opened::open(which, header.as_bytes(), &small);
         let opened = opened.unwrap_or_else(|refused| panic!("{header}: {refused}"));
         assert_eq!((opened.seed(), opened.commit()), (1, COMMIT));
+        let stale = header.replace(planned, edged);
+        let refused = Opened::open(which, stale.as_bytes(), &small).err();
+        let refused = refused.expect("the header of the plan at a payload's edge is refused");
+        assert_eq!(
+            (refused.line, refused.reason.as_str()),
+            (1, "was run by another plan than the workload's")
+        );
     }
 }
 
@@ -1246,8 +1271,9 @@ fn a_volume_s_file_of_a_workload_that_asks_for_a_flush_is_refused() {
 /// A file names the plan its case ran by, as the last member of its header's `facts`: the SHA-256 of the plan
 /// file's bytes. The fixture file, whose digest is that of the plan the tool prints for the workload, is read.
 /// A file that was run by another plan is refused at line 1: a plan of other sizes that give the same datagrams
-/// and commands, a plan of another span of the volume, and a digest in other letters or of another type. A
-/// header that lacks the member, or holds it in another place, holds other facts.
+/// and commands, and a plan of another span of the volume. A member that is no digest of 64 lowercase
+/// hexadecimal digits, the workload's own in capitals among them, names no plan's digest. A header that lacks
+/// the member, or holds it in another place, holds other facts.
 #[test]
 fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
     let printed = "1da593d531c000154582eb17dae6c0603518126dbeeea5de3fb220375356f2a4";
@@ -1290,11 +1316,20 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
                 &changed(&text, 1, |line| Some(line.replacen(from, to, 1))),
             )
         };
-        for digest in [edged.clone(), wider.clone(), printed.to_uppercase()] {
+        for digest in [&edged, &wider] {
             let named = format!("\"plan_sha256\":\"{digest}\"");
             assert_eq!(with(&member, &named), (1, other.to_owned()), "{digest}");
         }
-        assert_eq!(with(&member, "\"plan_sha256\":7"), (1, other.to_owned()));
+        let formless = "names no plan digest of 64 lowercase hexadecimal digits";
+        for stated in [
+            format!("\"{}\"", printed.to_uppercase()),
+            format!("\"{}\"", &printed[1..]),
+            "7".to_owned(),
+        ] {
+            let named = format!("\"plan_sha256\":{stated}");
+            let refused = with(&member, &named);
+            assert_eq!(refused, (1, formless.to_owned()), "{stated}");
+        }
         assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
         let first = changed(&text, 1, |line| {
             let line = line.replacen(&format!(",{member}"), "", 1);

@@ -375,9 +375,12 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
         }
     };
     let printed = sha256::hex(plan::text(workload).as_bytes());
-    match word(planned) == Some(printed.as_str()) {
-        true => Ok(()),
-        false => Err("was run by another plan than the workload's".to_owned()),
+    match word(planned) {
+        Some(stated) if stated == printed => Ok(()),
+        Some(stated) if sha256::is_hex(stated) => {
+            Err("was run by another plan than the workload's".to_owned())
+        }
+        _ => Err("names no plan digest of 64 lowercase hexadecimal digits".to_owned()),
     }
 }
 
