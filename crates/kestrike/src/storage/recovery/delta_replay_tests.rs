@@ -1977,7 +1977,8 @@ impl Arm {
     /// # Errors
     ///
     /// The kept entries differ from the reference's untouched set in members or order: an untouched entry, the
-    /// possibly removed one included, is not kept, or an insert the hole lost or that lies behind it is kept.
+    /// possibly removed one included, is not kept, or an entry a whole record removes, an insert the hole lost or
+    /// one that lies behind it is kept.
     fn kept(self) -> Result<[usize; 3], String> {
         let base: Vec<CaptureEntry> = (0..3).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
         let chain = self.chain(&base);

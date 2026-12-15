@@ -870,11 +870,10 @@ fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UN
     }
 }
 
-/// A maker of suffix inserts over a checkpoint of `entries`: its insert `n` takes `key(n)`, the next slot no entry
-/// holds, at incarnation 1, and the one payload unit `n - first` units past the end of every entry's extents. For
-/// distinct `n` from `first` up whose keys no entry holds, no entry and no other insert of the maker shares its key,
-/// slot or unit.
-fn inserting(entries: &[CaptureEntry], first: u8) -> impl FnMut(u8) -> Record + '_ {
+/// A maker of suffix inserts over a checkpoint of `entries`: its insert takes the caller's `key(n)`, the next slot
+/// no entry holds, at incarnation 1, and the next payload unit past the end of every entry's extents. For distinct
+/// `n` whose keys no entry holds, no entry and no other insert of the maker shares its key, slot or unit.
+fn inserting(entries: &[CaptureEntry]) -> impl FnMut(u8) -> Record + '_ {
     let taken = |bits: &u64| {
         let extent = super::ExtentLocator::from_bits(*bits);
         extent.start_unit() + u64::from(extent.len_units())
@@ -882,10 +881,11 @@ fn inserting(entries: &[CaptureEntry], first: u8) -> impl FnMut(u8) -> Record + 
     let end = entries.iter().flat_map(|entry| &entry.extents).map(taken);
     let end = end.max().expect("the entries hold extents");
     let held: Vec<usize> = entries.iter().map(CaptureEntry::slot).collect();
-    let mut free = (0u64..).filter(move |&slot| !held.contains(&(slot as usize)));
+    let free = (0u64..).filter(move |&slot| !held.contains(&(slot as usize)));
+    let mut free = free.zip(end..);
     move |n| {
-        let slot = free.next().expect("a slot the writer left free");
-        let extent = super::ExtentLocator::new(end + u64::from(n - first), 1).unwrap();
+        let (slot, unit) = free.next().expect("a slot the writer left free");
+        let extent = super::ExtentLocator::new(unit, 1).unwrap();
         Record::Insert(CaptureEntry {
             key: key(n),
             allocation: slot << 32 | 1,
@@ -1042,7 +1042,7 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
     use super::super::super::recovery::delta::Block;
     use super::super::super::recovery::delta_tests::packed_at;
     let (store, entries, named, layout, session, _) = checkpointed(3);
-    let mut inserted = inserting(&entries, 10);
+    let mut inserted = inserting(&entries);
     let (a, b, c) = (inserted(10), inserted(11), inserted(12));
     let block = |lsn| Block {
         shard: shard(),
@@ -5684,7 +5684,7 @@ impl Written {
         let (store, rows, named, layout, session, _) =
             checkpointed_on(wide, 50, super::sim_tests::layout());
         assert_eq!(named.units, 3, "unit 0 and two data units");
-        let mut inserted = inserting(&rows, 60);
+        let mut inserted = inserting(&rows);
         let evicted = remove(&rows[5], Cause::Evict);
         let records = vec![inserted(60), evicted, inserted(61), inserted(62)];
         drop(inserted);
@@ -5859,7 +5859,8 @@ impl Given {
     /// The load a slot reader of the test decodes for the reader session `reader` from `prefix`, the medium's
     /// bytes, of what `self` names: one unit a read, as the attach reads, with the read `self.fault` names failed.
     /// The reader checks entries under the sibling module's limits, an entry cap of 1024, and the table reads the
-    /// suffix's first hole from this load alone.
+    /// suffix's first hole from this load alone. For a failed read that hole gives the block: its cause is this
+    /// reader's own failed read, and the attach's evidence of the cause is its report's unread and missed counts.
     fn decoded(&self, storage: &Storage<TestPlatform>, reader: u64, prefix: &[u8]) -> SlotLoad {
         let named = (&self.layout, self.named, &[self.suffix][..]);
         let unread = self.fault.map(|(at, _)| at);
@@ -5891,22 +5892,20 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     if shown.outcome != outcome {
         return Err(format!("the attach ends {:?}", shown.outcome));
     }
-    let installed = |entry: &&Identity| shown.installed.contains(entry);
-    let allocations = |entries: &[&Identity]| -> Vec<u64> {
-        entries.iter().map(|entry| entry.allocation).collect()
+    // The entries of `of` that `from` lacks, by allocation.
+    let lacking = |of: &[Identity], from: &[Identity]| -> Vec<u64> {
+        let lacks = of.iter().filter(|entry| !from.contains(entry));
+        lacks.map(|entry| entry.allocation).collect()
     };
-    let left: Vec<&Identity> = untouched.iter().filter(|entry| !installed(entry)).collect();
-    let outside = shown.installed.iter();
-    let outside: Vec<&Identity> = outside.filter(|entry| !untouched.contains(entry)).collect();
+    let left = lacking(&untouched, &shown.installed);
+    let outside = lacking(&shown.installed, &untouched);
     if !refuses && !(outside.is_empty() && left.is_empty()) {
         return Err(format!(
             "an open attach installs the untouched set alone: {} entries installed outside it, {} of its {} not \
-             installed, by allocation {:x?} and {:x?}",
+             installed, by allocation {outside:x?} and {left:x?}",
             outside.len(),
             left.len(),
-            untouched.len(),
-            allocations(&outside),
-            allocations(&left)
+            untouched.len()
         ));
     }
     let counts = [shown.resident, damage.len(), untouched.len(), left.len()];
@@ -6257,10 +6256,11 @@ const CASES: [Case; 26] = [
         }),
     },
     // The row's second clause. The layout caps the entries at the slot's own 50, so the slot passes the cap. The
-    // case's premises: with every read whole the history's final set of 52 refuses `Entries`, a drop, and so does
-    // the final set of 51 with the last suffix block outside the suffix. With that block inside the suffix and its
-    // read failed the final set is the same 51, and the `Entries` verdict yields to `Unreadable`. The case states
-    // the form of the failed read; no later read loads warm under this cap.
+    // case's premises: with every read whole the history's final set of 52 refuses `Entries`, a drop, and the
+    // final set of 51 with the last suffix block outside the suffix refuses `Entries` too. With that block inside
+    // the suffix and its read failed the final set is the same 51, and the `Entries` verdict yields to
+    // `Unreadable`. The case states the form of the failed read; under this cap an attach whose reads all succeed
+    // refuses `Entries`, the drop of the first premise.
     Case {
         row: "attach-unreadable",
         mark: Mark::Damage(Walk {
@@ -6269,7 +6269,8 @@ const CASES: [Case; 26] = [
                 given.layout.entries = 50;
                 let entries = MetadataOutcome::Unloadable(LoadRefusal::Entries);
                 let whole = written.attach(given);
-                assert!(whole.outcome == entries && whole.droppable, "the cap drops");
+                let drops = (whole.outcome, whole.droppable);
+                assert_eq!(drops, (entries, true), "the cap drops");
                 let mut short = *given;
                 (short.suffix.certified, short.suffix.end) = (3, 3);
                 assert_eq!(written.attach(&short).outcome, entries, "the cap binds");
