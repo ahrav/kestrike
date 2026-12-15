@@ -4652,6 +4652,7 @@
             "storage::volume::open::tests::every_variant_of_open_reason_has_one_sample_and_each_sample_prints_a_listed_code",
             "storage::volume::open::tests::negative_control_a_planted_second_code_of_one_name_fails_the_uniqueness_test",
             "storage::volume::open::tests::no_two_codes_print_one_name",
+            "storage::volume::open::tests::no_two_codes_print_one_name_beside_the_sequences_checks",
             "storage::volume::open::tests::the_row_guard_fails_on_a_code_with_no_row_and_on_a_row_whose_test_does_not_exist",
             "storage::volume::placement_tests::a_failed_unit_command_ends_once_and_leaves_the_metadata_open",
             "storage::volume::placement_tests::a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new_capture",
