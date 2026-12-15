@@ -10,7 +10,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::fixture::{Fixture, inotify_premise, make_fifo, mountinfo, not_run, release, run_body};
 use super::host::Host;
@@ -21,6 +21,12 @@ const REFUSED: Result<(), IdentityError> = Err(IdentityError::Unverifiable("conf
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const DESCRIPTORS: u32 = 1024;
+/// [`in_a_copy_by`] starts this reap timeout after `kill` returns, whatever
+/// `kill` returned.
+const COPY_REAP: Duration = Duration::from_secs(5);
+/// [`ended`] caps each sleep between two waits for a copy at this interval
+/// and at the time left to its deadline.
+const COPY_POLL: Duration = Duration::from_millis(10);
 
 pub(super) const NO_USER_NAMESPACE: i32 = 3;
 pub(super) const NO_ID_MAP: i32 = 4;
@@ -140,18 +146,80 @@ fn checked_under(root: &Path) -> i32 {
 }
 
 pub(crate) fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
-    let copy = unsafe { libc::fork() };
-    assert!(copy >= 0, "fork failed");
-    if copy == 0 {
-        let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
-        // SAFETY: `_exit` ends the copy before the harness's exit handlers
-        // run.
-        unsafe { libc::_exit(code.unwrap_or(101)) };
-    }
+    let copy = forked(run);
     let mut status = 0;
     // SAFETY: `status` is a valid, writable `c_int`, and `copy` is this
     // process's child.
     assert_eq!(unsafe { libc::waitpid(copy, &mut status, 0) }, copy);
+    exit_code(status)
+}
+
+/// [`in_a_copy_by`] runs `run` in a copy as [`in_a_copy`] does, with
+/// `until` as the deadline of its first wait. If that wait returns `None`,
+/// [`in_a_copy_by`] calls `kill` with `SIGKILL` and the positive process ID
+/// [`forked`] returned, starts the reap timeout [`COPY_REAP`] and panics.
+/// The copy remains unreaped when [`in_a_copy_by`] calls `kill`, so its
+/// positive process ID identifies the copy alone.
+pub(crate) fn in_a_copy_by(until: Instant, run: impl FnOnce() -> i32) -> i32 {
+    let copy = forked(run);
+    if let Some(status) = ended(copy, until) {
+        return exit_code(status);
+    }
+    // SAFETY: `kill` reads no memory. `copy` is positive and names this
+    // process's unreaped copy.
+    let killed = unsafe { libc::kill(copy, libc::SIGKILL) };
+    let reaped = match ended(copy, Instant::now() + COPY_REAP) {
+        Some(status) if libc::WIFSIGNALED(status) => {
+            format!("ended by signal {}", libc::WTERMSIG(status))
+        }
+        Some(status) => format!("exited {}", libc::WEXITSTATUS(status)),
+        None => "still unreaped".to_owned(),
+    };
+    panic!(
+        "the copy {copy} ran past its deadline: kill returned {killed}, and within {COPY_REAP:?} \
+         the copy was {reaped}"
+    )
+}
+
+/// Forks a copy of this process that runs `run` and exits with its code,
+/// or with 101 where `run` panics, and returns the copy's process ID,
+/// which is positive.
+fn forked(run: impl FnOnce() -> i32) -> libc::pid_t {
+    // SAFETY: the forked copy runs `run` and ends through `_exit`.
+    match unsafe { libc::fork() } {
+        0 => {
+            let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+            // SAFETY: `_exit` ends the copy before the harness's exit
+            // handlers run.
+            unsafe { libc::_exit(code.unwrap_or(101)) }
+        }
+        copy if copy > 0 => copy,
+        _ => panic!("fork failed: {}", io::Error::last_os_error()),
+    }
+}
+
+/// [`ended`] returns `Some(status)` once `waitpid` reaps `copy`, and `None`
+/// once a wait finds `copy` running and the clock has reached `until`. The
+/// caller must be the sole reaper of `copy`. Where the first `waitpid` of
+/// [`in_a_copy_by`] fails, the call panics before calling `kill`.
+fn ended(copy: libc::pid_t, until: Instant) -> Option<libc::c_int> {
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is a valid, writable `c_int`.
+        match unsafe { libc::waitpid(copy, &mut status, libc::WNOHANG) } {
+            0 => {}
+            found if found == copy => return Some(status),
+            _ => panic!("wait for the copy {copy}: {}", io::Error::last_os_error()),
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        thread::sleep(left.min(COPY_POLL));
+    }
+}
+
+fn exit_code(status: libc::c_int) -> i32 {
     assert!(libc::WIFEXITED(status), "the copy ended by a signal");
     match libc::WEXITSTATUS(status) {
         NO_USER_NAMESPACE => panic!("unshare(CLONE_NEWUSER) refused on this host"),
@@ -163,6 +231,54 @@ pub(crate) fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
 
 fn outcome_under(root: &Path) -> i32 {
     in_a_copy(|| checked_under(root))
+}
+
+#[test]
+fn a_copy_past_its_deadline_is_killed_by_its_process_id_and_reaped() {
+    exact_child::run(
+        "bind::configfs_pin_tests::a_copy_past_its_deadline_is_killed_by_its_process_id_and_reaped",
+        CHILD_DEADLINE,
+        || {
+            let soon = Instant::now() + Duration::from_secs(10);
+            assert_eq!(
+                in_a_copy_by(soon, || 7),
+                7,
+                "a copy that exits by its deadline"
+            );
+            let (mut reader, mut writer) = io::pipe().unwrap();
+            let started = Instant::now();
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                in_a_copy_by(started + Duration::from_millis(200), move || {
+                    writer.write_all(&std::process::id().to_ne_bytes()).unwrap();
+                    thread::sleep(CHILD_DEADLINE);
+                    0
+                })
+            }));
+            let took = started.elapsed();
+            let mut pid = [0; 4];
+            io::Read::read_exact(&mut reader, &mut pid).unwrap();
+            let pid = u32::from_ne_bytes(pid);
+            let text = match stopped {
+                Ok(code) => panic!("the copy past its deadline returned {code}"),
+                Err(payload) => *payload.downcast::<String>().unwrap(),
+            };
+            assert!(
+                text.starts_with(&format!(
+                    "the copy {pid} ran past its deadline: kill returned 0,"
+                )) && text.ends_with("the copy was ended by signal 9"),
+                "{text}"
+            );
+            assert!(took < Duration::from_secs(2) + COPY_REAP, "{took:?}");
+            let mut status = 0;
+            // SAFETY: `status` is a valid, writable `c_int`.
+            let found = unsafe { libc::waitpid(pid.cast_signed(), &mut status, libc::WNOHANG) };
+            assert_eq!(
+                (found, io::Error::last_os_error().raw_os_error()),
+                (-1, Some(libc::ECHILD)),
+                "the stopped copy is reaped"
+            );
+        },
+    );
 }
 
 #[test]

@@ -1675,7 +1675,7 @@ pub(super) fn body_ran(id: &str) -> String {
     format!("body ran {id}")
 }
 
-pub(super) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
+pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     let caller = std::thread::current();
     assert_eq!(
         caller.name(),
