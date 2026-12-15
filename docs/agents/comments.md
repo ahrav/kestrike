@@ -87,22 +87,45 @@ these readings:
   of the fuzzer's log pass by their form. A quoted frame of one symbol passes;
   the same words outside quotes are reported.
 
-The check passes two sets of files, which stand as they are until the chaos
-contract changes with its owner:
+The check leaves the tracker references of two sets of files unread. Their
+rewrite is decided with the chaos contract and its owner. A pass of the check
+approves no change to them: `chaos/approval-policy.md` says who may change a
+frozen path, and the other files change as any file does.
 
-- the chaos tree `chaos/`, the paths the chaos contract freezes outside it
-  (`frozen_paths` of `chaos/project.yaml`), and the chaos tools' recorded
-  cases (`crates/kestrike-tools/tests/chaos_recorded/` and
-  `crates/kestrike-tools/tests/chaos_contract_streams/`). A receipt binds its
-  ledger row and its evidence by digest, so a changed word there stales the
-  receipt, and only a campaign run makes another. A push that changes any
-  path under `chaos/` runs the contract check and the receipt replay, so the
-  campaign's interview, survey and loop records change with a chaos change.
+- the paths the chaos contract freezes (`frozen_paths` of
+  `chaos/project.yaml`, read from the tree the check scans), and the paths
+  the rule holds by name: the readiness claim `chaos/READINESS.md`, the
+  ledger `chaos/ledger.json`, the receipts `chaos/receipts/`, the run
+  evidence `chaos/runs/`, the judges' cases `chaos/tests/`, and the chaos
+  tools' recorded cases `crates/kestrike-tools/tests/chaos_recorded/` and
+  `crates/kestrike-tools/tests/chaos_contract_streams/`.
+  [The chaos guide](chaos.md#when-the-receipts-of-record-are-made-again)
+  states what a run receipt binds by digest and how the contract check
+  compares the claim. `chaos/tests/` and the two
+  directories of recorded cases are passed whole, the Rust cases and the
+  fixture guide in them included. The campaign's interview, survey and loop
+  records are read like any other file.
 - the `issue` member of the campaign supervisor's known-findings rows
   (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
   cases, and the example in `crates/campaign-supervisor/README.md`). The sweep
   status prints it and a frozen chaos judge reads it. Every other reference in
   those files is reported.
+
+A quotation written into a tracked file names the work as well. Where a
+quoted text, script or command holds a tracker reference, the name of the
+work in square brackets replaces the whole reference: the number with its
+`#`, its tracker word or its link. A number inside an identifier, a path or a
+run id is no reference and stays as quoted, and so do the words around the
+bracket. A sentence that introduces the quotation or stands beside it, or a
+dated note of the same record, says what the bracket holds.
+
+Name the work the text meant. A number names an item only within its own
+tracker, and this repository's history holds numbers of an earlier tracker
+too. Before a name replaces a reference, read the commit that first wrote the
+reference and the words around it against the title of the item, and take the
+name from the item those agree on. A reference that names the earlier
+repository belongs to that tracker. Where the item cannot be confirmed, state
+the fact the reference stood for and give no name.
 
 ## What to document
 

@@ -313,7 +313,7 @@
         "ks-no-fill-admitted-after-close"
       ],
       "runs_required": 2,
-      "status": "broken"
+      "status": "open"
     },
     {
       "id": "ks-reach-required-events",

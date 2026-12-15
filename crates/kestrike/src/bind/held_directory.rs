@@ -68,8 +68,8 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
-    /// The path names the held directory while `self` lives if procfs is mounted at `/proc` and the resolving
-    /// thread holds the descriptor at the same number.
+    /// The path names the held directory while `self` lives when the resolving thread can follow the link under
+    /// `/proc/thread-self/fd` and holds the descriptor at the same number.
     #[cfg(test)]
     pub(crate) fn anchored(&self) -> std::path::PathBuf {
         Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())

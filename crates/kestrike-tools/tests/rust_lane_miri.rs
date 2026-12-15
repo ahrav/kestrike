@@ -11,9 +11,10 @@ use kestrike_tools::json::{Value, parse};
 use kestrike_tools::selector::load_registry;
 use regex::Regex;
 
+use crate::plant_runner::roots::pinned_cargo;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{Lane, cancelled_workflow_pins};
+use crate::rust_lane::{Lane, STUB_CARGO, cancelled_workflow_pins};
 use crate::suite_with_selection::{member, texts};
 
 const HEADER: &str =
@@ -202,6 +203,24 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         ("CARGO_BUILD_JOBS", "4"),
         ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
         ("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock"),
+        ("CARGO_HOST_RUSTFLAGS", "--cfg x"),
+        ("CARGO_HOST_LINKER", "/elsewhere/ld"),
+        ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
+        ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "false"),
+        (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+            "/elsewhere/run",
+        ),
+        (
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
+            "/elsewhere/run",
+        ),
+        (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            "/elsewhere/ld",
+        ),
+        ("CARGO_TARGET_DIR", "/elsewhere/target"),
+        ("CARGO_ALIAS_MIRI", "test"),
         ("STUB_RUN_EXIT", "101"),
     ]);
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
@@ -209,13 +228,39 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     configure_corpus(&lane, &mut command, &corpus, false, &run);
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
+    let dump = lane.read("cargo-env-dump.txt");
+    let cleared = [
+        "CARGO_RESOLVER_LOCKFILE_PATH=",
+        "CARGO_HOST_",
+        "CARGO_UNSTABLE_",
+        "CARGO_TARGET_",
+        "CARGO_ALIAS_",
+    ];
+    let reached: Vec<_> = dump
+        .lines()
+        .filter(|line| cleared.iter().any(|family| line.starts_with(family)))
+        .filter(|line| !line.starts_with("CARGO_TARGET_DIR="))
+        .collect();
+    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
     let env = lane.read("evidence/miri-env.txt");
     let lines: Vec<_> = env.lines().collect();
-    assert_eq!(lines.len(), 3, "{env}");
+    assert_eq!(lines.len(), 4, "{env}");
     assert_eq!(lines[0], "CARGO_ENCODED_RUSTFLAGS=");
-    assert_eq!(lines[1], format!("MIRIFLAGS=-Zmiri-seed=0 {PROVENANCE}"));
+    let cache = format!(
+        "CARGO_TARGET_DIR={}/.cache/kestrike-target/",
+        lane.path("home").display()
+    );
+    let key = lines[1]
+        .strip_prefix(&cache)
+        .and_then(|rest| rest.strip_suffix("-miri"))
+        .expect("the lane's own target directory");
+    assert!(
+        Regex::new(r"\A[0-9a-f]{16}\z").unwrap().is_match(key),
+        "{env}"
+    );
+    assert_eq!(lines[2], format!("MIRIFLAGS=-Zmiri-seed=0 {PROVENANCE}"));
     let prefix = format!("MIRI_SYSROOT={}/miri-sysroot.", lane.dir().display());
-    let suffix = lines[2]
+    let suffix = lines[3]
         .strip_prefix(&prefix)
         .expect("fresh Miri sysroot path");
     assert!(Regex::new(r"\A\w+\z").unwrap().is_match(suffix), "{env}");
@@ -229,13 +274,9 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         miri.iter().all(|line| line.starts_with("encoded=[] ")),
         "{calls}"
     );
-    let dump = lane.read("cargo-env-dump.txt");
-    assert!(dump.lines().any(|line| line == lines[1]), "{dump}");
-    let lock: Vec<_> = dump
-        .lines()
-        .filter(|line| line.starts_with("CARGO_RESOLVER_LOCKFILE_PATH="))
-        .collect();
-    assert_eq!(lock, Vec::<&str>::new(), "{dump}");
+    for own in &lines[1..3] {
+        assert!(dump.lines().any(|line| line == *own), "{own}: {dump}");
+    }
     assert!(lane.read("evidence/failure.txt").contains("failed"));
     let recorded = lane.read("evidence/run.txt");
     assert!(
@@ -264,6 +305,241 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     );
     let selected = format!("{prefix}{EXACT} {failing} --test-threads=1");
     assert!(lines.contains(&selected.as_str()), "{replay}");
+}
+
+/// Bash passes a dotted name to child processes, and `${!CARGO_HOST_@}`, `${!CARGO_UNSTABLE_@}`,
+/// `${!CARGO_TARGET_@}` and `${!CARGO_ALIAS_@}` expand to shell identifiers alone, so a dotted
+/// name of each family survives the lane's `unset`.
+#[test]
+fn the_miri_lane_refuses_a_name_of_a_cleared_family_that_its_unset_leaves_in_the_environment() {
+    use std::os::unix::ffi::OsStrExt;
+    let rows: [(&str, &[u8]); 7] = [
+        ("CARGO_ALIAS_A.B", b"test"),
+        ("CARGO_TARGET_A.B_RUNNER", b"/elsewhere/run"),
+        ("CARGO_TARGET_A.B_RUNNER", b"\xff"),
+        ("CARGO_HOST_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"\xff"),
+        ("CARGO_PROFILE_A.B", b"\xff"),
+    ];
+    for (name, value) in rows {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        let mut command = step(&lane, "miri");
+        command.env(name, OsStr::from_bytes(value));
+        command.env("LC_ALL", "C.UTF-8");
+        command.env("STUB_ENV", lane.path("cargo-env.txt"));
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        assert_eq!(got.code, Some(1), "{name} {value:?}: {got:?}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!("{SURVIVED}\n"),
+            "{name} {value:?}"
+        );
+        assert_eq!(miri_calls(&lane), Vec::<String>::new(), "{name} {value:?}");
+    }
+}
+
+const SURVIVED: &str = "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock \
+                        file variables survived clearing";
+
+fn miri_calls(lane: &Lane) -> Vec<String> {
+    let calls = match fs::read_to_string(lane.path("cargo-env.txt")) {
+        Ok(calls) => calls,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => panic!("the stand-in's calls do not read: {error}"),
+    };
+    calls
+        .lines()
+        .filter(|line| line.split(' ').any(|word| word == "miri"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lane's `cargo` gives a `config get` call to the host's Cargo, without the toolchain word
+/// that rustup's `cargo` takes, and every other call to the stand-in. The host's Cargo merges the
+/// one file under the scratch `CARGO_HOME` with the files above the lane's directory. Each of
+/// the first three files changes what `cargo miri` runs and sets no variable of the lane's
+/// environment; the fourth defines an alias for a built-in command, and the lane goes on to
+/// `miri setup` and the corpus.
+#[test]
+fn a_configuration_file_in_the_cargo_home_that_shapes_the_run_ends_the_miri_lane_ahead_of_setup() {
+    let rows = [
+        (
+            "[target.'cfg(all())']\nrunner = \"/elsewhere/run\"\n",
+            Some("target"),
+        ),
+        ("[alias]\nmiri = \"test\"\n", Some("alias.miri")),
+        (
+            "[env]\nMIRIFLAGS = { value = \"-Zmiri-disable-stacked-borrows\", force = true }\n",
+            Some("env.MIRIFLAGS"),
+        ),
+        ("[alias]\nb = \"build\"\n", None),
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for (text, entry) in rows {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        let stand_in = lane.bin().join("cargo-stand-in");
+        executable(&stand_in, STUB_CARGO);
+        fs::remove_file(lane.bin().join("cargo")).expect("the stand-in at cargo is removed");
+        executable(
+            &lane.bin().join("cargo"),
+            &format!(
+                "#!/usr/bin/env bash\ncase \" $* \" in\n  *\" config get \"*)\n    \
+                 [[ $1 != +* ]] || shift\n    exec {} \"$@\" ;;\nesac\nexec {} \"$@\"\n",
+                shell_word(&pinned_cargo()),
+                shell_word(&stand_in)
+            ),
+        );
+        let (home, name) = lane
+            .tree()
+            .parent(Path::new("cargo-home/config.toml"), true)
+            .unwrap();
+        home.create(&name, text.as_bytes()).unwrap();
+        let mut command = step(&lane, "miri");
+        command.env("CARGO_HOME", lane.path("cargo-home"));
+        command.env("STUB_ENV", lane.path("cargo-env.txt"));
+        command.env("STUB_RUN_EXIT", "101");
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        let setups = miri_calls(&lane)
+            .iter()
+            .filter(|call| call.ends_with(" miri setup"))
+            .count();
+        let failure = lane.read("evidence/failure.txt");
+        match entry {
+            Some(entry) => {
+                ended.push((text, got.code, failure, miri_calls(&lane).len(), setups));
+                let refusal = format!(
+                    "bash scripts/tool.sh cargo-config check --directory . --toolchain \
+                     nightly-2026-07-27 --assigned CARGO_ENCODED_RUSTFLAGS --assigned \
+                     CARGO_TARGET_DIR refused: cargo-config: the cargo configuration sets \
+                     {entry}\n"
+                );
+                expected.push((text, Some(1), refusal, 0, 0));
+            }
+            None => {
+                ended.push((text, got.code, String::new(), 0, setups));
+                expected.push((text, Some(1), String::new(), 0, 1));
+                assert!(failure.contains("failed"), "{text}: {failure}");
+            }
+        }
+    }
+    assert_eq!(ended, expected);
+}
+
+#[test]
+fn a_failed_read_of_the_environment_or_of_miri_env_txt_ends_the_miri_lane_with_the_read_s_line() {
+    let real = "PATH=${PATH#*:}";
+    let grep = format!(
+        "#!/bin/bash\ncase \" $* \" in\n  *\" -zaE \"*) {real} grep \"$@\" | {real} grep -zav \
+         '^CARGO_UNSTABLE_A\\.B='; exit 2 ;;\nesac\n{real} exec grep \"$@\"\n"
+    );
+    let cat = format!(
+        "#!/bin/bash\ncase \"$*\" in\n  */miri-env.txt) {real} grep -v '^CARGO_UNSTABLE_A\\.B=' \
+         \"$@\"; exit 1 ;;\nesac\n{real} exec cat \"$@\"\n"
+    );
+    let rows = [
+        (
+            "grep",
+            grep,
+            "the lane could not read its environment into miri-env.txt for the check of the \
+             variables that survive clearing",
+        ),
+        (
+            "cat",
+            cat,
+            "the lane could not read miri-env.txt back for the check of the variables that \
+             survive clearing",
+        ),
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for (name, text, reason) in rows {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        executable(&lane.bin().join(name), &text);
+        let mut command = step(&lane, "miri");
+        command.env("CARGO_UNSTABLE_A.B", "1");
+        command.env("STUB_ENV", lane.path("cargo-env.txt"));
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        let failure = lane.read("evidence/failure.txt");
+        ended.push((name, got.code, failure, miri_calls(&lane).len()));
+        expected.push((name, Some(1), format!("{reason}\n"), 0));
+    }
+    assert_eq!(ended, expected);
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let mut command = step(&lane, "miri");
+    command.env("CARGO_UNSTABLE_A.B", "1");
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(lane.read("evidence/failure.txt"), format!("{SURVIVED}\n"));
+}
+
+#[test]
+fn a_startup_file_named_in_bash_env_runs_in_the_lane_s_own_shell_alone() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let startup = lane.path("startup.sh");
+    let text = "printf 'ran\\n' >> \"$STARTUP_RECORD\"\n\
+                export RUSTFLAGS='--cfg planted' CARGO_BUILD_RUSTFLAGS='--cfg planted'\n";
+    lane.tree()
+        .create(Path::new("startup.sh"), text.as_bytes())
+        .unwrap();
+    let mut command = step(&lane, "miri");
+    command
+        .env("BASH_ENV", &startup)
+        .env("ENV", &startup)
+        .env("STARTUP_RECORD", lane.path("startup-record.txt"))
+        .env("STUB_ENV", lane.path("cargo-env.txt"))
+        .env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"))
+        .env("STUB_RUN_EXIT", "101");
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(miri_calls(&lane).len(), 5, "{got:?}");
+    assert_eq!(lane.read("startup-record.txt"), "ran\n");
+    let dump = lane.read("cargo-env-dump.txt");
+    let restored = ["BASH_ENV=", "ENV=", "RUSTFLAGS=", "CARGO_BUILD_RUSTFLAGS="];
+    let reached: Vec<_> = dump
+        .lines()
+        .filter(|line| restored.iter().any(|name| line.starts_with(name)))
+        .collect();
+    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
+}
+
+#[test]
+fn a_bash_env_the_lane_cannot_unset_ends_the_lane_ahead_of_its_first_command() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let startup = lane.path("startup.sh");
+    lane.tree()
+        .create(Path::new("startup.sh"), b"readonly BASH_ENV\n")
+        .unwrap();
+    let mut command = step(&lane, "miri");
+    command
+        .env("BASH_ENV", &startup)
+        .env("STUB_ENV", lane.path("cargo-env.txt"));
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(2), "{got:?}");
+    let line = "rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would \
+                run the file it names\n";
+    assert!(got.stderr.ends_with(line), "{got:?}");
+    assert!(
+        !lane.path("cargo-env.txt").exists(),
+        "the stand-in Cargo ran"
+    );
+    assert!(
+        !lane.path("evidence").exists(),
+        "the lane made its evidence"
+    );
 }
 
 /// `refusal` is the opening of the lane's failure line for the control `id` at the exit `exit`.

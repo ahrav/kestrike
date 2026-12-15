@@ -700,6 +700,7 @@ pub enum WriteRefused {
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
     /// commit and entered no slot.
     Store(StoreError),
+    Lost,
 }
 
 /// Publishes `staged` with an exact-version compare-and-swap on `read`, which must show `own` and the `known`

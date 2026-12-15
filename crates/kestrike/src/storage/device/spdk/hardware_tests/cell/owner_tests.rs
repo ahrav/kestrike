@@ -1546,10 +1546,12 @@ fn a_publish_whose_file_sync_fails_behind_a_replaced_staging_entry_leaves_that_e
         let (published, reached) = scripted(vec![failed], observe, || {
             state::publish(dir, "record", b"two\n")
         });
+        let refused = published.expect_err("the scripted step fails");
+        let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
         assert_eq!(
-            published.map_err(|error| error.raw_os_error()),
-            Err(Some(libc::EIO)),
-            "{at:?}"
+            (refused.kind(), super::binding::installed_unsynced(&refused)),
+            (eio, at == RecordStep::DirectorySync),
+            "{at:?}: the kind and the writer's cause of an installed file left unsynced"
         );
         assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))), "{at:?}");
         assert!(planted.get().is_some(), "{at:?}: the file was planted");

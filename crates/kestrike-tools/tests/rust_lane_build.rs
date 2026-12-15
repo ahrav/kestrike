@@ -1192,7 +1192,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     let again = body(&script, "unheld_case");
     let second: u64 = first(
-        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact \\\n    "\$\{MOUNT_CASE\[@\]\}" --show-output > "\$EVIDENCE/unheld\.txt" 2>&1 \|\| code=\$\?\n"#,
+        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact \\\n    "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
         again,
     )[1]
         .parse()

@@ -76,6 +76,21 @@ fn the_projection_of_a_configuration_with_a_token_and_a_credentialed_proxy_holds
 }
 
 #[test]
+fn the_projection_keeps_the_alias_of_each_subcommand_a_lane_starts_and_no_other_alias() {
+    let rows = [
+        (
+            r#"{"alias":{"kani":"kani --x","miri":["test","--x"],"b":"build","miri-x":"test"}}"#,
+            r#"{"alias":{"kani":null,"miri":null}}"#,
+        ),
+        (r#"{"alias":{"miri":"test"}}"#, r#"{"alias":{"miri":null}}"#),
+        (r#"{"alias":{"b":"build","MIRI":"test"}}"#, "{}"),
+    ];
+    for (config, projection) in rows {
+        assert_eq!(written(&object(config)), projection, "{config}");
+    }
+}
+
+#[test]
 fn shaping_names_the_same_entries_for_a_configuration_and_its_projection() {
     let lse = format!(r#"{{"target":{LSE},"build":{{"jobs":2}},"env":{{"OTHER":"x"}}}}"#);
     let planted = holding_planted();

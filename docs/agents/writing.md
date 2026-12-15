@@ -8,7 +8,9 @@ nouns, and plain words. Remove filler, hype, stock phrases, fake friendliness,
 and statements about the act of explaining. Use headings and lists only when
 they improve scanning. State missing evidence instead of inventing certainty.
 Preserve quoted text, code, commands, paths, identifiers, logs, diffs, and JSON
-exactly. [The comment rules](comments.md) govern source comments.
+exactly. A quotation written into a tracked file follows
+[the tracker rule](comments.md#tracker-references) for a tracker reference it
+holds. [The comment rules](comments.md) govern source comments.
 
 ## Agent instructions
 

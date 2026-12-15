@@ -14,7 +14,7 @@ use crate::planted_support::{WORD, note, url};
 use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::tool::{host, peak_binary};
-use crate::rust_lane::{LIMIT, Lane, lock::LOCK_REASON};
+use crate::rust_lane::{LIMIT, Lane};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -136,7 +136,10 @@ fn a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record() {
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        format!("{LOCK_REASON}\n")
+        unsourced(
+            &head(&lane, &root),
+            "the sources the Quint lane builds differ from the commit:  M Cargo.lock"
+        )
     );
     assert!(lane.path("evidence/quint.argv").is_file());
     assert!(absent(&lane.path("evidence/quint.exit")));
@@ -376,6 +379,17 @@ fn rooted(lane: &Lane, installed: bool) -> PathBuf {
     rooted_at(lane, "root", installed)
 }
 
+const IDENTITY: [&str; 8] = [
+    "-c",
+    "user.name=case",
+    "-c",
+    "user.email=case@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=",
+];
+
 fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
     let root = lane.path(name);
     directory(&root.join("verification/quint"), 0o700);
@@ -383,6 +397,12 @@ fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
     fs::write(root.join("Cargo.lock"), "# tracked\n").expect("the lock file");
     fs::write(lane.path("gitconfig"), "").expect("the scratch configuration");
     git(lane, &root, &["init", "--quiet", "--template="]);
+    git(lane, &root, &["add", "Cargo.lock"]);
+    git(
+        lane,
+        &root,
+        &[&IDENTITY[..], &["commit", "--quiet", "-m", "lock"]].concat(),
+    );
     let supervisor = shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")));
     executable(
         &lane.bin().join("bash"),
@@ -1053,7 +1073,7 @@ fn the_tools_build_starts_from_sources_the_commit_holds() {
         assert_eq!(
             lane.read("evidence/failure.txt"),
             unsourced(
-                "",
+                &head(&lane, &root),
                 &format!("the sources the Quint lane builds differ from the commit: {mark} {path}")
             )
         );
@@ -1078,19 +1098,8 @@ fn the_tools_build_starts_from_sources_the_commit_holds() {
 fn committed(lane: &Lane, root: &Path) {
     written(&root.join("scripts/tool.sh"), "one\n");
     git(lane, root, &["add", "scripts/tool.sh"]);
-    let identity = [
-        "-c",
-        "user.name=case",
-        "-c",
-        "user.email=case@example.invalid",
-    ];
-    let unsigned = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath="];
     let commit = ["commit", "--quiet", "-m", "one"];
-    git(
-        lane,
-        root,
-        &[&identity[..], &unsigned[..], &commit[..]].concat(),
-    );
+    git(lane, root, &[&IDENTITY[..], &commit[..]].concat());
 }
 
 #[test]
@@ -1253,7 +1262,7 @@ fn the_tools_build_ends_at_a_root_cargo_config() {
         assert_eq!(
             lane.read("evidence/failure.txt"),
             unsourced(
-                "",
+                &head(&lane, &root),
                 "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
             ),
             "{linked}"
@@ -1276,7 +1285,7 @@ fn a_source_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_r
     assert_eq!(
         lane.read("evidence/failure.txt"),
         unsourced(
-            "",
+            &head(&lane, &root),
             "the sources the Quint lane builds differ from the commit: ?? \
              crates/kestrike/src/extra.rs"
         )

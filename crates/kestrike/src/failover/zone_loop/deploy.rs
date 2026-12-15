@@ -199,6 +199,7 @@ impl Deploy {
             deadline_us: self.deadline_us,
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
+        self.gate.sent(action.id);
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)
@@ -544,7 +545,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
                 warming: survey.status().holds.warm_up || unreported,
                 designating,
-                // The survey reads the records of the directory's shards alone.
+                // The survey reads the records of the directory's shards alone, so the gate refuses each `HostMove`
+                // with `Inventory`.
                 inventory: false,
             },
         }

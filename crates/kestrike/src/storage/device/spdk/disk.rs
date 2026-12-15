@@ -22,6 +22,7 @@ use sys::{
 use super::super::acceptance::{
     AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, mechanism,
 };
+use super::super::disk::LossLatch;
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
     SubmitRefusal,
@@ -43,7 +44,7 @@ use super::checks::{
     recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
-use super::limits::{Limits, LimitsError, NamespaceFacts};
+use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
@@ -298,6 +299,10 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     /// Host ID and key of the own Report record.
     own: Option<Pair>,
     state: State,
+    /// Each assignment of `State::Gone` to `state` is followed by a store of `true` to `loss` with `Ordering::Release`.
+    loss: LossLatch,
+    /// A pick sets `drained` to `true` only if its healthy poll reaps fewer entries than the effective budget, the driver remains `Running`, and no certified terminals remain.
+    drained: bool,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
     registered: Option<(usize, usize)>,
@@ -991,6 +996,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
             state: State::Running,
+            loss: LossLatch::default(),
+            drained: false,
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1359,6 +1366,8 @@ impl<N: Native> SpdkDisk<'_, N> {
                 key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
             }),
             state: State::Running,
+            loss: LossLatch::default(),
+            drained: false,
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1556,16 +1565,15 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Detaches the stopped controller after the registration that leased it
-    /// was undone. A nonzero `N::detach` result keeps the driver stopped and
-    /// its address reserved for a retry. On success, `detach` removes the
-    /// address from the attached set and releases the device lock.
+    /// was undone. When `N::detach` returns zero, `detach` removes the driver's
+    /// address from the process's attached set, releases the device lock and
+    /// drops the driver, and that drop frees the staging slots and any
+    /// log-page request.
     ///
     /// # Errors
     ///
     /// Calling `N::detach` requires a [`quiesce`](Disk::quiesce) result of [`QuiesceStatus::Stopped`] for the driver and a matching registration in `undone`. If either prerequisite fails, `detach` returns the driver in `Err`.
-    /// `Err` also holds the driver when `N::detach` returns
-    /// nonzero. Dropping the returned driver keeps the controller attached and
-    /// its device lock held until the process exits.
+    /// `Err` also holds the driver when `N::detach` returns a nonzero result. The returned driver is still stopped, its address stays in the attached set and it keeps the device lock.
     #[expect(
         clippy::result_large_err,
         reason = "a refused detach hands the driver back by value for a retry; boxing it would allocate on the teardown path"
@@ -1616,7 +1624,10 @@ impl<N: Native> SpdkDisk<'_, N> {
     fn failed(&mut self, event: ControllerEvent, code: Option<i32>) {
         self.event.get_or_insert(event);
         match self.state {
-            State::Running | State::Gone(None) => self.state = State::Gone(code),
+            State::Running | State::Gone(None) => {
+                self.state = State::Gone(code);
+                self.loss.latch();
+            }
             State::Gone(Some(_)) | State::Stopping | State::Stopped | State::Detached => {}
         }
     }
@@ -1688,12 +1699,14 @@ impl<N: Native> SpdkDisk<'_, N> {
             if start.elapsed() > deadline {
                 std::mem::forget(buffer);
                 self.state = State::Gone(None);
+                self.loss.latch();
                 return Err(CanaryError::Timeout);
             }
             self.pick_completions(&mut CompletionSink::new(&mut out, 1));
         }
         if out[0].status.classify(READ) != Classification::Success {
             self.state = State::Gone(None);
+            self.loss.latch();
             return Err(CanaryError::Status(out[0].status));
         }
         if buffer.bytes()[READ as usize..2 * READ as usize]
@@ -1701,6 +1714,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             .any(|&byte| byte != 0xa5)
         {
             self.state = State::Gone(None);
+            self.loss.latch();
             return Err(CanaryError::Guard);
         }
         self.registered = Some(registered);
@@ -2084,6 +2098,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) handle the
     /// admin queue.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.drained = false;
         if sink.remaining() == 0 || self.state == State::Detached {
             return;
         }
@@ -2100,7 +2115,8 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             // SAFETY: reads the controller's failure flag, which only a successful poll consults.
             let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
             self.latch_staged_event();
-            if certify::certifies(rc, failed) {
+            let healthy = certify::certifies(rc, failed);
+            if healthy {
                 self.staging().certify();
             } else {
                 self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
@@ -2108,7 +2124,17 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             if self.staging().certified() > 0 {
                 self.deliver(sink);
             }
+            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
+            let budget = limit.min(completion_cap(self.limits.io_queue_size));
+            self.drained = healthy
+                && self.state == State::Running
+                && u32::try_from(rc).is_ok_and(|reaped| reaped < budget)
+                && self.staging().certified() == 0;
         }
+    }
+
+    fn drained(&self) -> bool {
+        self.drained
     }
 
     fn service(&mut self) {
@@ -2117,6 +2143,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn lost(&self) -> bool {
         matches!(self.state, State::Gone(_))
+    }
+
+    fn loss_word(&self) -> Option<super::super::disk::LossWord> {
+        Some(self.loss.word())
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
