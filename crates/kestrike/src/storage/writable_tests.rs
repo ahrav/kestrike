@@ -2469,6 +2469,10 @@ fn abandoned_fill(header_released_early: bool) {
             );
             others.push(other);
         }
+        assert!(
+            !others.is_empty(),
+            "parked {parked}: premise: the storage grants reservations beside the held extent"
+        );
         drop(others);
         assert_eq!(dev.volume.write_sets(), 1, "the set outlives its fill");
         dev.control.release(header);

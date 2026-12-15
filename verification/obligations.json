@@ -984,7 +984,7 @@
       "controls": [
         {"test": "storage::writable_tests::negative_control_a_header_released_ahead_of_the_count_reads_no_held_right", "violation": "held to the last terminal"}
       ],
-      "reference": "the slot's count read through the live pool, the volume's count of write sets and the locator the reservation held, saved before the fill's first receive; the test reads the count of one right behind the first submit and ahead of any terminal as well; the loop takes reservations of one unit of body and ends at the storage's first refusal, whose kind the test does not read; the test does not read how many reservations the loop grants; the record miri-abandoned-fill-held-until-terminal runs the same test under the interpreter"
+      "reference": "the slot's count read through the live pool, the volume's count of write sets and the locator the reservation held, saved before the fill's first receive; the test reads the count of one right behind the first submit and ahead of any terminal as well; the loop takes reservations of one unit of body and ends at the storage's first refusal, whose kind the test does not read; the test requires that the loop grants a reservation; the record miri-abandoned-fill-held-until-terminal runs the same test under the interpreter"
     },
     {
       "id": "miri-publication-unwind-fixed-custody",
