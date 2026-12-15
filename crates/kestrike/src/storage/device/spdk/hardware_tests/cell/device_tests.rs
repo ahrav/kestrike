@@ -3642,15 +3642,21 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
         let records = under(&dir.join("soak-store"));
         assert!(!records.is_empty(), "premise: the store holds records");
         let covered = Rc::new(Cell::new(false));
+        let reports = Cell::new(0);
         let seen = std::cell::RefCell::new(Vec::new());
         let mounted = |root: &std::fs::File| -> std::io::Result<bool> {
             let fresh = refreshed(&seen, root)?;
-            Ok(covered.get() && fresh)
+            let reported = covered.get() && fresh;
+            reports.set(reports.get() + usize::from(reported));
+            Ok(reported)
         };
         let (at, seam) = (Rc::clone(&covered), Rc::clone(&covered));
+        let sync_open = SYNC_BEHIND_STAGING - 1;
         let observe: Box<dyn FnMut(RecordStep)> = match from {
             Covered::At(place) => at_steps(place..=place, move || at.set(true)),
-            Covered::Staged | Covered::Cleared => Box::new(|_| {}),
+            // The `Staged` cover ends when the directory sync behind the rename opens the state directory, so only the check between the rename and that sync reads it.
+            Covered::Staged => at_steps(sync_open..=sync_open, move || at.set(false)),
+            Covered::Cleared => Box::new(|_| {}),
         };
         let cover: Box<dyn FnOnce()> = Box::new(move || seam.set(true));
         match from {
@@ -3662,8 +3668,8 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
         let (removed, reached) = scripted(Vec::new(), observe, removal);
         let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
         assert!(
-            !unrun && covered.get(),
-            "premise: the reader changed: {case}"
+            !unrun && reports.get() == 1,
+            "premise: the reader reported one mount: {case}"
         );
         let steps = steps_of(reached);
         assert_eq!(steps, RETIREMENT[..=through], "{case}");
