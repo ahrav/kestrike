@@ -151,11 +151,19 @@ fn admitted(limit: Duration) -> bool {
         .is_some()
 }
 
-fn by_signal(signal: i32) -> u8 {
-    u8::try_from(128 + signal).unwrap_or(UNREAD)
+/// `by_signal` returns the exit code for a command that `signal` ended: 128 plus the signal's
+/// number, or [`UNREAD`] if the sum falls outside `0..=255`.
+pub(crate) fn by_signal(signal: i32) -> u8 {
+    128_i32
+        .checked_add(signal)
+        .and_then(|code| u8::try_from(code).ok())
+        .unwrap_or(UNREAD)
 }
 
-fn code(status: ExitStatus) -> u8 {
+/// `code` returns the exit code for `status`: the command's own exit code when it lies in
+/// `0..=255`, [`by_signal`] for the signal that ended the command, and [`UNREAD`] for every other
+/// status.
+pub(crate) fn code(status: ExitStatus) -> u8 {
     match (status.code(), status.signal()) {
         (Some(code), _) => u8::try_from(code).unwrap_or(UNREAD),
         (None, Some(signal)) => by_signal(signal),

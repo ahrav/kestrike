@@ -39,10 +39,7 @@ use std::time::{Duration, Instant};
 
 use super::{NAME, USAGE};
 use crate::process::{self, Environment, Held, INTERRUPT};
-use crate::tools::lane_supervise::{live, pinned, reporting};
-
-/// The tool reports `UNREAD` when it cannot read the child's termination status.
-const UNREAD: u8 = 125;
+use crate::tools::lane_supervise::{UNREAD, by_signal, code, live, pinned, reporting};
 
 /// The tool sends the child the first signal of `STOPS` that it did not inherit as ignored.
 const STOPS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
@@ -277,7 +274,7 @@ fn launched(
     signal: libc::c_int,
     name: &str,
 ) -> Launch {
-    let (done, finished) = match pipe() {
+    let (done, finished) = match io::pipe() {
         Ok(ends) => ends,
         Err(error) => return Launch::Failed(error),
     };
@@ -386,16 +383,6 @@ fn launched(
             thread::sleep(pause);
         }
     }
-}
-
-fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut ends = [0; 2];
-    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `pipe2` returned two open descriptors, and the returned values alone own them.
-    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
 /// `ready_now` treats any event on `fd` in a single zero-timeout poll as ready: the exit of the
@@ -903,24 +890,6 @@ fn reported(status: OwnedFd, code: u8) -> bool {
             false
         }
     }
-}
-
-fn code(status: ExitStatus) -> u8 {
-    let code = process::exit_code(status);
-    let code = if code < 0 {
-        128_i32.checked_sub(code)
-    } else {
-        Some(code)
-    };
-    code.and_then(|code| u8::try_from(code).ok())
-        .unwrap_or(UNREAD)
-}
-
-fn by_signal(signal: libc::c_int) -> u8 {
-    128_i32
-        .checked_add(signal)
-        .and_then(|code| u8::try_from(code).ok())
-        .unwrap_or(UNREAD)
 }
 
 fn refused(name: &str, reason: &str) -> u8 {
