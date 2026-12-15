@@ -946,6 +946,8 @@ enum Listing {
     Failed(&'static str),
     /// The lookup of PREFIX ends at this entry of the scratch root: the build stops and reports both paths.
     Unresolved(&'static str),
+    /// PREFIX holds a `.` or `..` component: the build stops and reports PREFIX.
+    Dotted,
 }
 
 /// `measure` hashes every archive under `PREFIX/lib`, so an empty starting PREFIX keeps earlier installs'
@@ -960,6 +962,9 @@ enum Listing {
 /// The build reports a PREFIX whose path runs through a self-referential link or an executable file.
 /// If mode 0600 denies the search of a directory, the build reports a PREFIX under that directory.
 /// If the user searches the mode 0600 directory, as root does, the build reaches `git clone`.
+/// A `..` behind a missing component names no entry until `mkdir -p` makes that component, and then
+/// names the directory above it. The build refuses a PREFIX with a `.` or `..` component before
+/// `git clone`.
 #[test]
 fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_failed_listing_or_lookup()
  {
@@ -1024,6 +1029,9 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
                  user can search",
                 root.join(ancestor).display()
             )],
+            Listing::Dotted => std::vec![std::format!(
+                "install.sh: {prefix} holds a `.` or `..` component; name PREFIX without one"
+            )],
         };
         assert!(!reached, "{prefix}: the refused build reached git clone");
         for part in refusal {
@@ -1051,6 +1059,8 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
             "line-feed-name/\n/under",
             Listing::Unresolved("line-feed-name/\n"),
         ),
+        ("missing/../hidden-entry", Listing::Dotted),
+        ("empty/.", Listing::Dotted),
     ] {
         let prefix = root.join(name);
         judged(&prefix, listing, built(&prefix));

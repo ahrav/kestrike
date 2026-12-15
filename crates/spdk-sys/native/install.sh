@@ -15,6 +15,9 @@
 # lineage measures this build's archives alone.
 # `build` lists an existing PREFIX before it clones, and refuses one whose
 # listing fails or shows an entry.
+# `build` refuses a PREFIX with a `.` or `..` component before it looks PREFIX
+# up: a `..` behind a missing component names the directory above that
+# component once `mkdir -p` makes it.
 # If both `-e` and `-L` fail for PREFIX or MIDR_EL1, `build` treats the path
 # as absent when the nearest existing ancestor is a directory the build user
 # can search. Under any other ancestor `build` stops before it clones.
@@ -264,6 +267,9 @@ build() (
       --prefix=*|--libdir=*) die "the configure option $option moves the installation away from PREFIX" ;;
     esac
   done
+  case /$prefix/ in
+    */./*|*/../*) die "$prefix holds a \`.\` or \`..\` component; name PREFIX without one" ;;
+  esac
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
   # `build` can infer that PREFIX is empty from an empty listing only when `ls` succeeds. `ls -q` writes a line feed
   # of a name as `?`, so a name made of line feeds survives the command substitution.
