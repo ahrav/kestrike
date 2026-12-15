@@ -258,7 +258,7 @@ fn unit_path(path: &Path) -> bool {
 }
 
 fn listable(unit: &str) -> bool {
-    !unit.contains(':') && unit_path(Path::new(unit))
+    !unit.contains([':', '\0']) && unit_path(Path::new(unit))
 }
 
 /// `counted` accepts byte totals achievable with `rows` rows: each row adds from 1 to `ROW_BYTES_MAX` bytes to

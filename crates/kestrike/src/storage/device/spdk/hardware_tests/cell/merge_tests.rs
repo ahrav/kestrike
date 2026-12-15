@@ -4663,6 +4663,10 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
         let mut record = merged.clone();
         record["units"][at]["state"] = run.into();
         changed.push((format!("unit {}'s state of the run's directory", at + 1), record));
+        let mut record = merged.clone();
+        let state = record["units"][at]["state"].as_str().unwrap();
+        record["units"][at]["state"] = format!("{state}\u{0}").into();
+        changed.push((format!("unit {}'s state holding a NUL", at + 1), record));
     }
     for (name, record) in changed {
         assert_ne!(record, merged, "{name}");
