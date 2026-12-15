@@ -86,7 +86,7 @@
 //!   one that no tick read delivers nothing.
 //! - COMPLETE: a wave's install fixes the wave's membership ([`Gate::members_of`]). A shard is a member when its
 //!   owner is a listed host of the wave's color. The install reads the owner from the tick's record of the shard,
-//!   or from the shard's baseline when the tick holds no record of the shard, and adds the owed members a rebuild
+//!   or from the shard's baseline when the tick holds no record of the shard, and adds the members a rebuild
 //!   restored for the release and the color. A renewed authorization of the installed wave keeps the membership.
 //!   Each member has one host that owes its restart: the owner the install read, then the owner of each later
 //!   tick that lists the member under a host of the wave's color ([`Gate::follow`]). A member is complete when
@@ -1257,7 +1257,7 @@ pub struct Canary {
 }
 
 /// [`Gate::members`] returns what a successor takes of one release beside the action log, for [`Gate::rebuild`]:
-/// the owed members of each color of the release, and the release's canary where [`Canary`] describes it.
+/// the members of each unfinished color of the release, and the release's canary where [`Canary`] describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Members {
     pub release: u64,
@@ -2438,7 +2438,7 @@ impl Gate {
     }
 
     /// Each `(host, shard)` for which the host holds a restart of `release` with full evidence, in one pass of
-    /// the actions: the one rule by which a member is complete, for [`Gate::owed`] and for the owed members
+    /// the actions: the one rule by which a member is complete, for [`Gate::owed`] and for the record of members
     /// [`Gate::members`] hands a successor. A member is complete when the set holds its shard under the host
     /// that owes its restart.
     fn restarted(&self, release: u64) -> BTreeSet<(Host, Shard)> {
