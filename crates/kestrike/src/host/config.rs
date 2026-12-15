@@ -6,11 +6,16 @@
 //! - REFUSE-BEFORE-ACCESS: [`Config::load`] takes a path and holds no disk, store or port, so each refusal returns
 //!   before any device or store access.
 //! - NAMED-NOT-QUOTED: a refusal of the loader's own rules names the key or the line number it stopped at and
-//!   holds no text of the file. A constructor's refusal is carried as the constructor returns it, with the
-//!   numbers that constructor compared.
+//!   holds no text of the file; a file rule's refusal of the directories above the file names the path that
+//!   failed. A constructor's refusal is carried as the constructor returns it, with the numbers that constructor
+//!   compared, beside the keys whose values the loader handed it.
+//! - FORMAT-FIRST: the file's first line is cut from its bytes and judged alone, so a file of another format is
+//!   refused as its format whatever its other bytes hold. Every later line is judged by itself: a value that is
+//!   no text is refused by its key.
 //! - ONE-BODY-A-RULE: each cross-field rule is its constructor's, [`ReservationLimits::new`], [`Bounds::new`],
-//!   [`ReservationLimits::agrees_with`] and [`Periods::new`]. The loader adds the file rules, the format line,
-//!   presence, repetition and each value's type.
+//!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
+//!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition and each
+//!   value's type.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -22,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, named_volatile};
+use crate::bind::{Mappings, named_volatile, private_state_dir};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
@@ -37,11 +42,14 @@ const FORMAT: &str = "1";
 /// every caller of the crate passes.
 pub const RESERVATION_COMMANDS: u32 = 2;
 
-/// Why a file was refused before its text was parsed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a file was refused before its lines were read.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {
     /// The path is not absolute.
     Relative,
+    /// Another user than root and the process's can write a directory above the file, or retarget an entry the
+    /// path's resolution reads: the first such path, as [`private_state_dir`] returns it for the file's parent.
+    Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
     /// The file cannot be opened.
@@ -56,19 +64,24 @@ pub enum FileError {
     Size,
     /// The read failed, or returned fewer bytes than the opened file held or more than [`FILE_BYTES`].
     Read,
-    /// The bytes are not UTF-8.
-    Text,
 }
 
-/// The text of the file at the absolute `path`: a regular file of root or of the process's user, closed to group
-/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link. The loader names the file
-/// with an open that opens nothing of it, judges its kind there and reads through that descriptor, so neither a
-/// refusal nor a load opens a device node or another special file, whatever the path names by then. The rules
-/// cover the file and its own name; who may write the directories above it is the operator's to hold.
-pub(super) fn read(path: &Path) -> Result<String, FileError> {
+/// The bytes of the file at the absolute `path`: a regular file of root or of the process's user, closed to group
+/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link, in a directory that
+/// passes [`private_state_dir`], so no other user can give the file's name, or a name above it, to another
+/// file. The loader names the file with an open that opens nothing of it, judges its kind there and reads
+/// through that descriptor, so neither a refusal nor a load opens a device node or another special file,
+/// whatever the path names by then.
+pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
+    let user = fs::metadata("/proc/self")
+        .map_err(|_| FileError::Owner)?
+        .uid();
+    // The root directory has no parent and is no regular file.
+    let above = path.parent().ok_or(FileError::Kind)?;
+    private_state_dir(above, user).map_err(FileError::Above)?;
     // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
     // link it holds the link itself.
     let named = OpenOptions::new()
@@ -83,9 +96,6 @@ pub(super) fn read(path: &Path) -> Result<String, FileError> {
     if !kind.is_file() {
         return Err(FileError::Kind);
     }
-    let user = fs::metadata("/proc/self")
-        .map_err(|_| FileError::Owner)?
-        .uid();
     // The held descriptor's entry under `/proc/self/fd` opens the regular file the look judged and no other.
     let held = PathBuf::from(format!("/proc/self/fd/{}", named.as_raw_fd()));
     // `read_opened` asks `accept` about a regular file and no other, so `Kind` stands until it asks.
@@ -96,12 +106,20 @@ pub(super) fn read(path: &Path) -> Result<String, FileError> {
             admitted.is_ok()
         })
     });
-    let bytes = read.map_err(|error| match admitted {
+    read.map_err(|error| match admitted {
         Ok(()) => FileError::Read,
         Err(refusal) if error.kind() == io::ErrorKind::InvalidData => refusal,
         Err(_) => FileError::Open,
-    })?;
-    String::from_utf8(bytes).map_err(|_| FileError::Text)
+    })
+}
+
+/// The lines of `bytes`, as `str::lines` cuts a text: at each line feed, without the carriage return ahead of
+/// it, and with no empty line behind a final line feed.
+pub(super) fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    body.split(|byte| *byte == b'\n')
+        .filter(move |_| !bytes.is_empty())
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
 }
 
 /// The file rules over an opened regular file's owner, mode and length, for a process of `user`.
@@ -126,29 +144,31 @@ pub enum Key {
 }
 
 /// Why a configuration was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
     File(FileError),
-    /// The first `format` line names another format than this reader's.
+    /// The file's first line is a `format` line of another format than this reader's.
     Format,
     /// The line at this number, counted from 1, holds no `=`.
     Line(usize),
     /// The line at this number, counted from 1, names a key outside the format.
     Unknown(usize),
     Repeated(Key),
+    /// The key has no line; for `format`, the file's first line is no `format` line.
     Missing(Key),
-    /// The key's value is outside its type.
+    /// The key's value is outside its type, a value that is no text among them.
     Value(Key),
-    /// Of `registrant_max`, `report_deadline_us` and `preempt_deadline_us`.
-    Limits(ReservationLimitsError),
-    /// Of the six bounds.
-    Bounds(BoundsError),
+    /// [`ReservationLimits::new`] refused the values of these keys.
+    Limits(&'static [Key], ReservationLimitsError),
+    /// [`Bounds::new`] refused the values of these keys.
+    Bounds(&'static [Key], BoundsError),
     /// The reservation limits and the bounds disagree on one of these two keys. One key of the file feeds both
     /// sides of each, so no file reaches this refusal: it holds the loader to passing both constructors the
     /// same two values.
     Disagree([Key; 2]),
-    /// Of the four periods under the bounds.
-    Periods(PeriodRefusal),
+    /// [`Periods::new`] refused the values of these keys: the four periods, under the bounds of the six keys
+    /// behind them.
+    Periods(&'static [Key], PeriodRefusal),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -164,8 +184,8 @@ pub struct Config {
     /// The absolute state directory, by its text outside `/run` and `/var/run` and with no `..` component. A
     /// link or a mount that leads under either root is the owner lock's directory check to refuse.
     pub state: PathBuf,
-    /// The absolute path of the principal key file. The key source holds the file to the file rules; the
-    /// directories above it are the operator's to hold.
+    /// The absolute path of the principal key file. The key source holds the file, and the directories above
+    /// it, to the file rules.
     pub keys: PathBuf,
     /// The owner endpoint's identifier.
     pub endpoint: u32,
@@ -232,6 +252,37 @@ const AGREED: [Key; 2] = [
     Key::Field("report_deadline_us"),
 ];
 
+/// The keys whose values the loader hands [`ReservationLimits::new`].
+const LIMITS: [Key; 3] = [
+    Key::Field("registrant_max"),
+    Key::Field("report_deadline_us"),
+    Key::Field("preempt_deadline_us"),
+];
+
+/// The keys whose values the loader hands [`Bounds::new`].
+const BOUNDS: [Key; 6] = [
+    Key::Field("registrant_max"),
+    Key::Field("retry_max"),
+    Key::Field("window_us"),
+    Key::Field("report_deadline_us"),
+    Key::Field("report_period_us"),
+    Key::Field("clock_error_us"),
+];
+
+/// The keys whose values the loader hands [`Periods::new`]: the four periods, then the keys of the bounds.
+const PERIODS: [Key; 10] = [
+    Key::Field("view_us"),
+    Key::Field("listing_us"),
+    Key::Field("store_deadline_us"),
+    Key::Field("listing_deadline_us"),
+    BOUNDS[0],
+    BOUNDS[1],
+    BOUNDS[2],
+    BOUNDS[3],
+    BOUNDS[4],
+    BOUNDS[5],
+];
+
 /// One field of the table: its key and the value the file gives it.
 type Field<'t> = (&'static str, Option<&'t str>);
 
@@ -285,33 +336,53 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
     }
 }
 
-/// The value of each field of [`FIELDS`] and of each `client.<n>` the text holds.
+/// The value of each field of [`FIELDS`] and of each `client.<n>` the file holds.
 type Lines<'t> = ([Option<&'t str>; FIELDS.len()], BTreeMap<u16, &'t str>);
 
-/// Splits `text` into its fields once its `format` line names [`FORMAT`].
-fn lines(text: &str) -> Result<Lines<'_>, ConfigError> {
-    // A file of another format can name keys outside this one, so its format is read before its keys.
-    match text.lines().find_map(|line| line.strip_prefix("format=")) {
+/// Where a key's value is kept: the place of a field in [`FIELDS`], or a client's number.
+#[derive(Clone, Copy)]
+enum Slot {
+    Field(usize),
+    Client(u16),
+}
+
+/// The slot the bytes ahead of a line's `=` name, `None` for bytes that are no key of the format.
+fn slot(key: &[u8]) -> Option<Slot> {
+    let key = std::str::from_utf8(key).ok()?;
+    match key.strip_prefix("client.") {
+        Some(peer) => peer.parse().ok().map(Slot::Client),
+        None => (FIELDS.iter().position(|field| *field == key)).map(Slot::Field),
+    }
+}
+
+/// Splits the file's bytes into its fields once its first line names [`FORMAT`].
+fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
+    let mut lines = lines_of(bytes).enumerate();
+    // A file of another format can name keys outside this one and hold bytes that are no text, so its first
+    // line is judged alone, ahead of every other byte.
+    let first = lines
+        .next()
+        .and_then(|(_, line)| line.strip_prefix(b"format="));
+    match first {
         None => return Err(ConfigError::Missing(Key::Field("format"))),
-        Some(FORMAT) => {}
+        Some(format) if format == FORMAT.as_bytes() => {}
         Some(_) => return Err(ConfigError::Format),
     }
     let mut fields = [None; FIELDS.len()];
+    fields[0] = Some(FORMAT);
     let mut clients = BTreeMap::new();
-    for (at, line) in text.lines().enumerate() {
-        let (key, value) = line.split_once('=').ok_or(ConfigError::Line(at + 1))?;
-        let unknown = ConfigError::Unknown(at + 1);
-        let (repeated, key) = match key.strip_prefix("client.") {
-            Some(peer) => {
-                let peer = peer.parse().map_err(|_| unknown)?;
-                (clients.insert(peer, value).is_some(), Key::Client(peer))
-            }
-            None => {
-                let index = FIELDS.iter().position(|field| *field == key);
-                let index = index.ok_or(unknown)?;
-                let repeated = fields[index].replace(value).is_some();
-                (repeated, Key::Field(FIELDS[index]))
-            }
+    for (at, line) in lines {
+        let cut = line.iter().position(|byte| *byte == b'=');
+        let cut = cut.ok_or(ConfigError::Line(at + 1))?;
+        let slot = slot(&line[..cut]).ok_or(ConfigError::Unknown(at + 1))?;
+        let key = match slot {
+            Slot::Field(index) => Key::Field(FIELDS[index]),
+            Slot::Client(peer) => Key::Client(peer),
+        };
+        let value = std::str::from_utf8(&line[cut + 1..]).map_err(|_| ConfigError::Value(key))?;
+        let repeated = match slot {
+            Slot::Field(index) => fields[index].replace(value).is_some(),
+            Slot::Client(peer) => clients.insert(peer, value).is_some(),
         };
         if repeated {
             return Err(ConfigError::Repeated(key));
@@ -340,17 +411,18 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// In order: `File` for a file the file rules refuse; `Missing` for a text with no `format` line and `Format`
-    /// for one whose first names another format; at the first offending line `Line`, `Unknown` or `Repeated`;
-    /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
-    /// clients behind `port`; then `Limits`, `Bounds` and `Periods` from the constructors. No file returns
+    /// In order: `File` for a file the file rules refuse; `Missing` for a file whose first line is no `format`
+    /// line and `Format` for one whose first line names another format; at the first offending line behind it
+    /// `Line`, `Unknown`, `Value` for a value that is no text, or `Repeated`; `Missing` or `Value` for the first
+    /// field in the table's order that is absent or outside its type, the clients behind `port`; then `Limits`,
+    /// `Bounds` and `Periods` from the constructors, each with the keys it was handed. No file returns
     /// `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
 
-    fn parse(text: &str) -> Result<Self, ConfigError> {
-        let (fields, clients) = lines(text)?;
+    fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
+        let (fields, clients) = lines(bytes)?;
         let [
             _,
             state,
@@ -410,7 +482,7 @@ impl Config {
             report_deadline_us,
             preempt_deadline_us,
         )
-        .map_err(ConfigError::Limits)?;
+        .map_err(|refusal| ConfigError::Limits(&LIMITS, refusal))?;
         let bounds = Bounds::new(
             registrant_max,
             retry_max,
@@ -419,10 +491,10 @@ impl Config {
             report_period_us,
             clock_error_us,
         )
-        .map_err(ConfigError::Bounds)?;
+        .map_err(|refusal| ConfigError::Bounds(&BOUNDS, refusal))?;
         agreed(limits, &bounds)?;
-        let periods =
-            Periods::new(&bounds, view_us, listing_us, deadlines).map_err(ConfigError::Periods)?;
+        let periods = Periods::new(&bounds, view_us, listing_us, deadlines)
+            .map_err(|refusal| ConfigError::Periods(&PERIODS, refusal))?;
         Ok(Self {
             state,
             keys,

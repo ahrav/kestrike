@@ -76,7 +76,7 @@ impl Drop for Setup {
     }
 }
 /// `states` prepares the parent of the test cases' scratch directories for `owner`.
-fn states(owner: u32) -> PathBuf {
+pub(crate) fn states(owner: u32) -> PathBuf {
     let states = std::env::var_os("HOME")
         .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
         .join(".tmp/kestrike-authority-tests");

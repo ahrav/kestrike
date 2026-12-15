@@ -4,7 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::{KeysError, PrincipalKeys};
@@ -12,13 +12,6 @@ use crate::host::config::FileError;
 use crate::host::config::tests::Scratch;
 use crate::net::{KEY_LEN, KeyError, KeyRing, PeerId};
 use crate::storage::EngineBudget;
-
-/// A refusal is `Copy` and `'static`: it owns no heap buffer and borrows nothing of a key file. The table's
-/// check of each loaded refusal's `Debug` text against the key text its row wrote is what shows the keys absent.
-const _: fn() = || {
-    fn owns_no_buffer<T: Copy + 'static>() {}
-    owns_no_buffer::<KeysError>();
-};
 
 /// The key of `principal`: the byte at place `i` holds the principal's number plus `i`, so a decoder that puts a
 /// digit pair in another place returns another key.
@@ -109,6 +102,11 @@ fn rows() -> Vec<Row> {
         ),
         malformed("a key behind a sign", format!("+{}", &digits(12)[1..])),
         malformed("no key", String::new()),
+        row(
+            "a malformed key of a principal outside the configuration",
+            valid() + &format!("13={}\n", &digits(13)[1..]),
+            KeysError::Line(3),
+        ),
         ring(
             "a repeated principal",
             valid() + &line(11),
@@ -175,7 +173,7 @@ fn refuses_each_row(load: Load) {
         let written = scratch.entries();
         let loaded = load(&path, row.peers, row.put);
         assert!(
-            matches!(loaded, Err(error) if error == row.error),
+            matches!(&loaded, Err(error) if *error == row.error),
             "{}: loaded {loaded:?}, expected the refusal {:?}",
             row.name,
             row.error
@@ -269,8 +267,8 @@ fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
     assert!(PrincipalKeys::load(&path, &PEERS, &[]).is_ok());
 }
 
-/// The key file is read under the configuration file's rules: a relative path and a link are refused as the
-/// configuration's are.
+/// The key file is read under the configuration file's rules: a relative path, a link and a directory that its
+/// group can write are refused as the configuration's are.
 #[test]
 fn a_key_file_is_read_under_the_configuration_files_rules() {
     let scratch = Scratch::new("owner-keys");
@@ -289,4 +287,51 @@ fn a_key_file_is_read_under_the_configuration_files_rules() {
         matches!(linked, Err(KeysError::File(FileError::Link))),
         "{linked:?}"
     );
+    let open = scratch.path("open");
+    fs::create_dir(&open).unwrap();
+    let under = open.join("owner.keys");
+    fs::copy(&path, &under).unwrap();
+    assert!(load(&under).is_ok(), "the premise");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o770)).unwrap();
+    assert_eq!(load(&under), Err(KeysError::File(FileError::Above(open))));
+}
+
+/// Each line is judged by itself, from the file's bytes: a malformed key names its principal where the
+/// configuration holds that principal, bytes that are no text among the malformed, and its line number otherwise.
+#[test]
+fn a_line_that_is_no_text_names_its_principal_only_where_the_configuration_holds_it() {
+    let scratch = Scratch::new("owner-keys");
+    let first = line(11).into_bytes();
+    let cases: [(&str, &[u8], KeysError); 5] = [
+        (
+            "a configured principal's key",
+            b"12=\xff\xfe\n",
+            KeysError::Malformed { principal: 12 },
+        ),
+        (
+            "an unconfigured principal's key",
+            b"13=\xff\xfe\n",
+            KeysError::Line(2),
+        ),
+        ("a principal", b"1\xff2=00\n", KeysError::Line(2)),
+        ("a line with no `=`", b"\xff\xfe\n", KeysError::Line(2)),
+        (
+            "a carriage return inside a key",
+            b"12=0\r0\n",
+            KeysError::Malformed { principal: 12 },
+        ),
+    ];
+    for (name, second, error) in cases {
+        let path = scratch.file("owner.keys", &[&first[..], second].concat(), 0o600);
+        let loaded = PrincipalKeys::load(&path, &PEERS, &PUT);
+        assert!(
+            matches!(&loaded, Err(refusal) if *refusal == error),
+            "{name}: {loaded:?}"
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    // A carriage return ahead of a line feed is no part of a line, as in a text's lines.
+    let returns = (line(11) + &line(12)).replace('\n', "\r\n");
+    let path = scratch.file("owner.keys", returns.as_bytes(), 0o600);
+    assert!(PrincipalKeys::load(&path, &PEERS, &PUT).is_ok());
 }

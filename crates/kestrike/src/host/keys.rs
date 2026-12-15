@@ -6,16 +6,22 @@
 //!
 //! - REFUSE-BEFORE-ACCESS: [`PrincipalKeys::load`] takes a path, the configuration's principals and its PUT grant
 //!   and holds no disk, store or port, so each refusal returns before any device or store access.
-//! - KEYS-NOT-QUOTED: a refusal names a principal or a line number and holds no key text, and `Debug` prints no
-//!   key byte.
+//! - KEYS-NOT-QUOTED: a refusal names a principal of the configuration or a line number and holds no key text,
+//!   and `Debug` prints no key byte. Each line is judged by itself, from its bytes: a line whose key is
+//!   malformed, bytes that are no text among them, names its principal where the configuration holds that
+//!   principal and its line number otherwise.
 //! - ONE-BODY-A-RULE: the rules over the peers are [`KeyRing::load`]'s and the rules over the PUT grant are
 //!   `PutPermits::load`'s, the two loads an owner's start runs over the same view. The loader runs each once
 //!   over a scratch budget it drops and restates neither, and [`PrincipalKeys::with_view`] is the one body
 //!   that builds the view, for the loader's check and for the caller.
+//! - READ-ONCE: the configuration file and the key file are each read once, at a start, and nothing pairs the
+//!   two. A writer that changes both replaces the key file first where the change grants a principal and the
+//!   configuration first where it takes a grant away, each by a rename, so that no start between the two
+//!   replacements reads a grant beside a key it was not meant for.
 
 use std::path::Path;
 
-use super::config::{FileError, read};
+use super::config::{FileError, lines_of, read};
 use crate::net::{KEY_LEN, KeyEntry, KeyError, KeyRing, Keys, PutPermits};
 use crate::storage::EngineBudget;
 
@@ -23,12 +29,13 @@ use crate::storage::EngineBudget;
 pub const EPOCH: u32 = 1;
 
 /// Why a principal key file was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeysError {
     File(FileError),
-    /// The line at this number, counted from 1, opens with no principal number and `=`.
+    /// The line at this number, counted from 1, opens with no principal number and `=`, or holds a malformed
+    /// key for a principal outside the configuration.
     Line(usize),
-    /// The principal's value is not 64 hexadecimal digits.
+    /// The value of this principal of the configuration is not 64 hexadecimal digits.
     Malformed {
         principal: u32,
     },
@@ -57,8 +64,7 @@ impl std::fmt::Debug for PrincipalKeys {
 }
 
 /// The key of 64 hexadecimal digits.
-fn key(digits: &str) -> Option<[u8; KEY_LEN]> {
-    let digits = digits.as_bytes();
+fn key(digits: &[u8]) -> Option<[u8; KEY_LEN]> {
     if digits.len() != 2 * KEY_LEN {
         return None;
     }
@@ -76,21 +82,27 @@ impl PrincipalKeys {
     ///
     /// # Errors
     ///
-    /// In order: `File`; at the first offending line `Line` or `Malformed`; then `Ring` with the refusal of
-    /// [`KeyRing::load`], and behind it `Put` with the refusal of `PutPermits::load`.
+    /// In order: `File`; at the first offending line `Line`, or `Malformed` where the line's principal is one
+    /// of `principals`; then `Ring` with the refusal of [`KeyRing::load`], and behind it `Put` with the refusal
+    /// of `PutPermits::load`.
     pub fn load(path: &Path, principals: &[u32], put: &[u32]) -> Result<Self, KeysError> {
-        let text = read(path).map_err(KeysError::File)?;
+        let bytes = read(path).map_err(KeysError::File)?;
         // One allocation holds the keys, so no outgrown buffer of key bytes is left behind.
-        let mut keys = Vec::with_capacity(text.lines().count());
-        for (at, line) in text.lines().enumerate() {
-            let named = line
-                .split_once('=')
-                .and_then(|(principal, digits)| Some((principal.parse().ok()?, digits)));
+        let mut keys = Vec::with_capacity(lines_of(&bytes).count());
+        for (at, line) in lines_of(&bytes).enumerate() {
+            let named = line.iter().position(|byte| *byte == b'=').and_then(|cut| {
+                let principal: u32 = std::str::from_utf8(&line[..cut]).ok()?.parse().ok()?;
+                Some((principal, &line[cut + 1..]))
+            });
             let (principal, digits) = named.ok_or(KeysError::Line(at + 1))?;
-            keys.push((
-                principal,
-                key(digits).ok_or(KeysError::Malformed { principal })?,
-            ));
+            let Some(key) = key(digits) else {
+                // A number that stands in the file alone is text of the file, and the line's number names it.
+                return Err(match principals.contains(&principal) {
+                    true => KeysError::Malformed { principal },
+                    false => KeysError::Line(at + 1),
+                });
+            };
+            keys.push((principal, key));
         }
         let loaded = Self {
             principals: principals.into(),

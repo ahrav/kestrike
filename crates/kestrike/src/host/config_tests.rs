@@ -18,12 +18,14 @@ use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::host::duties::{PeriodRefusal, Periods};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
-/// A directory of one test, removed when the test ends.
+/// A directory of one test, removed when the test ends. It stands under the root the owner lock's cases use,
+/// which passes the rule for the directories above a file.
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(crate) fn new(prefix: &str) -> Self {
-        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let owner = fs::metadata("/proc/self").unwrap().uid();
+        let base = crate::bind::authority_tests::states(owner);
         Self(crate::scratch::own_dir(&base, prefix, 0o700))
     }
 
@@ -67,12 +69,10 @@ impl Drop for Scratch {
     }
 }
 
-/// A refusal is `Copy` and `'static`: it owns no heap buffer and borrows nothing of a file. The table's check
-/// of each loaded refusal's `Debug` text is what shows the file's text absent.
-const _: fn() = || {
-    fn owns_no_buffer<T: Copy + 'static>() {}
-    owns_no_buffer::<ConfigError>();
-};
+/// The text read as a file's bytes are.
+fn parse(text: &str) -> Result<Config, ConfigError> {
+    Config::parse(text.as_bytes())
+}
 
 const VALID: &str = "\
 format=1
@@ -261,14 +261,20 @@ fn rows() -> Vec<Row> {
         row(
             "a foreign format behind a key of its own",
             "shape=round\nformat=2\n".to_owned(),
-            ConfigError::Format,
+            ConfigError::Missing(field("format")),
             "shape",
         ),
         row(
             "a foreign format behind a line with no `=`",
             "shaperound\nformat=2\n".to_owned(),
-            ConfigError::Format,
+            ConfigError::Missing(field("format")),
             "shaperound",
+        ),
+        row(
+            "this format's line behind another line",
+            without("format") + "format=1\n",
+            ConfigError::Missing(field("format")),
+            "",
         ),
         row(
             "no client",
@@ -305,8 +311,8 @@ fn rows() -> Vec<Row> {
     }
     // The refusal names the client by its number, not by the place of its line.
     rows.push(row(
-        "a second client outside its type on the first line",
-        format!("client.1=12@host:4101\n{}", without("client.1")),
+        "a second client outside its type on the first line behind the format",
+        without("client.1").replacen('\n', "\nclient.1=12@host:4101\n", 1),
         ConfigError::Value(Key::Client(1)),
         "host",
     ));
@@ -397,7 +403,7 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
         let written = scratch.entries();
         let loaded = load(&path);
         assert!(
-            loaded == Err(row.error),
+            loaded == Err(row.error.clone()),
             "{}: loaded {loaded:?}, expected the refusal {:?}",
             row.name,
             row.error
@@ -426,7 +432,7 @@ fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
 #[should_panic(expected = "an unknown key: loaded Ok")]
 fn negative_control_a_loader_that_takes_an_unknown_field_fails_the_table() {
     refuses_each_row(|path| {
-        let text = read(path).map_err(ConfigError::File)?;
+        let text = String::from_utf8(read(path).map_err(ConfigError::File)?).unwrap();
         let known = |line: &&str| {
             line.split_once('=').is_none_or(|(key, _)| {
                 FIELDS.contains(&key)
@@ -436,7 +442,7 @@ fn negative_control_a_loader_that_takes_an_unknown_field_fails_the_table() {
             })
         };
         let kept: Vec<&str> = text.lines().filter(known).collect();
-        Config::parse(&kept.join("\n"))
+        parse(&kept.join("\n"))
     });
 }
 
@@ -474,17 +480,14 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // grant names nobody.
     let reordered = edited(&without("client.0"), "put", Some(""));
     let reordered = format!("{reordered}client.0=21@10.0.0.21:4100\n");
-    let loaded = Config::parse(&reordered).unwrap();
+    let loaded = parse(&reordered).unwrap();
     assert_eq!(loaded.clients, [client(21, 21, 4100), client(12, 12, 4101)]);
     assert!(loaded.put.is_empty());
     // The file's last line needs no line feed.
-    assert_eq!(Config::parse(VALID.trim_end()), Config::parse(VALID));
-    // The format line is read first wherever it stands.
-    let format_last = without("format") + "format=1\n";
-    assert_eq!(Config::parse(&format_last), Config::parse(VALID));
+    assert_eq!(parse(VALID.trim_end()), parse(VALID));
     // `no_iommu=0` keeps the host off the allowlist and changes no other field.
-    let listed = Config::parse(VALID).unwrap();
-    let unlisted = Config::parse(&with("no_iommu", "0")).unwrap();
+    let listed = parse(VALID).unwrap();
+    let unlisted = parse(&with("no_iommu", "0")).unwrap();
     assert!(listed.no_iommu && !unlisted.no_iommu);
     assert_eq!(
         Config {
@@ -498,77 +501,100 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     let spelled = edited(&with("port", "+4000"), "endpoint", Some("007"));
     let spelled = edited(&spelled, "put", Some("+11;012"));
     let spelled = edited(&spelled, "client.1", None) + "client.01=012@10.0.0.12:4101\n";
-    assert_eq!(Config::parse(&spelled), Config::parse(VALID));
+    assert_eq!(parse(&spelled), parse(VALID));
 }
 
-/// The numbers the constructors refuse: each refusal is the constructor's own, and the limits are judged ahead
-/// of the bounds and the bounds ahead of the periods.
+/// The numbers the constructors refuse: each refusal is the constructor's own, beside the keys whose values the
+/// loader handed that constructor, and the limits are judged ahead of the bounds and the bounds ahead of the
+/// periods.
 #[test]
 fn the_constructors_refuse_the_limits_the_bounds_and_the_periods() {
+    const LIMITS: [Key; 3] = [
+        Key::Field("registrant_max"),
+        Key::Field("report_deadline_us"),
+        Key::Field("preempt_deadline_us"),
+    ];
+    const BOUNDS: [Key; 6] = [
+        Key::Field("registrant_max"),
+        Key::Field("retry_max"),
+        Key::Field("window_us"),
+        Key::Field("report_deadline_us"),
+        Key::Field("report_period_us"),
+        Key::Field("clock_error_us"),
+    ];
+    const PERIODS: [Key; 10] = [
+        Key::Field("view_us"),
+        Key::Field("listing_us"),
+        Key::Field("store_deadline_us"),
+        Key::Field("listing_deadline_us"),
+        Key::Field("registrant_max"),
+        Key::Field("retry_max"),
+        Key::Field("window_us"),
+        Key::Field("report_deadline_us"),
+        Key::Field("report_period_us"),
+        Key::Field("clock_error_us"),
+    ];
+    let limits = |refusal| ConfigError::Limits(&LIMITS, refusal);
+    let bounds = |refusal| ConfigError::Bounds(&BOUNDS, refusal);
+    let periods = |refusal| ConfigError::Periods(&PERIODS, refusal);
     let cases: [(&[(&str, &str)], ConfigError); 12] = [
         (
             &[("registrant_max", "65536")],
-            ConfigError::Limits(ReservationLimitsError::Registrants),
+            limits(ReservationLimitsError::Registrants),
         ),
         (
             &[("preempt_deadline_us", "0")],
-            ConfigError::Limits(ReservationLimitsError::Deadline),
+            limits(ReservationLimitsError::Deadline),
         ),
         (
             &[("report_deadline_us", "0")],
-            ConfigError::Limits(ReservationLimitsError::Deadline),
+            limits(ReservationLimitsError::Deadline),
         ),
         (
             &[("retry_max", "0")],
-            ConfigError::Bounds(BoundsError::Zero(Parameter::RetryMax)),
+            bounds(BoundsError::Zero(Parameter::RetryMax)),
         ),
         (
             &[("retry_max", "0"), ("view_us", "0")],
-            ConfigError::Bounds(BoundsError::Zero(Parameter::RetryMax)),
+            bounds(BoundsError::Zero(Parameter::RetryMax)),
         ),
         (
             &[("window_us", "191000")],
-            ConfigError::Bounds(BoundsError::WindowTooShort {
+            bounds(BoundsError::WindowTooShort {
                 window: 191_000,
                 needed_above: 191_000,
             }),
         ),
         (
             &[("clock_error_us", "18446744073709551615")],
-            ConfigError::Bounds(BoundsError::Overflow),
+            bounds(BoundsError::Overflow),
         ),
-        (
-            &[("view_us", "0")],
-            ConfigError::Periods(PeriodRefusal::View),
-        ),
-        (
-            &[("listing_us", "49999")],
-            ConfigError::Periods(PeriodRefusal::Listing),
-        ),
+        (&[("view_us", "0")], periods(PeriodRefusal::View)),
+        (&[("listing_us", "49999")], periods(PeriodRefusal::Listing)),
         (
             &[("listing_deadline_us", "0")],
-            ConfigError::Periods(PeriodRefusal::ListingDeadline),
+            periods(PeriodRefusal::ListingDeadline),
         ),
         (
             &[("store_deadline_us", "0")],
-            ConfigError::Periods(PeriodRefusal::Deadlines),
+            periods(PeriodRefusal::Deadlines),
         ),
         (
             &[("window_us", "300000"), ("view_us", "180000")],
-            ConfigError::Periods(PeriodRefusal::Window),
+            periods(PeriodRefusal::Window),
         ),
     ];
     for (edits, error) in cases {
         let text = edits.iter().fold(VALID.to_owned(), |text, (key, value)| {
             edited(&text, key, Some(value))
         });
-        assert_eq!(Config::parse(&text), Err(error), "{edits:?}");
+        assert_eq!(parse(&text), Err(error), "{edits:?}");
     }
     // One microsecond of view period below the refused set, the same window loads, and one microsecond of
     // window above the refused one, the bounds load.
     let admitted = edited(&with("window_us", "300000"), "view_us", Some("179999"));
-    assert!(Config::parse(&admitted).is_ok());
-    assert!(Config::parse(&with("window_us", "191001")).is_ok());
+    assert!(parse(&admitted).is_ok());
+    assert!(parse(&with("window_us", "191001")).is_ok());
 }
 
 /// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check
@@ -592,7 +618,7 @@ fn limits_that_disagree_with_the_bounds_name_the_two_agreed_keys() {
         Key::Field("report_deadline_us"),
     ]));
     assert_eq!(agreed(limits, &bounds(8, 100_000)), Ok(()));
-    assert_eq!(agreed(limits, &bounds(9, 100_000)), disagree);
+    assert_eq!(agreed(limits, &bounds(9, 100_000)), disagree.clone());
     assert_eq!(agreed(limits, &bounds(8, 100_001)), disagree);
     for key in AGREED {
         let Key::Field(key) = key else {
@@ -653,8 +679,65 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     // A file of exactly the bound is read: the refusal is of its text, an empty line.
     let full = scratch.file("full.conf", &filler(FILE_BYTES), 0o600);
     assert_eq!(load(&full), Err(ConfigError::Line(26)));
-    let binary = scratch.file("binary.conf", b"format=1\nstate=/\xff\n", 0o600);
-    assert_eq!(load(&binary), refused(FileError::Text));
+}
+
+/// The first line is judged alone and every later line by itself, from the file's bytes: a file of another
+/// format is refused as its format whatever bytes follow, and a line that is no text is refused by its key
+/// where the bytes ahead of its `=` are a key of the format, and by its line number otherwise.
+#[test]
+fn a_line_that_is_no_text_is_refused_by_its_key_or_its_line_behind_the_format_line() {
+    let cases: [(&[u8], ConfigError); 7] = [
+        (b"format=2\n\xff\xfe=\xff\n", ConfigError::Format),
+        (b"format=\xff\n", ConfigError::Format),
+        (
+            b"\xffformat=1\nstate=/srv\n",
+            ConfigError::Missing(Key::Field("format")),
+        ),
+        (
+            b"format=1\nstate=/srv/\xff\n",
+            ConfigError::Value(Key::Field("state")),
+        ),
+        (
+            b"format=1\nclient.3=11@\xff:1\n",
+            ConfigError::Value(Key::Client(3)),
+        ),
+        (b"format=1\nst\xffte=/srv\n", ConfigError::Unknown(2)),
+        (b"format=1\nstate=/srv\n\xff\xfe\n", ConfigError::Line(3)),
+    ];
+    for (bytes, error) in cases {
+        let shown = String::from_utf8_lossy(bytes).into_owned();
+        assert_eq!(Config::parse(bytes), Err(error), "{shown}");
+    }
+    // A carriage return ahead of a line feed is no part of a line, as in a text's lines.
+    assert_eq!(parse(&VALID.replace('\n', "\r\n")), parse(VALID));
+}
+
+/// The directories above a file decide which file its name leads to, so the file's parent passes the crate's
+/// rule for a private directory ahead of any look at the file: a parent that its group or others can write
+/// is refused with the path that failed, for the configuration and for the key file alike.
+#[test]
+fn a_file_under_a_directory_another_user_can_write_is_refused_with_that_path() {
+    let scratch = Scratch::new("owner-config");
+    for (name, mode) in [("group", 0o770), ("other", 0o707)] {
+        let open = scratch.path(name);
+        fs::create_dir(&open).unwrap();
+        let file = open.join("owner.conf");
+        fs::write(&file, VALID).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(Config::load(&file).is_ok(), "{name}: the premise");
+        fs::set_permissions(&open, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            Config::load(&file),
+            Err(ConfigError::File(FileError::Above(open.clone()))),
+            "{name}"
+        );
+        // An absent file under such a directory is refused the same way: the rule precedes the look.
+        assert_eq!(
+            read(&open.join("absent.conf")),
+            Err(FileError::Above(open)),
+            "{name}"
+        );
+    }
 }
 
 /// The file rules over an owner, a mode and a length, in that order, for a process of user 1000: a file of root
