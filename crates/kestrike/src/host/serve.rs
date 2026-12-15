@@ -368,7 +368,8 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
-    let enrolled = enrollment(records.as_deref(), owner).is_some();
+    let enrolled =
+        (records.as_deref()).is_some_and(|records| enrollment(records, owner.tenure()).is_some());
     let labeled = owner.volume_label() != Labeled::Shared;
     if labeled && records.is_none() {
         return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
@@ -488,7 +489,7 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     let target = owner.tenure().target();
     let held = Formatted::Held(Exit::Held { recovery: target });
-    let Some(records) = records.filter(|records| enrollment(Some(&**records), owner).is_some())
+    let Some(records) = records.filter(|records| enrollment(records, owner.tenure()).is_some())
     else {
         return held;
     };
@@ -529,7 +530,7 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         return Err(held);
     };
     let Some(Label { state, id }) =
-        enrollment(Some(&*records), owner).and_then(|read| read.value().label)
+        enrollment(records, owner.tenure()).and_then(|read| read.value().label)
     else {
         return Err(held);
     };
@@ -551,15 +552,13 @@ enum Formatted {
     Held(Exit),
 }
 
-/// `enrollment` requires the enrolled record to match `owner.tenure()` on shard, `(g, owner, E)`, and active
-/// volume, regardless of `sent_at`.
-fn enrollment<'r, 'a, P: Platform, D: Disk, T: Datagrams<'a>>(
-    records: Option<&'r Renewal<'_>>,
-    owner: &Owner<'_, 'a, '_, P, D, T>,
+/// `enrollment` requires the enrolled record to match `tenure` on shard, `(g, owner, E)`, and active volume, for
+/// every `sent_at` value.
+fn enrollment<'r>(
+    records: &'r Renewal<'_>,
+    tenure: &crate::storage::Session,
 ) -> Option<&'r Read<ShardRecord>> {
-    records
-        .and_then(Renewal::enrolled)
-        .filter(|read| read.names_tenure(owner.tenure()))
+    records.enrolled().filter(|read| read.names_tenure(tenure))
 }
 
 #[cfg(test)]

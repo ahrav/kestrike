@@ -50,7 +50,7 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
 }
 
 #[test]
-fn the_failover_runbooks_quote_each_serving_fault_text_as_the_code_writes_it() {
+fn the_failover_runbooks_quote_the_duties_and_serve_fault_texts_as_the_code_writes_them() {
     let texts = [super::duties::MISBOUND, super::serve::SINGLE_REACH_FOREIGN];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover");
     let mut quoted = Vec::new();
@@ -60,7 +60,21 @@ fn the_failover_runbooks_quote_each_serving_fault_text_as_the_code_writes_it() {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("a runbook reads as text");
-        for span in text.split('`').skip(1).step_by(2) {
+        let mut fenced = false;
+        let prose: String = (text.lines())
+            .filter(|line| {
+                fenced ^= line.trim_start().starts_with("```");
+                !fenced && !line.trim_start().starts_with("```")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            prose.matches('`').count() % 2,
+            0,
+            "{}: an unpaired backtick shifts every quoted span behind it",
+            path.display()
+        );
+        for span in prose.split('`').skip(1).step_by(2) {
             if span.starts_with("duties: ") || span.starts_with("serve: ") {
                 assert!(
                     texts.contains(&span),

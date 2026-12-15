@@ -356,7 +356,7 @@ labels! {
 
 impl Withdrawal {
     /// For matching labels, the decoder requires a clear `flip` bit and a serving state of `Withdrawn` or `Closed`.
-    pub const fn requests_no_flip(self) -> bool {
+    pub(crate) const fn decodes_withdrawn_unflipped(self) -> bool {
         matches!(self, Self::Unverified | Self::HolderVolume)
     }
 }
@@ -1981,7 +1981,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
         serving,
         Some(serving::State::Withdrawn | serving::State::Closed)
     );
-    let no_flip = withdrawal.is_some_and(Withdrawal::requests_no_flip);
+    let no_flip = withdrawal.is_some_and(Withdrawal::decodes_withdrawn_unflipped);
     field(!no_flip | (withdrawn & !out.flip))?;
     out.refusal = f.label(REFUSALS)?;
     out.enumeration = f.pick(ENUMERATIONS)?;

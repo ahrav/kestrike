@@ -36,7 +36,8 @@ pub enum Exit {
     /// The process ends, and the exit carries no retirement request (ROLE-BOUND).
     Deposed,
     /// A flip request at `target`, the `(g, owner, E)` the request names. A sequence refusal that requests the flip
-    /// ends `Retire`, and so does a bring-up whose authority withdrew with a flip request. A bring-up whose volume
+    /// ends `Retire`, and so does a bring-up whose authority stands `State::Withdrawn` with a flip request. A
+    /// bring-up whose volume
     /// another build formatted (`MetadataOutcome::ForeignFormat`) ends `Retire` at the tenure's own `(g, owner, E)`
     /// while its authority stands, except on the record basis, where `serve::short_of_live` returns
     /// [`Exit::Fault`]. On `Retire`, the process parks and retains the volume, leaving the flip request pending.
