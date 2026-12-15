@@ -17,7 +17,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use proc_macro2::Span;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Place {
     line: usize,
     column: usize,
@@ -39,7 +39,6 @@ impl fmt::Display for Place {
     }
 }
 
-#[derive(Clone)]
 struct Site {
     place: Place,
     owner: usize,
@@ -47,7 +46,6 @@ struct Site {
 }
 
 /// The rule an expression supplies, as its own file shows it.
-#[derive(Clone)]
 enum Value {
     /// The value of a cooked string literal.
     Text(String),
@@ -110,6 +108,8 @@ enum Event {
         words: BTreeSet<String>,
         constants: BTreeSet<String>,
         sink: bool,
+        item: bool,
+        block: Option<(Place, Place)>,
     },
     Error(String),
 }

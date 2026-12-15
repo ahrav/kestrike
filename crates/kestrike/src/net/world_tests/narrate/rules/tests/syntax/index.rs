@@ -38,6 +38,42 @@ fn expr_attrs(expr: &Expr) -> &[Attribute] {
     )
 }
 
+fn pat_attrs(pat: &Pat) -> &[Attribute] {
+    attrs!(
+        pat,
+        Pat,
+        Const,
+        Ident,
+        Lit,
+        Macro,
+        Or,
+        Paren,
+        Path,
+        Range,
+        Reference,
+        Rest,
+        Slice,
+        Struct,
+        Tuple,
+        TupleStruct,
+        Type,
+        Wild
+    )
+}
+
+fn type_ends(ty: &syn::Type, expected: &str) -> bool {
+    match ty {
+        syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
+        syn::Type::Group(ty) => type_ends(&ty.elem, expected),
+        syn::Type::Path(ty) => ty
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident.unraw() == expected),
+        _ => false,
+    }
+}
+
 fn item_attrs(item: &Item) -> &[Attribute] {
     attrs!(
         item,
@@ -60,6 +96,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
     )
 }
 
+#[derive(Clone)]
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
@@ -85,12 +122,26 @@ impl Binding {
     }
 }
 
+#[derive(Default)]
+struct Scope {
+    locals: BTreeMap<String, Binding>,
+    items: BTreeMap<String, Binding>,
+}
+
+enum OpaqueSource {
+    Syntax,
+    Macro { item: bool },
+}
+
 struct Index {
     file: File,
     owner: usize,
     function: Option<usize>,
-    scopes: Vec<BTreeMap<String, Binding>>,
+    observing_return: bool,
+    block: Option<(super::Place, super::Place)>,
+    scopes: Vec<Scope>,
     block_functions: BTreeMap<usize, usize>,
+    attribute_owners: BTreeMap<usize, usize>,
     inline: Vec<modules::Part>,
     history_ending: bool,
     is_failure_impl: bool,
@@ -117,8 +168,11 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         },
         owner: 0,
         function: None,
+        observing_return: false,
+        block: None,
         scopes: Vec::new(),
         block_functions: BTreeMap::new(),
+        attribute_owners: BTreeMap::new(),
         inline: Vec::new(),
         history_ending: false,
         is_failure_impl: false,
@@ -235,33 +289,37 @@ impl Index {
         self.push(span, Event::Error(message.into()));
     }
 
-    fn active(&mut self, attrs: &[Attribute]) -> bool {
+    fn checked_attrs(&mut self, attrs: &[Attribute]) -> Option<Attributes> {
         match Attributes::read(attrs) {
-            Ok(attrs) => attrs.active,
+            Ok(attrs) => attrs.active.then_some(attrs),
             Err(err) => {
                 self.error(err.span(), err.to_string());
-                false
+                None
             }
         }
     }
 
+    fn active(&mut self, attrs: &[Attribute]) -> bool {
+        self.checked_attrs(attrs).is_some()
+    }
+
     fn lookup(&self, name: &str) -> Option<&Binding> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.locals.get(name).or_else(|| scope.items.get(name)))
     }
 
     fn register(&mut self, sig: &Signature, visible: bool) -> usize {
         let id = self.file.functions.len();
         let site = self.site(sig.ident.span());
+        let arity = self.active_params(sig).len();
         self.file.functions.push(Function {
             name: name(&sig.ident),
             site,
             visible,
             method: sig.receiver().is_some(),
-            arity: sig
-                .inputs
-                .iter()
-                .filter(|input| matches!(input, FnArg::Typed(_)))
-                .count(),
+            arity,
             local: !self.scopes.is_empty(),
             changed: false,
             returns: Vec::new(),
@@ -278,50 +336,53 @@ impl Index {
             .remove(&sig.ident.span().byte_range().start)
             .unwrap_or_else(|| self.register(sig, visible));
         let previous = self.function.replace(id);
+        let saved_return = std::mem::replace(&mut self.observing_return, false);
         let items = self
             .scopes
             .iter()
-            .flatten()
-            .filter_map(|(name, binding)| match binding {
-                Binding::Callable(id, true) => Some((name.clone(), Binding::Callable(*id, true))),
-                Binding::Rule(bound, true) => {
-                    Some((name.clone(), Binding::Rule(Arc::clone(bound), true)))
-                }
-                _ => None,
-            })
+            .flat_map(|scope| &scope.items)
+            .map(|(name, binding)| (name.clone(), binding.clone()))
             .collect();
-        let scopes = std::mem::replace(&mut self.scopes, vec![items]);
+        let scopes = std::mem::replace(
+            &mut self.scopes,
+            vec![Scope {
+                items,
+                ..Scope::default()
+            }],
+        );
         self.visit_signature(sig);
-        let mut inputs = sig.inputs.iter();
-        if sig.receiver().is_some() {
-            inputs.next();
+        for (arg, input) in self.active_params(sig).into_iter().enumerate() {
+            self.bind_pattern(input, |_, projection| match projection {
+                Some([]) if quoted => Value::Unknown("opaque block helper binding"),
+                Some([]) if local_impl => Value::Unknown("local impl helper calls are unresolved"),
+                Some([]) => Value::Parameter(id, arg),
+                _ => Value::Unknown("unsupported parameter pattern"),
+            });
         }
-        for (arg, input) in inputs.enumerate() {
-            if let FnArg::Typed(input) = input {
-                self.bind_pattern(&input.pat, |_, projection| match projection {
-                    Some([]) if quoted => Value::Unknown("opaque block helper binding"),
-                    Some([]) if local_impl => {
-                        Value::Unknown("local impl helper calls are unresolved")
-                    }
-                    Some([]) => Value::Parameter(id, arg),
-                    _ => Value::Unknown("unsupported parameter pattern"),
-                });
-            }
-        }
-        self.visit_block(body);
+        let inspect = super::super::FORWARDS.iter().any(|(path, _, _, how)| {
+            *path == self.file.path && matches!(how, super::super::Forward::Returns(target) if *target == self.file.functions[id].name)
+        });
+        self.observing_return = inspect;
+        self.walk_block(body, inspect);
         self.scopes = scopes;
         self.function = previous;
         self.is_trait_impl = trait_impl;
+        self.observing_return = saved_return;
     }
 
     fn named_closure(&mut self, ident: &Ident, closure: &syn::ExprClosure) -> usize {
         let id = self.file.functions.len();
+        let arity = closure
+            .inputs
+            .iter()
+            .filter(|pat| self.active(pat_attrs(pat)))
+            .count();
         self.file.functions.push(Function {
             name: name(ident),
             site: self.site(ident.span()),
             visible: false,
             method: false,
-            arity: closure.inputs.len(),
+            arity,
             local: true,
             changed: false,
             returns: Vec::new(),
@@ -331,6 +392,7 @@ impl Index {
     }
 
     fn closure(&mut self, closure: &syn::ExprClosure, id: Option<usize>) {
+        let saved_return = std::mem::replace(&mut self.observing_return, false);
         for attr in &closure.attrs {
             self.visit_attribute(attr);
         }
@@ -345,8 +407,13 @@ impl Index {
         if id.is_some() {
             self.function = id;
         }
-        self.scopes.push(BTreeMap::new());
-        for (index, pat) in closure.inputs.iter().enumerate() {
+        self.scopes.push(Scope::default());
+        let inputs: Vec<_> = closure
+            .inputs
+            .iter()
+            .filter(|pat| self.active(pat_attrs(pat)))
+            .collect();
+        for (index, pat) in inputs.into_iter().enumerate() {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
                 (Some(id), Some([])) => Value::Parameter(id, index),
                 (None, _) => Value::Unbound(name(ident), previous),
@@ -356,6 +423,7 @@ impl Index {
         self.visit_expr(&closure.body);
         self.scopes.pop();
         self.function = previous;
+        self.observing_return = saved_return;
     }
 
     fn visit_owned_item(&mut self, item: &Item) {
@@ -369,6 +437,12 @@ impl Index {
         if self.owner == 0
             && let Some(candidate) = candidate
         {
+            for attr in item_attrs(item) {
+                if matches!(attr.style, syn::AttrStyle::Outer) {
+                    self.attribute_owners
+                        .insert(attr.span().byte_range().start, previous);
+                }
+            }
             self.owner = self.file.owners.len();
             self.file.owners.push(Owner {
                 candidate: Some(name(candidate)),
@@ -376,6 +450,12 @@ impl Index {
             });
         }
         self.visit_item(item);
+        if self.owner != previous {
+            for attr in item_attrs(item) {
+                self.attribute_owners
+                    .remove(&attr.span().byte_range().start);
+            }
+        }
         self.owner = previous;
     }
 
@@ -426,6 +506,11 @@ impl<'ast> Visit<'ast> for Index {
                 Expr::Binary(binary) if compound_write(&binary.op) => {
                     self.mark_place_written(&binary.left)
                 }
+                Expr::RawAddr(reference)
+                    if matches!(reference.mutability, syn::PointerMutability::Mut(_)) =>
+                {
+                    self.mark_written(&reference.expr)
+                }
                 Expr::Reference(reference) if reference.mutability.is_some() => {
                     self.mark_place_written(&reference.expr)
                 }
@@ -465,6 +550,7 @@ impl<'ast> Visit<'ast> for Index {
         };
         if let Some((_, items)) = &item.content {
             self.inline.push(part);
+            let enclosing_block = self.block.take();
             let scopes = std::mem::take(&mut self.scopes);
             let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
             for item in items {
@@ -472,6 +558,7 @@ impl<'ast> Visit<'ast> for Index {
             }
             self.is_trait_impl = trait_impl;
             self.scopes = scopes;
+            self.block = enclosing_block;
             self.inline.pop();
         } else {
             self.file.modules.push(modules::Declaration {
@@ -479,6 +566,27 @@ impl<'ast> Visit<'ast> for Index {
                 external: part,
                 place: item.ident.span().into(),
             });
+        }
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
+        use syn::ImplItem;
+        if self.active(attrs!(node, ImplItem, Const, Fn, Type, Macro)) {
+            visit::visit_impl_item(self, node);
+        }
+    }
+
+    fn visit_trait_item(&mut self, node: &'ast syn::TraitItem) {
+        use syn::TraitItem;
+        if self.active(attrs!(node, TraitItem, Const, Fn, Type, Macro)) {
+            visit::visit_trait_item(self, node);
+        }
+    }
+
+    fn visit_foreign_item(&mut self, node: &'ast syn::ForeignItem) {
+        use syn::ForeignItem;
+        if self.active(attrs!(node, ForeignItem, Fn, Static, Type, Macro)) {
+            visit::visit_foreign_item(self, node);
         }
     }
 
@@ -508,14 +616,24 @@ impl<'ast> Visit<'ast> for Index {
         }
     }
 
+    fn visit_fn_arg(&mut self, arg: &'ast FnArg) {
+        let attrs = match arg {
+            FnArg::Receiver(receiver) => &receiver.attrs,
+            FnArg::Typed(typed) => &typed.attrs,
+        };
+        if self.active(attrs) {
+            visit::visit_fn_arg(self, arg);
+        }
+    }
+
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        if self.active(&item.attrs)
-            && let Some(body) = &item.default
-        {
+        if let Some(body) = &item.default {
             for attr in &item.attrs {
                 self.visit_attribute(attr);
             }
             self.function(&item.sig, body, true, false);
+        } else {
+            visit::visit_trait_item_fn(self, item);
         }
     }
 
@@ -569,11 +687,20 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
-        if matches!(&*item.ty, syn::Type::Path(ty) if ty.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Failure"))
-        {
-            self.error(item.span(), "renames Failure or imports its variants");
-        }
+        self.type_alias(&item.ty);
         visit::visit_item_type(self, item);
+    }
+
+    fn visit_impl_item_type(&mut self, item: &'ast syn::ImplItemType) {
+        self.type_alias(&item.ty);
+        visit::visit_impl_item_type(self, item);
+    }
+
+    fn visit_trait_item_type(&mut self, item: &'ast syn::TraitItemType) {
+        if let Some((_, ty)) = &item.default {
+            self.type_alias(ty);
+        }
+        visit::visit_trait_item_type(self, item);
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
@@ -594,7 +721,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
         let parts = path_names(&expr.path);
-        if self.failure_path(&expr.path) {
+        if self.failure_path(&expr.path, expr.qself.as_ref()) {
             self.error(expr.span(), "Failure::Violation not called");
         }
         if !self.history_ending
@@ -615,10 +742,11 @@ impl<'ast> Visit<'ast> for Index {
             self.visit_attribute(attr);
         }
         let saved = self.history_ending;
+        let args = self.active_args(&call.args);
         if let Expr::Path(callee) = peel(&call.func) {
-            if self.failure_path(&callee.path) {
-                if call.args.len() == 2 {
-                    let value = self.value(&call.args[1], &[]);
+            if self.failure_path(&callee.path, callee.qself.as_ref()) {
+                if args.len() == 2 {
+                    let value = self.value(args[1], &[]);
                     self.push(callee.span(), Event::Sink(value));
                 } else {
                     self.error(callee.span(), "a violation without two arguments");
@@ -644,10 +772,7 @@ impl<'ast> Visit<'ast> for Index {
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
                 let shadowed = binding.is_some() && local.is_none();
-                if path.last().is_some_and(|last| last == "Some") {
-                    self.return_value(callee.span(), &call.args);
-                }
-                let args = call.args.iter().map(|arg| self.value(arg, &[])).collect();
+                let args = args.iter().map(|arg| self.value(arg, &[])).collect();
                 self.push(
                     callee.span(),
                     Event::Call(Call {
@@ -672,10 +797,8 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = name(&call.method);
-        if method == "then_some" {
-            self.return_value(call.method.span(), &call.args);
-        }
-        let args = call.args.iter().map(|arg| self.value(arg, &[])).collect();
+        let args = self.active_args(&call.args);
+        let args = args.iter().map(|arg| self.value(arg, &[])).collect();
         self.push(
             call.method.span(),
             Event::Call(Call {
@@ -691,6 +814,9 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
+        if self.failure_path(&expr.path, expr.qself.as_ref()) {
+            self.error(expr.path.span(), "Failure::Violation not called");
+        }
         let violation = expr
             .path
             .segments
@@ -717,63 +843,35 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
-        self.scopes.push(BTreeMap::new());
-        let macro_items = std::mem::replace(&mut self.macro_items, false);
-        let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
-        for stmt in &block.stmts {
-            if let Stmt::Item(Item::Const(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                let value = if self.macro_names.is_empty() {
-                    literal(&item.expr).map_or(
-                        Value::Unknown("unsupported local constant initializer"),
-                        Value::Text,
-                    )
-                } else {
-                    Value::Unknown("a macro's input declares the rule constant")
-                };
-                self.bind(&item.ident, Binding::item(value));
-            } else if let Stmt::Item(Item::Static(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                self.unavailable(&item.ident);
-            } else if let Stmt::Item(Item::ForeignMod(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                for ident in self.foreign_statics(item) {
-                    self.unavailable(ident);
-                }
-            } else if let Stmt::Item(Item::Use(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                self.block_imports(&item.tree);
-            } else if let Stmt::Item(Item::Fn(item)) = stmt
-                && self.active(&item.attrs)
-            {
-                let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
-                let offset = item.sig.ident.span().byte_range().start;
-                self.block_functions.insert(offset, id);
-                self.bind(&item.sig.ident, Binding::Callable(id, true));
+        self.walk_block(block, false);
+    }
+
+    fn visit_expr_return(&mut self, expr: &'ast syn::ExprReturn) {
+        if self.observing_return {
+            for attr in &expr.attrs {
+                self.visit_attribute(attr);
             }
+            if let Some(value) = &expr.expr {
+                self.return_expr(value);
+            } else {
+                self.record_return(expr.span(), Value::Unknown("unsupported forwarded return"));
+            }
+        } else {
+            visit::visit_expr_return(self, expr);
         }
-        for stmt in &block.stmts {
-            self.visit_stmt(stmt);
-        }
-        self.macro_items = macro_items;
-        self.is_trait_impl = trait_items;
-        self.scopes.pop();
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        if !self.active(&local.attrs) {
+        let Some(attrs) = self.checked_attrs(&local.attrs) else {
             return;
-        }
+        };
         for attr in &local.attrs {
             self.visit_attribute(attr);
         }
         self.visit_pat(&local.pat);
         if let Some(init) = &local.init {
-            if let Expr::Closure(closure) = peel(&init.expr)
+            if !attrs.conditional
+                && let Expr::Closure(closure) = peel(&init.expr)
                 && let Some(ident) = single_name(&local.pat)
                 && self.active(&closure.attrs)
             {
@@ -785,48 +883,54 @@ impl<'ast> Visit<'ast> for Index {
             if let Some((_, diverge)) = &init.diverge {
                 self.visit_expr(diverge);
             }
-            self.bind_expr(&local.pat, &init.expr);
+            if !attrs.conditional {
+                self.bind_expr(&local.pat, &init.expr);
+                return;
+            }
+        }
+        if attrs.conditional {
+            self.bind_pattern(&local.pat, |_, _| {
+                Value::Unknown("conditional rule binding")
+            });
         } else {
             self.mask(&local.pat);
         }
     }
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        if self.active(&arm.attrs) {
-            self.scopes.push(BTreeMap::new());
-            self.mask(&arm.pat);
-            visit::visit_arm(self, arm);
-            self.scopes.pop();
-        }
+        self.walk_arm(arm, false);
     }
 
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
-        for attr in &node.attrs {
-            self.visit_attribute(attr);
-        }
-        self.scopes.push(BTreeMap::new());
-        self.condition(&node.cond);
-        self.visit_block(&node.then_branch);
-        self.scopes.pop();
-        if let Some((_, other)) = &node.else_branch {
-            self.visit_expr(other);
-        }
+        self.walk_if(node, false);
     }
 
     fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
-        self.scopes.push(BTreeMap::new());
+        for attr in &node.attrs {
+            self.visit_attribute(attr);
+        }
+        self.scopes.push(Scope::default());
         self.condition(&node.cond);
         self.visit_block(&node.body);
         self.scopes.pop();
     }
 
     fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        for attr in &node.attrs {
+            self.visit_attribute(attr);
+        }
         self.visit_expr(&node.expr);
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push(Scope::default());
         self.mask(&node.pat);
         self.visit_pat(&node.pat);
         self.visit_block(&node.body);
         self.scopes.pop();
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        let saved = std::mem::replace(&mut self.observing_return, false);
+        visit::visit_expr_async(self, node);
+        self.observing_return = saved;
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
@@ -853,37 +957,54 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        use syn::Meta;
-        if ["cfg", "cfg_attr", "path", "test"]
-            .iter()
-            .any(|name| config::key(attr.path(), name))
+        let saved = self.owner;
+        if let Some(owner) = self
+            .attribute_owners
+            .remove(&attr.span().byte_range().start)
         {
-            return;
+            self.owner = owner;
         }
-        match &attr.meta {
-            Meta::List(list) => self.opaque(
-                attr.span(),
-                &format!("attribute {}", path_names(&list.path).join("::")),
-                &list.tokens,
-            ),
-            Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => {
-                self.opaque(
-                    expr.span(),
-                    &path_names(&expr.mac.path).join("::"),
-                    &expr.mac.tokens,
-                );
-            }
-            _ => {}
+        self.inspect_meta(&attr.meta, attr.span());
+        self.owner = saved;
+    }
+
+    fn visit_pat(&mut self, pat: &'ast Pat) {
+        if self.active(pat_attrs(pat)) {
+            visit::visit_pat(self, pat);
         }
     }
 
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        let description = self.macro_names.last().map_or_else(
+            || "unparsed syntax".to_owned(),
+            |name| format!("{name} (unparsed syntax)"),
+        );
+        self.opaque(tokens.span(), &description, tokens);
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        for attr in &item.attrs {
+            self.visit_attribute(attr);
+        }
+        if let Some(ident) = &item.ident {
+            self.visit_ident(ident);
+        }
+        self.macro_tokens(&item.mac, item.ident.is_none());
+    }
+
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.macro_tokens(mac, false);
+    }
+}
+
+impl Index {
+    fn macro_tokens(&mut self, mac: &syn::Macro, item: bool) {
         let path = path_names(&mac.path).join("::");
         if mac.tokens.is_empty() {
             return;
         }
         if self.macro_names.len() < 32
-            && !mac.path.is_ident("stringify")
+            && path.rsplit("::").next() != Some("stringify")
             && let Ok(items) = (|input: syn::parse::ParseStream<'_>| {
                 let mut items = Vec::new();
                 while !input.is_empty() {
@@ -905,15 +1026,79 @@ impl<'ast> Visit<'ast> for Index {
             self.macro_items = macro_items;
             self.macro_names.pop();
         } else {
-            self.opaque(mac.path.span(), &path, &mac.tokens);
+            self.opaque_at(
+                mac.path.span(),
+                &path,
+                &mac.tokens,
+                OpaqueSource::Macro { item },
+            );
         }
     }
-}
 
-impl Index {
-    fn failure_path(&self, path: &syn::Path) -> bool {
+    fn failure_path(&self, path: &syn::Path, qself: Option<&syn::QSelf>) -> bool {
         ends(path, "Failure", "Violation")
             || self.is_failure_impl && ends(path, "Self", "Violation")
+            || path.segments.len() == 1
+                && path.segments[0].ident.unraw() == "Violation"
+                && qself.is_some_and(|q| q.position == 0 && type_ends(&q.ty, "Failure"))
+    }
+
+    fn type_alias(&mut self, ty: &syn::Type) {
+        if type_ends(ty, "Failure") || type_ends(ty, "Violation") {
+            self.error(ty.span(), "renames Failure or imports its variants");
+        }
+    }
+
+    fn inspect_meta(&mut self, meta: &syn::Meta, span: Span) {
+        use syn::Meta;
+        if config::key(meta.path(), "cfg_attr") {
+            if let Ok((condition, attrs)) = config::cfg_attr(meta)
+                && condition != Some(false)
+            {
+                for meta in attrs {
+                    self.inspect_meta(&meta, meta.span());
+                }
+            }
+            return;
+        }
+        if ["cfg", "path", "test"]
+            .iter()
+            .any(|name| config::key(meta.path(), name))
+        {
+            return;
+        }
+        match meta {
+            Meta::List(list) => self.opaque(
+                span,
+                &format!("attribute {}", path_names(&list.path).join("::")),
+                &list.tokens,
+            ),
+            Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque(
+                expr.span(),
+                &path_names(&expr.mac.path).join("::"),
+                &expr.mac.tokens,
+            ),
+            _ => {}
+        }
+    }
+
+    fn active_params<'a>(&mut self, sig: &'a Signature) -> Vec<&'a Pat> {
+        sig.inputs
+            .iter()
+            .filter_map(|input| match input {
+                FnArg::Typed(input) if self.active(&input.attrs) => Some(input.pat.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn active_args<'a>(
+        &mut self,
+        args: &'a syn::punctuated::Punctuated<Expr, syn::Token![,]>,
+    ) -> Vec<&'a Expr> {
+        args.iter()
+            .filter(|arg| self.active(expr_attrs(arg)))
+            .collect()
     }
 
     fn unavailable(&mut self, ident: &Ident) {
@@ -943,6 +1128,8 @@ impl Index {
             words: BTreeSet::new(),
             constants: BTreeSet::from([name(ident)]),
             sink: false,
+            item: false,
+            block: self.block,
         };
         self.push(ident.span(), event);
     }
@@ -1009,12 +1196,17 @@ impl Index {
                     _ => None,
                 };
                 let mut path = prefix.clone();
-                path.push(original.clone());
-                self.push(alias.span(), Event::Reference(path, local));
+                if original != "self" {
+                    path.push(original.clone());
+                }
+                if !path.is_empty() {
+                    self.push(alias.span(), Event::Reference(path, local));
+                }
+                let rename = matches!(original.as_str(), "Failure" | "Violation");
                 if !self.history_ending {
                     self.push(alias.span(), Event::HistoryName(original));
                 }
-                alias.ident.unraw() == "Failure"
+                rename
             }
             UseTree::Name(leaf) => {
                 if leaf.ident == "self" {
@@ -1029,16 +1221,160 @@ impl Index {
         }
     }
 
-    fn return_value(
-        &mut self,
-        span: Span,
-        args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>,
-    ) {
-        if let Some(id) = self.function
-            && args.len() == 1
-        {
+    fn walk_block(&mut self, block: &Block, returns: bool) {
+        let enclosing_block = self.block.replace((
+            block.brace_token.span.open().into(),
+            block.brace_token.span.close().into(),
+        ));
+        self.scopes.push(Scope::default());
+        let macro_items = std::mem::replace(&mut self.macro_items, false);
+        let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Item(Item::Const(item)) => {
+                    if let Some(attrs) = self.checked_attrs(&item.attrs) {
+                        let value = if !self.macro_names.is_empty() {
+                            Value::Unknown("a macro's input declares the rule constant")
+                        } else if attrs.conditional {
+                            Value::Unknown("conditional rule binding")
+                        } else {
+                            literal(&item.expr).map_or(
+                                Value::Unknown("unsupported local constant initializer"),
+                                Value::Text,
+                            )
+                        };
+                        self.bind(&item.ident, Binding::item(value));
+                    }
+                }
+                Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
+                    self.unavailable(&item.ident)
+                }
+                Stmt::Item(Item::ForeignMod(item)) if self.active(&item.attrs) => {
+                    for ident in self.foreign_statics(item) {
+                        self.unavailable(ident);
+                    }
+                }
+                Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
+                    self.block_imports(&item.tree)
+                }
+                Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
+                    let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
+                    let offset = item.sig.ident.span().byte_range().start;
+                    self.block_functions.insert(offset, id);
+                    self.bind(&item.sig.ident, Binding::Callable(id, true));
+                }
+                _ => {}
+            }
+        }
+        if let Some((last, preceding)) = block.stmts.split_last() {
+            for stmt in preceding {
+                self.visit_stmt(stmt);
+            }
+            if returns && let Stmt::Expr(expr, None) = last {
+                self.return_expr(expr);
+            } else {
+                self.visit_stmt(last);
+            }
+        }
+        self.macro_items = macro_items;
+        self.is_trait_impl = trait_items;
+        self.scopes.pop();
+        self.block = enclosing_block;
+    }
+
+    fn walk_arm(&mut self, arm: &syn::Arm, returns: bool) {
+        if self.active(&arm.attrs) {
+            self.scopes.push(Scope::default());
+            for attr in &arm.attrs {
+                self.visit_attribute(attr);
+            }
+            self.visit_pat(&arm.pat);
+            self.mask(&arm.pat);
+            if let Some((_, guard)) = &arm.guard {
+                self.condition(guard);
+            }
+            if returns {
+                self.return_expr(&arm.body);
+            } else {
+                self.visit_expr(&arm.body);
+            }
+            self.scopes.pop();
+        }
+    }
+
+    fn walk_if(&mut self, node: &syn::ExprIf, returns: bool) {
+        for attr in &node.attrs {
+            self.visit_attribute(attr);
+        }
+        self.scopes.push(Scope::default());
+        self.condition(&node.cond);
+        self.walk_block(&node.then_branch, returns);
+        self.scopes.pop();
+        if let Some((_, other)) = &node.else_branch {
+            if returns {
+                self.return_expr(other);
+            } else {
+                self.visit_expr(other);
+            }
+        }
+    }
+
+    fn return_expr(&mut self, expr: &Expr) {
+        if !self.active(expr_attrs(expr)) {
+            return;
+        }
+        let args = match peel(expr) {
+            Expr::Block(node) if node.label.is_none() => {
+                for attr in &node.attrs {
+                    self.visit_attribute(attr);
+                }
+                return self.walk_block(&node.block, true);
+            }
+            Expr::If(node) => return self.walk_if(node, true),
+            Expr::Match(node) => {
+                for attr in &node.attrs {
+                    self.visit_attribute(attr);
+                }
+                self.visit_expr(&node.expr);
+                for arm in &node.arms {
+                    self.walk_arm(arm, true);
+                }
+                return;
+            }
+            Expr::Call(call) if matches!(peel(&call.func), Expr::Path(path) if path.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Some")) => {
+                self.active_args(&call.args)
+            }
+            Expr::MethodCall(call) if call.method.unraw() == "then_some" => {
+                self.active_args(&call.args)
+            }
+            Expr::Path(path)
+                if path
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident.unraw() == "None") =>
+            {
+                return self.visit_expr(expr);
+            }
+            Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => return self.visit_expr(expr),
+            Expr::Macro(node)
+                if node.mac.path.is_ident("panic") || node.mac.path.is_ident("unreachable") =>
+            {
+                return self.visit_expr(expr);
+            }
+            _ => Vec::new(),
+        };
+        let value = match args.as_slice() {
+            [arg] => self.value(arg, &[]),
+            _ => Value::Unknown("unsupported forwarded return"),
+        };
+        self.record_return(expr.span(), value);
+        self.visit_expr(expr);
+    }
+
+    fn record_return(&mut self, span: Span, value: Value) {
+        if let Some(id) = self.function {
             let site = self.site(span);
-            let value = self.value(&args[0], &[]);
             self.file.functions[id].returns.push((site, value));
         }
     }
@@ -1120,19 +1456,43 @@ impl Index {
     }
 
     fn opaque(&mut self, span: Span, origin: &str, stream: &TokenStream) {
+        self.opaque_at(span, origin, stream, OpaqueSource::Syntax);
+    }
+
+    fn opaque_at(&mut self, span: Span, origin: &str, stream: &TokenStream, source: OpaqueSource) {
+        let history = matches!(source, OpaqueSource::Macro { .. });
         let mut words = BTreeSet::new();
         let mut constants = BTreeSet::new();
-        let mut groups = vec![stream.clone()];
+        let mut groups = vec![(stream.clone(), history && !self.history_ending, false)];
         let mut sink = false;
-        while let Some(group) = groups.pop() {
+        while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
+            let mut in_import = inherited_import;
             for (index, token) in tokens.iter().enumerate() {
                 match token {
-                    TokenTree::Group(group) => groups.push(group.stream()),
-                    TokenTree::Ident(word) => {
-                        let word = name(word);
+                    TokenTree::Group(group) => groups.push((
+                        group.stream(),
+                        names && !declared_ending_group(&tokens[..index], group.delimiter()),
+                        in_import,
+                    )),
+                    TokenTree::Ident(ident) => {
+                        let word = name(ident);
                         let tail = &tokens[index + 1..];
-                        sink |= opaque_sink(&word, tail);
+                        in_import |= ident == "use";
+                        if names
+                            && (!in_import
+                                || matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as"))
+                        {
+                            self.push(ident.span(), Event::HistoryName(word.clone()));
+                        }
+                        sink |= opaque_sink(
+                            if self.is_failure_impl && word == "Self" {
+                                "Failure"
+                            } else {
+                                &word
+                            },
+                            tail,
+                        );
                         self.word(word.clone());
                         words.insert(word);
                     }
@@ -1141,7 +1501,16 @@ impl Index {
                             syn::parse2::<Lit>(TokenStream::from(TokenTree::Literal(token.clone())))
                         {
                             self.literal_words(&lit);
+                            if history
+                                && let Lit::Str(text) = &lit
+                                && !text.token().to_string().starts_with('r')
+                            {
+                                self.push(text.span(), Event::Text(text.value()));
+                            }
                         }
+                    }
+                    TokenTree::Punct(punct) if punct.as_char() == ';' => {
+                        in_import = inherited_import
                     }
                     TokenTree::Punct(_) => {}
                 }
@@ -1177,9 +1546,17 @@ impl Index {
                 words,
                 constants,
                 sink,
+                item: matches!(source, OpaqueSource::Macro { item: true }),
+                block: self.block,
             },
         );
     }
+}
+
+fn declared_ending_group(header: &[TokenTree], delimiter: proc_macro2::Delimiter) -> bool {
+    delimiter == proc_macro2::Delimiter::Parenthesis
+        && matches!(header, [.., TokenTree::Ident(owner), TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(item)]
+            if owner.unraw() == "Expect" && a.as_char() == ':' && b.as_char() == ':' && item.unraw() == "Violation")
 }
 
 fn opaque_sink(word: &str, tail: &[TokenTree]) -> bool {
