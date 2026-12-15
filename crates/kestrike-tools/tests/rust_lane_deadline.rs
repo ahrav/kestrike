@@ -996,6 +996,7 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
 
 #[test]
 fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_record() {
+    own_proc();
     let script = lane_script();
     let (head, _) = script
         .split_once("\nset -Eeuo pipefail\n")
@@ -1030,7 +1031,7 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         ),
         (
             "a tool that exits 125 behind a second child of the shell that ends first",
-            "sleep 0.5; ",
+            "",
             125,
             125,
             false,
@@ -1045,7 +1046,7 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         let (beat, ahead) = (lane.path("beat"), lane.path("ahead"));
         let held = if second {
             format!(
-                "until [ -e {} ]; do sleep 0.01; : > {} || exit; done; ",
+                "until [ -e {} ] && [ ! -e \"/proc/$SECOND\" ]; do sleep 0.01; : > {} || exit; done; ",
                 quoted_path(&ahead),
                 quoted_path(&beat)
             )
@@ -1069,7 +1070,8 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
             quoted_path(&launcher),
             if second {
                 format!(
-                    "( until [ -e {} ]; do sleep 0.01; [ -d \"$EVIDENCE\" ] || exit; done; : > {} ) &\n",
+                    "( until [ -e {} ]; do sleep 0.01; [ -d \"$EVIDENCE\" ] || exit; done; : > {} ) &\n\
+                     export SECOND=$!\n[ -e \"/proc/$SECOND\" ]\n",
                     quoted_path(&termed),
                     quoted_path(&ahead)
                 )
