@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -120,7 +120,11 @@
   [RB-wave](RB-wave.md) steps 5 to 7 and send again after the `Resume`. `Refused` with `host-move`: the
   standby the record names is under the controller's move outside the gate ([RB-wave](RB-wave.md) step 3;
   `Gate::handoff`). Wait for that move's end, which the controller's `Command::HostMoved` records, and send
-  again. `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
+  again. `Refused` with `store` on a tick whose `complete.store` reads true: a move outside the gate stands
+  under some host of the zone and the gate's view holds no verified inventory of the zone's shard records, so
+  the gate cannot show that no shard record pairs that host with the owner host, and it refuses a handoff that
+  every other check admits ([RB-wave](RB-wave.md), What the code does; `Gate::check`). Wait for the
+  `HostMoved` of each standing move and send again. `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
   included (`Gate::check`), so the gate cannot read that shard's pair; or the report the loop holds of any zone
   host, fresh or stale, a retired host's included, lists such a volume, or listed it on an earlier tick of this

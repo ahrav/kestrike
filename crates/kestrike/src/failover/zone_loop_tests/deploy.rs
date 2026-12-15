@@ -1037,6 +1037,44 @@ fn a_reopened_phase_decides_a_queued_handoff_behind_the_controller_s_standing_mo
 }
 
 #[test]
+fn a_handoff_beside_a_restored_move_is_refused_store_on_the_loop_s_view() {
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, two_hosts, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    let moved = host(BYSTANDER);
+    let id = MoveId::new([7; 16]);
+    zone.restore(vec![(moved, id)]);
+    zone.step();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let answered = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(answered.decisions, [Decision::Refused(Reason::Store)]);
+    assert_eq!(answered.admitted, []);
+    let standing: Vec<_> = (zone.fixture.zone.gate().unwrap().host_moves())
+        .map(|held| (held.host, held.read_us, held.current))
+        .collect();
+    assert_eq!(standing, [(moved, None, false)]);
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (0, 0));
+    let ended = Command::HostMoved { host: moved, id };
+    zone.fixture.zone.command(ended).unwrap();
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let freed = zone.fixture.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(
+            freed.decisions[..],
+            [Decision::Accepted, Decision::Admitted(_)]
+        ),
+        "{freed:?}"
+    );
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+}
+
+#[test]
 fn an_unread_tick_publishes_no_decisions_and_a_long_outage_raises_the_hold_alarm() {
     let mut zone = Zone::new();
     zone.open(100);

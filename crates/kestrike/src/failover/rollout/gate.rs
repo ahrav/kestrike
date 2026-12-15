@@ -11,6 +11,10 @@
 //!   ([`Observation::volumes`]), read for each volume named under such a shard (NAMED). [`attached`] counts the
 //!   volume as attached if the listing names the host's instance or the listing rows are unreadable. The gate
 //!   skips the listing for a volume that the host's own fresh report lists with each entry retired or deleted.
+//!   Beside a standing move outside the gate (OUTSIDE) the gate admits, retries and delivers an action only on a
+//!   view that lists every shard record of the zone ([`Inputs::inventory`]). On any other view the gate refuses
+//!   with [`Reason::Store`] an action that every other check admits: the move's host is in flight, and a shard
+//!   record that the view omits can name that host and the action's host as its owner and standby.
 //! - NAMED: a volume once named under a shard the view omits stays named until the view lists the shard or the
 //!   volume ends. A held report names a volume ([`named`]), and the gate keeps each named `(shard, volume)` across
 //!   ticks, so an entry that leaves the reports ends no naming. A tick releases a kept pair only when its view
@@ -57,7 +61,9 @@
 //!   record of the zone ([`Inputs::inventory`]). A move stands under the [`MoveId`] of its `HostMove`, and only a
 //!   `HostMoved` of that identity ends it. Until then the host counts in the flight and the gate admits, retries
 //!   and delivers no action on it, whatever the ticks read of it meanwhile; a reading against the move lapses its
-//!   evidence alone ([`Moving::read_us`]).
+//!   evidence alone ([`Moving::read_us`]). A move's evidence reads current only for the tick that read it
+//!   ([`Moving::current`]): a tick sets the flag from its own observation, and a tick with an unread store, no
+//!   inventory or the store client's alarm, and a tick with no observation, each clear it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -347,7 +353,9 @@ pub enum Reason {
     /// no fresh report.
     Stale,
     /// The survey's store reads failed, a shard with a census slot has no record, or the tick read no zone view
-    /// because its directory or the directory's succession failed.
+    /// because its directory or the directory's succession failed. For a restart or transfer beside a standing
+    /// move outside the gate: every other check admits the action, and the view lacks the verified inventory of
+    /// the zone's shard records ([`Inputs::inventory`]) that shows every owner and standby pair (APART).
     Store,
     /// The survey's instance or volume listing failed.
     ControlPlane,
@@ -987,10 +995,28 @@ pub struct Gate {
 }
 
 /// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
+/// `current` can be true only when `read_us` is `Some`.
 #[derive(Debug, Clone, Copy)]
 struct Move {
     id: MoveId,
     read_us: Option<u64>,
+    current: bool,
+}
+
+impl Move {
+    /// `lapsed` constructs a move whose evidence has ended.
+    const fn lapsed(id: MoveId) -> Self {
+        Self {
+            id,
+            read_us: None,
+            current: false,
+        }
+    }
+
+    /// `lapse` ends the evidence while the move remains standing.
+    fn lapse(&mut self) {
+        *self = Self::lapsed(self.id);
+    }
 }
 
 /// One standing move outside the gate as [`Gate::host_moves`] lists it: the host and the identity its `HostMoved`
@@ -1001,7 +1027,14 @@ pub struct Moving {
     pub id: MoveId,
     /// A tick sets a move's `read_us` to the tick time when `read_us` is `Some` and every shard record in
     /// [`Inputs::inventory`] names an owner other than the move's host.
+    /// The stamping tick also has whole store reads and a clear store alarm ([`Gate::read_moves`]).
+    /// Ticks can share `now_us`. Use `current` to test whether the move's evidence applies to the latest tick.
     pub read_us: Option<u64>,
+    /// Whether the move's evidence applies to the gate's latest tick. [`Gate::read_moves`] sets `current` on a
+    /// tick that stamps `read_us` and clears it on every other tick. [`Gate::unobserved`] clears `current` too,
+    /// so an earlier tick's stamp never reads as the latest tick's evidence.
+    /// [`Gate::host_move`] sets `current` and `read_us` on the tick that accepts the move's `HostMove`.
+    pub current: bool,
 }
 
 impl Gate {
@@ -1064,9 +1097,7 @@ impl Gate {
         match staged {
             Ok(((actions, restored), moves)) => {
                 if !restored.is_empty() || !moves.is_empty() {
-                    for held in self.moves.values_mut() {
-                        held.read_us = None;
-                    }
+                    self.moves.values_mut().for_each(Move::lapse);
                 }
                 for (shard, before) in restored {
                     self.owners.insert(shard, before);
@@ -1074,7 +1105,7 @@ impl Gate {
                     self.restored.insert(shard);
                 }
                 for (host, id) in moves {
-                    self.moves.insert(host, Move { id, read_us: None });
+                    self.moves.insert(host, Move::lapsed(id));
                 }
                 for admitted in &actions[self.actions.len()..] {
                     if target(&admitted.action).is_some() {
@@ -1265,6 +1296,7 @@ impl Gate {
             host,
             id: held.id,
             read_us: held.read_us.filter(|_| self.rebuilt),
+            current: held.current && self.rebuilt,
         })
     }
 
@@ -1302,12 +1334,16 @@ impl Gate {
     /// The outcome of a tick that formed no observation (the zone view or a store read it needs failed): no decision
     /// and no admission, the latched halt, else the rebuild wait, else a hold on the store input. A hold runs the
     /// hold-alarm timer as a tick's hold does, so an outage longer than the hold-alarm bound raises the alarm.
+    /// The tick read no ownership, so it clears `current` on each standing move and keeps each `read_us`.
     pub fn unobserved(&mut self, now_us: u64) -> TickOutcome {
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
             (None, true) => (State::Held, Some(Reason::Store)),
         };
+        for held in self.moves.values_mut() {
+            held.current = false;
+        }
         let hold_alarm = self.alarm(state, now_us);
         TickOutcome {
             decisions: Vec::new(),
@@ -1333,21 +1369,27 @@ impl Gate {
     }
 
     /// Lapses the move of each host that the view reads as a shard's owner or does not list, and leaves the move
-    /// standing.
+    /// standing. `read_moves` marks a surviving move `current` and refreshes `read_us` only when the gate is
+    /// rebuilt, `store` and `inventory` are set, and `store_alarm` is clear. Every other tick clears `current`
+    /// and keeps the surviving move's earlier `read_us`: `store_alarm` disqualifies the tick's store reads as
+    /// fresh evidence.
     fn read_moves(&mut self, observation: &Observation<'_>) {
         if self.moves.is_empty() {
             return;
         }
         for record in observation.records() {
             if let Some(held) = self.moves.get_mut(&record.owner) {
-                held.read_us = None;
+                held.lapse();
             }
         }
-        let whole = self.rebuilt && observation.inputs.store && observation.inputs.inventory;
+        let inputs = observation.inputs;
+        let whole = self.rebuilt && inputs.store && inputs.inventory && !inputs.store_alarm;
         for (&host, held) in &mut self.moves {
             if observation.host(host).is_none() {
-                held.read_us = None;
-            } else if whole && held.read_us.is_some() {
+                held.lapse();
+            }
+            held.current = whole && held.read_us.is_some();
+            if held.current {
                 held.read_us = Some(observation.now_us);
             }
         }
@@ -1869,8 +1911,12 @@ impl Gate {
                 return Decision::Refused(reason);
             }
         }
-        let read_us = Some(observation.now_us);
-        self.moves.insert(host, Move { id, read_us });
+        let held = Move {
+            id,
+            read_us: Some(observation.now_us),
+            current: true,
+        };
+        self.moves.insert(host, held);
         Decision::Accepted
     }
 
@@ -2679,6 +2725,7 @@ impl Gate {
     /// stands by for. The gate checks fresh reports from the host and any transfer target for volumes that may hold a
     /// role on shards the view omits, then the listing's rows of each volume named under such a shard, then the
     /// gate's own names (NAMED): each of the three refuses [`Reason::Inventory`].
+    /// Beside a standing move, every earlier refusal takes precedence over [`Reason::Store`] (APART).
     fn check(
         &self,
         action: &Action,
@@ -2835,6 +2882,9 @@ impl Gate {
         }
         if self.unkept || self.unnamed(observation, &names) {
             return Err(Reason::Inventory);
+        }
+        if !self.moves.is_empty() && !observation.inputs.inventory {
+            return Err(Reason::Store);
         }
         Ok(())
     }
