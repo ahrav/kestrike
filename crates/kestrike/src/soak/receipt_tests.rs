@@ -161,7 +161,14 @@ fn a_refused_receipt_keeps_a_file_that_replaced_it_behind_the_comparison() {
         "the cleanup compared the created file: {refused}"
     );
     assert!(refused.contains("soak-store/looped"), "{refused}");
-    assert!(!refused.contains("removing the receipt"), "{refused}");
+    let looped = format!(
+        "soak-store/looped: {}",
+        std::io::Error::from_raw_os_error(libc::ELOOP)
+    );
+    assert!(
+        refused.starts_with("receipt: ") && refused.ends_with(&looped),
+        "the refusal is the check's alone: {refused}"
+    );
     assert_eq!(kept, Ok(b"another writer's file".to_vec()));
     assert_eq!(entries, 2, "the store directory and the writer's file stay");
 }
@@ -207,8 +214,10 @@ fn a_refused_receipt_puts_another_writers_entry_of_each_kind_back_at_its_name() 
         let hook = BEFORE_REMOVAL.take();
         let stands = fs::symlink_metadata(&receipt).map(|named| named.file_type());
         let (link_kept, entries) = (lookup(&linked), records(&state));
-        if stands.as_ref().is_ok_and(fs::FileType::is_dir) {
-            fs::remove_dir(&receipt).unwrap();
+        for at in [receipt.clone(), aside(&receipt)] {
+            if fs::symlink_metadata(&at).is_ok_and(|named| named.is_dir()) {
+                fs::remove_dir(&at).unwrap();
+            }
         }
         remove(&state);
         assert!(
@@ -336,27 +345,101 @@ fn a_refused_receipt_whose_aside_entry_is_gone_at_the_restore_names_the_empty_as
 }
 
 #[test]
-fn a_refused_receipt_whose_aside_unlink_fails_names_where_the_created_receipt_stays() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_refused_receipt_whose_aside_unlink_fails_names_the_entry_that_stays_there() {
+    if !unlink_binds() {
+        return;
+    }
     let state = state("receipt-unlink-refused");
     looped_store_entry(&state);
     let receipt = state.join("fresh");
-    let shut = state.clone();
-    BEHIND_COMPARE.set(Some(Box::new(move || {
-        fs::set_permissions(&shut, fs::Permissions::from_mode(0o500)).unwrap();
-    })));
+    let (writable, closed) = (Writable(state.clone()), state.clone());
+    BEHIND_COMPARE.set(Some(Box::new(move || shut(&closed))));
     let refused = open(&receipt, &state).unwrap_err();
     let hook = BEHIND_COMPARE.take();
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(writable);
     let left = (lookup(&receipt), read(&aside(&receipt)));
     remove(&state);
     assert!(
         hook.is_none(),
         "the cleanup compared the created file: {refused}"
     );
-    let says = format!("the created receipt stays at {}", aside(&receipt).display());
+    let says = format!(
+        "the entry at {}, which the lookup read as the created receipt, stays",
+        aside(&receipt).display()
+    );
     assert!(refused.contains(&says), "{refused}");
     assert_eq!(left, (Some(std::io::ErrorKind::NotFound), Ok(Vec::new())));
+}
+
+#[test]
+fn a_refused_receipt_whose_restore_fails_names_the_aside_name_where_the_writer_s_file_stays() {
+    if !unlink_binds() {
+        return;
+    }
+    let state = state("receipt-restore-refused");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    let replaced = receipt.clone();
+    BEFORE_REMOVAL.set(Some(Box::new(move || {
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"another writer's file").unwrap();
+    })));
+    let (writable, closed) = (Writable(state.clone()), state.clone());
+    BEHIND_COMPARE.set(Some(Box::new(move || shut(&closed))));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hooks = (BEFORE_REMOVAL.take(), BEHIND_COMPARE.take());
+    drop(writable);
+    let left = (lookup(&receipt), read(&aside(&receipt)));
+    remove(&state);
+    assert!(
+        hooks.0.is_none() && hooks.1.is_none(),
+        "both hooks ran: {refused}"
+    );
+    let says = format!(
+        "the entry set aside stays at {}: ",
+        aside(&receipt).display()
+    );
+    assert!(refused.contains(&says), "{refused}");
+    assert_eq!(
+        left,
+        (
+            Some(std::io::ErrorKind::NotFound),
+            Ok(b"another writer's file".to_vec())
+        )
+    );
+}
+
+/// `Writable` attempts to restore directory mode 0o700 before assertions and during panic unwinding.
+struct Writable(std::path::PathBuf);
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _restored = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn shut(directory: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o500)).unwrap();
+}
+
+/// The refusal tests require mode 0o500 to block the caller from unlinking an entry.
+fn unlink_binds() -> bool {
+    let probe = state("receipt-unlink-probe");
+    fs::write(probe.join("entry"), b"").unwrap();
+    let writable = Writable(probe.clone());
+    shut(&probe);
+    let refused = fs::remove_file(probe.join("entry")).is_err();
+    drop(writable);
+    remove(&probe);
+    if !refused {
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: the caller passes the write check of a directory of mode 0o500"
+        );
+    }
+    refused
 }
 
 #[test]

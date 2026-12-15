@@ -189,9 +189,9 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `rename_noreplace` propagates the name-validation errors of [`component`] for either name and the errors of
-    /// `renameat2`: `AlreadyExists` when `to` names an entry, `NotFound` when `from` is absent, `EINVAL` from a
-    /// file system that refuses the flag, and `ENOSYS` or `EPERM` where the kernel or a seccomp filter refuses the
-    /// call.
+    /// `renameat2`, including `AlreadyExists` when `to` names an entry, `NotFound` when `from` is absent, `EINVAL`
+    /// when the file system refuses `RENAME_NOREPLACE`, and `ENOSYS` or `EPERM` where the kernel or a seccomp filter
+    /// refuses the call.
     pub(crate) fn rename_noreplace(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (component(from)?, component(to)?);
         let directory = self.0.as_raw_fd();
