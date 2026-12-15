@@ -2924,7 +2924,7 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     assert!(!pair.recovery().is_empty(), "{pair:?}");
 }
 
-/// When `sched_getaffinity` returns `EINVAL` on the owner thread, `owner::cpus()` reports `recovery-cpus: the read of the thread's permitted CPUs: InvalidInput`. The owner serves zero requests, preserves the state directory, and exits with status 2. With readable affinity on the same two low CPUs, the owner serves one request and exits with status 0.
+/// When the owner command cannot read the thread's CPU affinity, its input check reports `recovery-cpus` and the command exits with status 2.
 #[test]
 fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2() {
     let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
