@@ -227,23 +227,27 @@ impl<'a> Fixture<'a> {
     }
 }
 
-/// The lines a passing run of a case prints, in the order of its entry's items: a span `[first, end)` of the
-/// recorded lines, or a literal line, a string. A literal line is a line of the lane's own run that the recorder
-/// did not write.
-fn witness_lines(spans: &'static Value) -> Vec<&'static str> {
-    items(spans)
-        .iter()
-        .flat_map(|span| {
-            if let Value::String(line) = span {
-                return vec![line.to_str().expect("a literal witness line is UTF-8")];
+/// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
+/// span of [`WITNESSES`], the recorded lines; a string is a literal line, taken as written. A literal line is a line
+/// of the lane's own run that the recorder of those lines did not write.
+fn witness_lines(entry: &'static Value) -> Vec<&'static str> {
+    let mut lines = Vec::new();
+    for item in items(entry) {
+        match item {
+            Value::String(line) => {
+                lines.push(line.to_str().expect("a literal witness line is UTF-8"));
             }
-            let [Value::Integer(first), Value::Integer(end)] = items(span) else {
-                panic!("witness span: {span:?}")
-            };
-            let first: usize = first.to_string().parse().expect("first line index");
-            let end: usize = end.to_string().parse().expect("exclusive end line index");
-            assert!(first < end, "empty witness span: {span:?}");
-            WITNESSES[first..end].iter().map(String::as_str).collect()
-        })
-        .collect()
+            Value::Array(span) => {
+                let [Value::Integer(first), Value::Integer(end)] = span.as_slice() else {
+                    panic!("witness span: {span:?}")
+                };
+                let first: usize = first.to_string().parse().expect("first line index");
+                let end: usize = end.to_string().parse().expect("exclusive end line index");
+                assert!(first < end, "empty witness span: {span:?}");
+                lines.extend(WITNESSES[first..end].iter().map(String::as_str));
+            }
+            other => panic!("witness item: {other:?}"),
+        }
+    }
+    lines
 }

@@ -62,10 +62,10 @@ const VICTIM: u8 = 1;
 const HELD_ROUNDS: u64 = 8;
 /// The most blocks the journal history's fills are sealed in; the last block is the picked one.
 const BLOCKS: usize = 2;
-/// The roots the seeded test pins, which the long-run worker case runs beside roots 1 to 16. Under the first, which
-/// the tests of one kind run, the journal history's picked block is the second of two, so a lost block leaves a
-/// served fill below it.
-pub(crate) const PINNED: [u64; 3] = [17, 20, 21];
+/// The roots the seeded test pins, which the long-run worker case runs beside roots 1 to 16: each lies above 16,
+/// since a root list holds no root twice. Under the first, which the tests of one kind run, the journal history's
+/// picked block is the second of two, so a lost block leaves a served fill below it.
+const PINNED: [u64; 3] = [17, 20, 21];
 
 /// The kind of the picked write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -689,8 +689,25 @@ fn line(root: u64) -> String {
 /// A refused root list, or one line for each root whose run panicked: the root, `unsuccessful` where the panic's
 /// text holds `premise:`, the prefix of every premise's message, or `failed` for any other panic, and the panic's
 /// location and text. Every root runs, whatever the roots before it did.
-pub(crate) fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
+fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
     each_root(roots, line)
+}
+
+/// The long-run worker case's run: [`on_roots`] under the pinned roots and under roots 1 to 16, with a closing line
+/// that counts the roots.
+///
+/// # Errors
+///
+/// As [`on_roots`]: one line for each root whose run panicked.
+pub(crate) fn pinned_and_discovery_roots() -> Result<Vec<String>, String> {
+    let roots: Vec<u64> = PINNED.into_iter().chain(1..=16).collect();
+    let mut lines = on_roots(&roots)?;
+    lines.push(format!(
+        "held-write: {} pinned roots and roots 1 to 16, {} roots, each as declared",
+        PINNED.len(),
+        roots.len()
+    ));
+    Ok(lines)
 }
 
 /// [`on_roots`] with `line` as one root's run.
@@ -803,4 +820,19 @@ fn a_root_whose_run_panics_is_reported_as_its_failure_and_the_roots_behind_it_st
     );
     assert_eq!((ran.get(), write_guard::armed()), (4, false));
     assert!(each_root(&[], line).is_err() && each_root(&[4, 4], line).is_err());
+}
+
+/// The long-run worker case's root list holds no root twice, and its run prints one line for each of its 19 roots
+/// and the closing line that counts them.
+#[test]
+fn the_long_run_roots_each_print_their_line_and_the_closing_line_counts_them() {
+    let lines = pinned_and_discovery_roots().unwrap_or_else(|failed| panic!("{failed}"));
+    let (closing, roots) = lines.split_last().expect("a closing line");
+    let tail = ": Completed, Landed and Lost passed and the control failed by its rule";
+    let rooted = |line: &String| line.starts_with("held-write: root ") && line.ends_with(tail);
+    assert!(roots.len() == 19 && roots.iter().all(rooted), "{roots:?}");
+    assert_eq!(
+        closing,
+        "held-write: 3 pinned roots and roots 1 to 16, 19 roots, each as declared"
+    );
 }

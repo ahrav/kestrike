@@ -5791,17 +5791,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// a root and a closing line. A root whose run panics fails the case with that root's line.
     #[ignore = "the held-write takeover histories and their control on 3 pinned roots and roots 1 to 16; the long-run lane runs it with --ignored"]
     fn held_write_takeovers_pass_on_the_pinned_roots_and_roots_1_to_16() -> Result<(), String> {
-        use crate::net::takeover_history_tests::held_write::{PINNED, on_roots};
-        let roots: Vec<u64> = PINNED.into_iter().chain(1..=16).collect();
-        let lines = on_roots(&roots)?;
-        for line in &lines {
+        use crate::net::takeover_history_tests::held_write::pinned_and_discovery_roots;
+        for line in pinned_and_discovery_roots()? {
             println!("{line}");
         }
-        println!(
-            "held-write: {} pinned roots and roots 1 to 16, {} roots, each as declared",
-            PINNED.len(),
-            lines.len()
-        );
         Ok(())
     }
 
