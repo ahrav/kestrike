@@ -861,6 +861,8 @@ pub(crate) enum Live {
     Recorded,
     Serial(&'static str),
     VolatileCache,
+    Nawupf15,
+    Nmic1,
     DetachRefused,
 }
 
@@ -872,7 +874,7 @@ pub(crate) fn recorded_attach(
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
     let scripted = match live {
-        Live::Recorded | Live::DetachRefused => recorded,
+        Live::Recorded | Live::DetachRefused | Live::Nmic1 => recorded,
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -881,9 +883,22 @@ pub(crate) fn recorded_attach(
             },
             ..recorded
         },
+        Live::Nawupf15 => Recorded {
+            fields: Fields {
+                nawupf: 15,
+                ..recorded.fields
+            },
+            ..recorded
+        },
     };
     SCRIPT.take();
     script_recorded(bdf, &scripted, super::super::identify_fixture::SECTORS);
+    if let Live::Nmic1 = live {
+        SCRIPT.with_borrow_mut(|script| {
+            let namespace = script.namespace_data.as_mut().unwrap();
+            namespace.nmic._bitfield_1 = spdk_sys::__BindgenBitfieldUnit::new([1]);
+        });
+    }
     if let Live::DetachRefused = live {
         SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     }

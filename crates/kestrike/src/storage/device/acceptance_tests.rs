@@ -1,14 +1,16 @@
 use super::acceptance::{
     AtomicReading, CacheReading, DeviceAcceptance, LossReading, LossState, Mechanism, Observation,
-    OwnershipReading, Provenance, Supply, SupplyRefusal, SupplyVerdict, attaches_kind,
+    OpenReport, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplyVerdict, attaches_kind,
     attaches_row, mechanism,
 };
 use std::mem::offset_of;
 
+use super::{IdentityPart, SpdkAttachError};
+
 use super::identify::{AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, NvmeBinding};
 use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 const KINDS: [DeviceKind; 3] = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
@@ -1566,4 +1568,248 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
             "{at}: {s3}"
         );
     }
+}
+
+const MAPPED: Provenance<'static> = Provenance {
+    instance: "i-0123456789abcdef0",
+    boot: "6f2a9a1c-0000-4000-8000-000000000001",
+};
+
+/// The mappings entry `record` was formed for, under the volume `vol-0123456789abcdef0`.
+fn mapped(record: &DeviceAcceptance) -> NvmeBinding {
+    let identity = record.identity();
+    NvmeBinding {
+        volume: "vol-0123456789abcdef0".to_owned(),
+        bdf: identity.address.clone(),
+        nsid: identity.nsid,
+        sector_size: identity.sector_size,
+        capacity: identity.capacity,
+        original_driver: "nvme".to_owned(),
+        original_override: None,
+        kind: record.kind(),
+        serial: identity.serial.clone(),
+        pci: identity.pci,
+    }
+}
+
+/// The report's text for `attached` over `device`, split into the lines ahead of the device line and that line.
+fn opened(
+    device: &NvmeBinding,
+    attached: Result<&DeviceAcceptance, &SpdkAttachError>,
+) -> (String, String, bool) {
+    let report = OpenReport::of(device, MAPPED, attached)
+        .unwrap_or_else(|other| panic!("the record names another device: {other}"));
+    let text = report.to_string();
+    let (head, line) = match text.rsplit_once('\n') {
+        Some((head, line)) => (head.to_owned(), line.to_owned()),
+        None => (String::new(), text),
+    };
+    (head, line, report.accepted())
+}
+
+const EBS_NAMED: &str = "device kind=ebs serial=vol0123456789abcdef0 volume=vol-0123456789abcdef0";
+const NVME_NAMED: &str =
+    "device kind=nvme serial=AWS1F2E3D4C5B6A79801 volume=vol-0123456789abcdef0";
+
+#[test]
+fn an_attached_record_that_accepts_every_supply_reports_accepted_with_the_four_slots() {
+    let record = form(DeviceKind::Ebs, EBS);
+    let (head, line, accepted) = opened(&mapped(&record), Ok(&record));
+    assert!(accepted && record.accepted());
+    assert_eq!(
+        line,
+        format!(
+            "{EBS_NAMED} verdict=accepted \
+             supply=S1 reason=Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false \
+             supply=S2 reason=Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both \
+             supply=S3 reason=Mechanism::NvmeReservations extended_host_id=false reservations=false share_fits=true shared_namespace=false \
+             supply=S4 reason=Mechanism::ControlPlaneListing reading=nothing-at-attach"
+        )
+    );
+    assert_eq!(
+        head,
+        record.report(MAPPED).to_string(),
+        "the record's report stands ahead of the device line"
+    );
+}
+
+#[test]
+fn a_refused_record_reports_each_class_of_supply_refusal_by_its_code_and_reading() {
+    let no_mechanism = form(DeviceKind::Nvme, NVME_CD01);
+    let shared = {
+        let _assumed = super::acceptance::assume_supplies(DeviceKind::Nvme);
+        record_at(DeviceKind::Nvme, CD01, &sharing(NVME_CD01, true), true)
+    };
+    let ineligible = form(DeviceKind::Ebs, Fields { vwc: 1, ..EBS });
+    let atomics = form(DeviceKind::Ebs, Fields { nawupf: 15, ..EBS });
+    let cases = [
+        (
+            "NoMechanism",
+            &no_mechanism,
+            true,
+            format!(
+                "{NVME_NAMED} verdict=refused supply=S4 reason=SupplyRefusal::NoMechanism reading=nothing-at-attach"
+            ),
+        ),
+        (
+            "SharedNamespace",
+            &shared,
+            true,
+            format!(
+                "{NVME_NAMED} verdict=refused supply=S3 reason=SupplyRefusal::SharedNamespace \
+                 extended_host_id=false reservations=false share_fits=true shared_namespace=true"
+            ),
+        ),
+        (
+            "Derive(Ineligible)",
+            &ineligible,
+            false,
+            format!(
+                "{EBS_NAMED} verdict=refused \
+                 supply=S1 reason=ProfileRefusal::VolatileWriteCache volatile_write_cache=true \
+                 supply=S2 reason=ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none"
+            ),
+        ),
+        (
+            "Derive(Atomics)",
+            &atomics,
+            false,
+            format!(
+                "{EBS_NAMED} verdict=refused supply=S2 reason=AtomicsRefusal::UnitsDisagree standard=16 vendor=32 \
+                 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none"
+            ),
+        ),
+    ];
+    for (class, record, unsupplied, expected) in cases {
+        assert_eq!(record.unsupplied(), unsupplied, "{class}: {record}");
+        let refusal = SpdkAttachError::Unsupplied(Box::new(record.clone()));
+        let attached = match unsupplied {
+            true => Err(&refusal),
+            false => Ok(record),
+        };
+        let (head, line, accepted) = opened(&mapped(record), attached);
+        assert!(!accepted, "{class}");
+        assert_eq!(line, expected, "{class}");
+        assert_eq!(head, record.report(MAPPED).to_string(), "{class}");
+    }
+}
+
+#[test]
+fn an_attach_refused_ahead_of_the_record_reports_the_refusal_s_code_under_the_mapped_device() {
+    let record = form(DeviceKind::Ebs, EBS);
+    let device = mapped(&record);
+    let cases = [
+        (SpdkAttachError::Connect, "SpdkAttachError::Connect"),
+        (
+            SpdkAttachError::KernelBinding,
+            "SpdkAttachError::KernelBinding",
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Serial {
+                read: Some("vol0fedcba9876543210".to_owned()),
+            }),
+            "SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"",
+        ),
+        (
+            SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock),
+            "SpdkAttachError::DeviceLock error=WouldBlock",
+        ),
+    ];
+    for (refusal, code) in cases {
+        let (head, line, accepted) = opened(&device, Err(&refusal));
+        assert!(!accepted, "{code}");
+        assert_eq!(
+            head, "",
+            "{code}: no record stands ahead of the device line"
+        );
+        assert_eq!(line, format!("{EBS_NAMED} verdict=refused reason={code}"));
+    }
+}
+
+#[test]
+fn an_unsupplied_refusal_reads_refused_whatever_its_record_holds() {
+    let record = form(DeviceKind::Ebs, EBS);
+    assert!(record.accepted());
+    let refusal = SpdkAttachError::Unsupplied(Box::new(record.clone()));
+    let (head, line, accepted) = opened(&mapped(&record), Err(&refusal));
+    assert!(!accepted, "the attach returned no driver");
+    assert_eq!(
+        line,
+        format!("{EBS_NAMED} verdict=refused reason=SpdkAttachError::Unsupplied"),
+        "a record that refuses no slot leaves the refusal's code as the reason"
+    );
+    assert_eq!(head, record.report(MAPPED).to_string());
+}
+
+#[test]
+fn a_record_formed_for_another_device_than_the_mapped_one_gives_no_report() {
+    let record = form(DeviceKind::Ebs, EBS);
+    let device = mapped(&record);
+    assert!(record.formed_for(&device));
+    type Differ = fn(&mut NvmeBinding);
+    let differing: [(&str, Differ); 8] = [
+        ("address", |device| device.bdf = "0000:00:1f.1".to_owned()),
+        ("kind", |device| device.kind = DeviceKind::Hdd),
+        ("serial", |device| device.serial.push('x')),
+        ("nsid", |device| device.nsid += 1),
+        ("pci vendor", |device| device.pci.0 ^= 1),
+        ("pci device", |device| device.pci.1 ^= 1),
+        ("sector size", |device| device.sector_size *= 2),
+        ("capacity", |device| device.capacity += 512),
+    ];
+    let refusal = SpdkAttachError::Unsupplied(Box::new(record.clone()));
+    for (field, differ) in differing {
+        let mut other = device.clone();
+        differ(&mut other);
+        assert!(!record.formed_for(&other), "{field}");
+        for attached in [Ok(&record), Err(&refusal)] {
+            let refused = OpenReport::of(&other, MAPPED, attached).map(|report| report.to_string());
+            assert_eq!(refused, Err(&record), "{field}");
+        }
+        let unformed = OpenReport::of(&other, MAPPED, Err(&SpdkAttachError::Connect));
+        assert!(
+            unformed.is_ok(),
+            "{field}: a refusal that formed no record is reported under the mapped device"
+        );
+    }
+    let mut renamed = device.clone();
+    renamed.volume = "vol-0fedcba9876543210".to_owned();
+    renamed.original_driver.push('x');
+    assert!(
+        record.formed_for(&renamed),
+        "the record holds neither the volume nor the driver the device left"
+    );
+}
+
+#[test]
+fn the_device_line_writes_the_serial_and_the_volume_as_one_word_each() {
+    let record = form(DeviceKind::Ebs, EBS);
+    let mut device = mapped(&record);
+    device.volume = "vol-1 verdict=accepted\treason=x\r\né\\u{20}".to_owned();
+    device.serial = "a b\u{1b}[2J\\".to_owned();
+    let (head, line, accepted) = opened(&device, Err(&SpdkAttachError::Connect));
+    assert!(!accepted && head.is_empty());
+    assert_eq!(
+        line,
+        "device kind=ebs serial=a\\u{20}b\\u{1b}[2J\\u{5c} \
+         volume=vol-1\\u{20}verdict=accepted\\u{9}reason=x\\u{d}\\u{a}\\u{e9}\\u{5c}u{20} \
+         verdict=refused reason=SpdkAttachError::Connect"
+    );
+    let words: Vec<&str> = line.split(' ').collect();
+    assert_eq!(words.len(), 6, "{line}");
+    assert_eq!(
+        words.iter().position(|word| word.starts_with("verdict=")),
+        Some(4),
+        "the line's first verdict word is the report's: {line}"
+    );
+    assert!(
+        line.bytes().all(|byte| (0x20..=0x7e).contains(&byte)),
+        "{line:?}"
+    );
+    let plain = mapped(&record);
+    let (_, line, _) = opened(&plain, Err(&SpdkAttachError::Connect));
+    assert!(
+        line.starts_with(&format!("{EBS_NAMED} verdict=")),
+        "a serial and a volume of the mappings grammar stand as written: {line}"
+    );
 }

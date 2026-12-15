@@ -15,7 +15,7 @@ use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
 use crate::storage::device::connect::{Inspected, attach_or_hold, teardown_watchdog, unregistered};
 use crate::storage::{
-    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, OpenReason, Provenance,
+    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, OpenReport, Provenance,
     ReservationLimits, SpdkAttachError, SpdkDisk,
 };
 
@@ -166,34 +166,45 @@ fn joined(printed: &Result<(), String>, error: String) -> String {
 /// Arms the teardown watchdog behind any print the caller made, so the print's bound spends none of its deadline, and
 /// unregisters `registration` under it. On an error the environment still counts the registration, and the caller
 /// runs no finish and no release.
-fn refused(
+fn unregistered_behind(
     registration: ArenaRegistration<'_>,
-    printed: Result<(), String>,
-) -> Result<Stepped, String> {
-    let (watchdog, _) = unregistered(registration).map_err(|error| joined(&printed, error))?;
-    Ok(Stepped {
-        judged: Judged::Refused,
-        watchdog,
-        printed,
-    })
+    printed: &Result<(), String>,
+) -> Result<Watchdog, String> {
+    unregistered(registration)
+        .map(|(watchdog, _)| watchdog)
+        .map_err(|error| joined(printed, error))
 }
 
-fn refusal(
+/// Prints the [`OpenReport`] of `attached`, the result of the attach of `nvme`, and returns the report's verdict
+/// with the print's result, so the mode's exit status and the printed verdict are one reading.
+///
+/// An attach that refused `Authority(Binding)` or `Mappings` read no mappings record equal to the checked one,
+/// and a record formed for another device than `nvme` names another device than the checked read records. Each
+/// prints nothing and returns its error.
+fn reported(
     out: &mut dyn Sink,
-    error: SpdkAttachError,
     provenance: Provenance<'_>,
     nvme: &NvmeBinding,
-) -> Result<(), String> {
-    match error {
-        SpdkAttachError::Unsupplied(record) => {
-            moved(&record, nvme).and_then(|()| printed(out, &record.report(provenance)))
+    attached: Result<&DeviceAcceptance, &SpdkAttachError>,
+) -> (Judged, Result<(), String>) {
+    let unread = match attached {
+        Err(SpdkAttachError::Authority(AdmissionError::Binding)) => Some(CHANGED),
+        Err(SpdkAttachError::Mappings) => Some(UNREAD),
+        _ => None,
+    };
+    if let Some(unread) = unread {
+        return (Judged::Refused, Err(unread.to_owned()));
+    }
+    match OpenReport::of(nvme, provenance, attached) {
+        Ok(report) => {
+            let judged = if report.accepted() {
+                Judged::Accepted
+            } else {
+                Judged::Refused
+            };
+            (judged, printed(out, &report))
         }
-        SpdkAttachError::Authority(AdmissionError::Binding) => Err(CHANGED.to_owned()),
-        SpdkAttachError::Mappings => Err(UNREAD.to_owned()),
-        error => printed(
-            out,
-            &format_args!("kestrike-soak: attach: {}", OpenReason::Driver(error)),
-        ),
+        Err(record) => (Judged::Refused, Err(moved(record, nvme))),
     }
 }
 
@@ -207,36 +218,27 @@ pub(super) fn step<N: Native>(
     out: &mut dyn Sink,
 ) -> Result<Stepped, String> {
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.to_owned()));
+        let printed = Err(STOPPED.to_owned());
+        let watchdog = unregistered_behind(registration, &printed)?;
+        return Ok(Stepped {
+            judged: Judged::Refused,
+            watchdog,
+            printed,
+        });
     }
     let attached = attach::<N>(host, lock, &mut registration, provenance, nvme, limits);
-    let stopping = Serving::requested();
-    let disk = match attached {
-        Ok(disk) => disk,
-        Err(error) => {
-            let printed = if stopping {
-                Err(STOPPED.to_owned())
-            } else {
-                refusal(out, error, provenance, nvme)
-            };
-            return refused(registration, printed);
-        }
-    };
-    let (judged, printed) = if stopping {
+    let (judged, printed) = if Serving::requested() {
         (Judged::Refused, Err(STOPPED.to_owned()))
     } else {
-        let record = disk.acceptance();
-        let judged = if record.accepted() {
-            Judged::Accepted
-        } else {
-            Judged::Refused
-        };
-        let printed = moved(record, nvme).and_then(|()| printed(out, &record.report(provenance)));
-        (judged, printed)
+        let attached = attached.as_ref().map(Inspected::acceptance);
+        reported(out, provenance, nvme, attached)
     };
-    let watchdog = disk
-        .stop(registration, SMOKE.patience)
-        .map_err(|error| joined(&printed, error))?;
+    let watchdog = match attached {
+        Ok(disk) => disk
+            .stop(registration, SMOKE.patience)
+            .map_err(|error| joined(&printed, error)),
+        Err(_) => unregistered_behind(registration, &printed),
+    }?;
     Ok(Stepped {
         judged,
         watchdog,
@@ -272,19 +274,11 @@ fn bound(
     )
 }
 
-pub(super) fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(), String> {
+/// The error of a record that was formed for another device than the checked read records
+/// ([`DeviceAcceptance::formed_for`]).
+pub(super) fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> String {
     let connected = record.identity();
-    let same = connected.address == nvme.bdf
-        && record.kind() == nvme.kind
-        && connected.serial == nvme.serial
-        && connected.nsid == nvme.nsid
-        && connected.pci == nvme.pci
-        && connected.sector_size == nvme.sector_size
-        && connected.capacity == nvme.capacity;
-    if same {
-        return Ok(());
-    }
-    Err(format!(
+    format!(
         "mappings: the attach connected {}, the checked read records {}",
         bound(
             &connected.address,
@@ -302,7 +296,7 @@ pub(super) fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(),
             nvme.pci,
             (nvme.sector_size, nvme.capacity),
         ),
-    ))
+    )
 }
 
 /// `print` returns once the write of `record` has ended or the sink's bound has passed.

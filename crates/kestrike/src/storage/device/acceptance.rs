@@ -43,16 +43,23 @@
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
+//! - [`OpenReport`] is formed from the result of one attach of the driver and
+//!   states that attach's end on one line: the mapped device, the verdict
+//!   and each reason. The verdict is `accepted` exactly when the attach
+//!   returned a driver and [`DeviceAcceptance::accepted`] holds for its
+//!   record. A report whose attach formed a record names the device that
+//!   record was formed for.
 //!
 //! Field names follow the NVM Express Base and NVM Command Set
 //! specifications (<https://nvmexpress.org/specifications/>).
 
 use std::fmt;
 
+use super::SpdkAttachError;
 use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 
-use crate::bind::{DeviceKind, format_pci};
+use crate::bind::{DeviceKind, NvmeBinding, format_pci};
 use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 
@@ -624,6 +631,34 @@ impl DeviceAcceptance {
         (self.verdicts().iter()).all(|verdict| matches!(verdict, SupplyVerdict::Accepted(_)))
     }
 
+    /// Whether the record was formed for the device `binding` records: the address, the kind, the serial, the
+    /// namespace, the PCI pair, the sector size and the capacity each equal the binding's.
+    pub fn formed_for(&self, binding: &NvmeBinding) -> bool {
+        let identity = &self.identity;
+        identity.address == binding.bdf
+            && self.kind == binding.kind
+            && identity.serial == binding.serial
+            && identity.nsid == binding.nsid
+            && identity.pci == binding.pci
+            && identity.sector_size == binding.sector_size
+            && identity.capacity == binding.capacity
+    }
+
+    /// The four slots as a report writes them, in [`Supply`] order.
+    fn slots(&self) -> [Slot<'_>; 4] {
+        let slot = |name, verdict, reading| Slot {
+            name,
+            verdict,
+            reading,
+        };
+        [
+            slot("S1", self.durable.verdict, &self.durable.reading),
+            slot("S2", self.atomic.verdict, &self.atomic.reading),
+            slot("S3", self.ownership.verdict, &self.ownership.reading),
+            slot("S4", self.loss.verdict, &self.loss.reading),
+        ]
+    }
+
     pub fn report<'r>(&'r self, provenance: Provenance<'r>) -> AcceptanceReport<'r> {
         AcceptanceReport {
             record: self,
@@ -684,24 +719,141 @@ impl fmt::Display for AcceptanceReport<'_> {
         if self.provenance.is_some() {
             writeln!(f, "host_id=unset")?;
         }
-        let slot = |f: &mut fmt::Formatter<'_>, name, verdict, reading: &dyn fmt::Display| {
-            writeln!(f, "{name} {verdict} {reading}")
-        };
-        slot(f, "S1", record.durable.verdict, &record.durable.reading)?;
-        slot(f, "S2", record.atomic.verdict, &record.atomic.reading)?;
-        if record.ownership.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
-            let (verdict, reading) = (record.ownership.verdict, &record.ownership.reading);
-            writeln!(f, "S3 {verdict} {reading} {REACH_FACTS}")?;
-        } else {
-            slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        for slot in record.slots() {
+            writeln!(f, "{} {slot}", slot.name)?;
         }
-        slot(f, "S4", record.loss.verdict, &record.loss.reading)?;
-        let verdict = if record.accepted() {
-            "accepted"
-        } else {
-            "refused"
+        write!(f, "verdict={}", verdict_word(record.accepted()))
+    }
+}
+
+const fn verdict_word(accepted: bool) -> &'static str {
+    if accepted { "accepted" } else { "refused" }
+}
+
+/// One supply's slot as a report writes it: `Display` writes the verdict's code, then the reading, then the reach
+/// facts where the verdict accepts [`Mechanism::SingleReach`].
+struct Slot<'r> {
+    name: &'static str,
+    verdict: SupplyVerdict,
+    reading: &'r dyn fmt::Display,
+}
+
+impl fmt::Display for Slot<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.verdict, self.reading)?;
+        if self.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
+            write!(f, " {REACH_FACTS}")?;
+        }
+        Ok(())
+    }
+}
+
+/// `Display` writes the text as one word: each character from `!` to `~` other than the backslash as it stands, and
+/// every other character as `\u{...}` with its code in hexadecimal.
+struct Word<'r>(&'r str);
+
+impl fmt::Display for Word<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for character in self.0.chars() {
+            if character.is_ascii_graphic() && character != '\\' {
+                fmt::Write::write_char(f, character)?;
+            } else {
+                write!(f, "{}", character.escape_unicode())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The report of one open of a mapped device: how the driver's attach of the device ended, and why.
+///
+/// `Display` writes the record's own report first, where the attach formed a record, and ends with the device line,
+/// which carries no line feed:
+///
+/// ```text
+/// device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused> <reasons>
+/// ```
+///
+/// `kind`, `serial` and `volume` are the mappings record's, the serial and the volume each written as one word,
+/// so the first `verdict=` of the line is the report's. A reason is ` supply=S<n> reason=<code> <reading>` for a
+/// slot of the record, with the text the record's slot line holds behind its name, or ` reason=<code>` with the
+/// code of the attach's refusal. An accepted report holds the four slots. A refused report holds each refused slot
+/// of its record, or the refusal's code where the attach formed no record or its record refuses no slot.
+pub struct OpenReport<'r> {
+    device: &'r NvmeBinding,
+    provenance: Provenance<'r>,
+    attached: Result<&'r DeviceAcceptance, &'r SpdkAttachError>,
+}
+
+impl<'r> OpenReport<'r> {
+    /// `attached` is the result of the driver's attach of `device`, which `provenance`'s mappings file records:
+    /// the attached driver's record, or the refusal.
+    ///
+    /// # Errors
+    ///
+    /// The record of `attached`, an attached driver's or an `Unsupplied` refusal's, when it was formed for
+    /// another device than `device` ([`DeviceAcceptance::formed_for`]).
+    pub fn of(
+        device: &'r NvmeBinding,
+        provenance: Provenance<'r>,
+        attached: Result<&'r DeviceAcceptance, &'r SpdkAttachError>,
+    ) -> Result<Self, &'r DeviceAcceptance> {
+        let report = Self {
+            device,
+            provenance,
+            attached,
         };
-        write!(f, "verdict={verdict}")
+        match report.record() {
+            Some(record) if !record.formed_for(device) => Err(record),
+            _ => Ok(report),
+        }
+    }
+
+    /// The record the attach formed: the attached driver's, or the one an `Unsupplied` refusal carries.
+    fn record(&self) -> Option<&'r DeviceAcceptance> {
+        match self.attached {
+            Ok(record) => Some(record),
+            Err(SpdkAttachError::Unsupplied(record)) => Some(&**record),
+            Err(_) => None,
+        }
+    }
+
+    /// Whether the open accepted the device: the attach returned a driver whose record accepts every supply.
+    pub fn accepted(&self) -> bool {
+        self.attached.is_ok_and(DeviceAcceptance::accepted)
+    }
+}
+
+impl fmt::Display for OpenReport<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let record = self.record();
+        if let Some(record) = record {
+            writeln!(f, "{}", record.report(self.provenance))?;
+        }
+        let accepted = self.accepted();
+        write!(
+            f,
+            "device kind={} serial={} volume={} verdict={}",
+            self.device.kind,
+            Word(&self.device.serial),
+            Word(&self.device.volume),
+            verdict_word(accepted)
+        )?;
+        let slots = record.map(DeviceAcceptance::slots);
+        let deciding = (slots.iter().flatten())
+            .filter(|slot| matches!(slot.verdict, SupplyVerdict::Accepted(_)) == accepted);
+        let mut reasoned = false;
+        for slot in deciding {
+            write!(f, " supply={} reason={slot}", slot.name)?;
+            reasoned = true;
+        }
+        match self.attached {
+            Err(refusal) if !reasoned => {
+                let reason = crate::storage::OpenReason::Driver(refusal.clone());
+                write!(f, " reason={reason}")
+            }
+            _ => Ok(()),
+        }
     }
 }
 

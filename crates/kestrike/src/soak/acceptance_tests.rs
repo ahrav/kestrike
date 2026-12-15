@@ -24,7 +24,7 @@ use crate::storage::device::{
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    BufferArena, CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason,
+    BufferArena, CommandToken, DeviceRange, Disk, DmaRange, OpenReport, Provenance, RefusalReason,
     ReservationCommand, SpdkAttachError,
 };
 
@@ -258,33 +258,78 @@ const PAIR: &str = "host_id=unset";
 const EBS_MODEL: &str =
     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736";
 
+/// The device line of a report on the scripted volume. `named` holds the line's `kind` and `serial` words, and
+/// `reasons` every word behind the verdict.
+fn device_line(named: &str, verdict: &str, reasons: &str) -> String {
+    format!("device {named} volume=vol-0123456789abcdef0 verdict={verdict} {reasons}")
+}
+
+/// One reason of a device line for each listed slot: `slots` holds the text of S1 to S4 behind the slot's name,
+/// and `listed` the positions the line names, from zero.
+fn slot_reasons(slots: [&str; 4], listed: &[usize]) -> String {
+    let reasons: Vec<String> = (listed.iter())
+        .map(|&at| format!("supply=S{} reason={}", at + 1, slots[at]))
+        .collect();
+    reasons.join(" ")
+}
+
+/// The slot lines of a record, from the text of S1 to S4 behind the slot's name.
+fn slot_lines(slots: [&str; 4]) -> String {
+    let lines: Vec<String> = (slots.iter().enumerate())
+        .map(|(at, slot)| format!("S{} {slot}", at + 1))
+        .collect();
+    lines.join("\n")
+}
+
+const ACCEPTED_EBS: [&str; 4] = [
+    "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+    "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+    "Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
+    "Mechanism::ControlPlaneListing reading=nothing-at-attach",
+];
+
+const EBS_DEVICE: &str = "kind=ebs serial=vol0123456789abcdef0";
+
+const NVME_DEVICE: &str = "kind=nvme serial=AWS1F2E3D4C5B6A79801";
+
 fn accepted_ebs(bdf: &str) -> String {
     [
-        &format!("{INSTANCE} address={bdf} kind=ebs serial=vol0123456789abcdef0 nsid=1"),
+        &format!("{INSTANCE} address={bdf} {EBS_DEVICE} nsid=1"),
         EBS_MODEL,
         PAIR,
-        "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-        "S2 Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-        "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
-        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
+        &slot_lines(ACCEPTED_EBS),
         "verdict=accepted",
+        &device_line(
+            EBS_DEVICE,
+            "accepted",
+            &slot_reasons(ACCEPTED_EBS, &[0, 1, 2, 3]),
+        ),
         "",
     ]
     .join("\n")
 }
 
 fn refused_nvme(provenance: &str, bdf: &str) -> String {
+    let reach = format!(
+        "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
+    );
+    let slots = [
+        "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+        "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+        &reach,
+        "SupplyRefusal::NoMechanism reading=nothing-at-attach",
+    ];
     [
-        &format!("{provenance} address={bdf} kind=nvme serial=AWS1F2E3D4C5B6A79801 nsid=1"),
+        &format!("{provenance} address={bdf} {NVME_DEVICE} nsid=1"),
         "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736",
         PAIR,
-        "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-        "S2 Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
-        &format!(
-            "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
-        ),
-        "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach",
+        &slot_lines(slots),
         "verdict=refused",
+        &device_line(
+            NVME_DEVICE,
+            "refused",
+            "supply=S4 reason=SupplyRefusal::NoMechanism reading=nothing-at-attach",
+        ),
         "",
     ]
     .join("\n")
@@ -337,6 +382,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
                     "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
                     "extended_host_id=false reservations=false",
+                    &[3][..],
                 ),
                 (
                     2,
@@ -345,6 +391,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
                     "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
                     "extended_host_id=false reservations=false",
+                    &[0, 1, 3][..],
                 ),
                 (
                     3,
@@ -353,24 +400,36 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
                     "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
                     "extended_host_id=false reservations=false",
+                    &[3][..],
                 ),
             ];
-            for (row, kind, model, durable, atomic, ownership) in cases {
+            for (row, kind, model, durable, atomic, ownership, refusing) in cases {
                 let bdf = format!("0000:5c:1b.{row}");
                 let (out, ran, _) = printing(row, Live::Recorded, &bdf);
+                let reach = format!(
+                    "Mechanism::SingleReach {ownership} share_fits=true shared_namespace=false {FACTS}"
+                );
+                let slots = [
+                    durable,
+                    atomic,
+                    &reach,
+                    "SupplyRefusal::NoMechanism reading=nothing-at-attach",
+                ];
                 let expected = [
                     format!("{INSTANCE} address={bdf} {kind} nsid=1"),
                     format!("{model} capacity=68719476736"),
                     PAIR.to_owned(),
-                    format!("S1 {durable}"),
-                    format!("S2 {atomic}"),
-                    format!("S3 Mechanism::SingleReach {ownership} share_fits=true shared_namespace=false {FACTS}"),
-                    "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach".to_owned(),
+                    slot_lines(slots),
                     "verdict=refused".to_owned(),
+                    device_line(kind, "refused", &slot_reasons(slots, refusing)),
                     String::new(),
                 ]
                 .join("\n");
                 assert_eq!(out, expected, "row {row}");
+                assert!(
+                    out.ends_with(" reason=SupplyRefusal::NoMechanism reading=nothing-at-attach\n"),
+                    "row {row}: the device line ends with the refusal of S4: {out}"
+                );
                 assert_eq!(
                     ran.host_id,
                     Some([0; 16]),
@@ -412,6 +471,18 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
                 )
             );
             assert_eq!(out.lines().nth(7), Some("verdict=accepted"), "{out}");
+            let device = out.lines().nth(8).unwrap_or_default();
+            assert!(
+                device.starts_with(&format!(
+                    "device {NVME_DEVICE} volume=vol-0123456789abcdef0 verdict=accepted supply=S1 "
+                )),
+                "{out}"
+            );
+            assert!(
+                device.contains(&format!(" supply=S3 reason={} supply=S4 ", &s3[3..])),
+                "the device line holds the slot line's text behind its name, the reach facts included: {out}"
+            );
+            assert_eq!(out.lines().count(), 9, "{out}");
             assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
             assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
@@ -429,7 +500,15 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
             let (out, ran, _) = printing(0, Live::Serial("vol0fedcba9876543210"), "0000:5c:1c.0");
             assert_eq!(
                 out,
-                "kestrike-soak: attach: SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"\n"
+                format!(
+                    "{}\n",
+                    device_line(
+                        EBS_DEVICE,
+                        "refused",
+                        "reason=SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\""
+                    )
+                ),
+                "the report is the device line alone, under the recorded serial"
             );
             assert_eq!((ran.judged, ran.armed), (Judged::Refused, true));
             assert_eq!(ran.log, TORN);
@@ -705,8 +784,8 @@ fn a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status() {
         "a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status",
         || {
             for (row, bdf, verdict, status) in [
-                (0, "0000:5c:1a.7", "verdict=accepted", 0),
-                (1, "0000:5c:1b.6", "verdict=refused", 1),
+                (0, "0000:5c:1a.7", " verdict=accepted ", 0),
+                (1, "0000:5c:1b.6", " verdict=refused ", 1),
             ] {
                 let _serving = crate::net::serving::Serving::try_installed().unwrap();
                 let mut out = Raising(Vec::new());
@@ -721,7 +800,11 @@ fn a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status() {
                     _ => refused_nvme(INSTANCE, bdf),
                 };
                 assert_eq!(text, whole, "row {row}: the sink took the record once");
-                assert!(text.ends_with(&format!("{verdict}\n")), "row {row}: {text}");
+                let device = text.lines().last().unwrap();
+                assert!(
+                    device.starts_with("device ") && device.contains(verdict),
+                    "row {row}: {text}"
+                );
                 assert_eq!(ran.printed, Ok(()), "row {row}");
                 assert_eq!(ran.log, TORN, "row {row}");
                 assert_eq!(exit_status(ran.outcome), (status, None), "row {row}");
@@ -916,17 +999,19 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
         "an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_stops",
         || {
             let (out, ran, at_flush) = printing(0, Live::VolatileCache, "0000:5c:1d.0");
+            let slots = [
+                "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+                "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+                ACCEPTED_EBS[2],
+                ACCEPTED_EBS[3],
+            ];
             let expected = [
-                &format!(
-                    "{INSTANCE} address=0000:5c:1d.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"
-                ),
+                &format!("{INSTANCE} address=0000:5c:1d.0 {EBS_DEVICE} nsid=1"),
                 EBS_MODEL,
                 PAIR,
-                "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
-                "S2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
-                "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
-                "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
+                &slot_lines(slots),
                 "verdict=refused",
+                &device_line(EBS_DEVICE, "refused", &slot_reasons(slots, &[0, 1])),
                 "",
             ]
             .join("\n");
@@ -937,6 +1022,96 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(exit_status(ran.outcome), (1, None));
+        },
+    );
+}
+
+#[test]
+fn an_attached_ebs_driver_whose_atomic_units_disagree_reports_s2_alone_with_its_code_and_reading() {
+    child(
+        "an_attached_ebs_driver_whose_atomic_units_disagree_reports_s2_alone_with_its_code_and_reading",
+        || {
+            let (out, ran, at_flush) = printing(0, Live::Nawupf15, "0000:5c:1d.4");
+            let slots = [
+                ACCEPTED_EBS[0],
+                "AtomicsRefusal::UnitsDisagree standard=16 vendor=32 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none",
+                ACCEPTED_EBS[2],
+                ACCEPTED_EBS[3],
+            ];
+            let expected = [
+                &format!("{INSTANCE} address=0000:5c:1d.4 {EBS_DEVICE} nsid=1"),
+                EBS_MODEL,
+                PAIR,
+                &slot_lines(slots),
+                "verdict=refused",
+                &device_line(
+                    EBS_DEVICE,
+                    "refused",
+                    "supply=S2 reason=AtomicsRefusal::UnitsDisagree standard=16 vendor=32 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none",
+                ),
+                "",
+            ]
+            .join("\n");
+            assert_eq!(out, expected);
+            assert_eq!((ran.judged, ran.armed), (Judged::Refused, true));
+            stopped_after_the_flush(&at_flush, &ran);
+            assert_eq!(exit_status(ran.outcome), (1, None));
+        },
+    );
+}
+
+#[test]
+fn a_shared_namespace_refuses_the_nvme_step_and_the_device_line_names_each_refused_supply() {
+    child(
+        "a_shared_namespace_refuses_the_nvme_step_and_the_device_line_names_each_refused_supply",
+        || {
+            let shared = "SupplyRefusal::SharedNamespace extended_host_id=false reservations=false share_fits=true shared_namespace=true";
+            let durable = "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false";
+            let sealed = "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block";
+            let cases = [
+                (
+                    false,
+                    "SupplyRefusal::NoMechanism reading=nothing-at-attach",
+                    &[2, 3][..],
+                ),
+                (
+                    true,
+                    "Mechanism::LabelAtOpen reading=label-at-open state=instance limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open",
+                    &[2][..],
+                ),
+            ];
+            for (assumed, loss, refusing) in cases {
+                let _assumed =
+                    assumed.then(|| crate::storage::device::assume_supplies(DeviceKind::Nvme));
+                let bdf = format!("0000:5c:1e.{}", u8::from(assumed));
+                let (out, ran, _) = printing(1, Live::Nmic1, &bdf);
+                let slots = [durable, sealed, shared, loss];
+                let expected = [
+                    format!("{INSTANCE} address={bdf} {NVME_DEVICE} nsid=1"),
+                    "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736".to_owned(),
+                    PAIR.to_owned(),
+                    slot_lines(slots),
+                    "verdict=refused".to_owned(),
+                    device_line(NVME_DEVICE, "refused", &slot_reasons(slots, refusing)),
+                    String::new(),
+                ]
+                .join("\n");
+                assert_eq!(out, expected, "assumed {assumed}");
+                assert!(
+                    out.lines().last().unwrap().contains(
+                        " verdict=refused supply=S3 reason=SupplyRefusal::SharedNamespace "
+                    ),
+                    "assumed {assumed}: the first reason behind the verdict is S3's: {out}"
+                );
+                assert_eq!((ran.judged, ran.armed), (Judged::Refused, true));
+                let unissued = [Call::GetFeature, Call::AllocQpair];
+                assert!(
+                    !ran.commanded && !unissued.iter().any(|call| ran.calls.contains(call)),
+                    "assumed {assumed}: the attach ended unsupplied: {:?}",
+                    ran.calls
+                );
+                assert_eq!(exit_status(ran.outcome), (1, None), "assumed {assumed}");
+            }
         },
     );
 }
@@ -1400,12 +1575,25 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                     Err(SpdkAttachError::Unsupplied(record)) => *record,
                     Err(error) => panic!("row {row}: {error}"),
                 };
-                assert_eq!(moved(&record, &nvme), Ok(()), "row {row}");
+                let reported = |checked: &NvmeBinding| {
+                    OpenReport::of(checked, provenance, Ok(&record))
+                        .map(|report| report.to_string())
+                        .map_err(|other| moved(other, checked))
+                };
+                let text = reported(&nvme).unwrap_or_else(|error| panic!("row {row}: {error}"));
+                let device = format!(
+                    "device kind={} serial={} volume={} verdict=",
+                    nvme.kind, nvme.serial, nvme.volume
+                );
+                assert!(
+                    (text.lines().last()).is_some_and(|line| line.starts_with(&device)),
+                    "row {row}: the report of the record's own device names it: {text}"
+                );
                 for (name, differ) in differing() {
                     let mut checked = nvme.clone();
                     differ(&mut checked);
                     assert_eq!(
-                        moved(&record, &checked),
+                        reported(&checked),
                         Err(format!(
                             "mappings: the attach connected {}, the checked read records {}",
                             bound(&nvme),
@@ -2235,7 +2423,7 @@ impl std::io::Write for Partial {
 
 #[test]
 fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_2() {
-    let record = "kestrike-soak: attach: SpdkAttachError::Identity part=serial read=\"vol0\"";
+    let record = "device kind=ebs serial=vol0 volume=vol-0 verdict=refused reason=SpdkAttachError::Identity part=serial read=\"vol1\"";
     let line = (
         2,
         Some("kestrike-soak: standard output: no storage space".to_owned()),

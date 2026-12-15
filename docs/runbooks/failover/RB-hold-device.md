@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -112,7 +112,19 @@ the device acceptance record, so no hold stands on that record's refusal.
   `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
   `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1`
   to `S4`, each starting with its verdict. Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step
-  names its target proof and lock order there. In a record that mode printed, a line
+  names its target proof and lock order there. The mode's standard output is one report of that attach, and the
+  report's last line is the device line:
+  `device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused>`, then the reasons. Read the
+  device line first. Its `kind`, `serial` and `volume` name the mapped device as the mappings file of the host
+  the mode ran on records it, each as one word, so the first `verdict=` of the line is the report's. Hold its
+  `volume` to the shard record's active volume before any other word of the output is used: an output that
+  names another volume is of another device and routes nothing in this step. Behind `verdict=accepted` stand the
+  four supplies, and behind `verdict=refused` each refused supply, as `supply=S<n> reason=<code>` with the
+  reading of that supply, the text its slot line holds behind `S<n>`. A device line that reads
+  `verdict=refused` with one `reason=SpdkAttachError::<code>`, no `supply=` and no record line above it: the
+  mode's attach refused ahead of the record, and the code names the check of the driver's attach that refused,
+  with the value it read. Such an output holds no record and routes as a device no record was printed for. In a
+  record that mode printed, a line
   starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
   outside the crate's test build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A line starting `S3 SupplyRefusal::SharedNamespace`:
   the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
@@ -120,7 +132,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   `shared_namespace=true` where the ownership reading decoded and no such text where the reading is
   undecodable. For either, and for a `driver` entry of a single-reach shard whose device no
   such record was printed for, retain the volume, open no provider case by step D2 for it, and
-  escalate to `{escalation_owner}` with the entry and the slot line where one was read. A record with neither line keeps the routes
+  escalate to `{escalation_owner}` with the entry, the device line where the mode printed one and the slot line
+  where one was read. A record with neither line keeps the routes
   below. Any other check outside the
   nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
   for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
@@ -165,7 +178,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   named checkpoint and the next incarnation's record names none.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry.
+- **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; the
+  device line of each acceptance mode output this step read.
 
 ### Step D2: Watch the hold end
 

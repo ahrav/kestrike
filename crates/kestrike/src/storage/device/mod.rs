@@ -152,8 +152,8 @@ pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
-    LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
-    SupplySlot, SupplyVerdict,
+    LossState, Mechanism, Observation, OpenReport, OwnershipReading, Provenance, Supply,
+    SupplyRefusal, SupplySlot, SupplyVerdict,
 };
 pub use acceptance::{Exclusion, exclusion};
 pub use arena::{
