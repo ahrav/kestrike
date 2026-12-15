@@ -732,23 +732,27 @@ fn reader_tree(case: &Path) -> Vec<String> {
             ));
         }
     }
-    let sealed = case.join("pipe");
-    let expected = format!("{}: the entry is no regular file", sealed.display());
-    let mut options = fs::OpenOptions::new();
-    options.read(true).custom_flags(libc::O_NONBLOCK);
-    let probe = fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000))
-        .and_then(|()| options.open(&sealed).map(drop));
-    match probe {
-        Ok(()) => eprintln!("the sealed pipe row did not run: this process opens its fixture"),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            let read = source(&sealed);
-            if read.as_ref() != Err(&expected) {
-                failed.push(format!("the reader of a sealed pipe: read {read:?}"));
-            }
-        }
-        Err(error) => failed.push(format!("the sealed pipe's probe: {error}")),
-    }
+    #[cfg(target_os = "linux")]
+    failed.extend(socket_row(case).err());
     failed
+}
+
+#[cfg(target_os = "linux")]
+fn socket_row(case: &Path) -> Result<(), String> {
+    let directory = fs::File::open(case).map_err(|error| format!("the reader's tree: {error}"))?;
+    let short = format!(
+        "/proc/self/fd/{}/socket.rs",
+        std::os::fd::AsRawFd::as_raw_fd(&directory)
+    );
+    let bound = std::os::unix::net::UnixListener::bind(short);
+    let _socket = bound.map_err(|error| format!("the reader's socket: {error}"))?;
+    let socket = case.join("socket.rs");
+    let expected = format!("{}: the entry is no regular file", socket.display());
+    let read = source(&socket);
+    match read.as_ref() == Err(&expected) {
+        true => Ok(()),
+        false => Err(format!("the reader of a socket: read {read:?}")),
+    }
 }
 
 fn verdict_tree(case: &Path) -> Vec<String> {
