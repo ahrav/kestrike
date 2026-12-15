@@ -1021,8 +1021,13 @@ when the step's test selection or the nightly pin changes.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
-  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`;
-  its flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`.
+  The command runs as a user who has `rustup` with the pinned stable toolchain, into a directory
+  that user can write. Root makes the empty directory for that user first
+  (`install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`), since `build` refuses an absent PREFIX
+  under a parent its user cannot write, as
+  [The tool native-install](tools.md#the-tool-native-install) states. The install's
+  flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
@@ -5439,7 +5444,10 @@ Every x64 registration that runs preflight, workspace, heavy, hardware, or FIS
 jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
-barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Build native
+barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
+`crates/spdk-sys/native/install.sh build` makes the install, root first makes the empty directory
+for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
+into it. Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install

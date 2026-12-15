@@ -129,6 +129,14 @@ test process, for a targets copy whose `memfd_create` is refused. In `cell/bindi
 start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
 of it.
 
+The binding file also holds the function `eio_on`, the scripted outcome with which a retry row of
+`cell/device_tests.rs` fails a directory sync, and the cell's cases alone call it. In `cell/binding.rs` it is the
+record step's outcome by directory, `ErrnoOn` with the device and inode of the directory it is given: the sync
+fails where it syncs that directory, and a sync of another directory runs. In `cell/binding_start.rs` it is the
+plain `Errno`, which fails the next directory sync whichever directory it syncs, since the `Scripted` of the start
+commit holds an outcome by its step alone. No command of the cell calls it, so a baseline and a run differ by no
+call of it.
+
 The binding file also holds the function `exercise_serial`, the read of the mappings record that `cell/exercise.rs`
 makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of a format 4 record of kind `ebs`,
 `nvme` or `hdd`: the serial of the recorded volume ID for `ebs` and `hdd`, and the stated serial for `nvme`. In
