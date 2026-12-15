@@ -1,13 +1,108 @@
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use super::super::inputs::tests::{complete, read as environment};
 use super::*;
+use crate::paths::tests::Scratch;
 
 fn golden() -> Workload {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json");
     let bytes = fs::read(&path).expect("the golden workload reads");
     Workload::read(&bytes).expect("the golden workload is taken")
+}
+
+fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
+    let (state, tools) = (scratch.0.join("state"), scratch.0.join("tools"));
+    fs::create_dir(&state).expect("the state directory is made");
+    let private = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(&state, private.clone()).expect("the mode is set");
+    fs::write(&tools, b"\x7fELF the bytes of a tools binary").expect("the tools file is written");
+    fs::set_permissions(&tools, private).expect("the mode is set");
+    let read = golden();
+    let job = fio::job_file(&read).expect("the golden workload gives a job file");
+    let now = Instant::now();
+    let admitted = Admitted {
+        kind: read.kind().to_owned(),
+        workload_sha256: read.sha256().to_owned(),
+        job_sha256: sha256::hex(job.as_bytes()),
+        timed_s: timed_s(&read),
+        read,
+        workload: Vec::new(),
+        targets: None,
+        expected: fio::MEASURES.to_vec(),
+        image: Image::of(&tools).expect("the tools file is imaged"),
+        top: scratch.0.clone(),
+        state: State::admitted(&state).expect("the state directory is admitted"),
+        bounds: Bounds {
+            fio: now,
+            judge: now,
+            close: now,
+            reads: now + reads,
+            last: now + last,
+            end: now + last + SAID,
+        },
+        starts: Starts::default(),
+    };
+    let inputs = environment(&complete()).expect("the environment is read");
+    Run {
+        inputs: Arc::new(inputs),
+        admitted: Arc::new(admitted),
+    }
+}
+
+#[test]
+fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
+    let scratch = Scratch::new("measure-raw-run-reads");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(1_200));
+    let run = admitted_in(&scratch, reads, last);
+    let held = |_: &Admitted, _: &Inputs, _: &Watch| {
+        std::thread::sleep(Duration::from_secs(4));
+        Collected::default()
+    };
+    let begun = Instant::now();
+    assert_eq!(run.refused_by(Left::Unread, held), 1);
+    let took = begun.elapsed();
+    assert!(took < last, "the read held the command for {took:?}");
+    let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
+        .expect("the record of exit 1 is published");
+    assert!(
+        record.contains("\"samples_sha256\": null, ") && record.ends_with("\"exit\": 1}\n"),
+        "{record}"
+    );
+}
+
+#[test]
+fn an_admission_that_does_not_return_by_its_bound_or_ahead_of_a_signal_is_refused() {
+    let slow = |_: &Watch| {
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(())
+    };
+    let begun = Instant::now();
+    let cutoff = begun + Duration::from_millis(200);
+    let late = held("the admission", cutoff, &|| false, slow).expect_err("the bound is passed");
+    assert_eq!(
+        late,
+        "the admission did not return by the bound the command holds it to, and the command \
+         left the call running"
+    );
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    let far = Instant::now() + Duration::from_secs(600);
+    let stopped = held("the admission", far, &|| true, slow).expect_err("a signal is recorded");
+    assert_eq!(
+        stopped,
+        "the admission did not return ahead of a recorded signal"
+    );
+    let quick = held("the admission", far, &|| false, |_| Ok(7_u8));
+    assert_eq!(quick, Ok(7));
+    let refusing = |_: &Watch| Err::<u8, _>("the workload is refused".to_owned());
+    let refused = held("the admission", far, &|| false, refusing);
+    assert_eq!(refused, Err("the workload is refused".to_owned()));
 }
 
 #[test]

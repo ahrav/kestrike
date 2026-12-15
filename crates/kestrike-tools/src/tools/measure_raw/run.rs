@@ -101,6 +101,10 @@ as a regular file, asks the kernel whether the command's user may execute the op
 (faccessat2 with X_OK on that descriptor), copies it into a sealed memory file and takes the
 SHA-256 of that copy; and holds the limit to the timed sections once more with the seconds then
 left. A signal recorded during the admission refuses the run there.
+From its wait for the children it holds at its start on, the admission runs on a thread of its
+own. The command waits for that thread until the limit's seconds less 365 have passed since
+the command's start, or until it records a signal. An admission that has not returned by then
+refuses the run and stays on its thread, which writes no file.
 The command opens the workload file and the targets file each as a path (O_PATH) with no link
 followed, requires a regular file through that descriptor and opens that file through it for
 the read. So a FIFO, a device or a link at the last name is refused with no open of it for a
@@ -473,7 +477,16 @@ fn standing(inputs: &Inputs) -> Result<(), String> {
     }
 }
 
-fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, String> {
+fn held<T: Send + 'static>(
+    what: &str,
+    cutoff: Instant,
+    stop: &dyn Fn() -> bool,
+    work: impl FnOnce(&Watch) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    within(cutoff, stop, None, work).map_err(|cause| unfinished(what, cause))?
+}
+
+fn admitted(top: &Path, inputs: &Arc<Inputs>, begun: Instant) -> Result<Admitted, String> {
     if inputs.limit_s() <= RESERVE_S {
         return Err(format!(
             "KESTRIKE_CELL_LIMIT_S of {} leaves fio no second: fio-run gets the seconds left of \
@@ -497,6 +510,17 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
         .map_err(|error| format!("the kernel opens no process descriptor: {error}"))?;
     children::adopting()
         .map_err(|error| format!("the command is made no child subreaper: {error}"))?;
+    let cutoff = begun
+        .checked_add(Duration::from_secs(inputs.limit_s() - RESERVE_S))
+        .ok_or("the monotonic clock cannot hold KESTRIKE_CELL_LIMIT_S from the command's start")?;
+    let (top, inputs) = (top.to_owned(), Arc::clone(inputs));
+    let stop = || INTERRUPT.recorded().is_some();
+    held("the admission", cutoff, &stop, move |_| {
+        surveyed(&top, &inputs, begun)
+    })
+}
+
+fn surveyed(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, String> {
     let childless = children::childless()
         .map_err(|error| format!("the command's children cannot be read: {error}"))?;
     if !childless {
@@ -754,7 +778,7 @@ impl Run {
     ) -> Result<T, String> {
         let (admitted, inputs) = (Arc::clone(&self.admitted), Arc::clone(&self.inputs));
         let work = move |watch: &Watch| work(&admitted, &inputs, watch);
-        within(cutoff, &|| false, None, work).map_err(|cause| unfinished(what, cause))?
+        held(what, cutoff, &|| false, work)
     }
 
     fn collected(&self) -> Result<(), String> {
@@ -862,17 +886,17 @@ impl Run {
     fn refusal(
         &self,
         left: Left,
-        pair: Option<Arc<Pair>>,
+        read: impl FnOnce(&Admitted, &Inputs, &Watch) -> Collected + Send + 'static,
     ) -> (Result<String, String>, Option<String>) {
         let facts = self.admitted.facts(&self.inputs);
-        let read = "the read of the refused run's files";
+        let what = "the read of the refused run's files";
         let (collected, unread) = match left {
             Left::Collected(collected) => (*collected, None),
             Left::Unknown => (Collected::default(), None),
             Left::Unread => {
                 let reads = self.admitted.bounds.reads;
-                let collected = self.held(read, reads, move |admitted, inputs, watch| {
-                    Ok(admitted.collected(inputs, pair.as_deref(), watch).0)
+                let collected = self.held(what, reads, move |admitted, inputs, watch| {
+                    Ok(read(admitted, inputs, watch))
                 });
                 match collected {
                     Ok(collected) => (collected, None),
@@ -907,7 +931,17 @@ impl Run {
     }
 
     fn refused(&self, left: Left, pair: Option<Arc<Pair>>) -> u8 {
-        let (text, unread) = self.refusal(left, pair);
+        self.refused_by(left, move |admitted, inputs, watch| {
+            admitted.collected(inputs, pair.as_deref(), watch).0
+        })
+    }
+
+    fn refused_by(
+        &self,
+        left: Left,
+        read: impl FnOnce(&Admitted, &Inputs, &Watch) -> Collected + Send + 'static,
+    ) -> u8 {
+        let (text, unread) = self.refusal(left, read);
         let published = text
             .map_err(Unpublished::Refused)
             .and_then(|text| self.published(text, None));
