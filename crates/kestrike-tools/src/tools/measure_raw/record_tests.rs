@@ -389,6 +389,11 @@ fn lines_of_another_form_or_of_other_targets_are_refused() {
         let refusal = refused(&first.replacen(from, to, 1));
         assert!(refusal.ends_with(reason), "{from} to {to}: {refusal}");
     }
+    let padded = refused(&first.replace("1.581", "01.581"));
+    assert!(
+        padded.ends_with("holds a number in another form than the judge's"),
+        "{padded}"
+    );
     for other in ["1.581000", "1581"] {
         let refusal = refused(&first.replace("1.581", other));
         assert!(refusal.ends_with(form), "{other}: {refusal}");

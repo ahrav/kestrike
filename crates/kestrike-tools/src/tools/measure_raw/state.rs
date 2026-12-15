@@ -214,8 +214,13 @@ impl State {
     fn create(&self, name: &str, mode: u32) -> io::Result<File> {
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
         let file = opened(&self.held, name, flags, mode)?;
-        file.set_permissions(Permissions::from_mode(mode))?;
-        Ok(file)
+        let Err(error) = file.set_permissions(Permissions::from_mode(mode)) else {
+            return Ok(file);
+        };
+        Err(match self.retire(name, &file) {
+            Ok(()) => error,
+            Err(left) => io::Error::other(format!("{error}; {name} is not removed: {left}")),
+        })
     }
 
     pub(super) fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
