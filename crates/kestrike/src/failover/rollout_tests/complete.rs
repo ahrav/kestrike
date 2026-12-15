@@ -422,10 +422,13 @@ fn a_successor_gate_takes_the_kept_baselines_from_the_controller() {
     gate.rebuild([], [], kept.clone(), None, world.now_us)
         .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
+    world.entry(5).volume_state = Some(VolumeState::Retired);
     world.later(20);
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(first.decisions, [Decision::Accepted]);
-    let (reads, _) = run(&mut gate, &mut world, first.admitted, 4);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let (reads, order) = run(&mut gate, &mut world, first.admitted, 4);
+    assert_eq!(order, []);
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
     assert_eq!(reads.last(), Some(&HELD));
     take_over(&mut world, 5, 4);

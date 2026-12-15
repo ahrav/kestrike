@@ -762,9 +762,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   reads `Halted` with `takeover` under the new wave and admits nothing until a further `Resume`. A `Rollback`
   that replaces the wave on such a tick is installed the same way, also over a standing halt, which it clears:
   the gate makes the comparison behind the install, and on a change the rollback wave reads `Halted` with
-  `takeover` and admits nothing until a `Resume`. Where the tick of a `Start` or a `Rollback` of another color
-  or of another release id lists the shard with its record unread, the gate installs it and the shard keeps
-  the recorded owner: the tick that reads its record compares it and halts `takeover` on a change. The input of `roll` is
+  `takeover` and admits nothing until a `Resume`. Where the tick of a first-color `Start` or `Rollback` of
+  another release id lists the shard with its record unread, the gate installs it and the shard keeps the
+  recorded owner. A `Start` or `Rollback` of a later color on a tick whose store reads are not whole reads
+  `store` (`Gate::start`), the recorded owner stands, and the send goes out again through step 2 once the
+  record reads. Either way the tick that reads its record compares it and halts `takeover` on a change. The input of `roll` is
   the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
   `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only
