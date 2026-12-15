@@ -357,7 +357,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   stands. For an alarm that step G1 recorded as
   uncorrelated, the host's architecture and the three reads are taken on the writer host the alarm's series names
   and nothing else is read: the entry, its `entries.tenure`, its `entries.load_cause` and its account,
-  `slot_withheld` included, are recorded as unread, no field is taken from a later report's entry, and every
+  `slot_withheld` included, are recorded as unread, and so are the checkpoint the refused load read, its retained
+  suffixes and the lineage of the retained state, since no read ties them to a load whose entry and tenure are
+  unread; no field is taken from a later report's entry, and every
   candidate below stands. This step does not say which reading caused the refusal: the held report keeps the
   refusal's kind and its cause, `clock` or unread, and no sub-reason, and the refused process has ended. Beside them
   the entry carries the load's retention account where the load reached its deciding result, and nothing of the
@@ -436,8 +438,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   its join to the refusing owner's run is missing, partial or ambiguous, the escalation says so and names no line.
   Where the inconsistency rule names the report inconsistent, the escalation carries the words that the report is
   inconsistent and the fields that differ. For an uncorrelated alarm the escalation carries, in the entry's place,
-  the alarm record, its series, its time and the word uncorrelated, and names the entry, its tenure, its cause and
-  its `slot_withheld` as unread. For an entry that gives no key the escalation carries the entry with the fields
+  the alarm record, its series, its time and the word uncorrelated, and names the entry, its tenure, its cause,
+  its `slot_withheld` and the refused load's checkpoint, suffixes and lineage as unread. For an entry that gives no
+  key the escalation carries the entry with the fields
   read from it and the words that the entry gives no key.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -450,6 +453,7 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   rule names the report inconsistent, the words that the report is inconsistent and the fields that differ; the
   escalation's reference with `{escalation_owner}`'s acknowledgment of it, or the words that the reference is
   unverified or that an earlier escalation may stand; for an uncorrelated alarm, in the entry's place, the alarm
-  record, its series, its time and the word uncorrelated, with the entry, its tenure, its cause and its
-  `slot_withheld` recorded as unread; for an entry that gives no key, the words that the entry gives no key; and
+  record, its series, its time and the word uncorrelated, with the entry, its tenure, its cause, its
+  `slot_withheld` and the refused load's checkpoint, suffixes and lineage recorded as unread; for an entry that
+  gives no key, the words that the entry gives no key; and
   the held bring-up's line recorded as unread, or as missing, partial or ambiguous with its join.
