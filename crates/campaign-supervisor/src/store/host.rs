@@ -258,7 +258,7 @@ pub(crate) fn hardware_markers(custody: &HardwareCustody) -> io::Result<bool> {
 /// [`Unreadable::Io`] for any other failed open, `NotFound` included, and
 /// for a failed status query of the opened file.
 pub fn open_host(path: &Path) -> Result<Opened, Unreadable> {
-    Opened::new(host_file(path)?)
+    Opened::new(host_file(path, 0)?)
 }
 
 /// `opened_host` opens `path` like [`open_host`]; it returns `None` when
@@ -271,7 +271,21 @@ pub fn open_host(path: &Path) -> Result<Opened, Unreadable> {
 /// [`Unreadable::Io`]. After a successful open only that query can report
 /// the file missing, so `opened_host` treats the error as a host fault.
 pub(crate) fn opened_host(path: &Path) -> Result<Option<Opened>, Unreadable> {
-    let file = match host_file(path) {
+    opened(host_file(path, 0))
+}
+
+/// `opened_entry` applies `O_NOFOLLOW` to the final component of `path`,
+/// so a symlink there fails the open with `ELOOP`.
+///
+/// # Errors
+///
+/// As [`opened_host`].
+pub(crate) fn opened_entry(path: &Path) -> Result<Option<Opened>, Unreadable> {
+    opened(host_file(path, libc::O_NOFOLLOW))
+}
+
+fn opened(file: io::Result<fs::File>) -> Result<Option<Opened>, Unreadable> {
+    let file = match file {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file?,
     };
@@ -283,11 +297,11 @@ pub(crate) fn opened_host(path: &Path) -> Result<Option<Opened>, Unreadable> {
     }
 }
 
-fn host_file(path: &Path) -> io::Result<fs::File> {
+fn host_file(path: &Path, flags: libc::c_int) -> io::Result<fs::File> {
     step::call(Step::Open, || {
         OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | flags)
             .open(path)
     })
 }

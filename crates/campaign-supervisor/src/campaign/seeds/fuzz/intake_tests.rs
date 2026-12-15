@@ -1634,6 +1634,116 @@ fn a_counted_repeat_under_other_keeps_a_file_it_cannot_compare() {
     );
 }
 
+/// If a corpus file grows after its status query, the discard keeps the
+/// file even when its prefix matches the failing input, and it removes
+/// an exact copy. If the end-of-file probe fails, the discard returns
+/// `Error::Held` and preserves both the corpus copy and the worker's
+/// input.
+#[test]
+fn a_corpus_entry_that_grows_after_its_status_query_stays() {
+    use crate::step::{Outcome, Step};
+    let case = Case::new();
+    let setup = |leg: &str| {
+        let base = case.root.join(leg);
+        let artifacts = base.join("artifacts");
+        std::fs::create_dir_all(base.join("corpus")).unwrap();
+        std::fs::create_dir(&artifacts).unwrap();
+        std::fs::write(base.join("corpus/entry"), "the input").unwrap();
+        let input = artifacts.join("first-failure.input");
+        std::fs::write(&input, "the input").unwrap();
+        (base, artifacts, input)
+    };
+    let discard = |(base, artifacts, input): &(PathBuf, PathBuf, PathBuf)| {
+        discarded(base, artifacts, &[input.as_path()], Some(b"the input"))
+    };
+    let grown = setup("grown");
+    let mut grow = Some(grown.0.join("corpus/entry"));
+    let observe = move |step| {
+        if step == Step::Read
+            && let Some(entry) = grow.take()
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(entry)
+                .unwrap();
+            io::Write::write_all(&mut file, b" and more").unwrap();
+        }
+    };
+    let result = crate::store::fixture::observed(observe, || discard(&grown));
+    result.expect("the discard passes over the grown entry");
+    let entry = std::fs::read(grown.0.join("corpus/entry")).unwrap();
+    assert_eq!(entry, b"the input and more", "the grown entry stays");
+    assert!(!grown.2.exists(), "the worker's input is removed");
+    let exact = setup("exact");
+    let (result, reached) = crate::store::fixture::scripted([], || discard(&exact));
+    result.unwrap().expect("the exact copy is discarded");
+    assert!(
+        !exact.0.join("corpus/entry").exists(),
+        "the exact copy is removed"
+    );
+    let reads = reached
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| **step == Step::Read);
+    let after = reads.map(|(at, _)| at).nth(1);
+    let after = after.expect("the byte after the input's bytes is read");
+    let faulted = setup("faulted");
+    let fault = [(after, Outcome::Errno(libc::EIO))];
+    let (result, _) = crate::store::fixture::scripted(fault, || discard(&faulted));
+    let result = result.expect("the discard returns");
+    assert!(matches!(result, Err(Error::Held(_))), "{result:?}");
+    assert!(faulted.0.join("corpus/entry").exists());
+    assert!(faulted.2.exists());
+}
+
+/// Intake stops before filing if a worker entry is a symlink, whether it
+/// targets an exact copy, targets different contents, or dangles.
+#[test]
+fn a_symlink_among_the_compared_files_holds_intake() {
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "a"),
+    ];
+    for target in [Some("a"), Some("b"), None] {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &files);
+        let named = case.root.join("named");
+        if let Some(bytes) = target {
+            std::fs::write(&named, bytes).unwrap();
+        }
+        std::os::unix::fs::symlink(&named, artifacts.join("crash-1")).unwrap();
+        let refused = filed(&session, &artifacts);
+        assert!(
+            matches!(refused, Err(Error::Unreadable(Unreadable::Symlink))),
+            "{target:?}: {refused:?}"
+        );
+        assert_eq!(
+            names(&artifacts),
+            ["crash-1", "first-failure.claim", "first-failure.input"],
+            "{target:?}"
+        );
+        assert!(findings(&plan.root).is_empty(), "{target:?}");
+        let directory = plan.root.join("failures").join(id("a claim"));
+        assert!(!directory.exists(), "{target:?}");
+        assert_eq!(count(&plan.root, "a claim"), None, "{target:?}");
+        assert_eq!(named.exists(), target.is_some(), "{target:?}");
+    }
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &files);
+    let named = case.root.join("named");
+    std::fs::write(&named, "a").unwrap();
+    let corpus = plan.root.join("corpus");
+    std::os::unix::fs::symlink(&named, corpus.join("linked")).unwrap();
+    let refused = filed(&session, &artifacts);
+    assert!(
+        matches!(refused, Err(Error::Unreadable(Unreadable::Symlink))),
+        "{refused:?}"
+    );
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    assert_eq!(names(&corpus), ["linked"]);
+    assert_eq!(std::fs::read(&named).unwrap(), b"a");
+}
+
 /// A claim is paired with the worker's kept input alone. A kill between
 /// the removal of a filed input and of its claim leaves the claim beside
 /// another input's libFuzzer file: the claim is then a repeat with no

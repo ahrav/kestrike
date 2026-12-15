@@ -40,7 +40,7 @@ use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
 use crate::store::typed_host as present;
 use crate::store::{
-    Unreadable, names_host, open_host, opened_host, remove_tree, rename_host, replace_host,
+    Unreadable, names_host, open_host, opened_entry, remove_tree, rename_host, replace_host,
 };
 
 /// How long a rerun, and the control worker, may run.
@@ -405,13 +405,20 @@ fn owned<'a>(
     Ok(owned)
 }
 
-/// `same` returns `Ok(false)` if `path` is missing at open time and
-/// propagates other open errors and all read errors.
+/// `same` returns `Ok(true)` when the entry at `path` itself is a regular
+/// file whose contents equal `bytes`, and `Ok(false)` for no `bytes`, an
+/// open that finds no entry, or a file whose contents differ from `bytes`.
+///
+/// # Errors
+///
+/// [`Error::Unreadable`] when [`opened_entry`] fails. [`Error::Held`] for
+/// any error reading the expected bytes and for an error other than
+/// `UnexpectedEof` from the read of the byte after them.
 fn same(path: &Path, bytes: Option<&[u8]>) -> Result<bool, Error> {
     let Some(bytes) = bytes else {
         return Ok(false);
     };
-    let Some(opened) = opened_host(path)? else {
+    let Some(opened) = opened_entry(path)? else {
         return Ok(false);
     };
     if opened.len() != bytes.len() as u64 {
@@ -419,7 +426,14 @@ fn same(path: &Path, bytes: Option<&[u8]>) -> Result<bool, Error> {
     }
     let mut read = vec![0; bytes.len()];
     opened.read_exact_at(&mut read, 0).map_err(held)?;
-    Ok(read == bytes)
+    if read != bytes {
+        return Ok(false);
+    }
+    match opened.read_exact_at(&mut [0], bytes.len() as u64) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(true),
+        Ok(()) => Ok(false),
+        Err(error) => Err(held(error)),
+    }
 }
 
 /// Publishes the failure staged by [`Session::staged`], appends its
