@@ -112,11 +112,15 @@ fn the_tools_list_pins_each_wanted_tool_once() {
         ),
         (
             "tools:\n  - cargo 1.99.0  extra\n  - rustc 1.99.0\n",
-            "version holds other space than one between words",
+            "holds other space than one between its words",
+        ),
+        (
+            "tools:\n  - cargo  1.99.0\n  - rustc 1.99.0\n",
+            "holds other space than one between its words",
         ),
         (
             "tools:\n  - cargo 1.99.0\textra\n  - rustc 1.99.0\n",
-            "version holds other space than one between words",
+            "holds other space than one between its words",
         ),
         (
             "tools:\n  -\n  - rustc 1.99.0\n",

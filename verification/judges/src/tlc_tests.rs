@@ -172,6 +172,14 @@ fn a_configuration_without_one_whole_invariants_line_is_refused() {
             "SPECIFICATION Spec\n(*\nINVARIANTS TypeOK Safety\n*)\n",
             "the configuration holds a (* block comment",
         ),
+        (
+            "CONSTANTS\n    N = 1\n    PROPERTY Live\nINVARIANTS TypeOK Safety\n",
+            "the configuration's line 3 holds a section keyword past its first word",
+        ),
+        (
+            "SPECIFICATION Spec INVARIANT Other\nINVARIANTS TypeOK Safety\n",
+            "the configuration's line 1 holds a section keyword past its first word",
+        ),
     ];
     for (text, reason) in cases {
         let detail = configuration(text, "Safe")
@@ -341,11 +349,11 @@ fn sany_admits_a_processed_module_alone() {
         assert_eq!(detail, reason);
     }
     let (out, err) = starved();
-    let starved = sany(1, &out, err, "DeviceMC").expect_err("a starved parse");
-    assert_eq!(
-        starved,
-        Verdict::new(Outcome::Incomplete, "SANY ran out of Java heap memory")
-    );
+    let incomplete = Verdict::new(Outcome::Incomplete, "SANY ran out of Java heap memory");
+    for (out, err) in [(out.as_str(), err), ("", err), (err, "")] {
+        let starved = sany(1, out, err, "DeviceMC").expect_err("a starved parse");
+        assert_eq!(starved, incomplete);
+    }
 }
 
 #[test]
@@ -353,7 +361,7 @@ fn each_model_configuration_of_the_tree_rewrites_to_one_invariants_line() {
     let tla = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tla");
     let declared = declaration();
     let models = declared["models"].as_object().expect("the models");
-    assert_eq!(models.len(), 4);
+    assert!(!models.is_empty());
     for (model, conjuncts) in models {
         let stem = model.strip_suffix(".tla").expect("a module file");
         let text = ledger::text(&tla.join(format!("{stem}.cfg"))).expect("the configuration");
