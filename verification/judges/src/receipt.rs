@@ -226,12 +226,21 @@ fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
     let Err(error) = (syncs.dir)(&target.dir) else {
         return Ok(());
     };
-    // SAFETY: `target.name` is a NUL-terminated name that outlives the `unlinkat` call.
-    let removed = unsafe { libc::unlinkat(target.dir.as_raw_fd(), target.name.as_ptr(), 0) } == 0;
-    let kept = match (removed, removed && (syncs.dir)(&target.dir).is_ok()) {
-        (true, true) => "the judge removed it again",
-        (true, false) => "the judge removed it again, and that removal did not sync",
-        (false, _) => "it stands",
+    let ours = identity(&staged).ok();
+    let kept = match entry(&target.dir, &target.name) {
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => "another process removed it",
+        Ok(standing) if Some(standing) == ours => {
+            // SAFETY: `target.name` is a NUL-terminated name that outlives the `unlinkat` call.
+            let removed =
+                unsafe { libc::unlinkat(target.dir.as_raw_fd(), target.name.as_ptr(), 0) } == 0;
+            match (removed, removed && (syncs.dir)(&target.dir).is_ok()) {
+                (true, true) => "the judge removed it again",
+                (true, false) => "the judge removed it again, and that removal did not sync",
+                (false, _) => "it stands",
+            }
+        }
+        Ok(_) => "another file stands at its name, which the judge leaves",
+        Err(_) => "it stands",
     };
     Err(refuse(format!(
         "the receipt {}: its directory did not sync after the link ({error}), and {kept}",
