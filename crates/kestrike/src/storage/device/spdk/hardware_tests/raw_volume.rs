@@ -22,9 +22,16 @@
 //!   pass the span's end.
 //! - SPAN: a row's `start_us` is the clock read at the submit of its first command, and its `end_us` the clock read
 //!   behind the pick that returned its last completion. A row the queue cannot take whole waits and keeps its
-//!   intended send. The buffers and the rows' storage are reserved and touched before a part starts, and a part
-//!   runs inside that memory. A part ends the case when a minute passes with a command outstanding and no
+//!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
+//!   and the rows' storage. A part ends the case when a minute passes with a command outstanding and no
 //!   completion.
+//! - ROWS: a part holds at most 2^25 rows, the count the tool's reader takes of one part. The rows' storage is one
+//!   allocation of 16 bytes a row, at most 512 MiB, reserved and touched before the attach: room for the open
+//!   section's rows inside `steady_s`, for 300,000 rows a second of `saturation_s` up to the 2^25, and for one
+//!   queue of prefill commands. A tape whose open section holds more than 2^25 rows inside `steady_s` is refused
+//!   before the attach, and a rate part that fills the storage ends the case with no line of the part written.
+//!   Above a `saturation_s` of 111 seconds the 2^25 rows, and not the 300,000 rows a second, bound the rate a
+//!   part can hold: 2^25 rows divided by the span.
 //! - FLUSH: the driver's commands are read, write and reservation. A plan whose `raw_flush` is true asks for a
 //!   flush behind each write, so the case refuses it, and the case runs only on a volume whose Identify data
 //!   admits durable completions: whole, of the attached volume, and reporting the volatile write cache absent.
@@ -41,6 +48,7 @@
 //! that turn, and its `end_us` is read behind the end of the last object in flight, so the depth holds over the
 //! first `saturation_s` of the part alone.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -59,12 +67,24 @@ use crate::storage::{
 const UNIT: u64 = 4096;
 /// The length of each arena buffer, the driver's largest command.
 const BUFFER: u32 = 256 << 10;
-/// The fewest commands the case asks the driver to hold; it asks for four for each object of the plan's
-/// concurrency where that is more.
+/// The fewest commands the case asks the driver to hold, so the prefill, which writes a queue of longest commands
+/// at a time, keeps 64 in flight where the plan's concurrency asks for fewer. The driver may grant fewer than the
+/// case asks, and [`Shape::of`] judges the plan by the queue it granted.
 const QUEUE: u32 = 64;
+/// The commands the case asks the driver to hold for each object of the plan's concurrency: room for an object
+/// split in four, which takes the io2 workload's longest object, 241,059 bytes with its metadata, at any transfer
+/// from 61,440 bytes up. An object of more commands runs where the granted queue holds them, and [`Shape::of`]
+/// refuses it where the queue does not.
+const QUEUE_PER_OBJECT: u32 = 4;
 /// The rows a rate part reserves for each second it runs, above the 256,000 operations a second an io2 volume is
 /// provisioned to at most.
 const ROWS_PER_SECOND: u64 = 300_000;
+/// The most rows a part holds: the count of rows the tool's reader takes of one part.
+const PART_ROWS_MAX: usize = 1 << 25;
+/// The greatest `concurrency` a plan states, the workload form's.
+const CONCURRENCY_MAX: u64 = 1024;
+/// The most seconds a plan states as its `steady_s` or its `saturation_s`, the workload form's longest duration.
+const DURATION_MAX_S: u64 = 86_400;
 /// How long a part waits for a completion while a command is outstanding.
 const PATIENCE_US: u64 = 60_000_000;
 /// The names of the plan's lines, in the plan's order.
@@ -80,7 +100,9 @@ const PLAN: [&str; 8] = [
 ];
 
 /// The figures `measure-raw-pair plan` prints for a workload: one line for each name of [`PLAN`], the name and its
-/// values separated by single spaces.
+/// values separated by single spaces. The `concurrency` is 1 to [`CONCURRENCY_MAX`], and `steady_s` and
+/// `saturation_s` are 1 to [`DURATION_MAX_S`] each, the workload form's ranges, so a span in microseconds and the
+/// commands the case asks the driver for stay far inside their integers.
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     object_bytes: Vec<u64>,
@@ -97,8 +119,9 @@ impl Plan {
     /// # Errors
     ///
     /// The first line that carries another name than its place's or a value of another form, a plan of another
-    /// count of lines, and a plan whose sizes name no class, more than 255 classes or another count of metadata
-    /// sizes, or whose concurrency is zero.
+    /// count of lines, a plan whose sizes name no class, more than 255 classes or another count of metadata
+    /// sizes, a concurrency outside 1 to [`CONCURRENCY_MAX`], and a `steady_s` or a `saturation_s` outside 1 to
+    /// [`DURATION_MAX_S`].
     fn read(text: &str) -> Result<Self, String> {
         let lines: Vec<&str> = text.lines().collect();
         let value = |at: usize| {
@@ -135,16 +158,28 @@ impl Plan {
             },
         };
         let classes = plan.object_bytes.len();
-        let formed = lines.len() == PLAN.len()
-            && (1..=255).contains(&classes)
-            && plan.metadata_bytes.len() == classes
-            && plan.concurrency > 0;
-        match formed {
-            true => Ok(plan),
-            false => {
-                Err("the plan's lines, classes or concurrency are outside its form".to_owned())
+        if lines.len() != PLAN.len()
+            || !(1..=255).contains(&classes)
+            || plan.metadata_bytes.len() != classes
+        {
+            return Err("the plan's lines or classes are outside its form".to_owned());
+        }
+        if !(1..=CONCURRENCY_MAX).contains(&plan.concurrency) {
+            return Err(format!(
+                "the plan's concurrency is outside 1 to {CONCURRENCY_MAX}"
+            ));
+        }
+        for (name, seconds) in [
+            ("steady_s", plan.steady_s),
+            ("saturation_s", plan.saturation_s),
+        ] {
+            if !(1..=DURATION_MAX_S).contains(&seconds) {
+                return Err(format!(
+                    "the plan's {name} is outside 1 to {DURATION_MAX_S}"
+                ));
             }
         }
+        Ok(plan)
     }
 }
 
@@ -167,35 +202,61 @@ struct Tape {
 }
 
 impl Tape {
-    /// Reads a tape of form 1 and keeps, of its open section, the rows whose offset lies below `steady_us`.
+    /// Reads the tape a plan runs: of its open section, the rows inside the plan's `steady_s`, at most
+    /// [`PART_ROWS_MAX`] of them.
     ///
     /// # Errors
     ///
-    /// A first line that is no header of form 1, a section that does not open in the tape's order, a row of
-    /// another form or count than its section states, and a line behind the last section's rows.
-    fn read(text: &str, steady_us: u64) -> Result<Self, String> {
+    /// As for [`read`](Self::read).
+    fn of(text: &str, plan: &Plan) -> Result<Self, String> {
+        let steady_us = plan.steady_s.saturating_mul(1_000_000);
+        Self::read(text, steady_us, PART_ROWS_MAX)
+    }
+
+    /// Reads a tape of form 1 and keeps, of its open section, the rows whose offset lies below `steady_us`. A line
+    /// is read only where writing its values again, as the tape's writer writes them, gives the line's bytes.
+    ///
+    /// # Errors
+    ///
+    /// A first line that is no header of form 1; a section that does not open in the tape's order with its count
+    /// of rows and, for `open`, its positive rate; a saturation section of another count of rows than the load
+    /// section's; a row that is missing or is not the row of its place, as [`request`] reads it; an open section
+    /// that holds more than `rows_max` rows below `steady_us`; and a line behind the last section's rows.
+    fn read(text: &str, steady_us: u64, rows_max: usize) -> Result<Self, String> {
         let mut lines = text.lines();
-        let header = lines.next().unwrap_or("");
-        let members = header
-            .strip_prefix("{\"form\":1,")
-            .and_then(|rest| rest.strip_suffix('}'))
-            .ok_or("line 1 of the tape is no header of form 1")?;
+        let members = lines.next().and_then(identity);
+        let members = members.ok_or("line 1 of the tape is no header of form 1")?;
         let mut sections = [Vec::new(), Vec::new(), Vec::new()];
+        let (mut population, mut written) = (0, String::new());
         for (name, rows) in ["load", "open", "saturation"]
             .into_iter()
             .zip(&mut sections)
         {
-            let opening = format!("{{\"section\":\"{name}\",\"rows\":");
-            let count = lines
-                .next()
-                .and_then(|line| line.strip_prefix(&opening))
-                .and_then(|rest| rest.split([',', '}']).next())
-                .and_then(|digits| digits.parse::<usize>().ok())
-                .ok_or(format!("the tape's section {name} does not open"))?;
-            for _ in 0..count {
-                let row = lines.next().and_then(request);
-                let row = row.ok_or(format!("a row of the tape's section {name} does not read"))?;
-                if name != "open" || row.offset_us < steady_us {
+            let opening = lines.next().and_then(|line| opened(line, name));
+            let (count, rate) =
+                opening.ok_or(format!("the tape's section {name} does not open"))?;
+            if name == "load" {
+                population = count;
+            } else if name == "saturation" && count != population {
+                return Err(format!(
+                    "the tape's section saturation holds {count} rows, and its load section {population}"
+                ));
+            }
+            for index in 0..count {
+                let place = (name, index, rate, population);
+                let row = lines
+                    .next()
+                    .and_then(|line| request(line, place, &mut written));
+                let row = row.ok_or_else(|| {
+                    format!("row {index} of the tape's section {name} does not read")
+                })?;
+                let kept = name != "open" || row.offset_us < steady_us;
+                if kept && name == "open" && rows.len() == rows_max {
+                    return Err(format!(
+                        "the tape's open section holds more than {rows_max} rows inside steady_s"
+                    ));
+                }
+                if kept {
                     rows.push(row);
                 }
             }
@@ -213,22 +274,91 @@ impl Tape {
     }
 }
 
-/// Reads a tape row `[offset,op,key,class,1]`, whose offset is `null` outside the open section.
-fn request(line: &str) -> Option<Request> {
+/// Whether `text` is `digits` lowercase hexadecimal digits.
+fn hexadecimal(text: &str, digits: usize) -> bool {
+    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == digits && text.bytes().all(digit)
+}
+
+/// Reads a tape's header of form 1, `{"form":1,"kind":K,"seed":S,"workload_sha256":H}`, and returns its text
+/// between `"form":1,` and the closing brace: a kind of 1 to 32 lowercase letters, digits and hyphens, a seed and
+/// a digest of 64 lowercase hexadecimal digits, each written as the tape's writer writes it and nothing beside
+/// them.
+fn identity(header: &str) -> Option<&str> {
+    let members = header.strip_prefix("{\"form\":1,")?.strip_suffix('}')?;
+    let rest = members.strip_prefix("\"kind\":\"")?;
+    let (kind, rest) = rest.split_once("\",\"seed\":")?;
+    let (seed, rest) = rest.split_once(",\"workload_sha256\":\"")?;
+    let digest = rest.strip_suffix('"')?;
+    let seed: u64 = seed.parse().ok()?;
+    let named = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
+    let formed = (1..=32).contains(&kind.len()) && kind.bytes().all(named);
+    let written = format!("\"kind\":\"{kind}\",\"seed\":{seed},\"workload_sha256\":\"{digest}\"");
+    (formed && hexadecimal(digest, 64) && written == members).then_some(members)
+}
+
+/// Reads the opening line of the tape's section `name`: its count of rows and its rate, which is zero outside
+/// `open`. The line is `{"section":NAME,"rows":N}`, and `{"section":"open","rows":N,"rate":R}` with a positive
+/// rate for `open`.
+fn opened(line: &str, name: &str) -> Option<(u64, u64)> {
+    let rest = line.strip_prefix("{\"section\":\"")?.strip_prefix(name)?;
+    let rest = rest.strip_prefix("\",\"rows\":")?.strip_suffix('}')?;
+    let (rows, rate) = match name {
+        "open" => rest.split_once(",\"rate\":")?,
+        _ => (rest, "0"),
+    };
+    let (rows, rate): (u64, u64) = (rows.parse().ok()?, rate.parse().ok()?);
+    let written = match name {
+        "open" => format!("{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}"),
+        _ => format!("{{\"section\":\"{name}\",\"rows\":{rows}}}"),
+    };
+    ((name == "open") == (rate > 0) && written == line).then_some((rows, rate))
+}
+
+/// Reads the tape row at `index` of the section `name`, whose open section states `rate` and whose load section
+/// holds `population` rows: `[null,"fill",KEY,CLASS,1]` with the key `index` in `load`,
+/// `[OFFSET,"get",KEY,CLASS,1]` with the offset `floor(index * 1,000,000 / rate)` in `open`, and
+/// `[null,"get",KEY,CLASS,1]` with a key below `population` in `saturation`. `written` is the buffer the row is
+/// written into again; a line of other bytes than that writing is no row.
+fn request(
+    line: &str,
+    (name, index, rate, population): (&str, u64, u64, u64),
+    written: &mut String,
+) -> Option<Request> {
     let mut fields = line.strip_prefix('[')?.strip_suffix(']')?.split(',');
-    let (offset, _op, key, class) = (
+    let (_offset, _op, key, class) = (
         fields.next()?,
         fields.next()?,
         fields.next()?,
         fields.next()?,
     );
-    Some(Request {
-        offset_us: match offset {
-            "null" => 0,
-            digits => digits.parse().ok()?,
-        },
-        key: key.parse().ok()?,
-        class: class.parse().ok()?,
+    let (key, class): (u64, usize) = (key.parse().ok()?, class.parse().ok()?);
+    let offset_us = match name {
+        "open" => {
+            let due = (u128::from(index) * 1_000_000).checked_div(u128::from(rate))?;
+            u64::try_from(due).ok()?
+        }
+        _ => 0,
+    };
+    written.clear();
+    let (keyed, rewritten) = match name {
+        "load" => (
+            key == index,
+            write!(written, "[null,\"fill\",{key},{class},1]"),
+        ),
+        "open" => (
+            true,
+            write!(written, "[{offset_us},\"get\",{key},{class},1]"),
+        ),
+        _ => (
+            key < population,
+            write!(written, "[null,\"get\",{key},{class},1]"),
+        ),
+    };
+    (keyed && rewritten.is_ok() && written == line).then_some(Request {
+        offset_us,
+        key,
+        class,
     })
 }
 
@@ -283,8 +413,9 @@ impl Shape {
     /// A plan that sets `raw_flush`, a geometry the device layer refuses (a block that is no power of two from
     /// 512 to 4,096 bytes, a capacity or a largest transfer below one [`UNIT`], a queue of no command), a device
     /// that holds fewer bytes than the plan's span, a class whose object is empty or does not fit the span, a
-    /// tape row of no class, an object of more commands than a row counts, and a queue that holds fewer commands
-    /// than `concurrency` objects of the longest class take.
+    /// tape whose load or saturation section holds no row, which a rate part draws its keys from, a tape row of
+    /// no class, an object of more commands than a row counts, and a queue that holds fewer commands than
+    /// `concurrency` objects of the longest class take.
     fn of(plan: &Plan, tape: &Tape, geometry: DeviceGeometry) -> Result<Self, String> {
         if plan.raw_flush {
             return Err(
@@ -350,7 +481,8 @@ impl Shape {
     }
 }
 
-/// One row's stamps, while its commands are outstanding and once they ended.
+/// One row's stamps, while its commands are outstanding and once they ended. A stamp is 16 bytes, the figure the
+/// module text's memory budget of a part's rows rests on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Stamp {
     start_us: u64,
@@ -361,6 +493,40 @@ struct Stamp {
     class: u8,
     write: bool,
     failed: bool,
+}
+
+const _: () = assert!(size_of::<Stamp>() == 16);
+
+/// The commands the case asks the driver to hold for a plan of `concurrency`: [`QUEUE_PER_OBJECT`] for each
+/// object in flight, and [`QUEUE`] at least.
+fn queue(concurrency: u64) -> u32 {
+    let asked = concurrency.saturating_mul(u64::from(QUEUE_PER_OBJECT));
+    u32::try_from(asked).unwrap_or(u32::MAX).max(QUEUE)
+}
+
+/// The rows the case reserves for every part: room for the `open` rows of the tape's open section, for a rate
+/// part's [`ROWS_PER_SECOND`] rows a second of `saturation_s`, [`PART_ROWS_MAX`] at most, and for a row of each
+/// command of a queue of `queue` commands, which the prefill opens together.
+fn part_rows(open: usize, saturation_s: u64, queue: u32) -> usize {
+    let rate = saturation_s
+        .saturating_mul(ROWS_PER_SECOND)
+        .min(PART_ROWS_MAX as u64);
+    (rate as usize).max(open).max(queue as usize)
+}
+
+/// Reserves and touches the storage of `rows` rows, which every part's rows stand in.
+///
+/// # Errors
+///
+/// No memory for the rows.
+fn reserved(rows: usize) -> Result<Vec<Stamp>, String> {
+    let mut stamps = Vec::new();
+    let taken = stamps.try_reserve_exact(rows);
+    taken.map_err(|_| format!("no memory for the {rows} rows of a part"))?;
+    // The whole capacity is written, so a part's pushes touch no page for the first time.
+    stamps.resize(stamps.capacity(), Stamp::default());
+    stamps.clear();
+    Ok(stamps)
 }
 
 /// The driver, one buffer for each command its queue holds, and the storage of one part's rows.
@@ -375,6 +541,8 @@ struct Rig<'d, 'a, D: Disk> {
     lens: Vec<u32>,
     done: Vec<Completion>,
     rows: Vec<Stamp>,
+    /// The most rows a part holds: the capacity of `rows`, and [`PART_ROWS_MAX`] at most.
+    limit: usize,
     /// The rows with a command outstanding.
     live: usize,
     /// The next free start of a write, which every part's writes move on from.
@@ -384,18 +552,34 @@ struct Rig<'d, 'a, D: Disk> {
 }
 
 impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
-    /// Takes one buffer of `arena` for each command the driver's queue holds, fills each with a pattern, and
-    /// reserves and touches the storage of `rows` rows.
+    /// Takes one buffer of `arena` for each command the driver's queue holds and fills each with a pattern. The
+    /// parts' rows stand in `rows`, the storage [`reserved`] made.
     ///
     /// # Errors
     ///
-    /// An arena with fewer free buffers than the queue holds commands, and no memory for the rows.
-    fn new(
+    /// An arena with fewer free buffers than the queue holds commands, and a storage of no row.
+    ///
+    /// # Safety
+    ///
+    /// `shape` holds the block, the transfer and the lengths [`Shape::of`] gives for the geometry of `disk`, so
+    /// each command is a multiple of the device's block. No command is outstanding on `disk` at the call, and no
+    /// other code submits through `disk` until every command of the rig ended, by a picked completion or a
+    /// proven stop: the rig's tokens would repeat another's. When `disk` can access `arena`'s memory outside the
+    /// program, as a controller's DMA can, the caller also aborts the process on an unwind out of any method of
+    /// the rig, and drops the rig only once a method returned with no command outstanding, as
+    /// [`prefill`](Self::prefill), [`open`](Self::open) and [`closed`](Self::closed) return and
+    /// [`start`](Self::start) does not. A dropped rig hands its buffers back to the arena, where a command still
+    /// outstanding would read or write memory the buffer's next taker holds.
+    unsafe fn new(
         disk: &'d mut D,
         arena: &'a BufferArena<TestPlatform>,
         shape: Shape,
-        rows: usize,
+        rows: Vec<Stamp>,
     ) -> Result<Self, String> {
+        let limit = rows.capacity().min(PART_ROWS_MAX);
+        if limit == 0 {
+            return Err("the rows' storage holds no row".to_owned());
+        }
         let slots = disk.geometry().queue_depth;
         let mut pattern = SplitMix64::new(u64::from(shape.sector));
         let mut buffers = Vec::with_capacity(slots as usize);
@@ -407,11 +591,6 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             }
             buffers.push(buffer);
         }
-        let mut stamps = Vec::new();
-        let reserved = stamps.try_reserve_exact(rows);
-        reserved.map_err(|_| format!("no memory for the {rows} rows of a part"))?;
-        stamps.resize(rows, Stamp::default());
-        stamps.clear();
         Ok(Self {
             disk,
             shape,
@@ -419,22 +598,29 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             free: (0..slots).rev().collect(),
             lens: vec![0; slots as usize],
             done: Vec::with_capacity(slots as usize),
-            rows: stamps,
+            rows,
+            limit,
             live: 0,
             write_at: 0,
             heard_us: 0,
         })
     }
 
-    /// Whether the queue has a free entry for each command of a range of `len` bytes and the rows' storage has
-    /// room for its row.
+    /// Whether the queue has a free entry for each command of a range of `len` bytes. A queue without them has
+    /// them again once completions are picked.
     fn room(&self, len: u32) -> bool {
-        let commands = len.div_ceil(self.shape.transfer) as usize;
-        self.free.len() >= commands && self.rows.len() < self.rows.capacity()
+        self.free.len() >= len.div_ceil(self.shape.transfer) as usize
+    }
+
+    /// Whether the rows' storage holds every row it has room for. No pick makes room in it: the storage empties
+    /// where the next part or the prefill's next queue begins.
+    fn full(&self) -> bool {
+        self.rows.len() >= self.limit
     }
 
     /// Submits the commands of the range of `len` bytes at `start` together and opens its row. The clock is read
-    /// at the first submit. The caller found [`room`](Self::room) for the range.
+    /// at the first submit. The caller found [`room`](Self::room) for the range and the rows' storage not
+    /// [`full`](Self::full).
     ///
     /// # Panics
     ///
@@ -463,13 +649,13 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             let token = CommandToken::from_raw(row * slots + u64::from(slot));
             // SAFETY: `slot` left the free list above and returns to it only once this command's completion is
             // picked, so its buffer is this command's alone until then and no reference to the buffer's bytes
-            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block, which
-            // divides the unit every chunk is cut at. The token names the slot, which no other outstanding
-            // command holds, and no other code submits through the driver while the case runs. Each part
-            // returns with no command outstanding, and a panic ahead of that unwinds into the case's
-            // `AbortOnUnwind`, which ends the process before a buffer is acquired again or the arena unmaps.
-            // The companion cases hold no guard: their scripted driver reads and writes no buffer behind the
-            // submit call.
+            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block: a class's
+            // length is one by the shape `Rig::new`'s caller vouched for, and the block divides the unit every
+            // chunk is cut at. The token names the row and the slot, which no other outstanding command of the
+            // rig holds, and by `Rig::new`'s contract the driver holds no command of other code. The buffer
+            // stays mapped and unread until the completion is picked: the rig holds it, and where the device
+            // can reach the arena, `Rig::new`'s caller aborts the process on an unwind out of this method and
+            // drops the rig only with no command outstanding.
             let taken = unsafe {
                 match write {
                     true => self.disk.submit_write(token, range, memory),
@@ -496,7 +682,8 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     }
 
     /// Submits one object, a read at its key's start or a write at the next free start, or returns `false` with
-    /// nothing submitted and the next free start unmoved while the queue or the rows' storage has no room for it.
+    /// nothing submitted and the next free start unmoved while the queue has no [`room`](Self::room) for it. The
+    /// caller found the rows' storage not [`full`](Self::full).
     fn start(&mut self, request: Request, write: bool, clock: &impl Fn() -> u64) -> bool {
         let len = self.shape.lengths[request.class];
         if !self.room(len) {
@@ -563,7 +750,7 @@ impl<D: Disk> Rig<'_, '_, D> {
         let mut at = 0;
         while at < span {
             self.rows.clear();
-            while at < span && self.room((span - at).min(transfer) as u32) {
+            while at < span && !self.full() && self.room((span - at).min(transfer) as u32) {
                 let len = (span - at).min(transfer) as u32;
                 self.submit(true, 0, at, len, clock);
                 at += u64::from(len);
@@ -581,7 +768,16 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// Runs the open part: row `i` of `rows` is submitted at the first turn at or behind its intended send, the
     /// part's begin plus its offset, on which the queue has room for it, a key below `population` as a read and
     /// any other as a write. Returns the part's begin and end, with the rows in `self.rows` in the tape's order.
+    ///
+    /// # Panics
+    ///
+    /// When the rows' storage holds fewer rows than `rows`, before the part's begin: a row without room in the
+    /// storage would never start.
     fn open(&mut self, population: u64, rows: &[Request], clock: &impl Fn() -> u64) -> (u64, u64) {
+        assert!(
+            rows.len() <= self.limit,
+            "the rows' storage holds fewer rows than the open section"
+        );
         self.rows.clear();
         let begin_us = clock();
         let mut next = 0;
@@ -599,9 +795,10 @@ impl<D: Disk> Rig<'_, '_, D> {
     }
 
     /// Runs a rate part: `depth` objects stay in flight for `duration_us`, each started as one before it ends,
-    /// over the keys of `section` in order and from its first key again behind its last. Returns the part's
-    /// begin and end, with the rows in `self.rows` in the order they started. A part that fills the rows' storage
-    /// starts no further object.
+    /// over the keys of `section`, which holds a row, in order and from its first key again behind its last.
+    /// Returns the part's begin and end, with the rows in `self.rows` in the order they started. A part that
+    /// fills the rows' storage starts no further object and returns once its last object ended, with the storage
+    /// [`full`](Self::full).
     fn closed(
         &mut self,
         section: &[Request],
@@ -614,11 +811,11 @@ impl<D: Disk> Rig<'_, '_, D> {
         let begin_us = clock();
         loop {
             let now_us = clock();
-            let running = now_us - begin_us < duration_us;
+            let running = now_us - begin_us < duration_us && !self.full();
             if !running && self.live == 0 {
                 break;
             }
-            while running && self.live < depth {
+            while running && self.live < depth && !self.full() {
                 let request = section[self.rows.len() % section.len()];
                 if !self.start(request, write, clock) {
                     break;
@@ -658,19 +855,26 @@ fn part(
 }
 
 /// Prefills the span, runs the five parts in the file's order and writes the samples file to `out`, each part's
-/// rows behind the part. `shape` is [`Shape::of`] the plan, the tape and the driver's geometry. A panic in here
-/// leaves commands outstanding, so a caller whose device writes a buffer behind the submit holds an
-/// [`AbortOnUnwind`] across the call, as the case does.
+/// rows behind the part. The parts' rows stand in `rows`, the storage [`reserved`] made. The call returns, `Ok` or
+/// `Err`, with no command outstanding: the prefill and each part end with their last completion picked, and every
+/// refusal stands between them.
 ///
 /// # Errors
 ///
 /// What [`Rig::new`] and the prefill refuse, a rate part that filled the storage of its rows, and a failed write
 /// to `out`.
-fn run<D: Disk>(
+///
+/// # Safety
+///
+/// As for [`Rig::new`], whose rig lives inside this call: `shape` is [`Shape::of`] the plan, the tape and the
+/// geometry of `disk`, no command is outstanding on `disk`, and when `disk` can access `arena`'s memory outside
+/// the program, as a controller's DMA can, the caller aborts the process on an unwind out of this call.
+unsafe fn run<D: Disk>(
     disk: &mut D,
     arena: &BufferArena<TestPlatform>,
     shape: Shape,
     (plan, tape, commit): (&Plan, &Tape, &str),
+    rows: Vec<Stamp>,
     clock: &impl Fn() -> u64,
     out: &mut impl Write,
 ) -> Result<(), String> {
@@ -678,13 +882,15 @@ fn run<D: Disk>(
         "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{}}}}}",
         tape.members, shape.sector, shape.transfer, shape.large_commands
     );
-    let rate_rows = plan.saturation_s.saturating_mul(ROWS_PER_SECOND);
-    let rows = usize::try_from(rate_rows).unwrap_or(usize::MAX);
-    // The prefill opens a row for each command of a full queue.
-    let rows = rows
-        .max(tape.open.len())
-        .max(disk.geometry().queue_depth as usize);
-    let mut rig = Rig::new(disk, arena, shape, rows)?;
+    // SAFETY: the caller's promise for this call is the rig's, which is dropped where the call returns, behind
+    // the prefill's or a part's last completion.
+    let mut rig = unsafe { Rig::new(disk, arena, shape, rows) }?;
+    if tape.open.len() > rig.limit {
+        return Err(format!(
+            "the rows' storage holds {} rows, fewer than the tape's open section",
+            rig.limit
+        ));
+    }
     rig.prefill(clock)?;
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
     writeln!(out, "{header}").map_err(unwritten)?;
@@ -698,9 +904,10 @@ fn run<D: Disk>(
         ("write", &tape.load, true, plan.concurrency),
     ] {
         let span = rig.closed(section, write, depth as usize, duration_us, clock);
-        if rig.rows.len() == rig.rows.capacity() {
+        if rig.full() {
             return Err(format!(
-                "the part {name} filled the storage of its {rows} rows"
+                "the part {name} filled the storage of its {} rows",
+                rig.limit
             ));
         }
         part(out, (name, depth), span, &rig.rows, None).map_err(unwritten)?;
@@ -722,12 +929,6 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
     };
     let validated = config.validate().unwrap();
     BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX)).unwrap()
-}
-
-/// Whether `commit` is the 40 lowercase hexadecimal digits of a commit.
-fn names_a_commit(commit: &str) -> bool {
-    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-    commit.len() == 40 && commit.bytes().all(digit)
 }
 
 /// Checks the samples path ahead of the attach: an absolute path with no entry, in a directory that root and
@@ -766,12 +967,68 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// FLUSH: whether the attached volume's Identify data admits durable completions, by the storage layer's own check
+/// of that data.
+///
+/// # Errors
+///
+/// A driver that captured no facts of the volume, and the first condition of that check the facts fail.
+fn durable(disk: &impl Disk) -> Result<(), String> {
+    let facts = disk.attach_facts();
+    let facts = facts.ok_or("the driver captured no facts of the volume")?;
+    let admitted = completion_is_durable(facts.identify.raw().record(), &facts.identity);
+    admitted.map_err(|refusal| {
+        format!(
+            "the volume's completions are not durable ({refusal:?}), and the driver holds no flush command"
+        )
+    })
+}
+
+/// What the case does on the attached volume, between its attach and its stop. It refuses a volume without
+/// durable completions and a plan the driver cannot run, creates the samples file at `samples` behind the last of
+/// these refusals, and prefills the span, runs the five parts and writes the file. A refusal ahead of the
+/// creation leaves no entry at `samples`, and a later one leaves the file with the bytes written before it. The
+/// call returns, `Ok` or `Err`, with no command outstanding.
+///
+/// # Errors
+///
+/// What [`durable`] and [`Shape::of`] refuse, a samples file that is not created, what [`run`] refuses, and a
+/// samples file that is not written whole or not synced.
+///
+/// # Safety
+///
+/// No command is outstanding on `disk`, and when `disk` can access `arena`'s memory outside the program, as a
+/// controller's DMA can, the caller aborts the process on an unwind out of this call.
+unsafe fn timed<D: Disk>(
+    disk: &mut D,
+    arena: &BufferArena<TestPlatform>,
+    (plan, tape, commit): (&Plan, &Tape, &str),
+    rows: Vec<Stamp>,
+    samples: &Path,
+    clock: &impl Fn() -> u64,
+) -> Result<(), String> {
+    durable(disk)?;
+    let shape = Shape::of(plan, tape, disk.geometry())?;
+    let file = created(samples);
+    let file = file.map_err(|error| format!("the samples file is not created: {error}"))?;
+    let mut out = std::io::BufWriter::new(file);
+    let inputs = (plan, tape, commit);
+    // SAFETY: `shape` is of this disk's geometry, and the rest is the caller's promise for this call.
+    unsafe { run(disk, arena, shape, inputs, rows, clock, &mut out) }?;
+    let file = out.into_inner();
+    let file = file.map_err(|error| format!("the samples file is not written: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("the samples file is not synced: {error}"))
+}
+
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
 /// rate parts run against the driver alone, and the samples file holds a row for each object. The case reads its
-/// inputs and checks the samples path, a path with no entry in a directory no other user can write, before it
-/// attaches the volume. It refuses a plan the driver cannot run and a volume without durable completions, and
-/// behind the last of these refusals it creates the samples file, ahead of the prefill. A panic while a command
-/// may be outstanding aborts the process, so every buffer the device may still write stays mapped.
+/// inputs, checks the samples path, a path with no entry in a directory no other user can write, and reserves the
+/// rows' storage before it attaches the volume. It refuses a volume without durable completions and a plan the
+/// driver cannot run, and behind the last of these refusals it creates the samples file, ahead of the prefill. A
+/// panic while a command may be outstanding aborts the process, so no buffer the device may still read or write
+/// is unmapped or acquired again. A refusal behind the attach returns with no command outstanding, and the case
+/// stops the controller and tears the attach down before it fails with the refusal's sentence.
 #[test]
 #[ignore = "needs a cell: root, the owner host's io2 volume, which the prefill overwrites, bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and the KESTRIKE_RAW_* values of the module's text"]
 fn the_raw_volume_is_timed() {
@@ -782,12 +1039,11 @@ fn the_raw_volume_is_timed() {
         std::fs::read_to_string(var(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
     };
     let plan = Plan::read(&text("KESTRIKE_RAW_PLAN")).unwrap_or_else(|reason| panic!("{reason}"));
-    let steady_us = plan.steady_s.saturating_mul(1_000_000);
-    let tape = Tape::read(&text("KESTRIKE_RAW_TAPE"), steady_us);
+    let tape = Tape::of(&text("KESTRIKE_RAW_TAPE"), &plan);
     let tape = tape.unwrap_or_else(|reason| panic!("{reason}"));
     let commit = var("KESTRIKE_RAW_COMMIT");
     assert!(
-        names_a_commit(&commit),
+        hexadecimal(&commit, 40),
         "KESTRIKE_RAW_COMMIT is 40 lowercase hexadecimal digits"
     );
     assert!(
@@ -797,46 +1053,34 @@ fn the_raw_volume_is_timed() {
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
     placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
+    let depth = queue(plan.concurrency);
+    let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth));
+    let rows = rows.unwrap_or_else(|reason| panic!("{reason}"));
     let (lock, env) = bound();
-    let depth = u32::try_from(plan.concurrency.saturating_mul(4)).unwrap_or(u32::MAX);
-    let depth = depth.max(QUEUE);
     let arena = arena(TestPlatform::linux(), depth);
     let config = SpdkConfig {
         queue_depth: depth,
         ..CONFIG
     };
     let (registration, mut disk) = start_with(&lock, &env, &arena, config);
-    let facts = disk
-        .attach_facts()
-        .expect("the driver captured the volume's facts");
-    let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
-    assert_eq!(
-        durable,
-        Ok(()),
-        "the volume's completions are not durable, and the driver holds no flush command"
-    );
-    let shape =
-        Shape::of(&plan, &tape, disk.geometry()).unwrap_or_else(|reason| panic!("{reason}"));
-    let file = created(samples).expect("the samples file is created new");
     let guard = AbortOnUnwind;
     let start = Instant::now();
     let clock = || start.elapsed().as_micros() as u64;
-    let mut out = std::io::BufWriter::new(file);
-    run(
-        &mut disk,
-        &arena,
-        shape,
-        (&plan, &tape, &commit),
-        &clock,
-        &mut out,
-    )
-    .unwrap_or_else(|reason| panic!("{reason}"));
+    let inputs = (&plan, &tape, commit.as_str());
+    // SAFETY: the attach's own commands ended before it returned, and nothing else submits through `disk`.
+    // `guard` aborts the process on an unwind out of the call, before the arena unmaps or a buffer the controller
+    // may still read or write is acquired again.
+    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, samples, &clock) };
     drop(guard);
-    let file = out.into_inner().expect("the samples file is flushed");
-    file.sync_all().expect("the samples file is synced");
-    eprintln!("observe: raw-volume samples written");
+    // The call returned with no command outstanding, so a refusal reaches the stop and the teardown as a whole
+    // run does. Its sentence is printed first: a stop that fails panics ahead of it.
+    if let Err(reason) = &ended {
+        eprintln!("the raw volume case ends: {reason}");
+    }
     stop(&mut disk);
     teardown(registration, disk);
+    ended.unwrap_or_else(|reason| panic!("{reason}"));
+    eprintln!("observe: raw-volume samples written");
 }
 
 #[path = "raw_volume_tests.rs"]

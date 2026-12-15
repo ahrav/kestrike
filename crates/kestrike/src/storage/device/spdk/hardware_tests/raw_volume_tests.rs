@@ -1,16 +1,21 @@
 //! The ordinary-lane cases of the raw volume case: its plan and tape readers, the length and offset rules, the row
-//! writer, its refusals, and every part run over the scripted driver, whose submits the cases read back.
+//! writer, the rows' storage, its refusals, and every part run over the scripted driver, whose submits the cases
+//! read back.
 
 use std::cell::{Cell, RefCell};
 
 use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    PLAN, Plan, Request, Rig, Shape, Stamp, Tape, arena, created, length, names_a_commit, part,
-    placed, read_start, run, write_start,
+    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Shape, Stamp, Tape, arena, created, durable,
+    hexadecimal, length, part, part_rows, placed, queue, read_start, reserved, run, timed,
+    write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, DeviceGeometry, Disk, PoolKind, SpdkDisk};
+use crate::storage::{
+    AttachFacts, BufferArena, DeviceGeometry, Disk, IdentifyRaw, IdentifySnapshot, PoolKind,
+    SpdkDisk,
+};
 
 /// The plan `measure-raw-pair plan` prints for the fixture workload, byte for byte.
 const PLAN_TEXT: &str = "object_bytes 8192 15743 241011 8076
@@ -55,7 +60,7 @@ fn plan() -> Plan {
 }
 
 fn tape() -> Tape {
-    Tape::read(TAPE_TEXT, 1_000_000).unwrap()
+    Tape::of(TAPE_TEXT, &plan()).unwrap()
 }
 
 fn row(offset_us: u64, key: u64, class: usize) -> Request {
@@ -67,7 +72,9 @@ fn row(offset_us: u64, key: u64, class: usize) -> Request {
 }
 
 /// The plan's eight lines read into its figures, and a plan with a line missing, misnamed, doubled or added, a
-/// value that is no number, a concurrency of zero or metadata sizes of another count is refused.
+/// value that is no number or metadata sizes of another count is refused. The concurrency is 1 to 1,024 and each
+/// duration 1 to 86,400 seconds, the workload form's ranges: a value at either end is read, and the next value
+/// outside is refused by its name.
 #[test]
 fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
     let read = plan();
@@ -95,7 +102,6 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
     for (from, to) in [
         ("volume_gib 1", "volume 1"),
         ("concurrency 2", "concurrency 2 2"),
-        ("concurrency 2", "concurrency 0"),
         ("steady_s 1", "steady_s one"),
         ("steady_s 1", "steady_s  1"),
         ("raw_flush false", "raw_flush no"),
@@ -110,11 +116,44 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
         let changed = PLAN_TEXT.replace(from, to);
         assert!(Plan::read(&changed).is_err(), "{to:?}");
     }
+    let ranged = |name: &str, value: u64| {
+        let line = PLAN_TEXT.lines().find(|line| line.starts_with(name));
+        Plan::read(&PLAN_TEXT.replace(line.unwrap(), &format!("{name} {value}")))
+    };
+    for (name, most) in [
+        ("concurrency", 1024),
+        ("steady_s", 86_400),
+        ("saturation_s", 86_400),
+    ] {
+        let outside = format!("the plan's {name} is outside 1 to {most}");
+        assert_eq!(ranged(name, 0).unwrap_err(), outside);
+        assert_eq!(ranged(name, most + 1).unwrap_err(), outside);
+        assert_eq!(ranged(name, u64::MAX).unwrap_err(), outside);
+        assert!(
+            ranged(name, 1).is_ok() && ranged(name, most).is_ok(),
+            "{name}"
+        );
+    }
+    assert_eq!(ranged("concurrency", 1024).unwrap().concurrency, 1024);
+    assert_eq!(ranged("steady_s", 86_400).unwrap().steady_s, 86_400);
+    assert_eq!(ranged("saturation_s", 86_400).unwrap().saturation_s, 86_400);
+    let sizes = |count: usize| {
+        let (objects, metadata) = (" 8192".repeat(count), " 48".repeat(count));
+        let text = PLAN_TEXT.replace(" 8192 15743 241011 8076", &objects);
+        Plan::read(&text.replace(" 48 48 48 0", &metadata))
+    };
+    assert_eq!(sizes(255).unwrap().object_bytes.len(), 255);
+    assert_eq!(
+        sizes(256).unwrap_err(),
+        "the plan's lines or classes are outside its form",
+        "more than 255 classes"
+    );
 }
 
-/// The tape's three sections read in the tape's order with the header's members kept as written, the open
-/// section holds the rows below the steady span alone, and a tape whose header, section opening, row or row count
-/// has another form is refused.
+/// The tape's three sections read in the tape's order with the header's members kept as written, and the open
+/// section holds the rows below the steady span alone, at most the rows a part holds. A line is read only as the
+/// tape's writer writes it: a tape that differs from the fixture in one header member, one section opening or
+/// one field of one row is refused, by the sentence of the line that differs.
 #[test]
 fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form() {
     let read = tape();
@@ -130,7 +169,7 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         read.saturation,
         [row(0, 0, 2), row(0, 3, 0), row(0, 2, 1), row(0, 0, 2)]
     );
-    let half = Tape::read(TAPE_TEXT, 500_000).unwrap();
+    let half = Tape::read(TAPE_TEXT, 500_000, 4).unwrap();
     assert_eq!(
         half.open,
         [
@@ -139,35 +178,215 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
             row(250_000, 2, 1),
             row(375_000, 5, 0)
         ],
-        "the rows whose offset lies below half a second"
+        "the rows whose offset lies below half a second, which are as many as a part of four rows holds"
     );
     assert_eq!((half.load.len(), half.saturation.len()), (4, 4));
-    let none = Tape::read(TAPE_TEXT, 0).unwrap();
+    let none = Tape::read(TAPE_TEXT, 0, 0).unwrap();
     assert_eq!(
         (none.load.len(), none.open.len(), none.saturation.len()),
         (4, 0, 4),
         "a steady span of no length keeps the other sections whole"
     );
+    assert_eq!(Tape::read(TAPE_TEXT, 1_000_000, 8).unwrap(), read);
+    assert_eq!(
+        Tape::read(TAPE_TEXT, 1_000_000, 7).unwrap_err(),
+        "the tape's open section holds more than 7 rows inside steady_s"
+    );
+    assert_eq!(
+        Tape::read(TAPE_TEXT, 500_000, 3).unwrap_err(),
+        "the tape's open section holds more than 3 rows inside steady_s"
+    );
     let trailed = format!("{TAPE_TEXT}[null,\"get\",0,2,1]\n");
     assert_eq!(
-        Tape::read(&trailed, 1_000_000).unwrap_err(),
+        Tape::read(&trailed, 1_000_000, 8).unwrap_err(),
         "a line stands behind the tape's last section"
     );
-    for (from, to) in [
-        ("{\"form\":1,", "{\"form\":2,"),
+    let header = "line 1 of the tape is no header of form 1";
+    let unopened = |name: &str| format!("the tape's section {name} does not open");
+    let unread =
+        |name: &str, index: u64| format!("row {index} of the tape's section {name} does not read");
+    let digest = "7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759";
+    let upper = digest.to_uppercase();
+    let changes = [
+        ("{\"form\":1,", "{\"form\":2,", header.to_owned()),
+        (MEMBERS, "", header.to_owned()),
+        ("\"kind\":\"io2\",", "", header.to_owned()),
+        ("\"seed\":1,", "", header.to_owned()),
+        (
+            ",\"workload_sha256\":\"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759\"",
+            "",
+            header.to_owned(),
+        ),
+        ("\"seed\":1,", "\"seed\":1,\"run\":2,", header.to_owned()),
+        ("\"seed\":1,", "\"seed\":01,", header.to_owned()),
+        ("\"seed\":1,", "\"seed\":-1,", header.to_owned()),
+        ("\"kind\":\"io2\"", "\"kind\":\"IO2\"", header.to_owned()),
+        ("\"kind\":\"io2\"", "\"kind\":\"\"", header.to_owned()),
+        (
+            "\"kind\":\"io2\"",
+            "\"kind\":\"io\\\"2\"",
+            header.to_owned(),
+        ),
+        (digest, &digest[1..], header.to_owned()),
+        (digest, upper.as_str(), header.to_owned()),
+        ("3903759\"}", "3903759\"} ", header.to_owned()),
         (
             "{\"section\":\"load\",\"rows\":4}",
             "{\"section\":\"load\",\"rows\":5}",
+            unread("load", 4),
         ),
-        ("{\"section\":\"open\",", "{\"section\":\"steady\","),
-        ("[125000,\"get\",4,3,1]", "[125000,\"get\",4]"),
-        ("[125000,\"get\",4,3,1]", "[125000,\"get\",four,3,1]"),
-        ("[null,\"get\",2,1,1]\n", ""),
-    ] {
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":4,\"rate\":8}",
+            unopened("load"),
+        ),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":04}",
+            unopened("load"),
+        ),
+        (
+            "{\"section\":\"open\",",
+            "{\"section\":\"steady\",",
+            unopened("open"),
+        ),
+        (",\"rate\":8}", "}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":0}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":8,\"seed\":1}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":16}", unread("open", 1)),
+        (
+            "{\"section\":\"saturation\",\"rows\":4}",
+            "{\"section\":\"saturation\",\"rows\":4} ",
+            unopened("saturation"),
+        ),
+        (
+            "{\"section\":\"saturation\",\"rows\":4}\n[null,\"get\",0,2,1]\n",
+            "{\"section\":\"saturation\",\"rows\":3}\n",
+            "the tape's section saturation holds 3 rows, and its load section 4".to_owned(),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4,3]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4,3,1,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4,3,2]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",four,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",04,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000, \"get\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"fill\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[null,\"get\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125001,\"get\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[null,\"get\",1,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[0,\"fill\",1,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[null,\"fill\",2,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[null,\"fill\",3,0,1]",
+            unread("saturation", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[0,\"get\",3,0,1]",
+            unread("saturation", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[null,\"get\",4,0,1]",
+            unread("saturation", 1),
+        ),
+        ("[null,\"get\",2,1,1]\n", "", unread("saturation", 3)),
+    ];
+    for (from, to, refusal) in changes {
         assert!(TAPE_TEXT.contains(from), "{from}");
         let changed = TAPE_TEXT.replacen(from, to, 1);
-        assert!(Tape::read(&changed, 1_000_000).is_err(), "{to:?}");
+        assert_eq!(
+            Tape::read(&changed, 1_000_000, 8).unwrap_err(),
+            refusal,
+            "{to:?}"
+        );
     }
+}
+
+/// The tape a plan runs holds the open rows inside the plan's `steady_s`, not inside its `saturation_s` and not
+/// inside another unit of it: of three seconds of rows at eight a second, a plan of two steady seconds keeps the
+/// first sixteen, and one of three keeps them all.
+#[test]
+fn the_tape_of_a_plan_holds_the_open_rows_inside_its_steady_seconds() {
+    let opening = "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n";
+    let (ahead, behind) = TAPE_TEXT.split_once(opening).unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let mut long = format!("{ahead}{{\"section\":\"open\",\"rows\":24,\"rate\":8}}\n");
+    for index in 0..24 {
+        long += &format!("[{},\"get\",{},0,1]\n", index * 125_000, index % 4);
+    }
+    long += &format!("{{\"section\":\"saturation\"{behind}");
+    let spans = |steady_s: u64, saturation_s: u64| Plan {
+        steady_s,
+        saturation_s,
+        ..plan()
+    };
+    let two = Tape::of(&long, &spans(2, 1)).unwrap();
+    let offsets: Vec<u64> = two.open.iter().map(|row| row.offset_us).collect();
+    let expected: Vec<u64> = (0..16).map(|index| index * 125_000).collect();
+    assert_eq!(offsets, expected, "the rows below two seconds");
+    assert_eq!((two.load.len(), two.saturation.len()), (4, 4));
+    assert_eq!(Tape::of(&long, &spans(3, 1)).unwrap().open.len(), 24);
+    assert_eq!(Tape::of(&long, &spans(1, 3)).unwrap().open.len(), 8);
+    assert_eq!(
+        Tape::of(&long, &spans(86_400, 1)).unwrap().open.len(),
+        24,
+        "the longest span of a plan"
+    );
 }
 
 /// LENGTH: an object's range is its body and metadata bytes rounded up to the device's block, 512 bytes on the
@@ -440,6 +659,70 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
         ..plan()
     };
     assert!(refused(&narrow, &rows, geometry(256 << 10, 8)).contains("a row of no class"));
+    // A rate part draws its keys from the load or the saturation section, so either of them without a row is
+    // refused; the open section may hold none.
+    let empty = "the tape holds an empty section or a row of no class of the plan";
+    let unloaded = Tape {
+        load: Vec::new(),
+        ..tape()
+    };
+    assert_eq!(refused(&read, &unloaded, geometry(256 << 10, 8)), empty);
+    let unsaturated = Tape {
+        saturation: Vec::new(),
+        ..tape()
+    };
+    assert_eq!(refused(&read, &unsaturated, geometry(256 << 10, 8)), empty);
+    let unopened = Tape {
+        open: Vec::new(),
+        ..tape()
+    };
+    assert!(Shape::of(&read, &unopened, geometry(256 << 10, 8)).is_ok());
+}
+
+/// ROWS: the case asks the driver for four commands an object of the concurrency and for 64 at least, and
+/// reserves for every part the most of the open section's rows, a rate part's 300,000 rows a second up to the
+/// 2^25 rows a part holds, and a queue's commands; above 111 seconds of a rate part the 2^25 rows are the bound,
+/// 512 MiB of stamps. The storage holds no row yet and has room for the rows it was reserved for, and a rig takes
+/// neither a storage of no row nor an arena of fewer buffers than the queue holds commands.
+#[test]
+fn the_rows_storage_holds_the_open_rows_and_a_rate_part_s_reserve_up_to_a_part_s_rows() {
+    assert_eq!(
+        [queue(1), queue(16), queue(17), queue(1024)],
+        [64, 64, 68, 4096]
+    );
+    assert_eq!(PART_ROWS_MAX, 33_554_432);
+    assert_eq!(part_rows(8, 1, 8), 300_000);
+    assert_eq!(part_rows(400_000, 1, 8), 400_000, "the open section's rows");
+    assert_eq!(part_rows(8, 0, 4096), 4096, "a queue's commands");
+    assert_eq!(part_rows(8, 111, 64), 33_300_000);
+    assert_eq!(
+        part_rows(8, 112, 64),
+        PART_ROWS_MAX,
+        "33,600,000 rows are more than a part holds"
+    );
+    assert_eq!(part_rows(PART_ROWS_MAX, 86_400, 4096), PART_ROWS_MAX);
+    assert_eq!(part_rows(8, u64::MAX, 64), PART_ROWS_MAX);
+    assert_eq!(size_of::<Stamp>() * PART_ROWS_MAX, 512 << 20);
+    let storage = reserved(24).unwrap();
+    assert_eq!((storage.len(), storage.capacity()), (0, 24));
+    let (arena, mut disk) = scripted("unstored", 256 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    // SAFETY: the shape is of this driver's geometry, and the scripted driver, which reads and writes no buffer
+    // behind the submit call, holds no command: the cases below submit none.
+    let unstored = unsafe { Rig::new(&mut disk, &arena, shape, Vec::new()) };
+    assert_eq!(
+        unstored.err().as_deref(),
+        Some("the rows' storage holds no row")
+    );
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let taken = arena.acquire(PoolKind::ReadResponse).unwrap();
+    // SAFETY: as above.
+    let short = unsafe { Rig::new(&mut disk, &arena, shape, reserved(8).unwrap()) };
+    assert_eq!(
+        short.err().as_deref(),
+        Some("the arena holds fewer buffers than the queue")
+    );
+    drop(taken);
 }
 
 /// A clock that reads one millisecond further at each read.
@@ -459,12 +742,12 @@ fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
     }
 }
 
+/// The scripted driver of the cases.
+type ScriptedDisk = SpdkDisk<'static, Scripted>;
+
 /// A scripted volume of 1 GiB in 512-byte blocks whose largest transfer is `max_transfer` and whose queue holds
 /// eight commands, with the arena of its eight buffers. `case` names the volume's address, one for each case.
-fn scripted(
-    case: &str,
-    max_transfer: u32,
-) -> (BufferArena<TestPlatform>, SpdkDisk<'static, Scripted>) {
+fn scripted(case: &str, max_transfer: u32) -> (BufferArena<TestPlatform>, ScriptedDisk) {
     SCRIPT.take();
     let arena = arena(TestPlatform::heap(4096), 8);
     let limits = NamespaceFacts {
@@ -490,18 +773,58 @@ fn submitted() -> Vec<(bool, u64, u32)> {
     })
 }
 
+/// Whether the scripted driver holds no command whose completion it has yet to deliver.
+fn idle() -> bool {
+    SCRIPT.with_borrow(|script| script.queued.is_empty())
+}
+
+/// A rig over the scripted driver, with the fixture's shape on the driver's geometry and a storage of `rows` rows.
+fn rigged<'d, 'a>(
+    disk: &'d mut ScriptedDisk,
+    arena: &'a BufferArena<TestPlatform>,
+    rows: usize,
+) -> Rig<'d, 'a, ScriptedDisk> {
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    assert!(
+        idle(),
+        "a rig starts on a driver with no command outstanding"
+    );
+    // SAFETY: the shape is of this driver's geometry, and the driver holds no command, as asserted here and again
+    // where another rig or run starts on it. It is the scripted driver, which reads and writes no buffer behind
+    // the submit call, so nothing reaches the arena's memory outside the program.
+    unsafe { Rig::new(disk, arena, shape, reserved(rows).unwrap()) }.unwrap()
+}
+
+/// Runs the fixture's tape by `plan` over the scripted driver, with a storage of `rows` rows.
+fn ran(
+    (disk, arena): (&mut ScriptedDisk, &BufferArena<TestPlatform>),
+    plan: &Plan,
+    rows: usize,
+    clock: &impl Fn() -> u64,
+    out: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let tape = tape();
+    let shape = Shape::of(plan, &tape, disk.geometry()).unwrap();
+    assert!(
+        idle(),
+        "a run starts on a driver with no command outstanding"
+    );
+    let rows = reserved(rows).unwrap();
+    // SAFETY: as for the rig of `rigged`, which lives inside the call.
+    unsafe { run(disk, arena, shape, (plan, &tape, COMMIT), rows, clock, out) }
+}
+
 /// Runs the case over the [`scripted`] volume and returns the samples text with each submit.
 fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
     let (arena, mut disk) = scripted("parts", max_transfer);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
     let mut out = Vec::new();
     // A steady span of another length than the rate parts' second: the tape is read for its own span.
     let longer = Plan {
         steady_s: 3,
         ..plan()
     };
-    let inputs = (&longer, &tape(), COMMIT);
-    run(&mut disk, &arena, shape, inputs, &stepped(), &mut out).unwrap();
+    let rows = part_rows(tape().open.len(), longer.saturation_s, 8);
+    ran((&mut disk, &arena), &longer, rows, &stepped(), &mut out).unwrap();
     (String::from_utf8(out).unwrap(), submitted())
 }
 
@@ -713,12 +1036,8 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
 #[test]
 fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last_command() {
     let (arena, mut disk) = scripted("waits", 128 << 10);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    let shape = Shape {
-        span: 4 * 241_664,
-        ..shape
-    };
-    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.shape.span = 4 * 241_664;
     // The first pick returns one command, the first row's first, and the next pick the seven others.
     SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
     let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
@@ -777,8 +1096,7 @@ fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last
 fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_the_run() {
     let internal_error = 0x0006u16 << 1;
     let (arena, mut disk) = scripted("failed", 128 << 10);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    let mut rig = rigged(&mut disk, &arena, 8);
     // Three reads of the large object are six commands, completed in the order of their submits: the third, the
     // second row's first, fails and its second succeeds.
     SCRIPT.with_borrow_mut(|script| script.status.extend([0, 0, internal_error]));
@@ -797,12 +1115,225 @@ fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_t
     drop(rig);
     // The prefill's first queue is eight writes of 128 KiB, and the second of them fails.
     SCRIPT.with_borrow_mut(|script| script.status.extend([0, internal_error]));
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
     let mut out = Vec::new();
-    let inputs = (&plan(), &tape(), COMMIT);
-    let refused = run(&mut disk, &arena, shape, inputs, &stepped(), &mut out).unwrap_err();
+    let refused = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out).unwrap_err();
     assert_eq!(refused, "a write of the prefill failed below byte 1048576");
     assert!(out.is_empty(), "no header stands ahead of a failed prefill");
+    assert!(
+        idle(),
+        "the refusal stands behind the queue's last completion"
+    );
+}
+
+/// ROWS: an open section of more rows than the storage holds ends the case before the part's begin. A row without
+/// room in the storage would never start, and with nothing in flight no patience would end the part: the clock
+/// of the case ends a part that spins.
+#[test]
+#[should_panic(expected = "the rows' storage holds fewer rows than the open section")]
+fn an_open_section_the_rows_storage_cannot_hold_ends_the_case_before_its_begin() {
+    let (arena, mut disk) = scripted("unheld", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 2);
+    let reads = Cell::new(0u64);
+    let clock = || {
+        let read = reads.replace(reads.get() + 1);
+        assert!(
+            read < 1000,
+            "the open part spins with a row it cannot start"
+        );
+        read * 1000
+    };
+    rig.open(4, &[row(0, 0, 0); 3], &clock);
+}
+
+/// ROWS: a rate part that fills the rows' storage starts no further object, picks the completions of the objects
+/// in flight and returns behind the last of them, long before its second ends, with the storage full and where
+/// it was reserved. Eight reads of one command each fill a storage of eight rows at depth 1 and at depth 2; at
+/// depth 2 the pick behind the last two starts returns nothing, and the part picks again.
+#[test]
+fn a_rate_part_that_fills_the_rows_storage_stops_and_returns_at_its_last_completion() {
+    let (arena, mut disk) = scripted("filled", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let base = submitted().len();
+    let storage = (rig.rows.as_ptr(), rig.rows.capacity());
+    let section = [row(0, 3, 0)];
+    let serial = rig.closed(&section, false, 1, 1_000_000, &stepped());
+    assert_eq!(
+        serial,
+        (0, 26_000),
+        "three reads of the clock a row, a turn that starts none and the part's end"
+    );
+    assert!(rig.full() && rig.live == 0);
+    let spans: Vec<_> = rig
+        .rows
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.left))
+        .collect();
+    let expected: Vec<_> = (0..8).map(|n| (2000 + 3000 * n, 1000, 0)).collect();
+    assert_eq!(spans, expected);
+    assert_eq!(submitted().len() - base, 8, "no object beyond the storage");
+    // The fourth pick of the second part, behind the starts of its last two rows, returns no completion.
+    SCRIPT.with_borrow_mut(|script| {
+        script
+            .finished
+            .extend([usize::MAX, usize::MAX, usize::MAX, 0])
+    });
+    let paired = rig.closed(&section, false, 2, 1_000_000, &stepped());
+    assert_eq!(paired, (0, 19_000));
+    assert!(rig.full() && rig.live == 0);
+    let last: Vec<_> = rig.rows[6..]
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.left))
+        .collect();
+    assert_eq!(last, [(14_000, 3000, 0), (15_000, 2000, 0)]);
+    assert_eq!(submitted().len() - base, 16);
+    assert_eq!(
+        (rig.rows.as_ptr(), rig.rows.capacity()),
+        storage,
+        "the rows stand in the storage reserved for them"
+    );
+    assert!(idle());
+}
+
+/// ROWS: a rate part that filled the rows' storage ends the run by its name. The header and the open part are
+/// written, no line of the filled part is, and no command is outstanding. A storage that holds fewer rows than
+/// the tape's open section ends the run before the prefill's first write.
+#[test]
+fn a_rate_part_that_filled_its_rows_ends_the_run_with_no_line_of_the_part() {
+    let (arena, mut disk) = scripted("truncated", 256 << 10);
+    let mut out = Vec::new();
+    let refused = ran((&mut disk, &arena), &plan(), 100, &stepped(), &mut out).unwrap_err();
+    assert_eq!(
+        refused,
+        "the part read-1 filled the storage of its 100 rows"
+    );
+    let text = String::from_utf8(out).unwrap();
+    let written = parts(&text);
+    let named: Vec<_> = written
+        .iter()
+        .map(|part| (part.name.as_str(), part.rows.len()))
+        .collect();
+    assert_eq!(named, [("open", 8)]);
+    assert!(text.ends_with("}\n") && !text.contains("read-1"));
+    assert!(
+        idle(),
+        "the refusal stands behind the part's last completion"
+    );
+    let (base, mut out) = (submitted().len(), Vec::new());
+    let refused = ran((&mut disk, &arena), &plan(), 7, &stepped(), &mut out).unwrap_err();
+    assert_eq!(
+        refused,
+        "the rows' storage holds 7 rows, fewer than the tape's open section"
+    );
+    assert!(out.is_empty() && submitted().len() == base);
+}
+
+/// The attach facts of the scripted volume with decodable Identify data of its own serial, block and capacity,
+/// reporting a volatile write cache where `cached` is set and none where it is not.
+fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
+    let geometry = disk.geometry();
+    let facts = crate::storage::volume_fixture::facts_for(geometry.capacity, geometry.max_transfer);
+    let raw = facts.identify.raw();
+    let mut controller = Box::new(*raw.controller());
+    // Bit 0 of the controller's VWC byte reports a volatile write cache present.
+    controller[std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, vwc)] |= u8::from(cached);
+    let raw = IdentifyRaw::from_parts(raw.record().nsid, controller, Box::new(*raw.namespace()));
+    AttachFacts {
+        identify: IdentifySnapshot::new(raw, facts.identify.transfer()),
+        ..facts
+    }
+}
+
+/// What the case does between its attach and its stop, over the scripted driver. FLUSH: a volume whose Identify
+/// data does not decode or reports a volatile write cache is refused by name, and so is a plan the queue cannot
+/// hold; each of these refusals leaves no entry at the samples path and submits no command. On the volume with
+/// the cache bit clear the samples file is created for its owner alone and holds the header and the five parts.
+/// A failed prefill write ends the call behind the file's creation with no byte written to it. Every return
+/// leaves no command outstanding, so the case stops the controller and tears the attach down behind any of them.
+#[test]
+fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding() {
+    use std::os::unix::fs::PermissionsExt;
+    let (arena, mut disk) = scripted("timed", 256 << 10);
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-timed", 0o700);
+    let samples = dir.join("volume.samples");
+    let base = submitted().len();
+    let attempt = |disk: &mut ScriptedDisk, plan: &Plan| {
+        let rows = reserved(part_rows(8, plan.saturation_s, 8)).unwrap();
+        assert!(idle());
+        // SAFETY: the scripted driver holds no command, as asserted, and reads and writes no buffer behind the
+        // submit call, so nothing reaches the arena's memory outside the program.
+        let ended = unsafe {
+            timed(
+                disk,
+                &arena,
+                (plan, &tape(), COMMIT),
+                rows,
+                &samples,
+                &stepped(),
+            )
+        };
+        assert!(idle(), "no command is outstanding behind the call");
+        ended
+    };
+    let unmade = || samples.symlink_metadata().is_err() && submitted().len() == base;
+    let undecoded = attempt(&mut disk, &plan()).unwrap_err();
+    assert!(
+        undecoded.starts_with("the volume's completions are not durable (Malformed("),
+        "{undecoded}"
+    );
+    assert!(unmade(), "Identify data that does not decode");
+    let cached = identified(&disk, true);
+    disk.set_facts(cached);
+    assert_eq!(
+        attempt(&mut disk, &plan()).unwrap_err(),
+        "the volume's completions are not durable (VolatileWriteCache), and the driver holds no flush command"
+    );
+    assert!(unmade(), "a volatile write cache");
+    let durable_facts = identified(&disk, false);
+    disk.set_facts(durable_facts);
+    assert_eq!(durable(&disk), Ok(()));
+    let crowded = Plan {
+        concurrency: 9,
+        ..plan()
+    };
+    assert_eq!(
+        attempt(&mut disk, &crowded).unwrap_err(),
+        "the driver holds 8 commands, fewer than 9 objects of 1 commands take"
+    );
+    assert!(unmade(), "a plan the queue cannot hold");
+    // The prefill's first queue is eight writes of 256 KiB, and the second of them fails.
+    SCRIPT.with_borrow_mut(|script| script.status.extend([0, 0x0006u16 << 1]));
+    assert_eq!(
+        attempt(&mut disk, &plan()).unwrap_err(),
+        "a write of the prefill failed below byte 2097152"
+    );
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"",
+        "the file stands, created ahead of the prefill"
+    );
+    let occupied = attempt(&mut disk, &plan()).unwrap_err();
+    assert!(
+        occupied.starts_with("the samples file is not created"),
+        "an earlier run's file keeps its place: {occupied}"
+    );
+    std::fs::remove_file(&samples).unwrap();
+    assert_eq!(attempt(&mut disk, &plan()), Ok(()));
+    let mode = std::fs::metadata(&samples).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let text = std::fs::read_to_string(&samples).unwrap();
+    let header = format!(
+        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1}}}}"
+    );
+    assert_eq!(text.lines().next(), Some(header.as_str()));
+    let written = parts(&text);
+    let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
+    assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
+    assert!(written.iter().all(|part| part.end_us > part.begin_us));
+    assert!(text.ends_with(&format!(
+        "{{\"part\":\"write\",\"end_us\":{}}}\n",
+        written[4].end_us
+    )));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// SPAN: a part ends the case once a minute has passed with a command outstanding and no completion. The clock
@@ -811,8 +1342,7 @@ fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_t
 #[should_panic(expected = "a minute passed with a command outstanding and no completion")]
 fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
     let (arena, mut disk) = scripted("patience", 256 << 10);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 61_000]));
     rig.open(4, &[row(0, 0, 0)], &stepped());
 }
@@ -823,8 +1353,7 @@ fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
 #[test]
 fn the_minute_of_patience_runs_from_the_last_completion() {
     let (arena, mut disk) = scripted("patient", 256 << 10);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| {
         script.finished.extend([0; 59_900]);
         script.finished.push_back(1);
@@ -849,8 +1378,7 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
 #[should_panic(expected = "a row lasted longer than the microseconds its stamp holds")]
 fn a_row_longer_than_its_stamp_holds_ends_the_case() {
     let (arena, mut disk) = scripted("long", 256 << 10);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    let mut rig = rigged(&mut disk, &arena, 8);
     let reads = Cell::new(0u64);
     // The part's begin, the turn and the row's start read 0, 1 and 2 ms.
     let clock = || match reads.replace(reads.get() + 1) {
@@ -870,8 +1398,7 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case() {
 fn a_row_longer_than_its_stamp_holds_ends_the_case_while_other_rows_complete() {
     const STEP_US: u64 = 14_900_000;
     let (arena, mut disk) = scripted("outlasted", 256 << 10);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    let mut rig = Rig::new(&mut disk, &arena, shape, 128).unwrap();
+    let mut rig = rigged(&mut disk, &arena, 128);
     // The picks return no completion and one completion in turn.
     SCRIPT.with_borrow_mut(|script| script.finished.extend((0..400).map(|pick| pick % 2)));
     let (reads, held) = (Cell::new(0u64), Cell::new(None));
@@ -941,7 +1468,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     assert!(created(&link).is_err(), "a link is refused");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(names_a_commit(COMMIT));
+    assert!(hexadecimal(COMMIT, 40));
     for other in [
         "",
         "0123456789abcdef0123456789abcdef0123456",
@@ -949,7 +1476,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
         "0123456789ABCDEF0123456789abcdef01234567",
         "0123456789abcdef0123456789abcdef0123456g",
     ] {
-        assert!(!names_a_commit(other), "{other:?}");
+        assert!(!hexadecimal(other, 40), "{other:?}");
     }
 }
 
