@@ -916,9 +916,7 @@ fn passed(id: &str) -> String {
 /// Runs namespace case `id` in a fresh child under `unshare` [`UNSHARE`] and panics
 /// unless that child enters and passes it before `deadline`.
 ///
-/// The child mounts its sysfs under the base that [`NAMESPACE_BASE`] names. When
-/// [`NAMESPACE_BASE`] is unset, the parent obtains the base from [`temp_base`] before
-/// starting `unshare`. A namespace child passes on the base its own parent gave it.
+/// The child mounts its sysfs under `base`, which it reads from [`NAMESPACE_BASE`].
 fn spawn_namespace(id: &str, deadline: Duration, base: &Path) {
     let handed = encode_base(base);
     let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[(NAMESPACE_BASE, &handed)])

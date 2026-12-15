@@ -25,6 +25,10 @@ fn dir_at(parent: &Path, name: &str, mode: u32) -> PathBuf {
     dir
 }
 
+fn unreached_prepare(dir: &Path, _: u32) -> std::io::Result<()> {
+    panic!("select prepared {} for an owner it refuses", dir.display())
+}
+
 fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
     fs::read_dir(dir)
         .unwrap()
@@ -39,6 +43,8 @@ fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
 fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_in_it() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
     let private = home.join(HOME_BASE);
+    distinct_owner(euid(), fs::read_to_string(OVERFLOW_UID).ok().as_deref())
+        .expect("premise: the overflow user ID aliases neither root nor the effective user");
     prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
     let own = Own(own_dir(
         &checked(&private, euid()).unwrap(),
@@ -183,6 +189,8 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
         .map(PathBuf::from)
         .expect("premise: HOME is set");
     let private = home.join(HOME_BASE);
+    distinct_owner(euid(), fs::read_to_string(OVERFLOW_UID).ok().as_deref())
+        .expect("premise: the overflow user ID aliases neither root nor the effective user");
     prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
     let own = Own(own_dir(
         &checked(&private, euid()).unwrap(),
@@ -190,7 +198,7 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
         0o700,
     ));
     let stand_in = dir_at(&own.0, "home", 0o700);
-    let refusal = select(&own.0, Some(&stand_in), overflow, prepare_state_dir)
+    let refusal = select(&own.0, Some(&stand_in), overflow, unreached_prepare)
         .expect_err("an owner that the overflow ID aliases is refused");
     assert!(refusal.contains(OVERFLOW_UID), "{refusal}");
     assert!(listed(&stand_in).is_empty(), "the refusal prepared nothing");
