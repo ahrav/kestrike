@@ -3716,6 +3716,23 @@ fn a_fragment_above_the_grant_is_dropped() {
 
 #[test]
 fn a_cancel_during_writes_keeps_the_fill_until_its_writes_end() {
+    cancel_after_both_fragments(false);
+}
+
+/// The disk runs both writes to their end ahead of the cancel, so the
+/// cancel finds no write in flight and the census reading that requires the
+/// fill live behind the cancel finds none.
+#[test]
+#[should_panic(expected = "the fill drains its writes")]
+fn negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live() {
+    cancel_after_both_fragments(true);
+}
+
+/// A cancel of an upload whose two fragments arrived. With `writes_ended`
+/// the disk runs for twenty turns between the fragments and the cancel;
+/// otherwise the owner polls with the disk untouched, so both writes are in
+/// flight at the cancel.
+fn cancel_after_both_fragments(writes_ended: bool) {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(2 * FRAGMENT_LEN as usize, 10);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -3723,7 +3740,11 @@ fn a_cancel_during_writes_keeps_the_fill_until_its_writes_end() {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
         }
-        scene.polls(2);
+        if writes_ended {
+            scene.turns(20);
+        } else {
+            scene.polls(2);
+        }
         let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
         scene.inject(1, &stop);
         scene.polls(2);

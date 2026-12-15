@@ -2387,6 +2387,24 @@ fn every_byte_outside_the_header_and_payload_reads_zero_on_the_device() {
 /// until the write's terminal releases the right and service returns it.
 #[test]
 fn an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal() {
+    abandoned_fill(false);
+}
+
+/// The header write's hold ends ahead of the count's reading: the write
+/// reaches its terminal there, the right is released, and the reading that
+/// requires the count at one finds zero.
+#[test]
+#[should_panic(expected = "held to the last terminal")]
+fn negative_control_a_header_released_ahead_of_the_count_reads_no_held_right() {
+    abandoned_fill(true);
+}
+
+/// A fill abandoned with its header write held, once with the abort taking
+/// the pool gate and once parked behind it. With `header_released_early` the
+/// header's hold ends, and the volume settles, between the payload
+/// completions and the first reading of the count behind them; otherwise it
+/// ends after the reservations that probe the held extent.
+fn abandoned_fill(header_released_early: bool) {
     for parked in [false, true] {
         let storage = wide(4, 8);
         let buffers = arena_with(4, 5);
@@ -2418,6 +2436,10 @@ fn an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal() {
             fill.progress(&dev.volume).completed_units,
             locator.len_units() - 4
         );
+        if header_released_early {
+            dev.control.release(header);
+            settle(&mut dev.volume, &dev.control);
+        }
         assert_eq!(refs(&storage, slot), 1, "held to the last terminal");
         let held = parked.then(|| storage.live_pool().unwrap().lock().unwrap());
         fill.abort();

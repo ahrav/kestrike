@@ -109,6 +109,24 @@ fn scripted(result: Result<(), ScriptRefusal>) -> bool {
 /// `Cancelled` only, however late its deadline passes.
 #[test]
 fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal() {
+    deadline_over_a_held_command(false);
+}
+
+/// The command's hold ends ahead of the deadline's step, the order of
+/// `a_terminal_before_the_deadline_tick_ends_timed_out_with_nothing_quarantined`:
+/// the read still ends `TimedOut`, and the custody reading at the deadline
+/// finds nothing quarantined and no record held.
+#[test]
+#[should_panic(expected = "at the deadline")]
+fn negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing_held() {
+    deadline_over_a_held_command(true);
+}
+
+/// A read whose command the device holds across its deadline, then a read
+/// cancelled before its deadline. With `released_early` the hold on the
+/// first read's command ends between the tick before the deadline and the
+/// deadline's step; otherwise it ends after the two later ticks.
+fn deadline_over_a_held_command(released_early: bool) {
     let storage = storage(1);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -120,6 +138,9 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     let mut out = Vec::with_capacity(4);
     step(&mut volume, &control, 9, &mut out);
     assert!(out.is_empty(), "before its deadline the read waits");
+    if released_early {
+        control.release(token);
+    }
     step(&mut volume, &control, 10, &mut out);
     assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
     let held = Custody {
