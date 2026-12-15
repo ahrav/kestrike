@@ -964,3 +964,12 @@ fn a_whole_failed_block_outweighs_a_sigkill_shaped_line_on_stderr() {
         "a whole failure",
     );
 }
+
+#[test]
+fn a_sibling_block_whose_totals_show_a_test_run_is_refused() {
+    let busy = EMPTY.replace("ok. 0 passed", "ok. 1 passed");
+    let whole = format!("{busy}{}{EMPTY}", block_passed("body ran"));
+    refused(&whole, RAN, 0, "a sibling's totals of 1 passed");
+    let quiet = format!("{EMPTY}{}{EMPTY}", block_passed("body ran"));
+    assert_eq!(judged(&quiet, 0).outcome, Outcome::Credited);
+}
