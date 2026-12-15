@@ -1640,7 +1640,11 @@ fn before_exec_forked(armed_by: u32, report: libc::c_int, setup: impl FnOnce() -
     let Err(error) = ready else {
         return;
     };
-    let code = error.raw_os_error().unwrap_or(libc::EINVAL).to_ne_bytes();
+    let code = error
+        .raw_os_error()
+        .filter(|code| *code > 0)
+        .unwrap_or(libc::EINVAL)
+        .to_ne_bytes();
     // SAFETY: `write` reads the bytes of `code`, which outlives the call,
     // and `_exit` terminates this forked child directly in the kernel,
     // bypassing the parent image's destructors and exit handlers.
