@@ -9,13 +9,25 @@
 //! object and `fill-latency-p99` the writes. A row of the volume whose class has no counting row on the wire
 //! counts for no line, and a note counts such rows. The wire's median is taken for each class because an
 //! object's transport grows with its size: the high quantiles of the mix fall among the rows of the large
-//! object, and one median over the mix would add a small object's transport to them.
+//! object, and one median over the mix would add a small object's transport to them. The two files come from
+//! two runs of one tape, and each file's rows count by that file's own outcomes: a tape row that failed in one
+//! file still counts in the other.
 //!
 //! A throughput line is the smaller of the volume's and the wire's body bytes a second in the rate part at
-//! depth `concurrency`, with `low` and `high` the least and greatest of ten equal parts of that part. A rate
-//! part holds its depth for its first `saturation_s` and then starts no row, so that span is what a rate and
-//! its ten parts are taken over: a row that ends behind it counts for no rate. A latency runs from a row's
-//! intended send to its end. A row whose outcome is not `ok` counts for no line, and a note counts such rows.
+//! depth `concurrency`, with `low` and `high` the least and greatest of ten equal parts of that part: all three
+//! figures come from the file whose part counts fewer bytes, and from the volume's where both count the same.
+//! The raw cases hold a rate part at its depth for its first `saturation_s` and then start no row, so that span
+//! is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
+//! rate. The reader holds a part to that span or longer and to at most its depth of rows in flight; that the
+//! depth was held throughout the span is the cases' rule and no check of the tool. A part holds at most
+//! `bounds::COUNT_MAX` rows, 33,554,432, so above a span of 111 seconds those rows, and not the raw cases'
+//! reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by the span.
+//!
+//! A latency runs from a row's intended send to its end. A row whose outcome is not `ok` counts for no line, and
+//! a note counts such rows. A line has no value, and a note names the cause in its place, where too few of the
+//! volume's counting rows of the line carry a class with a counting row on the wire for a value with both ranks
+//! of the interval, or where either file's part at depth `concurrency` holds no counting row that ends inside
+//! the span.
 
 use super::raw::{Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
@@ -35,8 +47,10 @@ pub const ROWS: [&str; 7] = [
 
 const MICROS: u128 = 1_000_000;
 
-/// The latencies, in ascending order, of the counting rows of `part` whose key stands above the population as
-/// `above` says and that `counts` admits.
+/// The latencies, in ascending order, of the counting rows of `part` that `above` and `counts` select. `above`
+/// selects the operation: `true` the write or the fill, which the open part gives a key above the population,
+/// and `false` the read or the hit. A rate part holds one operation over keys of the population, so there
+/// `above` names the part's operation and no side of a key.
 pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> Vec<u64> {
     let counting = |sample: &&Sample| sample.ok() && sample.above() == above && counts(sample);
     let mut sorted: Vec<u64> = part
@@ -49,8 +63,8 @@ pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> 
     sorted
 }
 
-/// The latencies, in ascending order for each class, of the counting rows of `part` whose key stands above the
-/// population as `above` says: entry `c` holds those of class `c`, of `classes` classes.
+/// The latencies, in ascending order for each class, of the counting rows of `part` of the operation `above`
+/// selects, as [`latencies`] states it: entry `c` holds those of class `c`, of `classes` classes.
 ///
 /// # Panics
 ///
@@ -68,6 +82,19 @@ pub fn by_class(part: &Part, above: bool, classes: usize) -> Vec<Vec<u64>> {
     sorted
 }
 
+/// Whether a row carries the workload's large object: the one selection by size that a line and the record
+/// make.
+pub fn large(workload: &Workload) -> impl Fn(&Sample) -> bool + '_ {
+    let bodies = workload.object_bytes();
+    |sample| bodies[usize::from(sample.class())] == workload.large_object_bytes()
+}
+
+/// The value of `sorted` at the nearest rank of `q`, or `None` where `sorted` is empty.
+pub fn ranked(sorted: &[u64], q: Quantile) -> Option<u64> {
+    let n = u64::try_from(sorted.len()).ok().filter(|n| *n > 0)?;
+    Some(sorted[q.nearest_rank(n) as usize - 1])
+}
+
 /// The value of `sorted` at the nearest rank of `q`, with the values at the low and the high rank of its 95
 /// percent interval, or `None` where `sorted` is empty or gives no such rank on a side.
 ///
@@ -75,23 +102,17 @@ pub fn by_class(part: &Part, above: bool, classes: usize) -> Vec<Vec<u64>> {
 ///
 /// If `sorted` holds more values than `bounds::COUNT_MAX`, the most rows of a part of an accepted file.
 pub fn quantile(sorted: &[u64], q: Quantile) -> Option<[u64; 3]> {
-    let n = u64::try_from(sorted.len()).ok().filter(|n| *n > 0)?;
-    let ranks = bounds::ranks(n, q);
+    let value = ranked(sorted, q)?;
+    let ranks = bounds::ranks(sorted.len() as u64, q);
     let at = |rank: u64| sorted[rank as usize - 1];
-    Some([at(q.nearest_rank(n)), at(ranks.low()?), at(ranks.high()?)])
-}
-
-/// The value of `sorted` at the nearest rank of one half, or `None` where `sorted` is empty.
-pub fn median(sorted: &[u64]) -> Option<u64> {
-    let n = u64::try_from(sorted.len()).ok().filter(|n| *n > 0)?;
-    Some(sorted[P50.nearest_rank(n) as usize - 1])
+    Some([value, at(ranks.low()?), at(ranks.high()?)])
 }
 
 /// The body bytes of the counting rows of `part` that end inside its first `window_us` microseconds, the span in
-/// which a rate part holds its depth, and with them those bytes a second and the least and the greatest rate of
-/// ten equal parts of that window, each row counted in the tenth its end falls in. A row that ends behind the
-/// window belongs to the part's drain and counts for no rate. `None` where the window has no length or no
-/// counting row ends in it.
+/// which the raw cases hold a rate part at its depth, and with them those bytes a second and the least and the
+/// greatest rate of ten equal parts of that window, each row counted in the tenth its end falls in. A row that
+/// ends at or behind the window's end belongs to the part's drain and counts for no rate. `None` where the
+/// window has no length or no counting row ends in it.
 ///
 /// # Panics
 ///
@@ -157,14 +178,13 @@ pub fn placed(volume: &Raw, wire: &Raw) {
 pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     placed(volume, wire);
     let bodies = workload.object_bytes();
-    let large =
-        |sample: &Sample| bodies[usize::from(sample.class())] == workload.large_object_bytes();
+    let large = large(workload);
     let every = |_: &Sample| true;
     let (mut lines, mut notes) = (Vec::new(), Vec::new());
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
     let medians = |above: bool| -> Vec<Option<u64>> {
         let sorted = by_class(wire.open(), above, bodies.len());
-        sorted.iter().map(|sorted| median(sorted)).collect()
+        sorted.iter().map(|sorted| ranked(sorted, P50)).collect()
     };
     let (hits, fills) = (medians(false), medians(true));
     // Writes the lines of `rows`, which count the volume's rows that `above` and `counts` select, and returns

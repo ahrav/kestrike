@@ -3,9 +3,11 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use super::{USAGE, Word, arguments, decided, judged, recorded};
+use super::{USAGE, Word, arguments, decided, judged, ran, recorded, stored};
 use crate::measure::bounds::COUNT_MAX;
 use crate::paths::tests::Scratch;
 use crate::tools::measure_raw_pair::derive::tests::printed;
@@ -86,9 +88,10 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
             "{args:?}"
         );
     }
-    let bounds = format!("at most {LINE_MAX_BYTES} bytes and a part at\nmost {COUNT_MAX} rows");
+    let bounds = format!("at most {LINE_MAX_BYTES} bytes and a part at most {COUNT_MAX} rows");
+    let usage: Vec<&str> = USAGE.split_whitespace().collect();
     assert!(
-        USAGE.contains(&bounds),
+        usage.join(" ").contains(&bounds),
         "the usage states the reader's two bounds"
     );
     let other = decided("macos", "aarch64", &words(&["plan", "--workload", "w"]));
@@ -104,7 +107,9 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
 
 /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
 /// file's rows that count for no measure, one for the volume's rows that count for no latency line and, with
-/// `--record`, the record for the path it names.
+/// `--record`, the record for the path it names: the record is made only where the run asks for it. A record
+/// is created at a path that holds no entry alone, and one that is not created ends at status 1, a path under
+/// no directory among the causes.
 #[test]
 fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
     let (scratch, paths) = planted("raw-pair-written");
@@ -125,14 +130,21 @@ fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
     assert_eq!((notes.len(), record), (3, None));
     assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
     assert!(notes[2].ends_with("count for no latency line: read 0, write 0"));
-    let output = judged(&workload(), &paths[1], &paths[2]).unwrap();
+    let output = judged(&workload(), &paths[1], &paths[2], true).unwrap();
     assert_eq!((&output.lines, &output.notes), (&text, &notes));
+    let unasked = judged(&workload(), &paths[1], &paths[2], false).unwrap();
+    assert_eq!(
+        (unasked.lines, unasked.notes, unasked.record),
+        (text, notes, None),
+        "the same lines and notes, and no record where the run asks for none"
+    );
+    let held = output.record.expect("the record the run asks for");
     let path = scratch.0.join("record.json");
     let (_, _, record) = decided("linux", "aarch64", &lines(&paths, Some(&path))).unwrap();
-    assert_eq!(record, Some((path.clone(), output.record.clone())));
+    assert_eq!(record, Some((path.clone(), held.clone())));
     let headers = r#"{"kind":"io2","volume":{"header":{"raw":"volume","#;
     assert!(
-        output.record.starts_with(headers),
+        held.starts_with(headers),
         "the volume's file under the volume's name"
     );
     for (which, name) in [
@@ -145,14 +157,15 @@ fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
         &workload(),
         &scratch.0.join("volume-5.samples"),
         &scratch.0.join("wire-5.samples"),
+        false,
     );
     assert_eq!(
         other.unwrap().lines.lines().count(),
         7,
         "the workload's second seed"
     );
-    assert_eq!(recorded(&path, &output.record), Ok(()));
-    assert_eq!(fs::read_to_string(&path).unwrap(), output.record);
+    assert_eq!(recorded(&path, &held), Ok(()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), held);
     let (status, reason) = recorded(&path, "{}\n").unwrap_err();
     assert!(
         status == 1 && reason.contains("the record is not created"),
@@ -160,14 +173,110 @@ fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
     );
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        output.record,
+        held,
         "the record keeps its bytes"
+    );
+    let under = scratch.0.join("no-directory").join("record.json");
+    let (status, reason) = recorded(&under, &held).unwrap_err();
+    assert!(
+        status == 1 && reason.contains("the record is not created"),
+        "{reason}"
+    );
+    assert!(!under.exists());
+}
+
+/// A record whose bytes are written and whose sync returns an error is not written whole: the write end of a
+/// pipe takes the text and takes no sync.
+#[test]
+fn a_record_that_takes_its_bytes_and_no_sync_is_not_written_whole() {
+    let (_reader, writer) = io::pipe().expect("a pipe is made");
+    let refused = stored(fs::File::from(OwnedFd::from(writer)), "{}\n");
+    assert!(refused.is_err(), "the sync's error is the record's");
+    let scratch = Scratch::new("raw-pair-stored");
+    let path = scratch.0.join("record.json");
+    let file = fs::File::create_new(&path).unwrap();
+    assert!(stored(file, "{}\n").is_ok());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+}
+
+/// What a run of `lines` writes on accepted files, in its order: the notes on standard error, the record at
+/// its path, then the seven lines on standard output, at status 0. At a record path that holds an entry the
+/// run ends at status 1 with the notes and its sentence on standard error, standard output unwritten and the
+/// entry's bytes kept. Where standard output takes no write the run ends at status 3 with the record written
+/// whole. A usage fault ends at status 2 with the usage behind its sentence.
+#[test]
+fn a_run_of_lines_writes_its_notes_then_the_record_then_the_lines() {
+    let (scratch, paths) = planted("raw-pair-ran");
+    let run = |record: &Path, out: &mut String, fails: bool| {
+        let mut err = Vec::new();
+        let outcome = decided("linux", "aarch64", &lines(&paths, Some(record)));
+        let written = |text: &str| match fails {
+            true => Err(io::Error::other("no write")),
+            false => {
+                out.push_str(text);
+                Ok(())
+            }
+        };
+        let status = ran(outcome, written, &mut err);
+        (
+            status,
+            String::from_utf8(err).expect("the sentences are UTF-8"),
+        )
+    };
+    let expected = judged(&workload(), &paths[1], &paths[2], true).unwrap();
+    let held = expected.record.expect("the record the run asks for");
+    let notes: String = expected
+        .notes
+        .iter()
+        .map(|note| format!("measure-raw-pair: {note}\n"))
+        .collect();
+    let fresh = scratch.0.join("record.json");
+    let mut out = String::new();
+    assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
+    assert_eq!(out, printed());
+    assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
+    assert_eq!(notes.lines().count(), 3);
+    assert!(!notes.contains("MEASURE"), "no line on standard error");
+    let occupied = scratch.0.join("occupied.json");
+    fs::write(&occupied, "an entry\n").unwrap();
+    let mut out = String::new();
+    let (status, err) = run(&occupied, &mut out, false);
+    assert_eq!((status, out.as_str()), (1, ""));
+    let sentence = format!("measure-raw-pair: {occupied:?}: the record is not created: ");
+    assert!(
+        err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
+        "{err}"
+    );
+    assert_eq!(err.lines().count(), 4);
+    assert_eq!(fs::read_to_string(&occupied).unwrap(), "an entry\n");
+    let unwritten = scratch.0.join("unwritten.json");
+    let mut out = String::new();
+    let (status, err) = run(&unwritten, &mut out, true);
+    assert_eq!((status, out.as_str()), (3, ""));
+    assert!(
+        err.ends_with("measure-raw-pair: the output is not written whole: no write\n"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&unwritten).unwrap(),
+        held,
+        "the record stands whole ahead of the lines"
+    );
+    let mut err = Vec::new();
+    let fault = decided("linux", "aarch64", &words(&["lines"]));
+    let status = ran(fault, |_| panic!("a usage fault writes no text"), &mut err);
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!(status, 2);
+    assert!(
+        err.starts_with("measure-raw-pair: ") && err.ends_with(&format!("{USAGE}\n")),
+        "{err}"
     );
 }
 
 /// An input that is unread or refused ends the run at status 1 with a sentence that names its path: a workload
-/// file that is missing or reads as no workload, a samples file that is missing, that stands at the other
-/// file's flag or that differs from the tape, and two files of two seeds.
+/// file that is missing or reads as no workload, a samples file that is missing, that is no regular file, that
+/// stands at the other file's flag or that differs from the tape, and two files of two seeds. A samples path
+/// that names no regular file is refused by its name, ahead of any open of it.
 #[test]
 fn an_input_unread_or_refused_exits_1_with_a_sentence_that_names_its_path() {
     let (scratch, paths) = planted("raw-pair-refused");
@@ -191,6 +300,17 @@ fn an_input_unread_or_refused_exits_1_with_a_sentence_that_names_its_path() {
     assert!(refusal(&empty).starts_with(&named(&empty[0], "")));
     let unread = with(2, "no-wire.samples", None);
     assert!(refusal(&unread).starts_with(&named(&unread[2], "")));
+    let directory = scratch.0.join("a-directory");
+    fs::create_dir(&directory).unwrap();
+    for at in [1, 2] {
+        let mut held = paths.clone();
+        held[at] = directory.clone();
+        assert_eq!(
+            refusal(&held),
+            named(&directory, "the path names no regular file"),
+            "the path is refused, and no opened file"
+        );
+    }
     let swapped = [paths[0].clone(), paths[2].clone(), paths[1].clone()];
     assert_eq!(
         refusal(&swapped),

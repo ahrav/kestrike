@@ -1,11 +1,13 @@
 //! `measure-raw-pair plan --workload FILE` prints the plan the raw cases run by, and
 //! `measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]` checks the two raw
-//! samples files against the tape and prints the kind's seven `MEASURE` lines.
+//! samples files against the tape and prints a `MEASURE` line for each of the kind's seven rows that has a
+//! value.
 //!
 //! `run` returns the exit status: 0 once the plan or the lines are written whole, 1 for an input refused or
-//! unread, 2 for a usage fault, 3 where the lines or the record are not written whole. A run that exits 1 or 2
-//! leaves standard output empty and creates no record. A workload whose open part holds more rows than a part
-//! of a raw samples file may is a refused input, for every word: no raw case's file of it would be read.
+//! unread and for a record that is not created, 2 for a usage fault, 3 where the plan, the lines or the
+//! record are not written whole. A run that exits 1 or 2 leaves standard output empty and creates no record.
+//! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
+//! every word: no raw case's file of it would be read.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -30,30 +32,45 @@ lines reads the raw samples file of the volume and of the wire, builds the tape 
 workload file, in memory, and refuses a file unless: its header names the workload's kind, its digest, one of
 its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit; its
 facts follow the derivation; its open part holds the open section's first rate * steady_s rows with their
-offsets, operations and classes; and its rate parts hold the depths 1 and concurrency, span saturation_s or
-longer and hold their section's classes in order. A line of a file holds at most 4096 bytes and a part at
-most 33554432 rows. It then prints one MEASURE line for each of the kind's seven rows. A latency line is a
+offsets, operations and classes; its rate parts hold the depths 1 and concurrency, span saturation_s or
+longer, hold their section's classes in order and hold no more rows in flight than their depth; the rows of
+a part stand in the order they started; a row of the volume ends at most 4294967295 microseconds behind its
+start; and a row of the wire is ok where it ends less than a second behind its start and lost from a second
+on. A line of a file holds at most 4096 bytes and a part at most 33554432 rows, and the rows of both files
+are kept in memory, 24 bytes a row.
+It then prints one MEASURE line for each of the kind's seven rows that has a value. A latency line is a
 nearest-rank quantile of sums: each counting row of the volume's open part that the line counts gives its
 latency plus the wire's median over the counting rows of the wire's open part with the same operation, a
 hit for a read and a fill for a write, and the same class, and low and high are the sums at the ranks of
-the 95 percent interval. A row of the volume whose class has no counting row on the wire counts for no
-line, and a sentence on standard error counts such rows. A throughput line is the smaller
-of the volume's and the wire's body bytes a second at depth concurrency, with low and high the least and
-greatest of ten equal parts. A rate and its ten parts are taken over a rate part's first saturation_s, the
-span in which the part holds its depth: a row that ends behind it counts for no rate. A row that is not ok
-counts for no line, and a sentence on standard error counts such rows; a line with no value prints no line
-and one sentence on standard error.
+the 95 percent interval. The three hit quantiles count the reads, hit-latency-large-p99 the reads of the
+large object and fill-latency-p99 the writes. The two files come from two runs of one tape, and each file's
+rows count by its own outcomes: a row that failed in one file still counts in the other. A row of the
+volume whose class has no counting row on the wire counts for no line, and a sentence on standard error
+counts such rows. A throughput line is the smaller of the volume's and the wire's body bytes a second at
+depth concurrency, with low and high the least and greatest of ten equal parts: the file whose part counts
+fewer bytes gives all three figures, and the volume's where both count the same. A rate and its ten parts
+are taken over a rate part's first saturation_s, the span in which the raw cases hold the part at its
+depth: a row that ends at or behind that span's end counts for no rate. Above a saturation_s of 111 the
+33554432 rows of a part, and not the raw cases' reserve of 300000 rows a second, bound the rate a part can
+hold: 33554432 rows divided by saturation_s. A row that is not ok counts for no line, and a sentence on
+standard error counts such rows for each file. A line has no value where too few of the volume's counting
+rows of the line carry a class with a counting row on the wire for a value with both ranks of the interval,
+or where a part at depth concurrency holds no counting row that ends inside its saturation_s: no line is
+printed for it, and one sentence on standard error names the cause. Exit 0 says that each line with a value
+is written whole, and not that seven lines are.
 --record FILE creates FILE, which holds no entry, with one JSON object: both headers and, for each part and
-operation, the counts by outcome, the median, p90 and p99 in microseconds and the rate of a rate part, with
-the large object's count, median and p99 for the open part's reads and hits and, for the hits and the fills
-of the wire's open part, the count and the median of each class.
+each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
+a rate part, with null for a quantile or a rate that no counting row gives; for the open part's reads and
+hits the large object's counts, median and p99; and for the hits and the fills of the wire's open part the
+counts and the median of each class, the medians the latency lines add. The record holds no line's low and
+high. FILE is synced ahead of the lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
 than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written
-whole. Exit 1 for an input refused or unread and for a record path that holds an entry, with standard output
-empty and no record created. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or
-aarch64, ahead of the arguments. Exit 3 where a write of the lines or of the record returns an error: the
-record is written ahead of the lines, so FILE can then stand, whole or in part, and a second run takes
-another path.";
+whole. Exit 1 for an input refused or unread and for a record that is not created, a path that holds an
+entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
+target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where a write of the
+plan, of the lines or of the record, or the record's sync, returns an error: the record is written ahead of
+the lines, so FILE can then stand, whole or in part, and a second run takes another path.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {
@@ -89,22 +106,38 @@ pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
     }
 }
 
-/// What `lines` writes: the lines' text, the sentences for standard error and the record's text.
+/// What `lines` writes: the lines' text, the sentences for standard error and, where the run asks for it, the
+/// record's text.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Output {
     pub lines: String,
     pub notes: Vec<String>,
-    pub record: String,
+    pub record: Option<String>,
 }
 
-/// Reads the volume's and the wire's samples files against `workload` and derives the output.
+/// Opens the samples file at `path`. The open is attempted only where `path` resolves to a regular file, so a
+/// path that names a device is refused unopened, and the type of the opened file is checked again.
+fn samples(path: &Path) -> io::Result<File> {
+    match std::fs::metadata(path)?.is_file() {
+        true => input::open_regular(path),
+        false => Err(io::Error::other("the path names no regular file")),
+    }
+}
+
+/// Reads the volume's and the wire's samples files against `workload` and derives the output, with the record
+/// where `record` asks for it.
 ///
 /// # Errors
 ///
 /// A file that is unread or refused, with its path, and two headers of two seeds or of two commits.
-pub fn judged(workload: &Workload, volume: &Path, wire: &Path) -> Result<Output, String> {
+pub fn judged(
+    workload: &Workload,
+    volume: &Path,
+    wire: &Path,
+    record: bool,
+) -> Result<Output, String> {
     let opened = |which: Which, path: &Path| {
-        let file = input::open_regular(path).map_err(|error| format!("{path:?}: {error}"))?;
+        let file = samples(path).map_err(|error| format!("{path:?}: {error}"))?;
         let opened = Opened::open(which, BufReader::new(file), workload);
         opened.map_err(|refused| format!("{path:?}: {refused}"))
     };
@@ -132,7 +165,7 @@ pub fn judged(workload: &Workload, volume: &Path, wire: &Path) -> Result<Output,
     Ok(Output {
         lines: verdict.text(),
         notes: verdict.notes().to_vec(),
-        record: record::text(workload, &device, &transport),
+        record: record.then(|| record::text(workload, &device, &transport)),
     })
 }
 
@@ -159,25 +192,24 @@ pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, 
             wire,
             record,
         } => {
-            let output = judged(&workload, &volume, &wire).map_err(|reason| (1, reason))?;
-            let record = record.map(|path| (path, output.record));
-            Ok((output.lines, output.notes, record))
+            let asked = record.is_some();
+            let output = judged(&workload, &volume, &wire, asked).map_err(|reason| (1, reason))?;
+            Ok((output.lines, output.notes, record.zip(output.record)))
         }
     }
 }
 
-/// Creates the record at `path`, which holds no entry, and writes `text` to it.
+/// Creates the record at `path`, which holds no entry, writes `text` to it and syncs it.
 ///
 /// # Errors
 ///
 /// 1 where the record is not created, a path that holds an entry among the causes, and 3 where it is not
-/// written whole, each with its sentence.
+/// written whole or not synced, each with its sentence.
 pub fn recorded(path: &Path, text: &str) -> Result<(), (u8, String)> {
     let created = OpenOptions::new().write(true).create_new(true).open(path);
-    let mut file =
+    let file =
         created.map_err(|error| (1, format!("{path:?}: the record is not created: {error}")))?;
-    let written = file.write_all(text.as_bytes());
-    written.map_err(|error| {
+    stored(file, text).map_err(|error| {
         (
             3,
             format!("{path:?}: the record is not written whole: {error}"),
@@ -185,10 +217,31 @@ pub fn recorded(path: &Path, text: &str) -> Result<(), (u8, String)> {
     })
 }
 
+/// Writes `text` to `file` and syncs the file, so that an error the file system reports behind the write ends
+/// the run ahead of the lines. The sync covers the file's bytes and not its directory entry.
+fn stored(mut file: File, text: &str) -> io::Result<()> {
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    let mut err = io::stderr();
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let written = decided(os, arch, args).and_then(|(text, notes, record)| {
+    let out = |text: &str| {
+        let out = io::stdout().as_fd().try_clone_to_owned()?;
+        File::from(out).write_all(text.as_bytes())
+    };
+    ran(decided(os, arch, args), out, &mut io::stderr())
+}
+
+/// Writes what a run decided and returns its exit status: the sentences go to `err`, then the record is
+/// created where the run names one, and the text goes through `out` last. A record that is not created or not
+/// written whole ends the run ahead of `out`, so standard output stays empty at status 1.
+fn ran(
+    decided: Result<Written, (u8, String)>,
+    out: impl FnOnce(&str) -> io::Result<()>,
+    err: &mut impl Write,
+) -> u8 {
+    let written = decided.and_then(|(text, notes, record)| {
         for note in &notes {
             let _ = writeln!(err, "{NAME}: {note}");
         }
@@ -207,8 +260,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return status;
         }
     };
-    let out = io::stdout().as_fd().try_clone_to_owned();
-    match out.and_then(|out| File::from(out).write_all(text.as_bytes())) {
+    match out(&text) {
         Ok(()) => 0,
         Err(error) => {
             let _ = writeln!(err, "{NAME}: the output is not written whole: {error}");

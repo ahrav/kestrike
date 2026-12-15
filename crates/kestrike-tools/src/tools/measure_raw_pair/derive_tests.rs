@@ -1,13 +1,14 @@
 //! The derivation's cases on the fixture files: each of the seven lines equals the figure computed here by hand
 //! from the fixture's own layout, with `low <= value <= high`.
 
-use super::{ROWS, derive, latencies, median, quantile, rate, slower};
+use super::{ROWS, derive, latencies, quantile, ranked, rate, slower};
 use crate::measure::bounds::{P50, P90, P99};
+use crate::measure::judge::{Line, Verdict};
 use crate::tools::measure_raw_pair::raw::tests::{
     drained, part, read, read_for, sample, samples, samples_for, taped, taped_for, workload,
     workload_for,
 };
-use crate::tools::measure_raw_pair::raw::{LOST_US, Raw, Sample, Which};
+use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
 
 fn fixture() -> (Raw, Raw) {
     let read = |which| read(which, &samples(which, 3)).expect("the fixture file reads");
@@ -34,6 +35,26 @@ fn later(line: &str, us: u64) -> String {
             format!("{head}:{}}}", moved(stamp.trim_end_matches('}')))
         }
     }
+}
+
+/// The latency of a row of a fixture file, from its intended send to its end.
+pub(crate) fn lasting(line: &str) -> u64 {
+    let stamps: Vec<&str> = line.trim_start_matches('[').splitn(4, ',').collect();
+    let stamp = |at: usize| stamps[at].parse::<u64>().expect("a stamp");
+    stamp(2) - stamp(0)
+}
+
+/// The volume's fixture file of seed 3 with each row of its open part failed that `fails` takes by its place
+/// among the part's rows, counted from 0, and by its text.
+pub(crate) fn failed(fails: impl Fn(usize, &str) -> bool) -> String {
+    let rewritten = |(at, line): (usize, &str)| match at.checked_sub(OPEN_ROWS.start) {
+        Some(row) if OPEN_ROWS.contains(&at) && fails(row, line) => {
+            line.replace("\"ok\"", "\"error\"") + "\n"
+        }
+        _ => format!("{line}\n"),
+    };
+    let text = samples(Which::Volume, 3);
+    text.lines().enumerate().map(rewritten).collect()
 }
 
 /// The wire's fixture file of seed 3 with each row of its open part that `loses` takes by its text lost. A lost
@@ -88,18 +109,23 @@ pub(crate) fn hit_median(class: usize) -> u64 {
     100 + 2000 * class as u64 + 2 * (COUNTS[class].div_ceil(2) - 1)
 }
 
-/// The sum at `rank`, counted from 1, of the ascending sums of the volume's reads: a read of class `c` lasts
-/// `1000 + 1000 * c + j` for `j` below the class's count and adds the wire's median of the hits of its class,
-/// and a class's sums all stand below the next class's.
-fn summed(rank: u64) -> u64 {
+/// The sum at `rank`, counted from 1, of the ascending sums of the volume's reads, of which `counts` count by
+/// class: a read of class `c` lasts `1000 + 1000 * c + j` for `j` below the class's count and adds the wire's
+/// median of the hits of its class, and a class's sums all stand below the next class's.
+fn summed_of(counts: [u64; 4], rank: u64) -> u64 {
     let mut before = 0;
-    for (class, count) in COUNTS.into_iter().enumerate() {
+    for (class, count) in counts.into_iter().enumerate() {
         if rank <= before + count {
             return 1000 + 1000 * class as u64 + (rank - before - 1) + hit_median(class);
         }
         before += count;
     }
-    panic!("rank {rank} stands above the 2,211 rows");
+    panic!("rank {rank} stands above the reads");
+}
+
+/// [`summed_of`] for the fixture's 2,211 reads.
+fn summed(rank: u64) -> u64 {
+    summed_of(COUNTS, rank)
 }
 
 /// The classes of the open part's writes, in the tape's order.
@@ -260,6 +286,20 @@ fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() 
     assert_eq!(rates(&wire, true), bytes(&taped.load, 0, 800));
     assert!(rates(&wire, false) < rates(&volume, false), "the hits");
     assert!(rates(&volume, true) < rates(&wire, true), "the fills");
+    let selected = |part: &Part, above: bool| latencies(part, above, |_| true).len();
+    assert_eq!(
+        [true, false].map(|above| selected(volume.rate(true), above)),
+        [400, 0],
+        "a rate part's writes carry keys of the population and are its one operation"
+    );
+    assert_eq!(
+        [
+            selected(&wire.parts()[1], false),
+            selected(&wire.parts()[3], true)
+        ],
+        [250, 250],
+        "the hits and the fills at depth 1"
+    );
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(names, ROWS);
     let notes = [
@@ -312,36 +352,53 @@ fn a_part_that_drains_behind_its_span_gives_the_same_lines() {
     assert_eq!(verdict.text(), printed());
 }
 
-/// A row that is not `ok` counts for no line and is counted in its file's note. With the wire's fills of class 0
-/// lost, the volume's 193 writes of that class give no sum, and the fill line is the p99 of the 596 writes left;
-/// with every fill of its open part lost the fill latency has no line and a note names the cause; with one read
-/// of the large object failed on the volume, the large object's reads count one row fewer; with every row of
-/// the wire's open part lost no latency line is left; and with the four rows of the wire's part at depth 4 lost
-/// the hit throughput has no line.
+/// The names of a verdict's lines and its lines' three figures.
+fn figures(verdict: &Verdict) -> Vec<(&str, [u128; 3])> {
+    let figures = |line: &Line| (line.name(), [line.value(), line.low(), line.high()]);
+    verdict.lines().iter().map(figures).collect()
+}
+
+/// A lost row of the wire counts for no median and is counted in the wire's note. With the hits of the last
+/// class that last 6,572 microseconds or longer lost, 236 of its 472, the class's median is that of the 236
+/// left, 6,334 against 6,570: the p90 and the p99, which fall among the reads of that class, stand 236 lower
+/// and the p50 stays. With the fills of class 0 lost, the volume's 193 writes of that class give no sum, and the
+/// fill line is the p99 of the 596 writes left. With every fill lost the fill latency has no line and a note
+/// names the counts; with every row of the open part lost no latency line is left; and with the four rows of
+/// the part at depth 4 lost the hit throughput has no line.
 #[test]
-fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
-    let volume = fixture().0;
-    let wire = |text: String| read(Which::Wire, &text).unwrap();
-    let some = wire(lost(|line| line.contains("\"fill\",0,")));
-    let verdict = derive(&workload(), &volume, &some);
-    assert_eq!(latencies(some.open(), true, |_| true).len(), 789 - 193);
-    assert_eq!(verdict.lines().len(), 7, "the other classes' fills");
-    let fill = &verdict.lines()[4];
+fn a_lost_row_of_the_wire_counts_for_no_median_and_is_counted_in_a_note() {
+    let (volume, whole) = fixture();
+    let whole = derive(&workload(), &volume, &whole);
+    let derived = |text: String| derive(&workload(), &volume, &read(Which::Wire, &text).unwrap());
+    let slow = |line: &str| line.contains("\"hit\",3,") && lasting(line) >= 6572;
+    let verdict = derived(lost(slow));
+    let lower = |ranks: [u64; 3]| ranks.map(|rank| u128::from(summed(rank) - 236));
     assert_eq!(
-        [fill.value(), fill.low(), fill.high()],
-        fills_summed(Some(0)).map(u128::from),
+        figures(&verdict)[..3],
+        [
+            figures(&whole)[0],
+            (ROWS[1], lower([1990, 1962, 2018])),
+            (ROWS[2], lower([2189, 2179, 2199])),
+        ]
+    );
+    assert_eq!(lower([1990, 1962, 2018]), [10_584, 10_556, 10_612]);
+    assert_eq!(figures(&verdict)[3..], figures(&whole)[3..]);
+    let note = "wire: rows that are lost count for no measure: open 236, hit-1 0";
+    assert!(verdict.notes()[1].starts_with(note));
+    assert!(verdict.notes()[2].ends_with("latency line: read 0, write 0"));
+    let verdict = derived(lost(|line| line.contains("\"fill\",0,")));
+    assert_eq!(
+        figures(&verdict)[4],
+        (ROWS[4], fills_summed(Some(0)).map(u128::from)),
         "the p99 of the 596 writes of the other classes"
     );
+    assert_eq!(figures(&verdict)[..4], figures(&whole)[..4]);
     let note = "wire: rows that are lost count for no measure: open 193, hit-1 0";
     assert!(verdict.notes()[1].starts_with(note));
     assert!(verdict.notes()[2].ends_with("latency line: read 0, write 193"));
-    let fills = wire(lost(|line| line.contains("\"fill\"")));
-    let verdict = derive(&workload(), &volume, &fills);
+    let verdict = derived(lost(|line| line.contains("\"fill\"")));
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
-    assert_eq!(
-        names,
-        [ROWS[0], ROWS[1], ROWS[2], ROWS[3], ROWS[5], ROWS[6]]
-    );
+    assert_eq!(names, [&ROWS[..4], &ROWS[5..]].concat());
     assert_eq!(
         verdict.notes()[0],
         "fill-latency-p99: of the volume's 789 counting rows of the line, 0 carry a class with a counting row \
@@ -349,28 +406,8 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
     );
     assert!(verdict.notes()[2].contains("open 789, hit-1 0"));
     assert!(verdict.notes()[3].ends_with("latency line: read 0, write 789"));
-    let large = "[17000,17002,20000,\"read\",2,\"ok\"]";
-    let text = samples(Which::Volume, 3);
-    assert_eq!(
-        text.lines().nth(10),
-        Some(large),
-        "the first read of the large object"
-    );
-    let failed = text.replacen(large, &large.replace("\"ok\"", "\"error\""), 1);
-    let failed = read(Which::Volume, &failed).unwrap();
-    let larges = |sample: &Sample| sample.class() == 2;
-    assert_eq!(latencies(failed.open(), false, larges).len(), 689);
-    let verdict = derive(&workload(), &failed, &fixture().1);
-    assert_eq!(verdict.lines().len(), 7);
-    let note = "volume: rows that are error count for no measure: open 1, read-1 0";
-    assert!(verdict.notes()[0].starts_with(note));
-    let verdict = derive(&workload(), &volume, &wire(lost(|_| true)));
-    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
-    assert_eq!(
-        names,
-        [ROWS[5], ROWS[6]],
-        "a wire with no counting open row"
-    );
+    let verdict = derived(lost(|_| true));
+    assert_eq!(figures(&verdict), figures(&whole)[5..]);
     let notes = verdict.notes();
     assert_eq!(
         notes[0],
@@ -383,7 +420,7 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
         "wire: rows that are lost count for no measure: open 3000, hit-1 0, hit 0, fill-1 0, fill 0"
     );
     assert!(notes[7].ends_with("latency line: read 2211, write 789"));
-    let verdict = derive(&workload(), &volume, &wire(hit_part_lost()));
+    let verdict = derived(hit_part_lost());
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(names, [&ROWS[..5], &ROWS[6..]].concat());
     assert_eq!(
@@ -394,19 +431,38 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
             "wire: rows that are lost count for no measure: open 0, hit-1 0, hit 4, fill-1 0, fill 0",
         ]
     );
-    let few: String = samples(Which::Volume, 3)
-        .lines()
-        .enumerate()
-        .map(|(at, line)| match (5..3002).contains(&at) {
-            true => line.replace("\"ok\"", "\"error\"") + "\n",
-            false => format!("{line}\n"),
-        })
-        .collect();
-    let verdict = derive(
-        &workload(),
-        &read(Which::Volume, &few).unwrap(),
-        &fixture().1,
+}
+
+/// A failed row of the volume gives no sum and is counted in the volume's note. With the ten reads of the
+/// large object that last 3,680 microseconds or longer failed, the large object's line is the p99 of the 680
+/// reads left, at the rank 674 with (668, 679), and the 2,201 reads of the mix have the ranks 1,101, 1,981 and
+/// 2,179 with (1,055, 1,147), (1,953, 2,009) and (2,169, 2,189). With every row but the first three failed, a
+/// line's note names the reads that are left.
+#[test]
+fn a_failed_row_of_the_volume_gives_no_sum_and_is_counted_in_a_note() {
+    let (whole, wire) = fixture();
+    let whole = derive(&workload(), &whole, &wire);
+    let derived = |text: String| derive(&workload(), &read(Which::Volume, &text).unwrap(), &wire);
+    let slow = |_: usize, line: &str| line.contains("\"read\",2,") && lasting(line) >= 3680;
+    let verdict = derived(failed(slow));
+    let left =
+        |ranks: [u64; 3]| ranks.map(|rank| u128::from(summed_of([472, 577, 680, 472], rank)));
+    let large = [3673, 3667, 3678].map(|read| read + u128::from(hit_median(2)));
+    assert_eq!(
+        figures(&verdict)[..4],
+        [
+            (ROWS[0], left([1101, 1055, 1147])),
+            (ROWS[1], left([1981, 1953, 2009])),
+            (ROWS[2], left([2179, 2169, 2189])),
+            (ROWS[3], large),
+        ]
     );
+    assert_eq!(left([1101, 1055, 1147]), [7839, 7793, 7885]);
+    assert_eq!(large, [8461, 8455, 8466], "against 8,471 of the 690 reads");
+    assert_eq!(figures(&verdict)[4..], figures(&whole)[4..]);
+    let note = "volume: rows that are error count for no measure: open 10, read-1 0";
+    assert!(verdict.notes()[0].starts_with(note));
+    let verdict = derived(failed(|row, _| row >= 3));
     let kept = taped(3).open[..3].iter().filter(|row| !row.1).count();
     assert_eq!(
         verdict.notes()[0],
@@ -416,6 +472,13 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
         ),
         "the reads among the three rows that are left"
     );
+    assert_eq!(figures(&verdict), figures(&whole)[5..]);
+}
+
+/// A quantile needs a value at both ranks of its 95 percent interval, and a nearest rank needs one row: three
+/// rows give no upper rank for a p99, and no row gives no value.
+#[test]
+fn a_quantile_needs_both_ranks_of_its_interval_and_a_nearest_rank_one_row() {
     let three = [10u64, 20, 30];
     assert_eq!(
         (quantile(&three, P99), quantile(&[], P50)),
@@ -423,9 +486,10 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
         "three rows give no upper rank"
     );
     assert_eq!(
-        (median(&[10, 20, 30]), median(&[7]), median(&[])),
-        (Some(20), Some(7), None)
+        (ranked(&three, P50), ranked(&three, P99), ranked(&[7], P50)),
+        (Some(20), Some(30), Some(7))
     );
+    assert_eq!(ranked(&[], P50), None);
     let thousand: Vec<u64> = (1..=1000).collect();
     assert_eq!(quantile(&thousand, P90).map(|[value, ..]| value), Some(900));
 }
@@ -466,7 +530,8 @@ fn a_class_with_no_counting_row_on_the_wire_counts_for_no_line_and_is_counted_in
 
 /// A rate is taken over the part's first `saturation_s`, in which the part holds its depth: a row that ends at
 /// or behind that span, in the part's drain, counts for no rate, and a part longer than the span keeps its rate.
-/// Over a span of two seconds the same rows give the bytes of all six over two seconds.
+/// Over a span of two seconds the same rows give the bytes of all six over two seconds. A failed row that ends
+/// inside the span, beside rows that count, adds no byte to the rate or to its tenth.
 #[test]
 fn a_rate_counts_the_rows_that_end_inside_the_part_s_saturation_span() {
     let row = |end_us: u64, class: u8| sample(end_us, 1, class, false, true);
@@ -492,12 +557,20 @@ fn a_rate_counts_the_rows_that_end_inside_the_part_s_saturation_span() {
         "529,776 bytes in two seconds, and the large object's 241,011 bytes in a tenth of 0.2 seconds"
     );
     assert_eq!(rate(&drained, &bodies, 0), None, "a span of no length");
-    let failed = sample(600, 1, 0, false, false);
-    let none = part("read", 4, (500, 2_000_500), vec![failed, row(1_000_500, 2)]);
+    let failed = |class: u8| sample(600, 1, class, false, false);
+    let span = (500, 2_000_500);
+    let none = part("read", 4, span, vec![failed(0), row(1_000_500, 2)]);
     assert_eq!(
         rate(&none, &bodies, 1_000_000),
         None,
         "no counting row ends in the span"
+    );
+    let rows = vec![row(500, 0), failed(2), row(100_500, 1), row(900_000, 3)];
+    let mixed = part("read", 4, span, rows);
+    assert_eq!(
+        rate(&mixed, &bodies, 1_000_000),
+        Some((32_011, [32_011, 0, 157_430])),
+        "the failed row of the large object, in the first tenth, counts no byte: 8,192 + 15,743 + 8,076"
     );
 }
 
