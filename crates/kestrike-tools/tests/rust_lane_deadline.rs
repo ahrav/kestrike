@@ -1065,7 +1065,9 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
         let text = format!(
             "{head}\nset -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}\
-             trap on_signal TERM INT\n{}deadline 600 sleep 600\n",
+             trap on_signal TERM INT\n{}\
+             leaving() {{ for marker in termed finished; do [ ! -e \"$EVIDENCE/$marker\" ] || echo \"$marker\"; done > \"$EVIDENCE/leaving\"; }}\n\
+             trap leaving EXIT\ndeadline 600 sleep 600\n",
             quoted_path(lane.dir()),
             quoted_path(&launcher),
             if second {
@@ -1088,10 +1090,10 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         };
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
-        assert!(present(&termed), "{name}: the tool got no TERM");
-        assert!(
-            present(&finished),
-            "{name}: the lane ended ahead of the tool"
+        assert_eq!(
+            lane.read("leaving"),
+            "termed\nfinished\n",
+            "{name}: the tool's markers at the lane's exit"
         );
         await_untracked(&lane, 0);
         assert_eq!(tracked(&lane), Vec::new(), "{name}");
