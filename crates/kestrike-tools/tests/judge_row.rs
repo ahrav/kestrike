@@ -22,6 +22,9 @@ const TARGET: &str = "crates/kestrike/src/lib.rs";
 const STATEMENT: &str = "crates/kestrike/tests/unit.rs";
 const WORKFLOW: &str = "env:\n  STABLE: \"1.99.0\"\n";
 
+/// The path of the scratch repository's ledger from its top.
+const LEDGER: &str = "verification/ledger.json";
+
 const STAND_IN: &str = r#"#!/bin/bash
 if [ "$1" = --version ]; then
   echo "${STAND_IN_PROBE:-cargo 1.99.0 (0123abcd 2026-01-01)}"
@@ -132,7 +135,7 @@ impl Scratch {
                 "pub const LIMIT: u32 = 4;\npub const DEPTH: u32 = 2;\n",
             ),
             (STATEMENT, "fn the_limit_holds() {}\n"),
-            ("verification/ledger.json", ledger.as_str()),
+            (LEDGER, ledger.as_str()),
         ];
         for (path, text) in files {
             let file = scratch.top().join(path);
@@ -220,6 +223,8 @@ impl Scratch {
         let receipt = receipt.to_str().expect("a text path");
         let grammar = [
             id,
+            "--ledger",
+            LEDGER,
             "--lane",
             "workspace",
             "--target",
@@ -529,7 +534,8 @@ fn a_command_line_outside_the_grammar_exits_2_with_one_line_and_writes_no_receip
         ),
     ];
     for (words, said) in lanes.into_iter().chain(others) {
-        let words = [&["d-limit-holds"], &words[..], &["--receipt", file]].concat();
+        let named = ["d-limit-holds", "--ledger", LEDGER];
+        let words = [&named[..], &words[..], &["--receipt", file]].concat();
         let record = scratch.0.join("out/refused.record");
         let refused = scratch
             .tool(&words, &record)
@@ -591,6 +597,8 @@ fn a_signal_to_the_judge_stops_the_command_s_group_and_exits_3_with_a_receipt() 
     let file = receipt.to_str().expect("a text path");
     let grammar = [
         "d-limit-holds",
+        "--ledger",
+        LEDGER,
         "--lane",
         "workspace",
         "--target",

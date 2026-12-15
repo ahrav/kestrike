@@ -2,7 +2,8 @@
 //!
 //! Invariant: a credit rests on an `ok` line for every selected test under the one summary line
 //! of the selected target in a run that ended with status 0. Every other capture decides as a
-//! mismatch, a tool failure or an incomplete run, and none as a credit.
+//! mismatch, a tool failure or an incomplete run, and none as a credit. A mismatch rests on the
+//! result lines of the selected tests alone, and its detail holds no text of another test.
 
 use std::time::Duration;
 
@@ -17,6 +18,10 @@ pub const LIMIT: Duration = Duration::from_secs(3_600);
 /// The statuses of a command that was stopped ahead of its verdict: 124 of a supervisor's limit,
 /// and 128 plus the number of SIGINT, SIGKILL and SIGTERM.
 const STOPPED: [i32; 4] = [124, 130, 137, 143];
+
+/// The words by which Cargo opens its report of a process that ended with another status than 0
+/// or by a signal, ahead of the process's command line in backquotes.
+const UNSUCCESSFUL: &str = "process didn't exit successfully: `";
 
 /// What a run says of its row. Each outcome has one exit code and one word of a receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +131,24 @@ fn message(stdout: &str, id: &str) -> String {
     first.map_or("no output", str::trim).to_owned()
 }
 
+/// The number of the signal by which, as Cargo reports on `stderr`, the test executable
+/// `executable` ended: the `<n>` of `(signal: <n>, ...)` behind the backquoted command line of a
+/// process that did not exit successfully, where the command's program is a file
+/// `<executable>-<hash>` of sixteen hexadecimal digits, as Cargo names a test executable. A
+/// report of another program, as of a compiler a signal ended, names no end of the row's tests.
+fn signalled(stderr: &str, executable: &str) -> Option<u8> {
+    stderr.lines().find_map(|line| {
+        let report = line.trim_start().strip_prefix(UNSUCCESSFUL)?;
+        let (ran, signal) = report.rsplit_once("` (signal: ")?;
+        let program = ran.split(' ').next()?;
+        let file = program.rsplit('/').next()?;
+        let hash = file.strip_prefix(executable)?.strip_prefix('-')?;
+        let hashed = hash.len() == 16 && hash.bytes().all(|digit| digit.is_ascii_hexdigit());
+        let number = signal.split(',').next()?;
+        hashed.then(|| number.parse().ok()).flatten()
+    })
+}
+
 /// `decide` judges the capture of a run of `selection` under the toolchain pin `pin`. The first
 /// rule that holds decides:
 ///
@@ -133,12 +156,16 @@ fn message(stdout: &str, id: &str) -> String {
 /// 2. The probe failed or names another release than the pin: a tool failure.
 /// 3. The limit passed, or the command's status is 124, 130, 137 or 143: incomplete.
 /// 4. The command did not start, or the selection is empty: a tool failure.
-/// 5. The streams hold a stop marker or a summary line of another form, or no summary line under
+/// 5. Cargo reports on standard error that SIGINT, SIGKILL or SIGTERM ended the target's test
+///    executable, which as a status of that executable is 130, 137 or 143: incomplete. A report
+///    of another signal is a crash of the executable and decides nothing here.
+/// 6. The streams hold a stop marker or a summary line of another form, or no summary line under
 ///    the target's `Running` line: a tool failure.
-/// 6. A selected test has a `FAILED` line: a mismatch, with the first line of its panic message.
-/// 7. A selected test has no `ok` line: a mismatch.
-/// 8. The status is 0 under one summary line: credited.
-/// 9. Any other capture: a tool failure.
+/// 7. A selected test has a `FAILED` line: a mismatch, with the first line of the panic message
+///    of each selected test that failed, in the selection's order.
+/// 8. A selected test has no `ok` line: a mismatch.
+/// 9. The status is 0 under one summary line: credited.
+/// 10. Any other capture: a tool failure.
 pub fn decide(selection: &Selection, pin: &str, capture: &Capture) -> Verdict {
     let verdict = |outcome, detail: String| Verdict { outcome, detail };
     let drift = (!pinned(&capture.probe, pin)).then(|| match capture.probe.as_str() {
@@ -165,6 +192,14 @@ pub fn decide(selection: &Selection, pin: &str, capture: &Capture) -> Verdict {
         _ => return verdict(Outcome::Failure, "no test of the row ran".to_owned()),
     };
     let target = selection.executable();
+    if let Some(signal) = signalled(&capture.stderr, target)
+        && STOPPED.contains(&(128 + i32::from(signal)))
+    {
+        return verdict(
+            Outcome::Incomplete,
+            format!("the test executable of {target} ended by signal {signal}"),
+        );
+    }
     // Cargo names the executable on standard error, and libtest prints its lines on standard
     // output, so the header stands ahead of the lines it names.
     let run = Text::from(format!(
@@ -185,9 +220,13 @@ pub fn decide(selection: &Selection, pin: &str, capture: &Capture) -> Verdict {
     let Some((_, summary)) = summary else {
         return verdict(Outcome::Failure, format!("no summary line for {target}"));
     };
-    if let Some(id) = tests.iter().find(|id| summary.failed_names().contains(id)) {
-        let said = message(&capture.stdout, id);
-        return verdict(Outcome::Mismatch, format!("{id}: failed: {said}"));
+    let failed: Vec<String> = tests
+        .iter()
+        .filter(|id| summary.failed_names().contains(id))
+        .map(|id| format!("{id}: failed: {}", message(&capture.stdout, id)))
+        .collect();
+    if !failed.is_empty() {
+        return verdict(Outcome::Mismatch, failed.join("; "));
     }
     if let Some(id) = tests.iter().find(|id| !summary.ok().contains(id)) {
         return verdict(Outcome::Mismatch, format!("{id}: not run"));

@@ -1,12 +1,13 @@
-//! The tool `judge-row` judges one row of `verification/ledger.json` on a scratch copy of the
-//! committed tree.
+//! The tool `judge-row` judges one row of a verification statement ledger, which its command
+//! line names by the ledger's path in the tree, on a scratch copy of the committed tree.
 //!
 //! ```sh
-//! bash scripts/tool.sh judge-row ROW --lane workspace [--target TARGET] --test ID [--test ID]... \
-//!     --receipt FILE [--mutant]
+//! bash scripts/tool.sh judge-row ROW --ledger PATH --lane workspace [--target TARGET] \
+//!     --test ID [--test ID]... --receipt FILE [--mutant]
 //! ```
 //!
-//! A run reads the row from the ledger of `HEAD`, copies that commit as a detached worktree into a
+//! A run reads the row from the named ledger of `HEAD`, copies that commit as a detached worktree
+//! into a
 //! new directory outside the tree, takes the digests of its inputs there, applies the row's mutant
 //! to the copy under `--mutant`, probes the toolchain, runs the row's tests in the copy with a
 //! build directory beside it, decides from the selected tests' result lines, removes the copy and

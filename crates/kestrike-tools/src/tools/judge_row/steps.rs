@@ -1,4 +1,4 @@
-//! The steps of a run, in order: the words, the receipt's path, the row from the ledger of
+//! The steps of a run, in order: the words, the receipt's path, the row from the named ledger of
 //! `HEAD`, the copy, the digests of the inputs, the mutant, the probe and the row's tests, the
 //! decision, the removal of the copy and the receipt.
 //!
@@ -21,9 +21,6 @@ use super::receipt::{Key, Run, detail, rendered};
 use crate::chaos_judges::core::receipt::stamp_now;
 use crate::environ::{Environ, remove};
 use crate::git::{REPOSITORY_VARIABLES, caller_environ};
-
-/// The ledger a row is read from, in the tree of the judged commit.
-const LEDGER: &str = "verification/ledger.json";
 
 /// What the run in a copy leaves for the receipt.
 struct Ran {
@@ -91,7 +88,8 @@ fn ran(
 /// # Errors
 ///
 /// The reason of a refusal, which leaves no receipt: a command line of another form, a receipt
-/// whose directory does not stand, a row the ledger of `HEAD` does not hold, a failed Git, copy,
+/// whose directory does not stand, a ledger or a row that `HEAD` does not hold at the named
+/// path, a failed Git, copy,
 /// digest or mutant step, a run whose command's group cannot be stopped, a detail that holds an
 /// absolute path or a tracker reference, a copy that cannot be removed, and a receipt that
 /// cannot be written. Where the run and the removal both fail, the reason names both.
@@ -112,7 +110,9 @@ pub(super) fn judged(top: &Path, args: &[OsString]) -> Result<(Outcome, String),
     };
     let commit = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
     let commit = commit.trim();
-    let ledger = git(&["cat-file", "blob", &format!("{commit}:{LEDGER}")])?;
+    // The ledger is read as the commit holds it, so an edit of the tree's ledger that no commit
+    // holds changes no row a run judges.
+    let ledger = git(&["cat-file", "blob", &format!("{commit}:{}", request.ledger)])?;
     let row = super::ledger::row(&ledger, &request.row)?;
     let copy = TreeCopy::new(top, &environ, commit)?;
     let ran = ran(&copy, &request, &row, &environ);

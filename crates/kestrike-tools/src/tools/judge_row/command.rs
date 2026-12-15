@@ -8,6 +8,7 @@ use super::decide::Outcome;
 #[cfg(target_os = "linux")]
 use super::steps::judged;
 use crate::args::{Check, Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::paths::plain;
 use crate::text::{Text, escaped};
 use crate::tools::json_field::document::{Stop, finish};
 
@@ -47,11 +48,12 @@ const fn each(names: &'static [&'static str], check: Check) -> Opt {
     Opt { names, kind }
 }
 
-const OPTIONS: [Opt; 6] = [
+const OPTIONS: [Opt; 7] = [
     Opt {
         names: &["row"],
         kind: Kind::Positional,
     },
+    each(&["--ledger"], ledger_path),
     each(&["--lane"], lane),
     each(&["--target"], target),
     each(&["--test"], test_id),
@@ -61,6 +63,17 @@ const OPTIONS: [Opt; 6] = [
         kind: Kind::Flag,
     },
 ];
+
+fn ledger_path(word: &Text) -> Result<(), String> {
+    let refused = |why: &str| Err(format!("no path of a ledger in the tree: {why}"));
+    match word.to_str() {
+        None | Some("") => refused(&word.repr()),
+        Some(path) => match plain(Path::new(path)) {
+            Ok(()) => Ok(()),
+            Err(outside) => refused(&outside.to_string()),
+        },
+    }
+}
 
 fn lane(word: &Text) -> Result<(), String> {
     if *word == "workspace" {
@@ -84,24 +97,28 @@ fn test_id(word: &Text) -> Result<(), String> {
     }
 }
 
-/// What a command line asks for.
+/// What a command line asks for. `ledger` is the path of the row's ledger from the tree's top:
+/// a run holds no ledger path of its own, so one tool judges the rows of each contract the tree
+/// holds.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
     pub row: String,
+    pub ledger: String,
     pub selection: Selection,
     pub receipt: PathBuf,
     pub mutant: bool,
 }
 
-/// `request` reads `ROW --lane workspace [--target TARGET] --test ID [--test ID]... --receipt
-/// FILE [--mutant]`.
+/// `request` reads `ROW --ledger PATH --lane workspace [--target TARGET] --test ID [--test
+/// ID]... --receipt FILE [--mutant]`.
 ///
 /// # Errors
 ///
-/// The reason of a command line of another form: an unknown word, a lane other than
-/// `workspace`, a target outside the four, a test id outside `[A-Za-z0-9_:]+` or given twice, no
-/// test, and a row, lane, target, receipt or `--mutant` given twice or, but for the target and
-/// `--mutant`, left out.
+/// The reason of a command line of another form: an unknown word, a ledger path that is empty,
+/// absolute, no text or holds a `..` component, a lane other than `workspace`, a target outside
+/// the four, a test id outside `[A-Za-z0-9_:]+` or given twice, no test, and a row, ledger,
+/// lane, target, receipt or `--mutant` given twice or, but for the target and `--mutant`, left
+/// out.
 pub fn request(args: &[OsString]) -> Result<Request, String> {
     let values = match Reader::new(NAME, "", "", Prefixes::Refuse, &OPTIONS).parse(args) {
         Parsed::Run(values) => values,
@@ -136,6 +153,7 @@ pub fn request(args: &[OsString]) -> Result<Request, String> {
     one("--lane")?;
     Ok(Request {
         row: text(one("row")?),
+        ledger: text(one("--ledger")?),
         selection: Selection { target, tests },
         receipt: PathBuf::from(one("--receipt")?),
         mutant: values.flag("--mutant"),

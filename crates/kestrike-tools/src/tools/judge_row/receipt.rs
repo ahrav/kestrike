@@ -9,9 +9,10 @@ use crate::json::{self, Object, Value};
 use crate::text::Text;
 use crate::tools::tracker_references::found;
 
-/// The path under which the tracker-reference rule reads a receipt's text: a receipt's place in
-/// the tree.
-const PLACE: &[u8] = b"verification/receipts/receipt.json";
+/// The name under which the tracker-reference rule reads a receipt's text. The rule passes some
+/// forms by a file's place or kind; a JSON file at the tree's top is under none of them, and the
+/// name holds no contract's directory, so a receipt of any contract is read by the whole rule.
+const PLACE: &[u8] = b"receipt.json";
 
 /// Whether `text` names a place outside the tree: a `/` ahead of a character of a name that
 /// stands at the text's start or behind a character no name holds, as in `/tmp/x`, `"/home"`

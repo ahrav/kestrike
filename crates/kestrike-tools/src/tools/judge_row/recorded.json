@@ -1,9 +1,10 @@
 {
   "recorded": {
     "commit": "080200decbaa879a6e43d4b21a0b89c60eda2521",
+    "later": "5e18ca2ca214c5517cc742189f2133c1589517ba",
     "toolchain": "cargo 1.99.0 (5f94df478 2026-08-27)",
     "command": "RUSTUP_TOOLCHAIN=1.99.0 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_TARGET_DIR={scratch}/target cargo test --locked -p kestrike (--test storage_unit | --lib) -- --exact TESTS, in {scratch}/tree",
-    "streams": "Each stream is what one run of the command printed on an aarch64 Linux host, with the run's directory written as {scratch}. A standard error stream keeps its last lines; the failed check ran with the one-line change `if custody::cancels(admission, command.shape.phase()) {` in crates/kestrike/src/storage/device/table.rs, and the build failure with a line there that does not type-check. The rows of a stopped run, of a failing status, of two summaries and of a missing header hold the credited run's streams cut short, whole, doubled or with standard error left out. Written by hand: the member `ended` of those rows (a status, `limit`, a signal to the judge, or null for a command that did not start), the drifted probes, the lines a failed test prints in the rows named for them, and Cargo's line for a killed test executable."
+    "streams": "Each stream is what one run of the command printed on an aarch64 Linux host, with the run's directory written as {scratch} and the home of rustup as {rustup}. A standard error stream keeps its last lines. The rows `two failed checks`, `killed test executable`, `crashed test executable` and `killed compiler` ran on the commit of `later`, and every other row on `commit`. The failed check and the two failed checks ran with the one-line change `if custody::cancels(admission, command.shape.phase()) {` in crates/kestrike/src/storage/device/table.rs, and the build failure with a line there that does not type-check. In the killed and in the crashed test executable a SIGKILL and a SIGABRT from outside ended the test executable while its test ran, and in the killed compiler a SIGKILL from outside ended the compiler of the library. The rows of a stopped run, of a failing status, of two summaries, of a summary cut short and of a missing header hold the credited run's streams cut short, whole, doubled or with standard error left out. Written by hand: the member `ended` of those rows (a status, `limit`, a signal to the judge, or null for a command that did not start), the drifted probes, and the lines a failed test prints in the rows named for them."
   },
   "cases": [
     {
@@ -46,6 +47,21 @@
       "ended": 101,
       "exit": 1,
       "detail": "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees: failed: assertion `left == right` failed"
+    },
+    {
+      "name": "two failed checks",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned",
+        "storage::device::table_tests::after_a_stop_cancel_is_stale_and_the_driver_is_never_called"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 3 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... FAILED\ntest storage::device::table_tests::after_a_stop_cancel_is_stale_and_the_driver_is_never_called ... FAILED\n\nfailures:\n\n---- storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees stdout ----\n\nthread 'storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees' (22694) panicked at crates/kestrike/src/storage/device/table_tests.rs:640:5:\nassertion `left == right` failed\n  left: Err(Stale)\n right: Ok(())\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- storage::device::table_tests::after_a_stop_cancel_is_stale_and_the_driver_is_never_called stdout ----\n\nthread 'storage::device::table_tests::after_a_stop_cancel_is_stale_and_the_driver_is_never_called' (22693) panicked at crates/kestrike/src/storage/device/table_tests.rs:1628:5:\nassertion `left == right` failed\n  left: Ok(())\n right: Err(Stale)\n\n\nfailures:\n    storage::device::table_tests::after_a_stop_cancel_is_stale_and_the_driver_is_never_called\n    storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees\n\ntest result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 4040 filtered out; finished in 0.00s\n\n",
+      "stderr": "warning: spdk-sys@0.1.0: src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2 records no archive lineage from a controlled native build\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.06s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\nerror: test failed, to rerun pass `-p kestrike --test storage_unit`\n",
+      "ended": 101,
+      "exit": 1,
+      "detail": "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees: failed: assertion `left == right` failed; storage::device::table_tests::after_a_stop_cancel_is_stale_and_the_driver_is_never_called: failed: assertion `left == right` failed"
     },
     {
       "name": "failed check that prints a stop marker, a summary and a header",
@@ -326,12 +342,66 @@
       "name": "killed test executable",
       "target": "storage_unit",
       "tests": [
+        "storage::clock_sample_tests::successive_samples_of_the_linux_clock_never_regress_across_whole_second_boundaries"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "",
+      "stderr": "warning: spdk-sys@0.1.0: src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2 records no archive lineage from a controlled native build\n    Finished `test` profile [optimized + debuginfo] target(s) in 0.07s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\nerror: test failed, to rerun pass `-p kestrike --test storage_unit`\n\nCaused by:\n  process didn't exit successfully: `{scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2 --exact 'storage::clock_sample_tests::successive_samples_of_the_linux_clock_never_regress_across_whole_second_boundaries'` (signal: 9, SIGKILL: kill)\n",
+      "ended": 101,
+      "exit": 3,
+      "detail": "the test executable of storage_unit ended by signal 9"
+    },
+    {
+      "name": "crashed test executable",
+      "target": "storage_unit",
+      "tests": [
+        "storage::clock_sample_tests::successive_samples_of_the_linux_clock_never_regress_across_whole_second_boundaries"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "",
+      "stderr": "warning: spdk-sys@0.1.0: src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2 records no archive lineage from a controlled native build\n   Compiling kestrike v0.1.0 ({scratch}/tree/crates/kestrike)\n    Finished `test` profile [optimized + debuginfo] target(s) in 40.57s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\nerror: test failed, to rerun pass `-p kestrike --test storage_unit`\n\nCaused by:\n  process didn't exit successfully: `{scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2 --exact 'storage::clock_sample_tests::successive_samples_of_the_linux_clock_never_regress_across_whole_second_boundaries'` (signal: 6, SIGABRT: process abort signal)\n",
+      "ended": 101,
+      "exit": 2,
+      "detail": "no summary line for storage_unit"
+    },
+    {
+      "name": "killed compiler",
+      "target": "storage_unit",
+      "tests": [
         "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees"
       ],
       "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
-      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\n",
-      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\nerror: test failed, to rerun pass `-p kestrike --test storage_unit`\n\nCaused by:\n  process didn't exit successfully: `{scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2 --exact storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees` (signal: 9, SIGKILL: kill)\n",
+      "stdout": "",
+      "stderr": "   Compiling unit-test-attribute v0.1.0 ({scratch}/tree/crates/unit-test-attribute)\n   Compiling libfuzzer-sys v0.4.13\nerror: could not compile `kestrike` (lib)\n\nCaused by:\n  process didn't exit successfully: `{rustup}/toolchains/1.99.0-aarch64-unknown-linux-gnu/bin/rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C opt-level=1 -C embed-bitcode=no -C debuginfo=line-tables-only --warn=unexpected_cfgs --check-cfg 'cfg(fuzzing)' --check-cfg 'cfg(kani)' --check-cfg 'cfg(loom)' --check-cfg 'cfg(protocol_contract)' --check-cfg 'cfg(verus_keep_ghost)' -C debug-assertions=on --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=3347f794dc0ec792 -C extra-filename=-0f5755e873501daf --out-dir {scratch}/target/debug/deps -C incremental={scratch}/target/debug/incremental -L dependency={scratch}/target/debug/deps --extern kept_threads={scratch}/target/debug/deps/libkept_threads-36cce37dd5e7020b.rmeta --extern libc={scratch}/target/debug/deps/liblibc-2729ea4bba6ae79d.rmeta --extern memchr={scratch}/target/debug/deps/libmemchr-6d3a656c5dc93932.rmeta --extern polyval={scratch}/target/debug/deps/libpolyval-eaea08628b016f9d.rmeta --extern sha2={scratch}/target/debug/deps/libsha2-aa46a42cc6508694.rmeta --extern spdk_sys={scratch}/target/debug/deps/libspdk_sys-201412eb837443a9.rmeta --extern subtle={scratch}/target/debug/deps/libsubtle-4bff1a7f4a09fb9a.rmeta -C target-feature=+lse -L native={scratch}/target/debug/build/spdk-sys-62e9af0c059f8804/out -L native=/usr/local/lib --check-cfg 'cfg(kestrike_asan)' --check-cfg 'cfg(kestrike_tsan)'` (signal: 9, SIGKILL: kill)\nwarning: build failed, waiting for other jobs to finish...\n",
       "ended": 101,
+      "exit": 2,
+      "detail": "no complete run of storage_unit: its output holds a stop marker or a summary line of another form"
+    },
+    {
+      "name": "failed check that prints the report of a killed test executable",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... FAILED\n\nfailures:\n\n---- storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees stdout ----\n\nthread 'storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees' (101904) panicked at crates/kestrike/src/storage/device/table_tests.rs:640:5:\nassertion `left == right` failed\n  left: Err(Stale)\n right: Ok(())\n  process didn't exit successfully: `{scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2 --exact 'storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees'` (signal: 9, SIGKILL: kill)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 4035 filtered out; finished in 0.00s\n\n",
+      "stderr": "   Compiling kestrike v0.1.0 ({scratch}/tree/crates/kestrike)\n    Finished `test` profile [optimized + debuginfo] target(s) in 38.23s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\nerror: test failed, to rerun pass `-p kestrike --test storage_unit`\n",
+      "ended": 101,
+      "exit": 1,
+      "detail": "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees: failed: assertion `left == right` failed"
+    },
+    {
+      "name": "summary cut short",
+      "target": "storage_unit",
+      "tests": [
+        "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
+        "storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned"
+      ],
+      "probe": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "stdout": "\nrunning 2 tests\ntest storage::device::table_tests::a_range_off_the_device_block_is_refused_unaligned ... ok\ntest storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok\n\ntest result: ok. 2 passed; 0 failed\n\n",
+      "stderr": "   Compiling serde_with v3.25.0\n   Compiling itf v0.4.0\n    Finished `test` profile [optimized + debuginfo] target(s) in 2m 54s\n     Running src/storage_unit.rs ({scratch}/target/debug/deps/storage_unit-4f105c29c6fb3ab2)\n",
+      "ended": 0,
       "exit": 2,
       "detail": "no complete run of storage_unit: its output holds a stop marker or a summary line of another form"
     },

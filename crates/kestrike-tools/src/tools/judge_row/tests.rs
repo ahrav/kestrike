@@ -14,6 +14,9 @@ use crate::json::{self, Object, Value};
 
 const PIN: &str = "1.99.0";
 
+/// A ledger's path from the tree's top, as a command line names it.
+const LEDGER: &str = "contract/ledger.json";
+
 /// The directory that takes the place of `{scratch}` in a recorded stream: a run's scratch
 /// directory, with the copy in `tree` and the build in `target`.
 const SCRATCH: &str = "/tmp/judge-row-recorded";
@@ -121,11 +124,24 @@ fn each_recorded_case_decides_as_its_row_states() {
         "status 130",
         "status 137",
         "status 143",
+        "killed test executable",
+    ];
+    let unjudged = [
+        "build failure",
+        "empty streams",
+        "crashed test executable",
+        "killed compiler",
+        "summary cut short",
+    ];
+    let failed = [
+        "two failed checks",
+        "failed check that prints the report of a killed test executable",
     ];
     for name in required
         .iter()
         .chain(&stopped)
-        .chain(&["build failure", "empty streams"])
+        .chain(&unjudged)
+        .chain(&failed)
     {
         assert!(
             cases.iter().any(|case| case.name == *name),
@@ -137,6 +153,66 @@ fn each_recorded_case_decides_as_its_row_states() {
         let stated = (case.exit, Ok(case.detail.as_str()));
         assert_eq!((outcome.exit(), detail.as_deref()), stated, "{}", case.name);
     }
+}
+
+/// Cargo's report that a signal ended the target's test executable reads as that executable's
+/// status, 128 plus the signal's number: incomplete for the three signals that stop a run from
+/// outside, and for no other. A signal of a crash, and a report that names another program or
+/// another target's executable, leave the run to the rules behind, which give no verdict.
+#[test]
+fn a_reported_signal_of_the_test_executable_is_incomplete_for_a_stop_from_outside_alone() {
+    let cases = cases();
+    let killed = cases
+        .iter()
+        .find(|case| case.name == "killed test executable");
+    let killed = killed.expect("the killed case");
+    let report = "(signal: 9, SIGKILL: kill)";
+    assert!(killed.capture.stderr.contains(report), "the row's report");
+    let decided = |stderr: String, target: &str| {
+        let capture = Capture {
+            probe: killed.capture.probe.clone(),
+            stdout: killed.capture.stdout.clone(),
+            stderr,
+            ended: killed.capture.ended,
+        };
+        let selection = Selection {
+            target: target.to_owned(),
+            tests: killed.selection.tests.clone(),
+        };
+        decide(&selection, PIN, &capture)
+    };
+    let signalled = |signal: &str| killed.capture.stderr.replace(report, signal);
+    for (signal, number) in [
+        ("(signal: 2, SIGINT: terminal interrupt signal)", 2),
+        (report, 9),
+        ("(signal: 15, SIGTERM: termination signal)", 15),
+    ] {
+        let stated = Verdict {
+            outcome: Outcome::Incomplete,
+            detail: format!("the test executable of storage_unit ended by signal {number}"),
+        };
+        assert_eq!(decided(signalled(signal), "storage_unit"), stated);
+    }
+    for signal in [
+        "(signal: 6, SIGABRT: process abort signal)",
+        "(signal: 11, SIGSEGV: invalid memory reference)",
+        "(signal: 4294967424, SIGKILL: kill)",
+        "(exit status: 101)",
+    ] {
+        let verdict = decided(signalled(signal), "storage_unit");
+        assert_eq!(verdict.outcome, Outcome::Failure, "{signal}");
+    }
+    let other = killed.capture.stderr.clone();
+    assert_eq!(decided(other, "net_unit").outcome, Outcome::Failure);
+    let longer = killed
+        .capture
+        .stderr
+        .replace("storage_unit-", "storage_unit_more-");
+    assert_eq!(
+        decided(longer, "storage_unit").outcome,
+        Outcome::Failure,
+        "an executable whose name the target's name opens"
+    );
 }
 
 /// An ignored test did not run, so its line is no result line of a selected test.
@@ -356,9 +432,12 @@ fn a_capture_of_no_selected_test_is_no_credit() {
 }
 
 #[test]
-fn a_command_line_in_the_grammar_reads_as_its_row_its_selection_its_receipt_and_its_mode() {
+fn a_command_line_in_the_grammar_reads_as_its_row_its_ledger_its_selection_its_receipt_and_its_mode()
+ {
     let grammar = [
         "d-row",
+        "--ledger",
+        LEDGER,
         "--lane",
         "workspace",
         "--test",
@@ -369,6 +448,7 @@ fn a_command_line_in_the_grammar_reads_as_its_row_its_selection_its_receipt_and_
     let live = request(&words(&[&grammar[..], &["--receipt", "out.json"]].concat()));
     let live = live.expect("a request");
     assert_eq!((live.row.as_str(), live.mutant), ("d-row", false));
+    assert_eq!(live.ledger, LEDGER);
     assert_eq!(live.receipt, Path::new("out.json"));
     assert_eq!(live.selection.tests, ["a::b", "a::c"]);
     assert_eq!(
@@ -378,6 +458,8 @@ fn a_command_line_in_the_grammar_reads_as_its_row_its_selection_its_receipt_and_
 
     let grammar = [
         "d-row",
+        "--ledger",
+        "other/ledger.json",
         "--lane",
         "workspace",
         "--target",
@@ -390,11 +472,14 @@ fn a_command_line_in_the_grammar_reads_as_its_row_its_selection_its_receipt_and_
     ));
     let mutant = mutant.expect("a request");
     assert!(mutant.mutant);
+    assert_eq!(mutant.ledger, "other/ledger.json");
     assert_eq!(mutant.selection.executable(), "net_unit");
 
     let file = OsString::from_vec(b"out-\xff.json".to_vec());
     let mut bytes = words(&[
         "d-row",
+        "--ledger",
+        LEDGER,
         "--lane",
         "workspace",
         "--test",
@@ -410,6 +495,9 @@ fn a_command_line_in_the_grammar_reads_as_its_row_its_selection_its_receipt_and_
     );
 }
 
+/// Each form outside the grammar is refused by its own reason. The ledger's path is a word of
+/// the grammar with no value to fall back on: a command line without one, with two, or with a
+/// path that is empty, absolute or holds a `..` component names no ledger of the tree.
 #[test]
 fn a_command_line_outside_the_grammar_is_refused_with_its_reason() {
     let lanes = [
@@ -417,102 +505,132 @@ fn a_command_line_outside_the_grammar_is_refused_with_its_reason() {
     ];
     let lanes = lanes.map(|lane| {
         let said = format!("argument --lane: the judge runs no lane '{lane}'");
-        (
-            vec!["--lane", lane, "--test", "a::b", "--receipt", "out.json"],
-            said,
-        )
+        let rest = ["--lane", lane, "--test", "a::b", "--receipt", "out.json"];
+        ([&["--ledger", LEDGER], &rest[..]].concat(), said)
     });
     let workspace = ["--lane", "workspace"];
+    let held = ["--ledger", LEDGER, "--lane", "workspace"];
     let rest = ["--test", "a::b", "--receipt", "out.json"];
+    let ledgers = [
+        (vec![], "--ledger stands 0 times, not once"),
+        (
+            vec!["--ledger", LEDGER, "--ledger", "other/ledger.json"],
+            "--ledger stands 2 times, not once",
+        ),
+        (
+            vec!["--ledger", ""],
+            "argument --ledger: no path of a ledger in the tree: ''",
+        ),
+        (
+            vec!["--ledger", "/contract/ledger.json"],
+            "argument --ledger: no path of a ledger in the tree: /contract/ledger.json is absolute",
+        ),
+        (
+            vec!["--ledger", "contract/../../ledger.json"],
+            "argument --ledger: no path of a ledger in the tree: contract/../../ledger.json holds \
+             a .. component",
+        ),
+    ];
+    let ledgers = ledgers.map(|(ledger, said)| ([&ledger[..], &workspace, &rest].concat(), said));
     let others = [
         (
-            [&workspace[..], &["--target", "kestrike"], &rest].concat(),
+            [&held[..], &["--target", "kestrike"], &rest].concat(),
             "argument --target: no cargo target of a row: 'kestrike'",
         ),
         (
             [
-                &workspace[..],
+                &held[..],
                 &["--test", "storage::a b", "--receipt", "out.json"],
             ]
             .concat(),
             "argument --test: no test id of [A-Za-z0-9_:]+: 'storage::a b'",
         ),
         (
-            [&workspace[..], &workspace, &rest].concat(),
+            [&held[..], &workspace, &rest].concat(),
             "--lane stands 2 times, not once",
         ),
-        (rest.to_vec(), "--lane stands 0 times, not once"),
         (
-            [
-                &workspace[..],
-                &["--target", "lib", "--target", "lib"],
-                &rest,
-            ]
-            .concat(),
+            [&["--ledger", LEDGER], &rest[..]].concat(),
+            "--lane stands 0 times, not once",
+        ),
+        (
+            [&held[..], &["--target", "lib", "--target", "lib"], &rest].concat(),
             "--target stands 2 times, not once",
         ),
         (
-            [&workspace[..], &rest, &["--test", "a::b"]].concat(),
+            [&held[..], &rest, &["--test", "a::b"]].concat(),
             "--test names a::b twice",
         ),
         (
-            [&workspace[..], &["--receipt", "out.json"]].concat(),
+            [&held[..], &["--receipt", "out.json"]].concat(),
             "--test stands 0 times, and a row selects a test",
         ),
         (
-            [&workspace[..], &["--test", "a::b"]].concat(),
+            [&held[..], &["--test", "a::b"]].concat(),
             "--receipt stands 0 times, not once",
         ),
         (
-            [&workspace[..], &rest, &["--replay"]].concat(),
+            [&held[..], &rest, &["--replay"]].concat(),
             "unrecognized arguments: --replay",
         ),
         (
-            [&workspace[..], &rest, &["b\nc"]].concat(),
+            [&held[..], &rest, &["b\nc"]].concat(),
             "unrecognized arguments: b\nc",
         ),
         (
-            [&workspace[..], &rest, &["--mutant", "--mutant"]].concat(),
+            [&held[..], &rest, &["--mutant", "--mutant"]].concat(),
             "--mutant stands 2 times, not once",
         ),
     ];
+    let others = ledgers.into_iter().chain(others);
     let others = others.map(|(words, said)| (words, said.to_owned()));
     for (given, said) in lanes.into_iter().chain(others) {
         let refused = request(&words(&[&["d-row"], &given[..]].concat()));
         assert_eq!(refused, Err(said), "{given:?}");
     }
-    let unnamed = request(&words(&[&workspace[..], &rest].concat()));
+    let unnamed = request(&words(&[&held[..], &rest].concat()));
     assert!(unnamed.is_err(), "a command line without a row");
 }
 
+/// A row's mutant holds the text its own check prints under the change. A mutant without one, or
+/// with an empty one, names no check, and its row is refused as a row without a mutant.
 #[test]
 fn a_row_is_read_by_its_id_with_its_statement_path_and_its_mutant() {
     let ledger = r#"{"rows": [
-        {"id": "d-a", "statement": {"path": "s.rs"}, "mutant": {"path": "m.rs", "old": "1", "new": "2"}},
-        {"id": "d-b", "statement": {"path": "s.rs"}, "mutant": {"path": "m.rs", "old": "1"}},
-        {"id": "d-c", "mutant": {"path": "m.rs", "old": "1", "new": "2"}},
-        {"id": "d-d"}, {"id": "d-d"}]}"#;
+        {"id": "d-a", "statement": {"path": "s.rs"},
+         "mutant": {"path": "m.rs", "old": "1", "new": "2", "expect": "the limit"}},
+        {"id": "d-b", "statement": {"path": "s.rs"},
+         "mutant": {"path": "m.rs", "old": "1", "expect": "the limit"}},
+        {"id": "d-c", "mutant": {"path": "m.rs", "old": "1", "new": "2", "expect": "the limit"}},
+        {"id": "d-d"}, {"id": "d-d"},
+        {"id": "d-f", "statement": {"path": "s.rs"},
+         "mutant": {"path": "m.rs", "old": "1", "new": "2"}},
+        {"id": "d-g", "statement": {"path": "s.rs"},
+         "mutant": {"path": "m.rs", "old": "1", "new": "2", "expect": ""}}]}"#;
     let read = row(ledger, "d-a").expect("a row");
-    let mutant = (
+    let mutant = [
         read.mutant.path.as_str(),
         read.mutant.old.as_str(),
         read.mutant.new.as_str(),
-    );
+        read.mutant.expect.as_str(),
+    ];
     assert_eq!(
         (read.statement.as_str(), mutant),
-        ("s.rs", ("m.rs", "1", "2"))
+        ("s.rs", ["m.rs", "1", "2", "the limit"])
     );
+    let unchanged = |id: &str| {
+        format!("the row {id} holds no mutant of a path, an old, a new and an expected text")
+    };
     let refused = [
-        (
-            "d-b",
-            "the row d-b holds no mutant of a path, an old and a new text",
-        ),
-        ("d-c", "the row d-c names no statement path"),
-        ("d-d", "the ledger holds no single row d-d"),
-        ("d-e", "the ledger holds no single row d-e"),
+        ("d-b", unchanged("d-b")),
+        ("d-c", "the row d-c names no statement path".to_owned()),
+        ("d-d", "the ledger holds no single row d-d".to_owned()),
+        ("d-e", "the ledger holds no single row d-e".to_owned()),
+        ("d-f", unchanged("d-f")),
+        ("d-g", unchanged("d-g")),
     ];
     for (id, said) in refused {
-        assert_eq!(row(ledger, id).err().as_deref(), Some(said));
+        assert_eq!(row(ledger, id).err(), Some(said));
     }
     assert!(row("[", "d-a").is_err_and(|said| said.starts_with("the ledger is no JSON")));
 }
