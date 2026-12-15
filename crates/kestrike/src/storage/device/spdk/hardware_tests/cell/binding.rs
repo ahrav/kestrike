@@ -1,6 +1,8 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.
 //!
 //! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
+//!
+//! - HANDOFF-DIRECTORY: `handed` opens the created `HANDOFF` directory once. The copy write, product release, and cleanup resolve file names relative to that descriptor.
 
 use std::cell::Cell;
 use std::ffi::CStr;
@@ -389,36 +391,128 @@ pub(crate) fn admitted_volume(
     admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
 }
 
-/// `handoff_cleared` validates the opened directory and all entries before the first unlink. Validation requires mode 0700, ownership by the effective UID, and a directory distinct from any mount root. Each entry must have a name in `HANDOFF_ENTRIES` and a type other than directory. A validation error leaves every entry in place.
-fn handoff_cleared(dir: &Path) -> io::Result<()> {
-    handoff_cleared_with(dir, &mount_root)
+/// `Handing` names the two points at which `handed` runs its test hook.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handing {
+    /// `handed` reaches `Created` after creating `HANDOFF` and before opening it.
+    Created,
+    /// `handed` reaches `Held` before writing the mappings file.
+    Held,
 }
 
-pub(crate) fn handoff_cleared_with(
-    dir: &Path,
-    mounted: &dyn Fn(&File) -> io::Result<bool>,
-) -> io::Result<()> {
+#[cfg(test)]
+type HandingHook = Box<dyn FnMut(Handing)>;
+
+#[cfg(test)]
+thread_local! {
+    /// `handed` calls the `HANDING` hook at each point of `Handing`.
+    pub(crate) static HANDING: std::cell::RefCell<Option<HandingHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `state` identifies the parent state directory; `dir` identifies the opened `HANDOFF` directory within it.
+///
+/// While `dir` remains open, the path from `anchored` identifies the same directory even if its `HANDOFF` entry is renamed or replaced.
+pub(crate) struct Handoff {
+    state: File,
+    dir: File,
+}
+
+fn descriptor_path(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))
+}
+
+impl Handoff {
+    pub(crate) fn anchored(&self) -> PathBuf {
+        descriptor_path(&self.dir)
+    }
+}
+
+fn handoff_cleared(handoff: &Handoff) -> io::Result<()> {
+    handoff_cleared_with(&handoff.state, &handoff.dir, &mount_root)
+}
+
+/// `handoff_opened` looks up `HANDOFF` relative to `state`'s descriptor, returns `None` if the entry is missing, and rejects a symbolic link at that name.
+///
+/// # Errors
+///
+/// `handoff_opened` returns `NotADirectory` for a symbolic link or other non-directory entry and propagates remaining open errors.
+pub(crate) fn handoff_opened(state: &File) -> io::Result<Option<File>> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let opened = OpenOptions::new().read(true).custom_flags(flags).open(dir);
-    let root = match opened {
-        Ok(root) => root,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+    let name = descriptor_path(state).join(HANDOFF);
+    match OpenOptions::new().read(true).custom_flags(flags).open(name) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(io::ErrorKind::NotADirectory.into());
+            Err(io::ErrorKind::NotADirectory.into())
         }
-        Err(error) => return Err(error),
-    };
-    let meta = root.metadata()?;
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn private_to(meta: &fs::Metadata, owner: u32) -> bool {
+    (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0
+}
+
+fn mount_of(file: &File) -> io::Result<u64> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    let flags = libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC;
+    let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+    // SAFETY: the path is a NUL-terminated empty string, `file` keeps its descriptor open across the call, and `found` is writable for one `statx` record.
+    if unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
+    let found = unsafe { found.assume_init() };
+    match found.stx_mask & mask != 0 {
+        true => Ok(found.stx_mnt_id),
+        false => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
+
+fn handoff_own(meta: &fs::Metadata) -> bool {
     // SAFETY: The `geteuid` contract permits an unconditional call.
     let user = unsafe { libc::geteuid() };
-    if meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+    meta.uid() == user && meta.mode() & 0o7777 == 0o700
+}
+
+fn handoff_admitted(state: &File, dir: &File) -> io::Result<()> {
+    let (held, made) = (state.metadata()?, dir.metadata()?);
+    if !(private_to(&made, held.uid()) && handoff_own(&made)) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    if mounted(&root)? {
+    if mount_of(state)? != mount_of(dir)? {
+        return Err(io::ErrorKind::ResourceBusy.into());
+    }
+    if let Some(entry) = fs::read_dir(descriptor_path(dir))?.next() {
+        entry?;
+        return Err(io::ErrorKind::DirectoryNotEmpty.into());
+    }
+    Ok(())
+}
+
+/// `handoff_cleared_with` validates `dir` and all its entries before the first unlink. Validation requires mode 0700, ownership by the effective UID, and a directory distinct from any mount root. Each entry must have a name in `HANDOFF_ENTRIES` and a type other than directory. A validation error leaves every entry in place.
+///
+/// HANDOFF-DIRECTORY: `handoff_cleared_with` unlinks entries through `dir`'s descriptor, then removes `HANDOFF` from `state`'s directory only if its device and inode match those of `dir`.
+///
+/// # Errors
+///
+/// `handoff_cleared_with` returns `AlreadyExists` and keeps the entry when `HANDOFF` has another device or inode than `dir`. It returns `NotFound` when `HANDOFF` is missing while `dir` keeps a link.
+pub(crate) fn handoff_cleared_with(
+    state: &File,
+    dir: &File,
+    mounted: &dyn Fn(&File) -> io::Result<bool>,
+) -> io::Result<()> {
+    let meta = dir.metadata()?;
+    if !handoff_own(&meta) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if mounted(dir)? {
         return Err(io::ErrorKind::ResourceBusy.into());
     }
     let mut names = Vec::new();
-    for entry in fs::read_dir(format!("/proc/thread-self/fd/{}", root.as_raw_fd()))? {
+    for entry in fs::read_dir(descriptor_path(dir))? {
         let entry = entry?;
         let name = entry.file_name();
         let own = |own: &&&CStr| own.to_bytes() == name.as_bytes();
@@ -431,12 +525,24 @@ pub(crate) fn handoff_cleared_with(
         names.push(*own);
     }
     for name in names {
-        // SAFETY: `name` is a NUL-terminated constant, and `root` holds the directory's descriptor open across the call.
-        if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        // SAFETY: `name` is a NUL-terminated constant, and `dir` holds the directory's descriptor open across the call.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
             return Err(io::Error::last_os_error());
         }
     }
-    match fs::remove_dir(dir) {
+    let name = descriptor_path(state).join(HANDOFF);
+    match fs::symlink_metadata(&name) {
+        Ok(named) if (named.dev(), named.ino()) == (meta.dev(), meta.ino()) => {}
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return match dir.metadata()?.nlink() {
+                0 => Ok(()),
+                _ => Err(error),
+            };
+        }
+        Err(error) => return Err(error),
+    }
+    match fs::remove_dir(&name) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -452,16 +558,39 @@ fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
     record_discarded(lock).map_err(|error| format!("the mappings file: {:?}", error.kind()))
 }
 
-/// `handed` writes `record` as the one mappings file of a fresh handoff directory inside the state directory `lock` holds, and returns that directory.
-fn handed(lock: &OwnerLock, record: &Mappings) -> Result<PathBuf, String> {
+fn handoff_held(lock: &OwnerLock) -> io::Result<Handoff> {
+    let state = (OpenOptions::new().read(true))
+        .custom_flags(libc::O_DIRECTORY)
+        .open(held_state(lock))?;
+    if let Some(stale) = handoff_opened(&state)? {
+        handoff_cleared_with(&state, &stale, &mount_root)?;
+    }
+    (DirBuilder::new().mode(0o700)).create(descriptor_path(&state).join(HANDOFF))?;
+    #[cfg(test)]
+    handing(Handing::Created);
+    let dir = handoff_opened(&state)?.ok_or(io::ErrorKind::NotFound)?;
+    handoff_admitted(&state, &dir)?;
+    #[cfg(test)]
+    handing(Handing::Held);
+    Ok(Handoff { state, dir })
+}
+
+#[cfg(test)]
+fn handing(point: Handing) {
+    HANDING.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook(point);
+        }
+    });
+}
+
+fn handed(lock: &OwnerLock, record: &Mappings) -> Result<Handoff, String> {
     let kind = |error: io::Error| format!("{:?}", error.kind());
-    let dir = lock.0.state_dir().join(HANDOFF);
-    handoff_cleared(&dir).map_err(kind)?;
-    (DirBuilder::new().mode(0o700).create(&dir)).map_err(kind)?;
-    let Err(unwritten) = record.write(&bind::mappings_path(&dir)) else {
-        return Ok(dir);
+    let handoff = handoff_held(lock).map_err(kind)?;
+    let Err(unwritten) = record.write(&bind::mappings_path(&handoff.anchored())) else {
+        return Ok(handoff);
     };
-    match handoff_cleared(&dir) {
+    match handoff_cleared(&handoff) {
         Ok(()) => Err(kind(unwritten)),
         Err(left) => Err(format!(
             "{}, and its removal: {}",
@@ -659,6 +788,10 @@ pub(crate) fn staging_refused(error: &io::Error) -> bool {
 
 pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
+}
+
+pub(crate) fn installed_unsynced(error: &io::Error) -> bool {
+    bind::Unsynced::of(error)
 }
 
 pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
@@ -918,7 +1051,7 @@ impl Binder {
     ///
     /// # Errors
     ///
-    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark, admission or resolution refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
+    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark, admission or resolution refusal returns before `handed` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
     pub(crate) fn release(
         &self,
         serial: &str,
@@ -935,13 +1068,13 @@ impl Binder {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
-        let state = lock.0.state_dir();
-        if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {
+        let state = held_state(&lock);
+        if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         let live = (self.host.shown(serial))
@@ -950,8 +1083,9 @@ impl Binder {
             let why = "release: the admitted serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
-        let dir = handed(&lock, &record)
+        let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
+        let dir = handoff.anchored();
         let copy = bind::mappings_path(&dir);
         let restoring = Restoring::of(&self.host, &admitted);
         let released = self.product_at(dir.clone(), restoring).release(&[]);
@@ -968,7 +1102,7 @@ impl Binder {
             true => discarded(&lock, &record),
             false => Ok(()),
         };
-        let cleared = handoff_cleared(&dir).map_err(|error| {
+        let cleared = handoff_cleared(&handoff).map_err(|error| {
             let kind = error.kind();
             format!("the handoff directory behind the product's release: {kind:?}")
         });
@@ -1030,6 +1164,15 @@ impl Resolved {
 }
 
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+pub(crate) fn eio_on(dir: &Path) -> Scripted {
+    let meta = fs::metadata(dir).unwrap();
+    Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: meta.dev(),
+        inode: meta.ino(),
+    }
+}
 
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";

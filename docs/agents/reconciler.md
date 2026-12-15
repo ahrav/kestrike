@@ -95,10 +95,33 @@ due volumes of which one names the omitted shard. A due volume that a tick
 does not read stays due until a tick reads it, also where a later listing
 states no layout for it: a volume whose read fails, each due volume of a
 tick whose store reads did not all answer or whose volume listing failed,
-and a volume whose attach record write by the loop returned an error. The
-loop's attach record write starts the volume's debt on its host at the
-write, whatever the write returns, so a write that commits behind a later
-read stays charged until the debt's evidence or its bound ends it. A
+and a volume whose attach record write by the loop returned an error
+behind which it can still commit, or met a record that an earlier write
+can have changed: a record that conflicts with the write, at the write's
+own read of it, or a version condition that the store refused. Behind
+either of those two answers the volume stays due and the loop starts no
+debt: the answer can be the commit of an attach record write that an
+earlier run of the service left pending, of which the new run holds no
+debt, and the restart read then reads the record again and charges the
+host its attach event names, by the rule it applies to every due volume.
+The loop's attach record write starts
+the volume's debt on its host at the write where it returns `Ok` or an
+error behind which it can still commit, so a write that commits behind a
+later read stays charged until the debt's evidence or its bound ends it.
+A write that sent nothing or
+that the store refused, behind a failed read of the record or a record
+that conflicts, leaves the debts as they stand. So does a write whose
+call ended before its first request byte, at the credential refresh or
+at the connect: the store client returns it as refused
+(`Refusal::Unsent`), and an error behind which a write can still commit
+is one whose request may have reached the store. The
+plan leaves that debt out where it places the same volume again, on the
+host the debt charges: a write that returned an error and did not commit
+keeps that host's slot for its retry, and every other attachment on the
+host counts the debt. The plan leaves the debt out for one retry: behind
+a second write that can commit, planned while the first debt charged, the
+volume's debt counts for its
+own placement as well, until the debt's evidence or its bound ends it. A
 write of a second reconciler that lands between two reads of one tick is
 charged at the next tick. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,

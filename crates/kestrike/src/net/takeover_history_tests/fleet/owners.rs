@@ -601,9 +601,13 @@ impl Fleet<'_> {
         );
         let gate = HostGate::qualified();
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+        let clock = match self.clock_clear == Some(at) && tenure.warm().is_some() {
+            true => crate::storage::portable::scripted::ScriptedClock::untrusted(),
+            false => crate::storage::portable::scripted::ScriptedClock::trusted(),
+        };
         let attachment = host::Attachment {
             storage: &grounds.storage,
-            clock: crate::storage::portable::scripted::ScriptedClock::trusted(),
+            clock,
             depth: DEPTH,
             tick: TICK,
         };
