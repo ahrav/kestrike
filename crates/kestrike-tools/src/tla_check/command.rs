@@ -5,26 +5,36 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::documents::emitted;
 use super::run::{
-    Java, LIMITS, Paths, at, check_interrupt, new_file, normalized, progress, read_limited,
-    run_with, string, strings,
+    Java, LIMITS, Paths, at, check_interrupt, normalized, progress, read_limited, run_with, string,
+    strings, write_with_close,
 };
 use super::{Case, PROFILES, RunFailure, cases, member};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
+use crate::host_stop::civil_from_days;
 use crate::json::{self, Integer, Object, Value};
 use crate::stream::{Unbuffered, writable};
 use crate::{process, python, temp_dir};
 
 const JAR_BOUND: u64 = 256 * 1024 * 1024;
 const VERSION_LIMIT: Duration = Duration::from_secs(60);
-const USAGE: &str = "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]";
-const HELP: &str = "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\n\nCheck finite models, reachable scenarios, and named fault-injection outcomes.\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --jar JAR\n  --workers WORKERS\n  --case SELECTED\n  --tier {pr,scheduled}\n                        Run only the cases of one profile; scheduled includes\n                        every pr case\n  --output OUTPUT       A new directory for inputs, logs, and results\n";
+macro_rules! usage {
+    () => {
+        "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]"
+    };
+}
+const USAGE: &str = usage!();
+const HELP: &str = concat!(
+    usage!(),
+    "\n\nCheck finite models, reachable scenarios, and named fault-injection outcomes.\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --jar JAR\n  --workers WORKERS\n  --case SELECTED\n  --tier {pr,scheduled}\n                        Run only the cases of one profile; scheduled includes\n                        every pr case\n  --output OUTPUT       A new directory for inputs, logs, and results\n"
+);
 
 const fn value(names: &'static [&'static str], check: crate::args::Check) -> Opt {
     Opt {
@@ -62,29 +72,50 @@ fn profile(text: &crate::text::Text) -> Result<(), String> {
 }
 
 struct Selection<'a> {
-    jar: &'a Path,
+    jar: PathBuf,
     workers: Integer,
     selected: Vec<&'a Case>,
-    output: Option<&'a Path>,
+    output: Option<PathBuf>,
+}
+
+enum Unselected {
+    Usage(String),
+    Lookup(RunFailure),
+}
+
+fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
+    let absent =
+        || Unselected::Usage("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar".to_owned());
+    let jar = values
+        .get("--jar")
+        .or_else(|| environ::get(environ, "TLA_TOOLS_JAR").map(OsString::as_os_str))
+        .map(pure)
+        .ok_or_else(absent)?;
+    match crate::ownership::is_file(&jar) {
+        Ok(true) => Ok(jar),
+        Ok(false) => Err(absent()),
+        Err(error) => Err(Unselected::Lookup(at(&jar)(error.into_error()))),
+    }
+}
+
+fn pure(path: &OsStr) -> PathBuf {
+    PathBuf::from(OsString::from_vec(crate::paths::pure_bytes(
+        path.as_bytes(),
+    )))
 }
 
 fn select<'a>(
     values: &'a Values,
     available: &'a [Case],
     environ: &'a Environ,
-) -> Result<Selection<'a>, String> {
-    let jar = values
-        .get("--jar")
-        .or_else(|| environ::get(environ, "TLA_TOOLS_JAR").map(OsString::as_os_str))
-        .map(Path::new)
-        .filter(|path| path.is_file())
-        .ok_or("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar")?;
+) -> Result<Selection<'a>, Unselected> {
+    let jar = jar(values, environ)?;
     let workers = match values.get("--workers") {
-        Some(value) => integer(&crate::text::Text::from_os(value))?,
+        Some(value) => integer(&crate::text::Text::from_os(value)).map_err(Unselected::Usage)?,
         None => Integer::from(8_u64),
     };
     if workers <= Integer::from(0_u64) {
-        return Err("--workers must be positive".to_owned());
+        return Err(Unselected::Usage("--workers must be positive".to_owned()));
     }
     let names = values.all("--case");
     let unknown = names
@@ -97,10 +128,10 @@ fn select<'a>(
         .filter_map(|name| name.to_str())
         .collect::<BTreeSet<_>>();
     if !unknown.is_empty() {
-        return Err(format!(
+        return Err(Unselected::Usage(format!(
             "unknown cases: {}",
             python::repr(&strings(unknown))
-        ));
+        )));
     }
     let tier = values
         .get("--tier")
@@ -119,38 +150,81 @@ fn select<'a>(
         jar,
         workers,
         selected,
-        output: values.get("--output").map(Path::new),
+        output: values.get("--output").map(pure),
     })
 }
 
-fn output(path: Option<&Path>, environ: &Environ) -> io::Result<PathBuf> {
+fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure> {
     if let Some(path) = path {
-        let path = if path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            path
+        let create = || DirBuilder::new().mode(0o700).create(path);
+        let created = match create() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                made_parents(path)?;
+                create()
+            }
+            first => first,
         };
-        if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
-        }
-        DirBuilder::new().mode(0o700).create(path)?;
-        return path.canonicalize();
+        created.map_err(at(path))?;
+        return path.canonicalize().map_err(at(path));
     }
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    ["TMPDIR", "TEMP", "TMP"]
+    let parents = ["TMPDIR", "TEMP", "TMP"]
         .into_iter()
         .filter_map(|var| environ::get(environ, var))
         .filter(|value| !value.is_empty())
-        .map(Path::new)
+        .map(|value| pure(value))
         .chain([
-            Path::new("/tmp"),
-            Path::new("/var/tmp"),
-            Path::new("/usr/tmp"),
-            &here,
-        ])
-        .find_map(|parent| temp_dir::make_temp_dir("kestrike-tlc-", parent).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no usable temporary directory"))?
-        .canonicalize()
+            PathBuf::from("/tmp"),
+            PathBuf::from("/var/tmp"),
+            PathBuf::from("/usr/tmp"),
+            here,
+        ]);
+    let temporary = temporary(parents, |parent| {
+        temp_dir::make_temp_dir("kestrike-tlc-", parent)
+    })?;
+    temporary.canonicalize().map_err(at(&temporary))
+}
+
+fn made_parents(path: &Path) -> Result<(), RunFailure> {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    let created = match fs::create_dir(parent) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            made_parents(parent)?;
+            fs::create_dir(parent)
+        }
+        first => first,
+    };
+    match created {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && parent.is_dir() => Ok(()),
+        created => created.map_err(at(parent)),
+    }
+}
+
+fn temporary(
+    parents: impl IntoIterator<Item = PathBuf>,
+    mut make: impl FnMut(&Path) -> Result<PathBuf, temp_dir::TempDirError>,
+) -> Result<PathBuf, RunFailure> {
+    for parent in parents {
+        match make(&parent) {
+            Ok(made) => return Ok(made),
+            Err(temp_dir::TempDirError::Random(error)) => {
+                return Err(RunFailure::Step {
+                    step: "the draw of a temporary name".to_owned(),
+                    error,
+                });
+            }
+            Err(_) => {}
+        }
+    }
+    Err(at(Path::new("temporary output"))(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no usable temporary directory",
+    )))
 }
 
 fn timestamp(now: SystemTime) -> Result<String, RunFailure> {
@@ -167,15 +241,10 @@ fn timestamp(now: SystemTime) -> Result<String, RunFailure> {
             "the UTC year is out of range".to_owned(),
         ));
     }
-    let days = seconds.div_euclid(86_400) + 719_468;
+    let days =
+        i64::try_from(seconds.div_euclid(86_400)).expect("a day of the years 1 to 9999 fits i64");
     let seconds = seconds.rem_euclid(86_400);
-    let (era, day) = (days / 146_097, days % 146_097);
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let in_year = day - (365 * year + year / 4 - year / 100);
-    let march = (5 * in_year + 2) / 153;
-    let day = in_year - (153 * march + 2) / 5 + 1;
-    let month = (march + 2) % 12 + 1;
-    let year = year + era * 400 + i128::from(month <= 2);
+    let (year, month, day) = civil_from_days(days);
     let (hour, minute, second) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
     let micros = micros.rem_euclid(1_000_000);
     let fraction = if micros == 0 {
@@ -195,6 +264,7 @@ struct Facts<'a> {
     jar_bound: u64,
     version_limit: Duration,
     interrupt: Option<&'a process::Interrupt>,
+    close: fn(File) -> io::Result<()>,
 }
 
 fn runtime(facts: &Facts<'_>) -> Result<String, RunFailure> {
@@ -216,7 +286,7 @@ fn runtime(facts: &Facts<'_>) -> Result<String, RunFailure> {
             process::exit_code(status)
         )));
     }
-    normalized(log)
+    normalized(log, "java -version output")
 }
 
 fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
@@ -228,11 +298,13 @@ fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
     if !file.metadata().map_err(at(jar))?.is_file() {
         return Err(RunFailure::Invalid("the jar is no regular file".to_owned()));
     }
-    let bytes = read_limited(file, facts.jar_bound, "the jar")?;
+    let bytes = read_limited(file, facts.jar_bound, "the jar", at(jar))?;
     let manifest = member(&bytes, "META-INF/MANIFEST.MF")
         .map_err(|error| RunFailure::Invalid(error.to_string()))?;
-    let manifest =
-        String::from_utf8(manifest).map_err(|error| RunFailure::Decode(error.utf8_error()))?;
+    let manifest = String::from_utf8(manifest).map_err(|error| RunFailure::Decode {
+        name: "the jar's manifest".to_owned(),
+        error: error.utf8_error(),
+    })?;
     let jar_digest = python::hexdigest(&bytes);
     drop(bytes);
     let runtime = runtime(facts)?;
@@ -252,12 +324,10 @@ fn execute(
     err: &mut dyn Write,
 ) -> Result<(), RunFailure> {
     check_interrupt(facts.interrupt)?;
-    let evidence = output(selection.output, facts.environ).map_err(at(selection
-        .output
-        .unwrap_or(Path::new("temporary output"))))?;
+    let evidence = output(selection.output.as_deref(), facts.environ)?;
     let source = top.join("tla");
     let source = crate::paths::resolve(&source).map_err(at(&source))?;
-    let jar = crate::paths::resolve(selection.jar).map_err(at(selection.jar))?;
+    let jar = crate::paths::resolve(&selection.jar).map_err(at(&selection.jar))?;
     out.write_all(b"Evidence: ")
         .and_then(|()| out.write_all(evidence.as_os_str().as_encoded_bytes()))
         .map_err(RunFailure::Stream)?;
@@ -286,19 +356,26 @@ fn execute(
     summary.insert("results", Value::Array(results));
     let mut bytes = json::indented_in_order(&Value::Object(summary));
     bytes.push('\n');
+    #[cfg(test)]
+    tests::encoded();
     check_interrupt(facts.interrupt)?;
-    if let Err(error) = new_file(&evidence.join("results.json"), bytes.as_bytes()) {
-        if matches!(ran, Err(RunFailure::Stream(_))) {
+    let published = write_with_close(
+        &evidence.join("results.json"),
+        bytes.as_bytes(),
+        facts.close,
+    );
+    match (ran, published) {
+        (Err(stream @ RunFailure::Stream(_)), Err(error)) => {
             progress(err, &format!("tla-check: {error}"))?;
-            return ran;
+            Err(stream)
         }
-        if let Err(ref case) = ran {
+        (Err(case), Err(error)) => {
             progress(err, &format!("tla-check: {case}"))?;
+            Err(error)
         }
-        return Err(error);
+        (Ok(()), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Ok(()), Ok(())) => progress(out, &format!("All {count} expected outcomes verified.")),
     }
-    ran?;
-    progress(out, &format!("All {count} expected outcomes verified."))
 }
 
 fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
@@ -416,16 +493,17 @@ fn command(
         Parsed::Help(text) => return emitted(out, text.as_bytes(), 0),
         Parsed::Refused { code, text } => return emitted(err, text.as_bytes(), code),
     };
-    let selection = match select(&values, facts.available, facts.environ) {
-        Ok(selection) => selection,
-        Err(error) => {
+    let ran = match select(&values, facts.available, facts.environ) {
+        Ok(selection) => execute(top, &selection, facts, out, err),
+        Err(Unselected::Usage(error)) => {
             let Parsed::<()>::Refused { code, text } = reader.refuse(error) else {
                 unreachable!("a usage fault always returns Refused");
             };
             return emitted(err, text.as_bytes(), code);
         }
+        Err(Unselected::Lookup(error)) => Err(error),
     };
-    match execute(top, &selection, facts, out, err) {
+    match ran {
         Ok(()) => 0,
         Err(RunFailure::Stream(_)) => 120,
         Err(RunFailure::Interrupted(signal)) => {
@@ -477,6 +555,7 @@ fn run_at(
         jar_bound: JAR_BOUND,
         version_limit: VERSION_LIMIT,
         interrupt: Some(&process::INTERRUPT),
+        close: crate::fixtures::close,
     };
     let code = command(
         top,
