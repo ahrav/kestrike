@@ -10,7 +10,8 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use super::evidence::{named, opened, read_once, read_open};
 use super::fault::Fault;
@@ -115,6 +116,10 @@ pub fn enveloped_fields() -> Enveloped {
 
 /// The directory of the committed install records, below the top level.
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
+
+/// [`record_name`] rejects an `install` of more than `PATH_MAX` bytes ahead of every file-system
+/// lookup.
+const INSTALL_BYTES: usize = libc::PATH_MAX as usize;
 
 /// A line of an install record that starts with one of these states the lineage of the controlled
 /// native build.
@@ -331,12 +336,22 @@ pub fn basis_gaps(
 /// `lineage_gaps` returns why the envelope's `native.lineage` is not the identity of the
 /// committed install record the envelope's `install` names: the SHA-256 of the record's bytes
 /// where a line of the record starts with one of [`LINEAGE_LINES`], and `unrecorded` where none
-/// does. An envelope with no `native.lineage`, or a null one, gives no gap. The record is the
-/// name joined to the resolved `top` and resolved, and it must be a regular file directly under
-/// [`INSTALLS`] of that top level, which must resolve to itself, so a link on the way moves no
-/// record out of the checkout. The name as the envelope spells it, below the top level, must be
-/// an entry of [`INSTALLS`], and the read walks that name from the resolved top with no link
-/// followed. The record is read once: the lines and the digest are of the same bytes.
+/// does. An envelope with no `native.lineage`, or a null one, gives no gap.
+///
+/// The record's name below the top level is [`INSTALLS`] and one entry's name. A relative
+/// `install` is that name. An absolute `install` is that name behind the resolved `top`, or
+/// behind the working directory joined to `top` as the caller spells `top`. Before any
+/// file-system lookup, [`record_name`] checks the [`INSTALL_BYTES`] limit and requires the suffix
+/// [`INSTALLS`] followed by a single entry name. After validating the prefix, `lineage_gaps`
+/// resolves the record's name against the resolved `top`. The record must resolve to a regular
+/// file directly under [`INSTALLS`] of the resolved `top`, and that [`INSTALLS`] directory must
+/// resolve to itself. These checks confine accepted records to the checkout's [`INSTALLS`]
+/// directory. The read opens each component of the record's name with `O_NOFOLLOW`, from the
+/// resolved `top`. The record is read once: the lines and the digest are of the same bytes.
+///
+/// The caller keeps every other writer out of the tree of `top` during the call. The read holds
+/// each directory of the record's name open, and a directory that a writer renames during the
+/// read keeps resolving its entries at its new place.
 ///
 /// # Errors
 ///
@@ -346,6 +361,22 @@ pub fn basis_gaps(
 /// of the spelled name, and a `UnicodeDecodeError` fault for a record that is no UTF-8.
 pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
     lineage_gaps_with(envelope, top, || {})
+}
+
+fn record_name(install: &OsStr) -> Option<(PathBuf, PathBuf)> {
+    if install.len() > INSTALL_BYTES {
+        return None;
+    }
+    let named = spelled(Path::new(install));
+    let below = Path::new(INSTALLS).join(named.file_name()?);
+    if !named.ends_with(&below) {
+        return None;
+    }
+    let mut ahead = named.as_path();
+    for _ in below.components() {
+        ahead = ahead.parent()?;
+    }
+    (named.is_absolute() || ahead.as_os_str().is_empty()).then(|| (ahead.to_owned(), below))
 }
 
 /// `lineage_gaps_with` judges as [`lineage_gaps`] does and runs `step` once, between the checks
@@ -370,31 +401,35 @@ pub(super) fn lineage_gaps_with(
                 text!("the install ", shown(install), " names no path"),
             )
         })?;
-    let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
-    let root = resolved(top)?;
-    let installs = root.join(INSTALLS);
-    let record = resolved(&root.join(&name))?;
-    let committed = resolved(&installs)? == installs
-        && record.parent() == Some(installs.as_path())
-        && std::fs::metadata(&record).is_ok_and(|entry| entry.is_file());
-    // The name the envelope spells, below the top level, is the name the read walks, so the read
-    // refuses a link at each of its components and reaches the record by no alias.
-    let named_as = spelled(Path::new(&name));
-    let below = named_as
-        .strip_prefix(&root)
-        .or_else(|_| named_as.strip_prefix(spelled(top)))
-        .unwrap_or(&named_as);
-    let direct = committed && below.parent() == Some(Path::new(INSTALLS));
-    if !direct {
-        return Ok(vec![text!(
+    let gap = || {
+        vec![text!(
             "the envelope names install ",
             shown(install),
             ", no committed record under ",
             *INSTALLS
-        )]);
+        )]
+    };
+    let Some((ahead, below)) = record_name(&name) else {
+        return Ok(gap());
+    };
+    let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
+    let root = resolved(top)?;
+    if ahead.is_absolute() && ahead != root {
+        let here = std::env::current_dir().map_err(|error| Fault::system(top, &error))?;
+        if ahead != spelled(&here.join(top)) {
+            return Ok(gap());
+        }
+    }
+    let installs = root.join(INSTALLS);
+    let record = resolved(&root.join(&below))?;
+    let committed = resolved(&installs)? == installs
+        && record.parent() == Some(installs.as_path())
+        && std::fs::metadata(&record).is_ok_and(|entry| entry.is_file());
+    if !committed {
+        return Ok(gap());
     }
     step();
-    let bytes = read_once(&root, below, READ_LIMIT)?;
+    let bytes = read_once(&root, &below, READ_LIMIT)?;
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;
