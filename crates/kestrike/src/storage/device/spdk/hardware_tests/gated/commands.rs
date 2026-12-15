@@ -163,6 +163,21 @@ impl crate::bind::Metadata for Unanswered {
     }
 }
 
+/// The local source of a gated tenure over `lock`: it reads the state directory's record under the binding
+/// [`local_binding`] gives and the key of the demanded pair.
+pub(crate) fn local_records<'r>(
+    lock: &'r crate::bind::OwnerLock,
+    records: &Records<'r>,
+) -> crate::bind::FreshRecords<'r> {
+    crate::bind::FreshRecords {
+        lock,
+        host: records.host,
+        metadata: records.metadata,
+        binding: local_binding(lock),
+        key: demanded().key,
+    }
+}
+
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
     let mappings = lock.mappings().ok();
     let volume = (mappings
@@ -390,13 +405,7 @@ fn tenure(
     let gated = Gated {
         ordinal,
         pair: demanded(),
-        local: crate::bind::FreshRecords {
-            lock: &lock.0,
-            host: records.host,
-            metadata: records.metadata,
-            binding: local_binding(&lock.0),
-            key: demanded().key,
-        },
+        local: local_records(&lock.0, records),
         shape,
         pattern,
         seed: exercise.seed,
