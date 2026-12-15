@@ -486,10 +486,12 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     refused with the cause `saved` or `limit`, which no host read shows or rules out;
   - beside an inconsistent report, and for an uncorrelated alarm, whose refusal and counts are unread, the causes of
     the other refusals as well: a slot unit or a suffix block unread, which the warm stage refuses ahead of the
-    clock's verdict, as `unreadable` where the slot's verdict refuses nothing, and the causes of each other label the
-    `load-refused` row's condition names (`limits`, `memory`, `bounds`, `key`, `slot`, `overlap`, `units`, `entries`,
-    `stale-write`, `unreadable`, `other-encoding`), none of which a host read shows or rules out. The record names
-    each with the fields that differ or, for an uncorrelated alarm, with the words that the label is unread.
+    clock's verdict as `unreadable` in two cases, where the slot's verdict refuses nothing, and where that verdict
+    refuses `entries` or `units` by a rule of the final set, the slot's entries and its suffix's together, beside a
+    suffix block unread; and the causes of each other label the `load-refused` row's condition names (`limits`,
+    `memory`, `bounds`, `key`, `slot`, `overlap`, `units`, `entries`, `stale-write`, `unreadable`, `other-encoding`),
+    none of which a host read shows or rules out. The record names each with the fields that differ or, for an
+    uncorrelated alarm, with the words that the label is unread.
 
   These reads show the host as it stands now and nothing of the reading the refused process took, so a read that
   passes rules out no clock cause: the clock's causes stay candidates, and so does a monotonic sample missing ahead of
