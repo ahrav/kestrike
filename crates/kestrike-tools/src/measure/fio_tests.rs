@@ -2371,6 +2371,75 @@ fn a_byte_paced_split_inside_its_byte_band_is_refused_for_requests_outside_their
 }
 
 #[test]
+fn a_byte_paced_split_is_judged_at_each_bound_of_its_request_cap_and_refused_one_request_past_it() {
+    let (workload, capped) = capped_split();
+    for (job, side, bytes, low, high) in [
+        ("read", "read", 411_648_000u128, 5938u128, 6062u128),
+        ("write", "write", 20_582_400, 295, 305),
+    ] {
+        let judged = |output: &str, requests: u128| {
+            let output = moved(output, job, side, requests, bytes);
+            judge(&workload, output.as_bytes()).map(|verdict| verdict.lines().len())
+        };
+        for requests in [low, high] {
+            assert_eq!(
+                judged(&capped, requests),
+                Ok(7),
+                "{job} at {requests} requests"
+            );
+        }
+        assert_eq!(
+            judged(&capped, low - 1),
+            Err(Refusal::UnderRequests(job.to_owned(), low - 1, 30, low)),
+            "{job} one request below 99 percent of its cap less two requests"
+        );
+        let over = Refusal::OverRequests(job.to_owned(), high + 1, 30_001, high);
+        assert_eq!(
+            judged(&capped, high + 1),
+            Err(over.clone()),
+            "{job} one request above 101 percent of its cap and two requests"
+        );
+        let doubled = whole(&capped, job, "job_runtime", 60_002);
+        let doubled = member(&doubled, job, side, "runtime", 60_003);
+        let doubled = moved(&doubled, job, side, high + 1, bytes);
+        let doubled = stalled(&doubled, job, side, 31_000_000_000);
+        assert_eq!(
+            judge(&workload, doubled.as_bytes()).map(|verdict| verdict.lines().len()),
+            Err(over),
+            "{job} with both runtimes doubled behind a request of 31 s: the window ends at the \
+             section's seconds and 1 ms"
+        );
+    }
+}
+
+#[test]
+fn a_byte_rate_gives_back_the_request_rate_it_was_derived_from() {
+    let splits: [&[(u128, u128)]; 4] = [
+        &[(4096, 100)],
+        &[(4096, 1), (8192, 99)],
+        &[(8192, 34), (12_288, 33), (1_048_576, 33)],
+        &[(8192, 50), (16_384, 25), (241_664, 25)],
+    ];
+    for split in splits {
+        for requests in [1u128, 2, 3, 7, 13, 60, 200, 1200, 999_999, 1_000_000] {
+            let bytes = byte_rate(split, requests);
+            assert_eq!(
+                super::request_rate(split, bytes),
+                requests,
+                "{split:?} at {requests} requests a second"
+            );
+        }
+    }
+    let rounded = splits[2];
+    assert_eq!(byte_rate(rounded, 13), 4_587_316);
+    assert!(
+        4_587_316 * 100 > 13 * super::weighted(rounded),
+        "rounded up"
+    );
+    assert_eq!(super::request_rate(rounded, 4_587_315), 12);
+}
+
+#[test]
 fn a_split_of_multiples_of_its_least_block_moves_whole_least_blocks() {
     let workload = weights("8192, 16384", "1, 1");
     assert_eq!(fit(&workload), Ok(()));

@@ -84,8 +84,8 @@ read is capped at requests_per_second, read-large at the share of that rate its 
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
 request a second; a section runs below its cap where the device is slower. Every rated section with
 a size split, read and write, is paced in bytes, at its request cap times the split's weighted mean
-size rounded up, so the cap is a nominal request rate: the sizes drawn, the rounding and the device
-decide any one second's requests. read-rate and write-rate
+size rounded up. The sizes drawn decide how many requests carry those bytes, and measure-judge fio
+holds that count to the request cap by a rule below. read-rate and write-rate
 run with no cap. The two write sections of a split of several sizes hold randseed=137, so a pass
 that begins again continues the draw of sizes where the pass before it ended.
 In a job with a size split a block of L bytes starts only at an offset up to span - L; offsets past
@@ -106,6 +106,9 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   sizes, one block for a byte rate over one size, and one request for a rate in requests. The
   under-rate bound refuses nothing where rate times seconds is below its slack, which is two
   largest blocks for a split of several sizes;
+- a section paced in bytes whose requests (total_ios) are above its request cap plus 1 percent and
+  its slack over that window, or below its request cap less 1 percent and its slack over its
+  seconds. That slack is two requests for a split of several sizes and one request for one size;
 - a timed job whose job_runtime is below its seconds less 1 ms, or above them by more than its
   driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
   seconds;

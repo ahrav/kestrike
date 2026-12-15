@@ -696,12 +696,19 @@ fn the_usage_text_states_byte_pacing_for_every_rated_section_with_a_size_split()
     let cap = "each cap rounded up to at least one request a second; a section runs below its cap \
                where the device is slower.";
     let paced = "Every rated section with a size split, read and write, is paced in bytes, at its \
-                 request cap times the split's weighted mean size rounded up, so the cap is a \
-                 nominal request rate: the sizes drawn, the rounding and the device decide any one \
-                 second's requests.";
+                 request cap times the split's weighted mean size rounded up. The sizes drawn \
+                 decide how many requests carry those bytes, and measure-judge fio holds that \
+                 count to the request cap by a rule below.";
     let behind = format!("{cap} {paced} read-rate and write-rate run with no cap.");
     assert_eq!(flat.matches(paced).count(), 1, "{paced}: {text}");
     assert_eq!(flat.matches(&behind).count(), 1, "{behind}: {text}");
+    let held = "- a section paced in bytes whose requests (total_ios) are above its request cap \
+                plus 1 percent and its slack over that window, or below its request cap less 1 \
+                percent and its slack over its seconds. That slack is two requests for a split of \
+                several sizes and one request for one size; - a timed job whose job_runtime";
+    let rated = "which is two largest blocks for a split of several sizes;";
+    let rules = format!("{rated} {held}");
+    assert_eq!(flat.matches(&rules).count(), 1, "{rules}: {text}");
 }
 
 const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a targets file can take. In order, it reads \

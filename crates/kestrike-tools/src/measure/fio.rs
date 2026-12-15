@@ -214,9 +214,19 @@ fn at_least_one(numerator: u128, denominator: u128) -> u128 {
     numerator.div_ceil(denominator).max(1)
 }
 
+fn weighted(split: &[(u128, u128)]) -> u128 {
+    split.iter().map(|(size, percent)| size * percent).sum()
+}
+
 fn byte_rate(split: &[(u128, u128)], requests: u128) -> u128 {
-    let bytes: u128 = split.iter().map(|(size, percent)| size * percent).sum();
-    (requests * bytes).div_ceil(PERCENT)
+    (requests * weighted(split)).div_ceil(PERCENT)
+}
+
+/// `request_rate` returns the request rate that `byte_rate` turned into `bytes` over `split`.
+/// `byte_rate` rounds up by less than one byte a second and each size is at least `BLOCK` bytes,
+/// so the quotient rounds down to that rate.
+fn request_rate(split: &[(u128, u128)], bytes: u128) -> u128 {
+    bytes * PERCENT / weighted(split)
 }
 
 fn jobs(workload: &Workload) -> Vec<Job> {
@@ -490,6 +500,10 @@ pub enum Refusal {
     NoBytes(String),
     OverRate(String, u128, u128, u128, &'static str),
     UnderRate(String, u128, u128, u128, &'static str),
+    /// A job paced in bytes whose requests break a bound of its request cap: the job, its
+    /// requests, the window in milliseconds or the seconds, and the bound.
+    OverRequests(String, u128, u128, u128),
+    UnderRequests(String, u128, u128, u128),
     Jobs(usize, usize),
     Name(usize),
     Error(String),
@@ -570,6 +584,14 @@ impl fmt::Display for Refusal {
             Refusal::UnderRate(job, count, seconds, limit, unit) => write!(
                 f,
                 "job {job}: {count} {unit} in {seconds} s are below {limit}, its rate less 1 percent and its slack"
+            ),
+            Refusal::OverRequests(job, count, window, limit) => write!(
+                f,
+                "job {job}: {count} requests in {window} ms are above {limit}, its request cap plus 1 percent and its slack"
+            ),
+            Refusal::UnderRequests(job, count, seconds, limit) => write!(
+                f,
+                "job {job}: {count} requests in {seconds} s are below {limit}, its request cap less 1 percent and its slack"
             ),
             Refusal::Jobs(count, expected) => {
                 write!(f, "jobs: {count} jobs where the job file holds {expected}")
@@ -784,6 +806,13 @@ fn most(slack: u128, rate: u128, runtime: u128) -> Option<u128> {
     let bound = rate.checked_mul(101)?.checked_mul(runtime)?;
     let bound = bound.checked_add(slack.checked_mul(100_000)?)?;
     Some(bound / 100_000)
+}
+
+/// `lowest` returns the lower bound on the count over `seconds` at `rate` units a second,
+/// allowing 1 percent plus `slack` units.
+fn lowest(slack: u128, rate: u128, seconds: u128) -> u128 {
+    let bound = rate.saturating_mul(99).saturating_mul(seconds);
+    bound.div_ceil(100).saturating_sub(slack)
 }
 
 /// `mean` reads `lat_ns.mean` in the form fio prints, digits, a point and `MEAN_DECIMALS` digits,
@@ -1083,10 +1112,13 @@ fn judged(
                 return Err(Refusal::Sync(job.name.clone()));
             }
         }
-        let (rate, count, unit, slack) = match (number("rate"), number("rate_iops")) {
-            (Some(rate), _) if sizes.len() > 1 => (rate, bytes, "bytes", 2 * largest),
-            (Some(rate), _) => (rate, bytes, "bytes", largest),
-            (None, Some(rate)) => (rate, requests, "requests", 1),
+        let blocks = if sizes.len() > 1 { 2 } else { 1 };
+        let (rate, count, unit, slack, cap) = match (number("rate"), number("rate_iops")) {
+            (Some(rate), _) => {
+                let cap = request_rate(&sizes, rate);
+                (rate, bytes, "bytes", blocks * largest, Some(cap))
+            }
+            (None, Some(rate)) => (rate, requests, "requests", 1, None),
             (None, None) => continue,
         };
         let window = total.min(seconds * 1000 + 1);
@@ -1095,9 +1127,24 @@ fn judged(
         {
             return Err(Refusal::OverRate(name(), count, window, limit, unit));
         }
-        if (count + slack) * 100 < rate * 99 * seconds {
-            let limit = (rate * 99 * seconds).div_ceil(100).saturating_sub(slack);
+        let limit = lowest(slack, rate, seconds);
+        if count < limit {
             return Err(Refusal::UnderRate(name(), count, seconds, limit, unit));
+        }
+        // fio paces a byte rate by issued bytes, so the drawn sizes decide a section's requests.
+        // The request-count bounds use the same 1 percent tolerance as the byte-count bounds,
+        // with one request of slack for each block of byte slack.
+        let Some(cap) = cap else {
+            continue;
+        };
+        if let Some(limit) = most(blocks, cap, window)
+            && requests > limit
+        {
+            return Err(Refusal::OverRequests(name(), requests, window, limit));
+        }
+        let limit = lowest(blocks, cap, seconds);
+        if requests < limit {
+            return Err(Refusal::UnderRequests(name(), requests, seconds, limit));
         }
     }
     if let Mode::Shape(devices) = mode {
