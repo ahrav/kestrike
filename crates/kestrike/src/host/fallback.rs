@@ -124,9 +124,10 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
 /// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
-/// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)`, the two results that follow
-/// the client's adoption of the committed clear, records the refusal, the cause and the dropped tenure in
-/// `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a refused load and its cause.
+/// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause
+/// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a refused load and
+/// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
+/// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
