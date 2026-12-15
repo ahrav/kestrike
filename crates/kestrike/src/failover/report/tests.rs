@@ -779,7 +779,16 @@ fn assert_labels_match(contract: &Value) {
             .map(|label| label.as_str().unwrap())
             .collect();
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
+        let code_of = |table: &str, label: &str| {
+            let listed = contract["labels"][table].as_array().unwrap();
+            let at = listed.iter().position(|named| named == label).unwrap();
+            let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
+            (at + first) as u8
+        };
         for code in 0..=255u8 {
+            let listed = usize::from(code)
+                .checked_sub(first)
+                .and_then(|at| labels.get(at).copied());
             let mut bytes = base.clone();
             if field == "load_cause" {
                 // The cause stands in bits 3 and 4 of the flags byte beside a refusal.
@@ -811,34 +820,14 @@ fn assert_labels_match(contract: &Value) {
                 bytes[ENTRY + 196] = 24;
             }
             if field == "withdrawal"
-                && usize::from(code)
-                    .checked_sub(first)
-                    .and_then(|at| labels.get(at))
-                    .is_some_and(|label| ["unverified", "holder-volume"].contains(label))
+                && listed.is_some_and(|label| ["unverified", "holder-volume"].contains(&label))
             {
                 // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-                let serving = contract["labels"]["serving"].as_array().unwrap();
-                let withdrawn = serving
-                    .iter()
-                    .position(|label| label == "withdrawn")
-                    .unwrap();
-                let first = contract["label_first_code"]["serving"].as_u64().unwrap() as usize;
-                bytes[label_offset("serving")] = (withdrawn + first) as u8;
+                bytes[label_offset("serving")] = code_of("serving", "withdrawn");
                 bytes[label_offset("serving") + 1] &= !4;
             }
-            if field == "withdrawal"
-                && usize::from(code)
-                    .checked_sub(first)
-                    .and_then(|at| labels.get(at))
-                    .is_some_and(|label| *label == "holder-volume")
-            {
+            if field == "withdrawal" && listed == Some("holder-volume") {
                 // The fixture models the owner's reservation state during a record-basis tenure.
-                let code_of = |table: &str, label: &str| {
-                    let listed = contract["labels"][table].as_array().unwrap();
-                    let at = listed.iter().position(|named| named == label).unwrap();
-                    let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
-                    (at + first) as u8
-                };
                 bytes[ENTRY + 42..ENTRY + 56].fill(0);
                 bytes[label_offset("registrants")] = 0;
                 bytes[label_offset("hold")] = code_of("hold", "clear");
@@ -850,9 +839,6 @@ fn assert_labels_match(contract: &Value) {
                 bytes[ENTRY + 294] = u8::from(code == 5);
             }
             let decoded = Reader::default().accept(&retagged(bytes), key_of);
-            let listed = usize::from(code)
-                .checked_sub(first)
-                .and_then(|at| labels.get(at).copied());
             match (decoded, listed) {
                 (Ok(report), Some(label)) => {
                     assert_eq!(
@@ -3444,6 +3430,49 @@ fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
             );
             let refused = writer(1).seal(&state, &[invalid], 0, 0);
             assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+        }
+    }
+}
+
+#[test]
+fn a_holder_volume_entry_beside_each_reservation_report_field_decodes_as_it_stands() {
+    let (state, entries) = owner_serving();
+    let clean = record_basis(VolumeEntry {
+        withdrawal: Some(Withdrawal::HolderVolume),
+        flip: false,
+        ..entries[0]
+    });
+    let evidence = [
+        VolumeEntry {
+            report_age_us: entries[0].report_age_us,
+            ..clean
+        },
+        VolumeEntry {
+            own_records: entries[0].own_records,
+            ..clean
+        },
+        VolumeEntry {
+            registrants: entries[0].registrants,
+            ..clean
+        },
+    ];
+    for evidenced in evidence {
+        assert_ne!(
+            evidenced,
+            record_basis(evidenced),
+            "premise: the entry carries one reservation Report field"
+        );
+        for serving in [serving::State::Withdrawn, serving::State::Closed] {
+            let entry = VolumeEntry {
+                serving: Some(serving),
+                ..evidenced
+            };
+            let bytes = entry.encode().unwrap();
+            assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{entry:?}");
+            assert!(
+                writer(1).seal(&state, &[entry], 0, 0).is_ok(),
+                "the writer seals {entry:?}"
+            );
         }
     }
 }

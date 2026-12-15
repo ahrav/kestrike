@@ -1874,6 +1874,7 @@ struct Stepped {
     sample: u64,
     /// The naming read's send sample.
     named_at: u64,
+    outcome: crate::failover::serving::Outcome,
 }
 
 fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> Stepped {
@@ -1891,7 +1892,7 @@ fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> 
         world.clock.set(world.now() + 7);
         let before = owner.serving_window();
         let ahead = world.now() + (1 << 40);
-        owner.authority_event(event(ahead), world.now());
+        let outcome = owner.authority_event(event(ahead), world.now());
         let open = owner.record_window_open(world.now());
         let after = owner.serving_window();
         let withhold = owner.withhold();
@@ -1904,6 +1905,7 @@ fn stepped_ahead(event: impl FnOnce(u64) -> crate::failover::serving::Event) -> 
             after,
             sample: world.serving(),
             named_at,
+            outcome,
         }
     })
 }
@@ -1918,9 +1920,15 @@ fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_samp
         before: (start, _, _),
         after,
         sample,
+        outcome,
         ..
     } = stepped_ahead(|sent_at| Event::ReadFailed { sent_at });
     assert!(!open, "the failed read closes the window now");
+    assert_eq!(
+        outcome,
+        crate::failover::serving::Outcome::Stayed(crate::failover::serving::Reason::WindowClosed),
+        "the dispatcher returns the outcome of the expiry at the authority's sample"
+    );
     assert_eq!(
         failed_at,
         Some(sample),
@@ -1941,9 +1949,15 @@ fn an_expiry_sampled_past_the_authority_s_own_closes_the_window_at_that_sample()
         before: (start, _, _),
         after,
         sample,
+        outcome,
         ..
     } = stepped_ahead(|now| Event::Expire { now });
     assert!(!open, "the expiry closes the window now");
+    assert_eq!(
+        outcome,
+        crate::failover::serving::Outcome::Stayed(crate::failover::serving::Reason::WindowClosed),
+        "the expiry at the authority's sample closes the window"
+    );
     assert_eq!(
         after,
         (start, Some(sample), Some(sample)),

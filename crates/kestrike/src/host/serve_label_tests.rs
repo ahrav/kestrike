@@ -939,6 +939,30 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
         "{unenrolled:?}"
     );
     assert!(matches!(handless, Err(Exit::Held { .. })), "{handless:?}");
+    let named = shard_now(&world.store).1;
+    let later = ShardRecord {
+        attempts: named.attempts + 1,
+        label: label(LabelState::Committed, id),
+        ..named
+    };
+    let planted = crate::storage::store_tests::planted(&later);
+    let mut third = world.client();
+    let mut elsewhere = Renewal::new(&mut third);
+    elsewhere.enroll(Some(crate::host::recover::Enrollment::planted(
+        crate::storage::store_tests::client(&planted)
+            .read::<ShardRecord>(crate::storage::store::Key::Shard(later.shard))
+            .expect("the later tenure's read"),
+    )));
+    assert_eq!(
+        owner.volume_format_id(),
+        Some(id),
+        "premise: the later tenure's committed label carries the volume's own format ID"
+    );
+    let foreign = super::super::commit_label(&mut owner, Some(&mut elsewhere));
+    assert!(
+        matches!(foreign, Err(Exit::Held { .. })),
+        "a handle enrolled on a later tenure's committed label holds: {foreign:?}"
+    );
     assert_eq!(
         world.timed.writes.get(),
         requests,

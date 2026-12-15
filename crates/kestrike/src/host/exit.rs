@@ -23,9 +23,9 @@ pub enum Exit {
     /// `(g, owner, E)`. The holds are DEVICE-FAILURE-HOLD and RECORDED-HOLDER-HOLD. The process ends, and the next
     /// incarnation's sequence judges the records again. [`bring_up`](super::serve::bring_up) holds at the tenure's
     /// own `(g, owner, E)` when its bootstrap or replay ended short of `Live` with no flip request, a deposing status
-    /// included. When authority stands over a volume formatted by another build, `bring_up` parks [`Exit::Retire`].
-    /// `serve::short_of_live` returns [`Exit::Fault`] for `MetadataOutcome::ForeignFormat` under standing
-    /// record-basis authority.
+    /// included. For `MetadataOutcome::ForeignFormat` with `authority.state` outside `{State::Withdrawn,
+    /// State::Closed}`, `serve::short_of_live` returns [`Exit::Retire`] at the tenure's target, and [`Exit::Fault`]
+    /// where the authority's basis is `Basis::Record`.
     Held {
         recovery: Target,
     },

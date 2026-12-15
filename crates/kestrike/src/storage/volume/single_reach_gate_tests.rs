@@ -537,13 +537,13 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
                 rejected(Serving::Closed)
             ],
             "(state, outcome, window and state kept) of each own-holder Report: the record-basis dispatcher rejects \
-             every own-holder Report as unsupported in every state"
+             every own-holder Report as unsupported in each state past the crossing"
         );
     });
 }
 
 #[test]
-fn a_record_basis_dispatcher_rejects_an_own_holder_report_in_every_state() {
+fn a_record_basis_dispatcher_rejects_an_own_holder_report_in_each_state_past_the_crossing() {
     an_own_holder_report_is_rejected_in_each_state(dispatched);
 }
 

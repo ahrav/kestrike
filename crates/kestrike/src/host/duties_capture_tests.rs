@@ -1145,7 +1145,7 @@ fn retired_after_gets(
     };
     let (mut first, mut second, mut turns) = (None, None, 0);
     let (mut opened_at, mut durable_at_return, mut uncertified) = (None, None, None);
-    let mut returned_media = None;
+    let mut returned_units = None;
     let (mut after_gets, mut before, mut after, mut last) = (None, None, None, None);
     let (served, _) = stage.serve_until(
         |rounds, _, stop| {
@@ -1179,7 +1179,16 @@ fn retired_after_gets(
                 let freed = returned(&holders);
                 if freed {
                     durable_at_return = storage.with_suffix(|log| log.durable()).ok();
-                    returned_media = Some(media.borrow().to_vec());
+                    let start = opened_at.map(|(_, start, _)| start);
+                    returned_units = durable_at_return.zip(start).map(|(durable, start)| {
+                        let media = media.borrow();
+                        (start..durable)
+                            .map(|at| {
+                                let unit = block_unit(at) as usize * IO_UNIT;
+                                (at, media[unit..unit + IO_UNIT].to_vec())
+                            })
+                            .collect::<Vec<_>>()
+                    });
                 }
                 if freed || turns == 400 {
                     before = Some(holders);
@@ -1199,16 +1208,10 @@ fn retired_after_gets(
         },
     );
     assert_eq!(served.exit, Exit::Stopped);
-    let (session, start, lsn) = opened_at.expect("the suffix log read at the first step");
-    let suffix_blocks = match (durable_at_return, returned_media) {
-        (Some(durable), Some(media)) => (start..durable)
-            .map(|at| {
-                let unit = block_unit(at) as usize;
-                (at, block_records_at(&media, unit, session, at))
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let (session, _, lsn) = opened_at.expect("the suffix log read at the first step");
+    let suffix_blocks = (returned_units.into_iter().flatten())
+        .map(|(at, unit)| (at, block_records_at(&unit, 0, session, at)))
+        .collect();
     let retired = Retired {
         after_gets: after_gets.expect("the GETs ended"),
         first: first.expect("the open reached Opened"),
