@@ -102,8 +102,9 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     assert_eq!(memory.receive.report().free, 6);
     assert_eq!(memory.requests.slots(), 8);
     // Over the live view of `memory`, a budget one byte short is refused ahead of the view, and one that fits
-    // panics on the view's refusal with the budget unwritten and no table built: the bytes the thread
-    // allocates across the call stay below the table's, which dwarf the panic's own.
+    // panics on the pool's refusal with the budget unwritten and no table built. The same refusal on the pool
+    // alone, once the first has warmed the thread, gives the bytes the panic itself allocates, a backtrace's
+    // included; half the table's bytes is far more than two such panics differ by.
     let mut tight = EngineBudget::new(valid.charge() - 1);
     assert!(valid.initialize(&arena, &mut tight).is_err());
     assert_eq!(tight.used(), 0, "the charge is refused ahead of the view");
@@ -111,12 +112,24 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     wide.request_slots = MAX_REQUEST_SLOTS;
     let wide = wide.validate::<[u64; 128]>(&arena_config).expect("valid");
     let mut fits = EngineBudget::new(wide.charge());
-    let unbuilt = crate::instrument::allocated_bytes();
-    let again = AssertUnwindSafe(|| wide.initialize(&arena, &mut fits).is_ok());
-    let held = catch_unwind(again);
-    let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
-    assert!(held.is_err(), "a second view of the kind is refused");
-    assert!(built < wide.charge(), "no table precedes the refusal");
+    let panics = |call: &mut dyn FnMut()| {
+        let before = crate::instrument::allocated_bytes();
+        let panic = catch_unwind(AssertUnwindSafe(call)).expect_err("the view is refused");
+        let text = panic.downcast_ref::<String>().expect("the panic's text");
+        assert!(
+            text.ends_with("viewed once: InUse"),
+            "the pool refuses: {text}"
+        );
+        crate::instrument::allocated_bytes().wrapping_sub(before)
+    };
+    let pool =
+        &mut || drop(PacketPool::new(&arena, PoolKind::PacketReceive, 2).expect("viewed once"));
+    let (_warm, alone) = (panics(pool), panics(pool));
+    let built = panics(&mut || drop(wide.initialize(&arena, &mut fits)));
+    assert!(
+        built < alone + wide.charge() / 2,
+        "no table precedes the refusal"
+    );
     assert_eq!(fits.used(), 0, "a refused view leaves the budget");
     drop(memory);
 
