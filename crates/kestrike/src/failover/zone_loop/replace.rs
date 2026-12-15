@@ -167,7 +167,7 @@ use crate::failover::zone_loop::plan::{
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
-use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
 /// This loop's last provider call for one shard's replacement request: the attempt, the call's time, the
 /// count of the request's attempts that a call failed, by a `Failed` create or a confirming settling read of
@@ -276,6 +276,31 @@ impl<P: Provider> Provider for Sent<'_, P> {
             answer => answer,
         }
     }
+}
+
+/// `may_hold` treats `Ok` as a recorded attach and `StoreError::Unknown`, `Log` and `Regression` as a write that
+/// may have committed. Each of those answers starts the volume's debt on the write's host.
+fn may_hold<T>(written: &Result<T, ReconcileError>) -> bool {
+    let open = |error: &StoreError| {
+        matches!(
+            error,
+            StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
+        )
+    };
+    match written {
+        Ok(_) => true,
+        Err(ReconcileError::Store(error)) => open(error),
+        Err(_) => false,
+    }
+}
+
+/// `changed` identifies errors that show a mismatch with the attach write's expected volume record: `Conflict`
+/// and the store's refusal of the exact-version condition.
+fn changed(error: &ReconcileError) -> bool {
+    matches!(
+        error,
+        ReconcileError::Conflict | ReconcileError::Store(StoreError::Refused(Refusal::Condition))
+    )
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -668,7 +693,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), for a host `admits` admits on the tick's view. An
     /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). A write that returns `Ok`
     /// starts the host's debt (ATTACH-DEBT in `zone_loop::plan`).
-    /// A write that returns an error starts it too.
+    /// A write error also starts the host's debt if `may_hold` indicates the attach may have committed.
+    /// A write error that `may_hold` or `changed` admits keeps the volume due (`Memory::unread`): the volume
+    /// record may contain a committed attach event.
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -696,15 +723,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let written = self.reconciler.record_attach(volume, host, era);
-        let owed = (observed.shard, host);
-        self.survey.debts.owe(volume, owed, tick.now_us);
+        let held = may_hold(&written);
+        if held {
+            let (owed, max_us) = ((observed.shard, host), self.bounds.config().debt_max_us);
+            let times = (tick.surveyed_us, tick.now_us);
+            self.survey.debts.wrote(volume, owed, times, max_us);
+        }
         match written {
             Ok(_) => {
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
             Err(error) => {
-                self.survey.unread.insert(volume);
+                if held || changed(&error) {
+                    self.survey.unread.insert(volume);
+                }
                 (self.failed(error), None)
             }
         }

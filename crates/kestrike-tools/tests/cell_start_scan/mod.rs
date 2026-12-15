@@ -17,6 +17,7 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
 use scan::Start;
+use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
@@ -85,7 +86,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 24] = [
+const CREDITED: [&str; 26] = [
     "binding/held_log/tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log/tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
@@ -95,6 +96,8 @@ const CREDITED: [&str; 24] = [
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
     "device_tests.rs a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child run crate::exact_child",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
+    "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
+    "device_tests.rs written_where_another_directory_holds_the_roots_number unshare _quiet",
     "device_tests.rs a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory run crate::exact_child",
     "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
@@ -137,6 +140,8 @@ struct Rebound {
     globbed: bool,
 }
 
+/// `forwarded` returns `None` for a first argument spelled `r#quiet` because it compares path
+/// segments by raw spelling.
 fn forwarded(call: &syn::ExprCall) -> Option<&Ident> {
     let syn::Expr::Path(first) = call.args.first()? else {
         return None;
@@ -155,7 +160,7 @@ fn forwarded(call: &syn::ExprCall) -> Option<&Ident> {
 
 impl<'ast> Visit<'ast> for Rebound {
     fn visit_ident(&mut self, ident: &'ast Ident) {
-        if ident == "quiet" {
+        if ident.unraw() == "quiet" {
             self.named.push(ident.span().start());
         }
     }
@@ -192,6 +197,11 @@ fn tree(used: &syn::UseTree) -> String {
 
 fn through(word: &str) -> bool {
     matches!(word, "child" | "kept_threads" | "spawn_quiet")
+}
+
+fn unrawed(path: &syn::Path) -> Vec<String> {
+    let steps = path.segments.iter();
+    steps.map(|step| step.ident.unraw().to_string()).collect()
 }
 
 impl Through {
@@ -261,7 +271,7 @@ impl<'ast> Visit<'ast> for Through {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         let mut found = Vec::new();
         scan::idents(mac.tokens.clone(), &mut found);
-        let named = found.iter().map(|ident| ident.to_string());
+        let named = found.iter().map(|ident| ident.unraw().to_string());
         let named = named.filter(|named| through(named));
         let function = &self.function;
         self.paths
@@ -277,8 +287,7 @@ impl<'ast> Visit<'ast> for Through {
     }
 
     fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
-        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
-        let steps: Vec<String> = steps.collect();
+        let steps = unrawed(&path.path);
         if steps.iter().any(|step| step == "child") {
             let path = format!("{} type {}", self.function, steps.join("::"));
             self.paths.push(path);
@@ -288,8 +297,7 @@ impl<'ast> Visit<'ast> for Through {
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         let quiet = std::mem::take(&mut self.quiet);
-        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
-        let steps: Vec<String> = steps.collect();
+        let steps = unrawed(&path.path);
         if steps.split_last().is_some_and(|(last, module)| {
             last == "spawn_quiet" || module.iter().any(|step| step == "child")
         }) {
@@ -307,6 +315,8 @@ fn read(text: &str) -> Vec<String> {
         .iter()
         .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit));
     let file = syn::parse_file(text).unwrap_or_else(|error| panic!("{error}"));
+    // Only a top-level function spelled `quiet` sets `Through::module` to `true`; `fn r#quiet` has
+    // a distinct spelling.
     let quiet = |item: &syn::Item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "quiet");
     let mut through = Through {
         module: file.items.iter().any(quiet),
@@ -351,7 +361,7 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
     assert_eq!(read(&text), expected);
     assert_eq!(read(rows::SPAWNER), expected);
     let mut failed = Vec::new();
-    for (held, planted, gained, dropped) in rows::SPAWNER_PLANTS {
+    for (row, (held, planted, gained, dropped)) in rows::SPAWNER_PLANTS.into_iter().enumerate() {
         let planted = rows::SPAWNER.replacen(held, planted, 1);
         let mut added = read(&planted);
         let mut lost = Vec::new();
@@ -363,7 +373,8 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         }
         if planted == rows::SPAWNER || added != [gained] || lost != dropped {
             failed.push(format!(
-                "the plant of {gained}: gained {added:?}, lost {lost:?}"
+                "plant {}, the plant of {gained}: gained {added:?}, lost {lost:?}",
+                row + 1
             ));
         }
     }

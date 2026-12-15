@@ -3,8 +3,8 @@
 Runs of record made by the Python harness before the import of 26 November 2026: the
 twelve pairs retired on 12 December 2026 and the three pairs of `ks-escape-2075` retired
 on 13 December 2026 (`chaos/loop/stops/scenario-rows-1210.md`,
-`chaos/loop/stops/escape-pairs-1210.md`). Owner: the lead of #1613. Status: open. A
-review of the remake's commit found the difference, and the helper session of #1613
+`chaos/loop/stops/escape-pairs-1210.md`). Owner: the lead of cells-start-scan-parses. Status: open. A
+review of the remake's commit found the difference, and the helper session of cells-start-scan-parses
 that made the runs again reproduced it. The answer of the owner's delegate of
 13 December 2026 at 04:50 UTC, recorded outside the repository, asks for this finding
 and says that the retirement of the pairs does not close it.

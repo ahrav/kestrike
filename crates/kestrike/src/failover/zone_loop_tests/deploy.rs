@@ -44,7 +44,7 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, RequestKey, Sequence, decode};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::{ShardRecord, VolumeRecord, VolumeState};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
     Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome,
@@ -1218,8 +1218,8 @@ fn another_host_s_entry_naming_the_operation_stops_no_resend_to_the_owner() {
     assert_eq!(zone.unreleased(), 1);
 }
 
-#[test]
-fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
+/// After the first handoff request, the owner reports `Exited` for the same operation on shard 2.
+fn requests_sent(state: Option<VolumeState>) -> (usize, Vec<Result<(), Reason>>) {
     let mut zone = Zone::new();
     zone.open(100);
     zone.rebuild(Vec::new());
@@ -1234,6 +1234,7 @@ fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
             operation: ExitOperation::new([7; 16]).unwrap(),
             status: ExitStatus::Exited,
         }),
+        volume_state: state,
         ..entry(
             volume(2).as_str(),
             2,
@@ -1245,9 +1246,81 @@ fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
         zone.step();
     }
     let requests = zone.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].operation, requests[0].operation);
+    assert!(
+        requests
+            .iter()
+            .all(|sent| sent.operation == requests[0].operation)
+    );
     assert_eq!(zone.unreleased(), 1);
+    zone.publish();
+    let survey = zone.survey();
+    let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
+    (requests.len(), every.1)
+}
+
+#[test]
+fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
+    assert_eq!(requests_sent(Some(VolumeState::Retired)), (2, vec![Ok(())]));
+}
+
+#[test]
+fn an_owner_s_attached_volume_of_a_shard_the_directory_omits_withholds_the_resend() {
+    for state in [None, Some(VolumeState::Active)] {
+        let withheld = (1, vec![Err(Reason::Inventory)]);
+        assert_eq!(requests_sent(state), withheld, "{state:?}");
+    }
+}
+
+/// The owner resumes the handoff in place and then reports an active volume of a shard the directory omits: the
+/// gate withholds the retry and records `State::Held` with `Reason::Inventory`. The status writer seals the tick's
+/// zone part, and the status reader reads back the same pair.
+#[test]
+fn a_retry_refused_on_an_omitted_shard_s_volume_holds_and_seals_held_with_inventory() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Resumed(Resume::Deadline);
+    zone.step();
+    let resumed = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (resumed.state, resumed.reason),
+        (State::Held, Some(Reason::Resumed))
+    );
+    let record = zone.record();
+    zone.sibling = Some(VolumeEntry {
+        volume_state: Some(VolumeState::Active),
+        ..entry(
+            volume(2).as_str(),
+            2,
+            record.generation.get(),
+            record.attempts,
+        )
+    });
+    for _ in 0..3 {
+        zone.step();
+    }
+    let held = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::Inventory))
+    );
+    zone.publish();
+    let directory = Ok(zone.fixture.directory());
+    let tick = (zone.fixture.zone).tick(directory, &mut zone.fixture.world, zone.now_us);
+    let pair = (Some(State::Held), Some(Reason::Inventory));
+    assert_eq!((tick.part.gate_state, tick.part.gate_reason), pair);
+    let bytes = crate::failover::report::status::tests::sealed(std::slice::from_ref(&tick.part));
+    let accepted = crate::failover::report::status::StatusReader::default()
+        .accept(&bytes, crate::failover::report::status::tests::key_of)
+        .unwrap();
+    let zone_part = &accepted.zones[0];
+    assert_eq!((zone_part.gate_state, zone_part.gate_reason), pair);
+    assert_eq!(zone.requests().len(), 1);
 }
 
 #[test]
