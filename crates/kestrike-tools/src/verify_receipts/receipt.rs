@@ -1,10 +1,10 @@
 //! A lane's receipt is one JSON object derived from the lane's evidence directory and the
 //! committed inventory: the lane's completion, its selection verdict, the names its run executed
 //! and failed, its execution count, and the SHA-256 of every evidence file and committed file the
-//! judgment reads. [`build_receipt`] opens each file whose digest the receipt binds by name and
-//! rejects a symbolic link at the last component. The digests are of the files as they stand
-//! after the judgment's reads, so the caller keeps every other writer out of the evidence
-//! directory during the call.
+//! judgment reads. [`build_receipt`] opens each evidence file whose digest the receipt binds by
+//! its name below the evidence directory and rejects a symbolic link at that name. The digests
+//! are of the files as they stand after the judgment's reads, so the caller keeps every other
+//! writer out of the evidence directory during the call.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -216,7 +216,7 @@ fn exists(evidence: &Path, name: &str) -> Result<bool, Fault> {
 /// the name.
 fn bytes_of(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
     let path = named(evidence, name);
-    match opened(&path)? {
+    match opened(evidence, name)? {
         Some(file) => read_open(file, &path, READ_LIMIT).map(Some),
         None => Ok(None),
     }

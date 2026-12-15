@@ -271,6 +271,28 @@ fn campaigns(world: &World, edits: Edits<'_>) -> Refusals {
 }
 
 #[test]
+fn a_committed_input_behind_a_linked_directory_is_refused() {
+    let world = World::new("credit-linked-parent");
+    let outside = Scratch::new("credit-linked-outside");
+    assert_eq!(campaigns(&world, &[]), []);
+    let held = world.top.0.join("verification");
+    fs::rename(&held, outside.0.join("verification")).unwrap();
+    symlink(outside.0.join("verification"), &held).unwrap();
+    // The catalog's bytes stand at the committed name by path, through the link.
+    assert_eq!(
+        fs::read(world.top.0.join(COMMITTED)).unwrap(),
+        CATALOG.as_bytes()
+    );
+    assert_eq!(
+        campaigns(&world, &[]),
+        one(
+            "unbound-input",
+            &format!("{COMMITTED} changed since the receipt or is missing")
+        )
+    );
+}
+
+#[test]
 fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
     let world = World::new("credit-bound");
     assert_eq!(campaigns(&world, &[]), []);

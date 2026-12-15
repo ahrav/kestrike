@@ -365,15 +365,15 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
     let committed = resolved(&installs)? == installs
         && record.parent() == Some(installs.as_path())
         && std::fs::metadata(&record).is_ok_and(|entry| entry.is_file());
-    if !committed {
+    let Some(entry) = record.file_name().filter(|_| committed) else {
         return Ok(vec![text!(
             "the envelope names install ",
             shown(install),
             ", no committed record under ",
             *INSTALLS
         )]);
-    }
-    let bytes = read_once(&record, READ_LIMIT)?;
+    };
+    let bytes = read_once(&installs, entry, READ_LIMIT)?;
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;
@@ -613,7 +613,7 @@ fn is_zero(value: &Value) -> bool {
 /// [`READ_LIMIT`], and a `UnicodeDecodeError` fault where it is no UTF-8.
 pub(super) fn evidence_text(evidence: &Path, name: &str) -> Result<Option<String>, Fault> {
     let path = named(evidence, name);
-    let Some(file) = opened(&path)? else {
+    let Some(file) = opened(evidence, name)? else {
         return Ok(None);
     };
     String::from_utf8(read_open(file, &path, READ_LIMIT)?)

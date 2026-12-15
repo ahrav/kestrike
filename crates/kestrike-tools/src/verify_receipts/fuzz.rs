@@ -268,7 +268,7 @@ fn log(evidence: &Path, name: &str) -> Result<String, Fault> {
     if !ownership::is_file(&path)? {
         return Ok(String::new());
     }
-    let bytes = read_once(&path, FUZZ_LOG_BYTES)?;
+    let bytes = read_once(evidence, name, FUZZ_LOG_BYTES)?;
     Ok(String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }

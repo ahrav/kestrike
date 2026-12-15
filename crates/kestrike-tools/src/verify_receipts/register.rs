@@ -132,7 +132,7 @@ fn errno() -> *mut libc::c_int {
     }
 }
 
-fn c_name(name: &OsStr) -> io::Result<CString> {
+pub(super) fn c_name(name: &OsStr) -> io::Result<CString> {
     CString::new(name.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the name holds a NUL byte"))
 }
@@ -144,7 +144,7 @@ fn anchor(parent: Option<&File>) -> libc::c_int {
 /// `kind_at` returns the file type bits for `name` itself, including a symbolic link's own type.
 /// It resolves relative names from `parent` when supplied and from the working directory
 /// otherwise.
-fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
+pub(super) fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
     let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `name` is a NUL-terminated string and `status` a writable `stat`, both live for the
     // call, and the borrow of `parent` keeps its descriptor open across it; `fstatat` writes the
@@ -166,7 +166,7 @@ fn kind_at(parent: Option<&File>, name: &CStr) -> io::Result<libc::mode_t> {
 
 /// `open_at` opens `name` with `O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC` and `flags`. It resolves
 /// relative names from `parent` when supplied and from the working directory otherwise.
-fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+pub(super) fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags;
     // SAFETY: `name` is a NUL-terminated string live for the call, and the borrow of `parent` keeps
     // its descriptor open across it.

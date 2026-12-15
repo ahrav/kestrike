@@ -1,43 +1,141 @@
-//! A rule selects a file by name under the lane's evidence directory and reads it once. The open
-//! fails if the final path component is a symbolic link, and the bytes a rule judges are those of
-//! that one read.
+//! A rule selects a file by its name below a root directory that the caller supplies, and reads
+//! it once. The reader opens the root as the caller spells it and then each component of the name
+//! on the descriptor of the directory above it, with no link followed, so the file it reads
+//! stands inside the root's tree and the bytes a rule judges are those of that one read. A
+//! component that is a symbolic link is a fault that names it.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::fault::Fault;
+use super::register::{c_name, kind_at, open_at};
 use super::shared::{bounded_read, spelled};
+use crate::json::Text;
+use crate::text::text;
 
 pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
     spelled(&evidence.join(name))
 }
 
-/// `O_NOFOLLOW` makes `open` reject a symbolic link at the final path component. `O_NONBLOCK`
-/// makes the open of a FIFO return at once, and `O_NOCTTY` keeps a terminal at `path` from
-/// becoming the process's controlling terminal.
-fn open(path: &Path) -> io::Result<File> {
-    File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
+enum Unopened {
+    /// The symbolic link's path below the root.
+    Linked(PathBuf),
+    /// `open` rejects absolute names, names containing `..`, and names with zero normal
+    /// components.
+    Unnamed,
+    System(io::Error),
 }
 
-/// `opened` is the file [`open`] opens at `path`, or `None` where the open finds no entry there:
-/// `ENOENT`, or `ENOTDIR` for a path through a file.
+/// `entry` opens `part` on the open directory `folder` with [`open_at`] and `flags`, and repeats
+/// an open that a signal interrupts. `reached` is the entry's path below the root.
+///
+/// `O_NOFOLLOW` fails the open of a link with `ELOOP`. With `O_DIRECTORY` Linux fails it with
+/// `ENOTDIR`, as it fails the open of a file, and the entry's own status then tells the two apart.
+fn entry(
+    folder: &File,
+    part: &OsStr,
+    flags: libc::c_int,
+    reached: &Path,
+) -> Result<File, Unopened> {
+    let name = c_name(part).map_err(Unopened::System)?;
+    let error = loop {
+        match open_at(Some(folder), &name, flags) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => break error,
+        }
+    };
+    let linked = match error.raw_os_error() {
+        Some(libc::ELOOP) => true,
+        Some(libc::ENOTDIR) => kind_at(Some(folder), &name).is_ok_and(|kind| kind == libc::S_IFLNK),
+        _ => false,
+    };
+    Err(if linked {
+        Unopened::Linked(reached.to_owned())
+    } else {
+        Unopened::System(error)
+    })
+}
+
+/// `open` opens the file that `name` names below the directory `root`. It opens `root` in the
+/// form of [`spelled`], links followed, and then each component of `name` through [`entry`]: a
+/// directory with `O_DIRECTORY`, and the file with `O_NONBLOCK`, which makes the open of a FIFO
+/// return at once, and `O_NOCTTY`, which keeps a terminal from becoming the process's controlling
+/// terminal. Every open below `root` carries `O_NOFOLLOW`, so the file is an entry of `root`'s own
+/// tree. A `.` component names the directory it stands in.
+fn open(root: &Path, name: &Path) -> Result<File, Unopened> {
+    let mut parts = Vec::new();
+    for part in name.components() {
+        match part {
+            Component::Normal(part) => parts.push(part),
+            Component::CurDir => {}
+            _ => return Err(Unopened::Unnamed),
+        }
+    }
+    let Some((last, folders)) = parts.split_last() else {
+        return Err(Unopened::Unnamed);
+    };
+    let mut folder = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(spelled(root))
+        .map_err(Unopened::System)?;
+    let mut reached = PathBuf::new();
+    for part in folders {
+        reached.push(part);
+        folder = entry(&folder, part, libc::O_DIRECTORY, &reached)?;
+    }
+    reached.push(last);
+    entry(&folder, last, libc::O_NONBLOCK | libc::O_NOCTTY, &reached)
+}
+
+/// `fault` is the fault of the file `name` below `root` that [`open`] left unopened: an `OSError`
+/// `<path>: <the link's path below the root> is a symbolic link` for a linked component, a
+/// `ValueError` for a name that names no file below `root`, and the system fault of any other
+/// failed call, which names the whole path.
+fn fault(root: &Path, name: &Path, unopened: Unopened) -> Fault {
+    let path = spelled(&root.join(name));
+    match unopened {
+        Unopened::Linked(reached) => Fault::new(
+            "OSError",
+            text!(
+                *path,
+                ": ",
+                Text::from_os(reached.as_os_str()).repr(),
+                " is a symbolic link"
+            ),
+        ),
+        Unopened::Unnamed => Fault::new(
+            "ValueError",
+            text!(
+                Text::from_os(name.as_os_str()).repr(),
+                " names no file below ",
+                *spelled(root)
+            ),
+        ),
+        Unopened::System(error) => Fault::system(&path, &error),
+    }
+}
+
+/// `opened` is the file [`open`] opens at `name` below `root`, or `None` where the open finds no
+/// entry there: `ENOENT`, or `ENOTDIR` for a path through a file.
 ///
 /// # Errors
 ///
-/// `opened` returns a system fault for every other failed open, including when the final
-/// component is a symbolic link.
-pub(super) fn opened(path: &Path) -> Result<Option<File>, Fault> {
-    match open(path) {
+/// `opened` returns the fault of [`fault`] for every other failed open, including when a
+/// component of `name` is a symbolic link.
+pub(super) fn opened(root: &Path, name: impl AsRef<Path>) -> Result<Option<File>, Fault> {
+    match open(root, name.as_ref()) {
         Ok(file) => Ok(Some(file)),
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+        Err(Unopened::System(error))
+            if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) =>
+        {
             Ok(None)
         }
-        Err(error) => Err(Fault::system(path, &error)),
+        Err(unopened) => Err(fault(root, name.as_ref(), unopened)),
     }
 }
 
@@ -53,9 +151,11 @@ pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, 
 
 /// # Errors
 ///
-/// `read_once` returns a system fault if [`open`] fails, including when the final component is a
-/// symbolic link or no entry stands at `path`, and the fault of [`read_open`].
-pub(super) fn read_once(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
-    let file = open(path).map_err(|error| Fault::system(path, &error))?;
-    read_open(file, path, limit)
+/// `read_once` returns the fault of [`fault`] if [`open`] fails, including when a component of
+/// `name` is a symbolic link or no entry stands at `name` below `root`, and the fault of
+/// [`read_open`].
+pub(super) fn read_once(root: &Path, name: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>, Fault> {
+    let name = name.as_ref();
+    let file = open(root, name).map_err(|unopened| fault(root, name, unopened))?;
+    read_open(file, &spelled(&root.join(name)), limit)
 }
