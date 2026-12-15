@@ -1,6 +1,6 @@
 //! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
 //!
-//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so a tenure planned for a count acknowledges that many fills with no refusal of its log for room.
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so a tenure planned for a count acknowledges that many fills with no refusal of its log for room. A capture pass that starts while the log's open block holds a record seals that block short: a plan counts one block more for each such pass.
 //! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
 
 use super::super::cell::ops::SHARDS;
@@ -15,7 +15,7 @@ use crate::storage::{
     EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
 };
 
-/// The bytes of a REMOVE body and of an INSERT body ahead of its extent words. A fill that replaces a member appends both in one REPLACE, the widest record of a fill. Working values: a case fills a tenure planned for a count of records with that many fills, replacements among them.
+/// The bytes of a REMOVE body and of an INSERT body ahead of its extent words, as the delta codec writes them. A fill that replaces a member appends both in one REPLACE, the widest record of a fill; a fill of a new key appends the INSERT alone. Working values: a case holds [`blocks`] to the product's packing of REPLACE records.
 const REMOVE_BYTES: usize = 57;
 const INSERT_BYTES: usize = 72;
 
@@ -23,20 +23,20 @@ const INSERT_BYTES: usize = 72;
 const BLOCK_SPARE: usize = 10 + 2 * PART_HEADER;
 
 /// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. A working value.
-pub(crate) const FLUSH_NS: u64 = 1;
+const FLUSH_NS: u64 = 1;
 
 /// The blocks the tenure's log holds unwritten at once, the open one among them; an append past them is refused. A working value.
-pub(crate) const QUEUE_BLOCKS: usize = 64;
+const QUEUE_BLOCKS: usize = 64;
 
 /// The age of an unwritten block past which the log refuses an append, above the flush interval. A working value.
 const STALL_NS: u64 = 1 << 40;
 
-/// The extent words of the widest entry a fill of `shape` records: the rows the cell's layout counts for one key.
-fn extents(shape: &Shape) -> Result<usize, String> {
+/// One above the extent words of the widest entry a fill of `shape` records: the rows the cell's layout counts for one key.
+pub(super) fn extents(shape: &Shape) -> Result<usize, String> {
     Ok(shape.largest()?.div_ceil(EXTENT_PAYLOAD as usize) + 1)
 }
 
-/// The journal blocks that hold `records` records of fills of `shape`, each counted as a REPLACE of the widest entry, in blocks of the narrower of the two block encodings, and one block at the least.
+/// The journal blocks that hold `records` records of fills of `shape`, each counted as a REPLACE of [`extents`] extent words, in blocks of the narrower of the two block encodings that seal when they are full, and one block at the least.
 pub(crate) fn blocks(shape: &Shape, records: u64) -> Result<u64, String> {
     let record = PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?;
     let room = room_under(BlockWrite::Atomic).min(room_under(BlockWrite::Sealed)) - BLOCK_SPARE;
@@ -117,15 +117,19 @@ impl Planned {
         let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
-        let (bodies, metadata) = (
-            shape.classes.iter().map(|class| class.body),
-            shape.classes.iter().map(|class| class.metadata),
-        );
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
-            body_cap: bodies.max().unwrap_or(0),
-            metadata_cap: Some(metadata.max().unwrap_or(0)),
+            body_cap: (shape.classes.iter())
+                .map(|class| class.body)
+                .max()
+                .unwrap_or(0),
+            metadata_cap: Some(
+                (shape.classes.iter())
+                    .map(|class| class.metadata)
+                    .max()
+                    .unwrap_or(0),
+            ),
             lease_limit: 2 * shape.concurrency as usize + 16,
             object_rights: (shape.concurrency as usize + 1).max(8),
             reader_limit: 2,

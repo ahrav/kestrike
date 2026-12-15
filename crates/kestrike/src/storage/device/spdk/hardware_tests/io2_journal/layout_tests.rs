@@ -2,18 +2,20 @@
 
 use super::super::cell::ops::Class;
 use super::super::cell::owner::Shape;
-use super::layout::{FLUSH_NS, Planned, QUEUE_BLOCKS, blocks};
+use super::layout::{Planned, blocks, extents};
 use super::tenure_tests::shape;
 use crate::storage::IO_UNIT;
+use crate::storage::recovery::delta::{Cause, Record, identity_of};
+use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
 
-/// At the cell's thirty-two delta units the plan's layout is the cell's. At every other count it differs from the cell's in its prefix alone: the floor of the cell's slots, the journal blocks, and the rounding to a root block.
+/// At the cell's thirty-two delta units the plan's layout is the cell's. At every count the slots, slot units and entries are the cell's, and the prefix is the floor of the cell's slots, the journal blocks and the rounding to a root block.
 #[test]
 fn the_layout_is_the_cells_with_journal_blocks_in_the_place_of_its_delta_units() {
     let shape = shape();
     let standing = shape.layout().unwrap();
     assert_eq!(Planned::new(&shape, 32).unwrap().layout, standing);
     let floor = standing.units - Planned::new(&shape, 32).unwrap().journal();
-    for blocks in [1, 5, 33, 1000] {
+    for blocks in (1..=40).chain([1000]) {
         let plan = Planned::new(&shape, blocks).unwrap();
         let (layout, journal) = (plan.layout, plan.journal());
         let slots = (layout.slots, layout.slot_units, layout.entries);
@@ -33,28 +35,36 @@ fn the_layout_is_the_cells_with_journal_blocks_in_the_place_of_its_delta_units()
     assert_eq!(refused, "bytes: the metadata prefix fills the volume");
 }
 
-/// The suffix's opening reserves the layout's journal blocks in one step, the uncertified bound is as many, and the flush interval is above the age any block reaches on the tenure's clock.
+/// The suffix's opening reserves the layout's journal blocks in one step and the uncertified bound is as many. The flush value is 1, above the age any block reaches on the tenure's clock, and the log holds 64 blocks unwritten at the most.
 #[test]
 fn the_bounds_reserve_the_whole_journal_in_one_step() {
     let plan = Planned::new(&shape(), 40).unwrap();
     let (journal, bounds) = (plan.journal(), plan.bounds);
     assert_eq!((bounds.step, bounds.limits.uncertified), (journal, journal));
-    assert!(bounds.limits.bounded() && bounds.limits.flush_ns >= 1);
+    assert!(bounds.limits.bounded());
     let working = (bounds.limits.flush_ns, bounds.limits.queue_blocks);
-    assert_eq!(working, (FLUSH_NS, QUEUE_BLOCKS));
+    assert_eq!(working, (1, 64));
 }
 
-/// The blocks of a count of records grow with the count and hold at least one block, and a count whose bytes pass `u64` is refused.
+/// `blocks` is at or above the blocks the product's packer fills with that many REPLACE records of the entry it counts, under both block encodings, and above them by no more than a block and a tenth. A count of none takes one block, and a count whose bytes pass `u64` is refused.
 #[test]
-fn the_blocks_of_a_count_of_records_grow_with_the_count() {
+fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_them() {
     let shape = shape();
+    let entry = wide(0, 8, extents(&shape).unwrap());
+    let replace = Record::Replace {
+        old: identity_of(&entry),
+        cause: Cause::Evict,
+        new: entry,
+    };
+    for count in [1, 23, 24, 25, 120, 1000] {
+        let records = vec![replace.clone(); count];
+        let packed = packed(0, &records).len();
+        let packed = packed.max(packed_sectored(0, &records).len());
+        let planned = blocks(&shape, count as u64).unwrap() as usize;
+        let most = packed + 1 + packed / 10;
+        assert!((packed..=most).contains(&planned), "{planned} for {packed}");
+    }
     assert_eq!(blocks(&shape, 0), Ok(1));
-    assert_eq!(blocks(&shape, 1), Ok(1));
-    let (some, more) = (blocks(&shape, 1000).unwrap(), blocks(&shape, 2000).unwrap());
-    assert!(
-        some > 1 && (2 * some - 1..=2 * some).contains(&more),
-        "{some} {more}"
-    );
     assert!(blocks(&shape, u64::MAX).is_err());
 }
 

@@ -4,7 +4,7 @@
 //! - AS-THE-CELL: with no log open, a fill is acknowledged once its publication returned and the journal cell settled, as the cell's operations acknowledge it, so a sequence of gets and fills ends with the cell's outcomes over the cell's device commands.
 //! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key whose every byte is the pattern's.
 //!
-//! The module sends no invalidation: one ends `Error` at its start with nothing sent.
+//! The module sends no invalidation: one ends `Error` at its start, ahead of every storage call. A fill's body is the pattern's bytes, allocated when the fill is prepared; an allocation that fails there aborts the process.
 
 use super::super::cell::ops::{
     Class, Drained, Op, Ops, Outcome, Pattern, Request, STAGED_LIMIT, TRIES, Verified, budget,
@@ -123,7 +123,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
-        let storage = tenure.volume().storage();
+        let storage = tenure.volume.storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))
@@ -156,10 +156,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
             let served = (self.storage).service_fills(ShardIndex(0), TRIES, &mut budget());
             self.departed = !served.is_ok_and(|report| !report.budget_exhausted);
         }
-    }
-
-    pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
     }
 
     /// The gets this value reported from `draining`, by outcome.

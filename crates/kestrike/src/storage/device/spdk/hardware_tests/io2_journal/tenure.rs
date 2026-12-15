@@ -59,21 +59,9 @@ pub(crate) struct Tenure<'s, 'a, D: Disk> {
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
-    pub(crate) fn volume(&self) -> &RigVolume<'s, 'a, D> {
-        &self.volume
-    }
-
-    pub(crate) fn layout(&self) -> Layout {
-        self.layout
-    }
-
-    /// The shard record the tenure's store committed last, once the log's opening seeded the store.
+    /// The shard record the tenure's store committed last: `None` until the log's opening seeded the store, the seeded record until the suffix was recorded, and from then on the record that names the first checkpoint and the tenure's suffix.
     pub(crate) fn record(&self) -> Option<&ShardRecord> {
         self.record.as_ref()
-    }
-
-    pub(crate) fn logged(&self) -> Option<Logged> {
-        logged(self.volume.storage())
     }
 }
 
@@ -92,8 +80,8 @@ fn label(outcome: &MetadataOutcome) -> String {
     format!("{:?}", crate::failover::report::Metadata::from(outcome))
 }
 
-/// `shut` ends a tenure's volume: it closes the volume and stops its driver. The close ends the volume's journal writer, so a block the log sealed that the volume had not written by then is not written, and neither are the records of the log's open block. A close or a release that does not end leaves the volume with the rig, and the cut reads unproven.
-pub(crate) fn shut<'a, R: CellRig<'a>>(
+/// `shut` ends a tenure's volume: it closes the volume and stops its driver. The close ends the volume's journal writer: the volume submits no block behind it, so a sealed block still queued and the records of the log's open block stay off the medium. A block write the device holds at the close may land, and the log keeps reading it unwritten. A close or a release that does not end leaves the volume with the rig, and the cut reads unproven.
+pub(super) fn shut<'a, R: CellRig<'a>>(
     rig: &mut R,
     mut volume: RigVolume<'_, 'a, R::Disk>,
 ) -> Result<(), Cut> {
@@ -219,7 +207,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     Err(Refused::new(refusal).behind(shut(rig, volume)))
 }
 
-/// Opens a tenure of `plan` cold over `rig`'s volume, with `storage` a storage of `plan` and no log open. The steps are the cell's cold open's in its order: the state directory `dir` is checked against the device's directory, the capacity against the shape, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live.
+/// Opens a tenure of `plan` cold over `rig`'s volume, with `storage` a storage of `plan` and no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order: the state directory `dir` is checked against the device's directory, the capacity against the shape, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
 ///
 /// # Errors
 ///
@@ -230,29 +218,34 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     plan: &Planned,
     storage: &'s Storage<TestPlatform>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
-) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
-    if !dir.is_absolute() {
-        return Err(Cut::new("state-directory"));
-    }
-    let device = rig.device_dir().map_err(Cut::from)?.to_owned();
-    if overlap(dir, &device) != Overlap::Apart {
-        return Err(Cut::new("state-directory"));
-    }
-    let cap = rig.cap();
-    if cap != plan.shape.bytes {
-        return Err(Cut::new(format!("shape capacity {cap}")));
-    }
-    admit()?;
-    let authority = rig.authority().map_err(Cut::from)?;
-    revoke(&device, rig.serial())
-        .and_then(|()| state::retire(dir, state::OWNER))
-        .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
-    let volume = cold(rig, storage, authority).map_err(Cut::from)?;
-    Ok(Tenure {
-        volume,
-        layout: plan.layout,
-        record: None,
-    })
+) -> (Option<u64>, Result<Tenure<'s, 'a, R::Disk>, Cut>) {
+    let mut session = None;
+    let opened = (|| {
+        if !dir.is_absolute() {
+            return Err(Cut::new("state-directory"));
+        }
+        let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+        if overlap(dir, &device) != Overlap::Apart {
+            return Err(Cut::new("state-directory"));
+        }
+        let cap = rig.cap();
+        if cap != plan.shape.bytes {
+            return Err(Cut::new(format!("shape capacity {cap}")));
+        }
+        admit()?;
+        let authority = rig.authority().map_err(Cut::from)?;
+        session = Some(authority.session().get());
+        revoke(&device, rig.serial())
+            .and_then(|()| state::retire(dir, state::OWNER))
+            .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
+        let volume = cold(rig, storage, authority).map_err(Cut::from)?;
+        Ok(Tenure {
+            volume,
+            layout: plan.layout,
+            record: None,
+        })
+    })();
+    (session, opened)
 }
 
 type Staging = Result<Result<(), UnitRefused>, CaptureError>;
@@ -385,35 +378,37 @@ fn published<'a, R: CellRig<'a>>(
         if !matches!(read, Ok(UnitDone::Read { .. })) {
             return Err(unit("read", read));
         }
-        if !staged.unit_verified(at) {
-            return Err(unit("read", Err("other bytes".to_owned())));
-        }
     }
     let proof = storage.cut_intact(tenure, counter).map_err(capture)?;
     let pass = (&proof, storage.capture_epoch());
-    let Store {
-        client,
-        possible,
-        read,
-        own,
-    } = store;
-    let committed = publish(client, possible, read, (*own, None), pass, &mut staged);
-    *read = committed.map_err(|refused| Cut::new(format!("publish {refused:?}")))?;
+    let held = (store.own, None);
+    let committed = publish(
+        &mut store.client,
+        &mut store.possible,
+        &store.read,
+        held,
+        pass,
+        &mut staged,
+    );
+    store.read = committed.map_err(|refused| Cut::new(format!("publish {refused:?}")))?;
     Ok(())
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
-    /// Opens the tenure's suffix log under `bounds`. A simulated store is seeded with the shard record of the volume's session. Behind a reading of `admit`, one capture pass is started by the storage's own call, its checkpoint of the tenure's membership is written, read back and published to the store, and the pass ends, whatever its publication returned. The suffix then opens over the record that names that checkpoint.
+    /// Opens the tenure's suffix log under `bounds`, once. A simulated store is seeded with the shard record of the volume's session. Behind a reading of `admit`, one capture pass is started by the storage's own call, its checkpoint of the tenure's membership is written, read back and published to the store, and the pass ends, whatever its publication returned. The suffix then opens over the record that names that checkpoint.
     ///
     /// # Errors
     ///
-    /// The cut of `admit`, the step that refused, or `suffix: the log reads not open` where the store recorded the suffix and the log did not open under `bounds`. The tenure is live at every return, and its log is open only behind `Ok`.
+    /// The cut of `admit`, the step that refused, `suffix: the log reads not open` where the store recorded the suffix and the log did not open under `bounds`, or `suffix: opened before` on a second call. The tenure stays attached at every return, for its caller to shut, and its log is open only behind `Ok`. A refusal behind the cut's proof leaves the suffix required and not open, so every later fill is refused.
     pub(crate) fn log<R: CellRig<'a, Disk = D>>(
         &mut self,
         rig: &mut R,
         bounds: SuffixBounds,
         admit: &mut dyn FnMut() -> Result<(), Cut>,
     ) -> Result<(), Cut> {
+        if self.record.is_some() {
+            return Err(Cut::new("suffix: opened before"));
+        }
         let storage = self.volume.storage();
         let mut store = Store::seeded(self.volume.tenure(), self.layout)?;
         self.record = Some(*store.read.value());
@@ -426,23 +421,11 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
             Err(error) => return Err(Cut::new(format!("capture-start {error:?}"))),
         };
         let checkpointed = published(rig, &mut self.volume, &mut store, counter, admit);
-        self.record = Some(*store.read.value());
         let finished = storage.finish_capture(&mut policy, counter);
         checkpointed?;
         finished.map_err(|error| Cut::new(format!("capture-finish {error:?}")))?;
-        let Store {
-            mut client,
-            mut possible,
-            read,
-            own,
-        } = store;
-        let opened = open_suffix(
-            &mut client,
-            &mut possible,
-            (read, own),
-            (storage, &[]),
-            bounds,
-        );
+        let (set, held) = (&mut store.possible, (store.read, store.own));
+        let opened = open_suffix(&mut store.client, set, held, (storage, &[]), bounds);
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
         self.record = Some(*read.value());
         match opened {
@@ -452,7 +435,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     }
 }
 
-/// What a tenure left: the session its open took, what its run returned, and the step that ended it early.
+/// What a tenure left: the session its open drew, what its run returned, and the step that ended it early.
 #[derive(Debug)]
 pub(crate) struct Ended<T> {
     pub(crate) session: Option<u64>,
@@ -461,7 +444,7 @@ pub(crate) struct Ended<T> {
 }
 
 impl<T> Ended<T> {
-    /// The exit of a run over the tenure: 0 where the tenure opened with its log open, its run returned and its shut ended, and 1 otherwise. A run that exits 1 prints no line.
+    /// The exit of a run over the tenure: 0 where the tenure opened with its log open, its run returned and its shut ended, and 1 otherwise.
     pub(crate) fn exit(&self) -> i32 {
         i32::from(self.cut.is_some())
     }
@@ -475,22 +458,22 @@ pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
     run: impl for<'s> FnOnce(&mut R, &mut Tenure<'s, 'a, R::Disk>) -> Result<T, Cut>,
 ) -> Ended<T> {
-    let unopened = |cut| Ended {
-        session: None,
+    let unopened = |session, cut| Ended {
+        session,
         ran: None,
         cut: Some(cut),
     };
     let storage = match plan.storage() {
         Ok(storage) => storage,
-        Err(why) => return unopened(Cut::new(format!("shape {why}"))),
+        Err(why) => return unopened(None, Cut::new(format!("shape {why}"))),
     };
-    let mut tenure = match open(rig, dir, plan, &storage, admit) {
+    let (session, opened) = open(rig, dir, plan, &storage, admit);
+    let mut tenure = match opened {
         Ok(tenure) => tenure,
-        Err(cut) => return unopened(cut),
+        Err(cut) => return unopened(session, cut),
     };
-    let session = Some(tenure.volume.session());
-    let logged = tenure.log(rig, plan.bounds, admit);
-    let ran = logged.and_then(|()| run(rig, &mut tenure));
+    let opened = tenure.log(rig, plan.bounds, admit);
+    let ran = opened.and_then(|()| run(rig, &mut tenure));
     let stopped = shut(rig, tenure.volume);
     let (ran, cut) = match ran {
         Ok(ran) => (Some(ran), stopped.err()),
