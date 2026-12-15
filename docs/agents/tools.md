@@ -3040,15 +3040,17 @@ row's value stands at the nearest rank `ceil(q * n)` and its `low` and `high` at
 `measure::bounds::ranks`; a throughput row's `low` and `high` are the least and the greatest rate among
 ten equal parts of its phase. A row with no counting sample, with no rank on one side of the
 interval or over a phase that spans no time gives a note and no line, and one note counts the samples
-that are neither a hit nor an acknowledged fill. A latency row that counts more than 33,554,432
-samples, the most `measure::bounds::ranks` takes, refuses the file with exit 1. Where the header's
+that are neither a hit nor an acknowledged fill. Where the header's
 `members` holds names, every line carries them as
 `"members": {...}` ahead of its closing brace, in the header's order. With `--targets FILE` the tool
 prints a line only for a row the targets file holds and a note for each row left out.
 
 The tool exits 0 once the lines are written whole, a targets file of no row included; 1 for an input
 refused or unread, with standard output empty; 2 for a usage fault or a target other than 64-bit Linux
-on x86-64 or aarch64; and 3 where a write of the lines returns an error. These statuses hold for the
+on x86-64 or aarch64; and 3 where a write of the lines returns an error. A samples file in which a
+latency row counts more samples than the limit of one measure, the 33,554,432 that
+`measure::bounds::ranks` takes, is refused whole at exit 1, whichever rows the targets file selects.
+These statuses hold for the
 faults the tool detects. A signal's default action ends the run with no exit status of the tool's,
 which a caller reads as a failure: a write past a file size limit raises SIGXFSZ, and an allocation
 the allocator refuses ends the process by a signal. The reservation of an input file's buffer is the
