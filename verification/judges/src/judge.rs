@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::lanes::{Environ, Lane, Plan, Probe, Stream};
 use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::words::{self, Mode, Words};
-use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tools, tree, verdict};
+use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tlc, tools, tree, verdict};
 
 const SOURCES: [(&str, &[u8]); 19] = [
     ("Cargo.lock", include_bytes!("../Cargo.lock")),
@@ -54,28 +54,57 @@ struct Prepared {
     pins: BTreeMap<String, String>,
     target: receipt::Target,
     starts: BTreeMap<String, String>,
+    path: Option<OsString>,
 }
 
-fn starts(plan: &Plan, inherited: Option<OsString>) -> Judged<BTreeMap<String, String>> {
-    let path = match plan.env.iter().find(|(key, _)| key == "PATH") {
+fn searched(plan: &Plan, inherited: Option<OsString>) -> Option<OsString> {
+    match plan.env.iter().find(|(key, _)| key == "PATH") {
         Some((_, path)) => Some(OsString::from(path)),
         None => inherited,
-    };
+    }
+}
+
+fn starts(plan: &Plan, path: Option<&OsStr>, artifacts: bool) -> Judged<BTreeMap<String, String>> {
     let tools = plan
         .probes
         .iter()
         .map(|probe| (probe.argv[0].as_str(), true));
-    let artifacts = plan
+    let files = plan
         .probes
         .iter()
+        .filter(|_| artifacts)
         .filter_map(|probe| probe.artifact.as_ref())
         .map(|artifact| (artifact.path.as_str(), false));
     let mut starts = BTreeMap::new();
-    for (start, executable) in tools.chain(artifacts) {
-        if !starts.contains_key(start) {
-            let found = tools::located(start, path.as_deref(), executable)?;
-            starts.insert(start.to_owned(), tools::digest(&found)?);
+    for (start, executable) in tools.chain(files) {
+        if starts.contains_key(start) {
+            continue;
         }
+        if plan.located && !start.contains('/') {
+            return Err(refuse(format!("no {start} on PATH")));
+        }
+        let entries = path.into_iter().flat_map(std::env::split_paths);
+        let relative = entries.into_iter().find(|dir| !dir.is_absolute());
+        if let (true, false, Some(dir)) = (executable, start.contains('/'), relative) {
+            return Err(refuse(format!(
+                "PATH holds the entry `{}`, which a phase searches below the copy for {start}",
+                dir.display()
+            )));
+        }
+        let found = tools::located(start, path, executable)?;
+        starts.insert(start.to_owned(), tools::digest(&found)?);
+    }
+    for install in &plan.installs {
+        let found = tools::located(&install.start, path, true)?;
+        let first = tools::first_line(&found)?;
+        if first != install.first {
+            let (start, wanted) = (&install.start, install.first);
+            return Err(refuse(format!(
+                "{start} opens with `{first}`, not `{wanted}`"
+            )));
+        }
+        let package = tools::package(&found)?;
+        starts.insert(install.tool.to_owned(), tools::tree(&package)?);
     }
     Ok(starts)
 }
@@ -113,15 +142,21 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judg
         )));
     }
     let plan = (lane.plan)(&words.selected, root, env)?;
-    let tools: Vec<&str> = plan.probes.iter().map(|probe| probe.tool).collect();
+    let tools: Vec<&str> = plan
+        .probes
+        .iter()
+        .map(|probe| probe.tool)
+        .chain(plan.installs.iter().map(|install| install.tool))
+        .collect();
     let pins = ledger::pins(&root.join(PROJECT), &tools)?;
     let target = receipt::target(root, &words.receipt)?;
+    let path = searched(&plan, env("PATH"));
     let mut started = BTreeMap::new();
     if !matches!(words.mode, Mode::Replay(_)) {
         if words.mode == Mode::Mutant && row.mutant.is_none() {
             return Err(refuse(format!("row {} has no mutant", words.row)));
         }
-        started = starts(&plan, env("PATH"))?;
+        started = starts(&plan, path.as_deref(), true)?;
         receipt::reserve(&target)?;
     }
     Ok(Prepared {
@@ -131,6 +166,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judg
         pins,
         target,
         starts: started,
+        path,
     })
 }
 
@@ -181,6 +217,30 @@ fn decide(
 ) -> Judged<Verdict> {
     let plan = &prepared.plan;
     for probe in &plan.probes {
+        let Some(artifact) = &probe.artifact else {
+            continue;
+        };
+        let (declared, tool) = (&artifact.sha256, probe.tool);
+        let found = starts.get(&artifact.path).and_then(Value::as_str);
+        if found != Some(declared.as_str()) {
+            let found = found.unwrap_or("unrecorded");
+            return Err(refuse(format!(
+                "drift: {tool} is declared at sha256 {declared}; its file holds {found}"
+            )));
+        }
+    }
+    for install in &plan.installs {
+        let (tool, pin) = (install.tool, &prepared.pins[install.tool]);
+        let found = starts.get(tool).and_then(Value::as_str);
+        if found != Some(pin.as_str()) {
+            let found = found.unwrap_or("unrecorded");
+            return Err(refuse(format!(
+                "drift: {tool} is pinned at sha256 {pin}; the installed package's tree holds \
+                 {found}"
+            )));
+        }
+    }
+    for probe in &plan.probes {
         let at = match probe.stream {
             Stream::File(_) => At::Own,
             Stream::Out | Stream::Err => At::Copy(""),
@@ -205,16 +265,6 @@ fn decide(
             return Err(refuse(format!(
                 "drift: {tool} is pinned at {pin}; {name} printed `{line}`"
             )));
-        }
-        if let Some(artifact) = &probe.artifact {
-            let (declared, tool) = (&artifact.sha256, probe.tool);
-            let found = starts.get(&artifact.path).and_then(Value::as_str);
-            if found != Some(declared.as_str()) {
-                let found = found.unwrap_or("unrecorded");
-                return Err(refuse(format!(
-                    "drift: {tool} is declared at sha256 {declared}; its file holds {found}"
-                )));
-            }
         }
     }
     if let Some(build) = &plan.build {
@@ -242,6 +292,10 @@ fn live(
     ran: &mut Ran,
 ) -> Judged<Verdict> {
     let scratch = scratch::scratch(root)?;
+    let staged = stage(&prepared.plan, scratch.path())?;
+    for (logical, (_, digest)) in &staged {
+        ran.starts[logical.as_str()] = json!(digest);
+    }
     let copier = tree::Copier {
         context: Context {
             dir: scratch.path(),
@@ -289,9 +343,13 @@ fn live(
                 cwd
             }
         };
+        let argv: Vec<String> = argv
+            .iter()
+            .map(|word| staged.get(word).map_or(word, |(path, _)| path).clone())
+            .collect();
         let step = Phase {
             name,
-            argv,
+            argv: &argv,
             cwd: &cwd,
             env: &env,
             seconds,
@@ -299,7 +357,62 @@ fn live(
         };
         phase::run(&step, &context, clock).map(|_| ())
     };
-    decide(lane, prepared, dir, &ran.starts, &mut ran.lines, &mut run)
+    let verdict = decide(lane, prepared, dir, &ran.starts, &mut ran.lines, &mut run)?;
+    let after = starts(&prepared.plan, prepared.path.as_deref(), false)?;
+    phase::write(
+        &dir.join(ENDED),
+        &format!("{}\n", json!({ "starts": after })),
+    )?;
+    unchanged(&prepared.plan, &ran.starts, &json!(after))?;
+    Ok(verdict)
+}
+
+/// The file named by `ENDED` records the sha256 of each probe tool and install after the final
+/// phase.
+const ENDED: &str = "ended.json";
+
+fn unchanged(plan: &Plan, before: &Value, after: &Value) -> Judged<()> {
+    let tools = plan.probes.iter().map(|probe| probe.argv[0].as_str());
+    for start in tools.chain(plan.installs.iter().map(|install| install.tool)) {
+        let held = |starts: &Value| -> String {
+            let held = starts.get(start).and_then(Value::as_str);
+            held.unwrap_or("unrecorded").to_owned()
+        };
+        let (before, after) = (held(before), held(after));
+        if before != after {
+            return Err(refuse(format!(
+                "drift: {start} held sha256 {before} before the phases and {after} after them"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The phases start each artifact's staged copy, and the sha256 `stage` returns covers the bytes
+/// it wrote to that copy. The JVM resolves a jar manifest's `Class-Path` beside the staged copy.
+fn stage(plan: &Plan, scratch: &Path) -> Judged<BTreeMap<String, (String, String)>> {
+    let mut staged = BTreeMap::new();
+    for artifact in plan
+        .probes
+        .iter()
+        .filter_map(|probe| probe.artifact.as_ref())
+    {
+        let dir = scratch.join(format!("artifact-{}", staged.len()));
+        let fail = |error: std::io::Error| refuse(format!("{}: {error}", dir.display()));
+        DirBuilder::new().mode(0o700).create(&dir).map_err(fail)?;
+        let name = Path::new(&artifact.path)
+            .file_name()
+            .ok_or_else(|| refuse(format!("{} names no file", artifact.path)))?;
+        let copy = dir.join(name);
+        let digest = tools::copied(Path::new(&artifact.path), &copy)?;
+        let copy = copy
+            .into_os_string()
+            .into_string()
+            .map_err(|_| refuse("the scratch directory has no UTF-8 path"))?;
+        tlc::class_path(&copy)?;
+        staged.insert(artifact.path.clone(), (copy, digest));
+    }
+    Ok(staged)
 }
 
 fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged<Verdict> {
@@ -329,9 +442,28 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
     };
     ran.inputs = inputs.clone();
     bound(&prepared.plan, inputs)?;
+    let plan = &prepared.plan;
+    let digested = plan.probes.iter().map(Probe::digested);
+    let installed = plan.installs.iter().map(|install| install.tool);
+    for key in digested.chain(installed) {
+        let held = starts.get(key).and_then(Value::as_str);
+        if !held.is_some_and(tools::sha256) {
+            return Err(refuse(format!("the evidence records no sha256 of {key}")));
+        }
+    }
+    let mut held = inputs.as_object().into_iter().flatten();
+    if let Some((path, _)) = held.find(|(_, held)| !held.as_str().is_some_and(tools::sha256)) {
+        return Err(refuse(format!(
+            "the evidence records no sha256 of the input {path}"
+        )));
+    }
     ran.starts = starts.clone();
     let (starts, lines) = (&ran.starts, &mut ran.lines);
-    decide(lane, prepared, dir, starts, lines, &mut |_, _, _, _| Ok(()))
+    let verdict = decide(lane, prepared, dir, starts, lines, &mut |_, _, _, _| Ok(()))?;
+    let ended = ledger::json(&dir.join(ENDED))
+        .map_err(|_| refuse(format!("the evidence holds no readable {ENDED}")))?;
+    unchanged(&prepared.plan, starts, &ended["starts"])?;
+    Ok(verdict)
 }
 
 fn body(prepared: &Prepared, ran: &Ran, verdict: &Verdict) -> Value {
@@ -343,6 +475,13 @@ fn body(prepared: &Prepared, ran: &Ran, verdict: &Verdict) -> Value {
             "sha256": ran.starts.get(probe.digested()),
         });
         tools.insert(probe.tool.to_owned(), tool);
+    }
+    for install in &prepared.plan.installs {
+        let tool = json!({
+            "pin": prepared.pins[install.tool],
+            "sha256": ran.starts.get(install.tool),
+        });
+        tools.insert(install.tool.to_owned(), tool);
     }
     let run = match (ran.clock.first, ran.clock.last) {
         (Some((first, at)), Some(last)) => json!({

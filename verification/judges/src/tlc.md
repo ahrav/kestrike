@@ -19,19 +19,27 @@ configuration with its one `INVARIANT` or `INVARIANTS` section set to `INVARIANT
 and each `PROPERTY` or `PROPERTIES` section dropped, since a liveness property is another
 check. The file name holds NAME, so the commands, and with them the receipt's key, differ from
 one conjunct to another. Before it writes, the judge requires `tla` of the copy to be a
-directory and refuses an entry of it that is a link, a Java `.class` or `.jar` file, or no
-regular file or directory, as it reads them at that moment.
+directory of regular files alone and refuses an entry of it that is a directory, a link, a Java
+`.class` or `.jar` file, or no regular file, as it reads them at that moment, since TLC loads
+classes such as `tlc2/overrides/TLCOverrides.class` from below its working directory.
 
-TLC reads its configuration as TLA+ tokens without regard to line breaks, and the judge reads
-it the same way: runs of letters, digits and `_`, string literals with their escapes, and
-single other characters, with `\*` comments skipped. Before any tool starts it refuses (2):
+TLC reads its configuration as TLA+ tokens without regard to line breaks. The judge reads it
+as runs of letters, digits and `_`, with `WF_` and `SF_` at a run's start as tokens of their
+own, string literals with their escapes, and single other characters, with `\*` comments
+skipped; where TLC reads one token of several characters, such as `<-`, the judge reads each
+character as one, and its refusals below are written for that reading. Before any tool starts it refuses (2):
 
 - a `(*` block comment, and a carriage return outside a CRLF line end;
+- a `\` before a letter or a digit, and a `_` after `]`, `>` or `⟩`, tokens that TLC splits
+  inside a word;
+- a configuration of more than 65,536 lines or 65,536 tokens;
 - a section keyword of TLC's grammar (the 22 words of `ModelConfig.ALL_KEYWORDS` in the pinned
   jar) anywhere but the first column of a line, after punctuation or a string included;
 - a `CONSTRAINT`, `CONSTRAINTS`, `ACTION_CONSTRAINT`, `ACTION_CONSTRAINTS`, `VIEW`, `SYMMETRY`
   or `CHECK_DEADLOCK` section, since each bounds, reduces or reshapes the search or switches
   its deadlock check;
+- a `POSTCONDITION`, `POSTCONDITIONS`, `_POSSIBLE` or `_PERIODIC` section, since TLC runs each
+  as a check beside the row's conjunct, as it runs a `PROPERTY`;
 - `TypeOK` or NAME followed by `=`, `<-` or `(`, a binding that replaces an operator the judge
   checks;
 - a targeted header (`INVARIANT`, `INVARIANTS`, `PROPERTY`, `PROPERTIES`) with no name on its
@@ -99,15 +107,25 @@ the judge takes the first executable `java`, or the first regular file `tla2tool
 absolute directory of `PATH`, and puts its absolute path into the commands; a relative
 directory of `PATH` is skipped, and a `PATH` that is not UTF-8 is refused. With no tool found,
 the plan keeps the bare name, which a replay reads and which a live run refuses where it takes
-each tool's sha256. The probes, the build phase (SANY) and the run phase (TLC) all start the
-same `java` with the same jar, and the receipt records the sha256 of both. The plan refuses a
+each tool's sha256. A live run copies the jar once into a directory of its own in the judge's
+scratch, takes the sha256 of the bytes it writes there, and the probes, the build phase (SANY)
+and the run phase (TLC) all start the same `java` with that copy, so the jar's sha256 in the
+receipt is that of the bytes Java reads, and the JVM resolves the manifest's relative
+`Class-Path` entries (`CommunityModules-deps.jar`, `CommunityModules.jar`) beside the copy,
+where none stands. The recorded command keeps the jar's own path. After the last phase the
+judge takes the sha256 of `java` again and refuses (2) a tool that changed. The plan refuses a
 jar that Java would read as more than one class path entry before any phase starts. The probe
 `jar-manifest` runs in its own directory `jar-manifest.dir` of the evidence, which then holds
 the extracted manifest, so `--evidence` reads the same manifest again. A replay takes the same
 tool variables and `PATH` as the run it replays, since the command it compares holds the
 tools' paths.
 
+Limit: `java` stands in the grader's own prefix and is hashed by path before the first phase and
+after the last; a tool replaced between the two hashes and put back before the second is not
+seen.
+
 ## Receipt inputs
 
 The sha256 of every tracked file under `tla/` and of `verification/tlc/expected.json`. The
-declaration the plan reads must stand among the copy's inputs with the same sha256.
+declaration, `tla/<Model>MC.tla` and `tla/<Model>.cfg`, which the plan reads, must stand among
+the copy's inputs with the same sha256, in a live run and in a replay alike.

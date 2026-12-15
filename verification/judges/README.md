@@ -77,8 +77,9 @@ A live or a mutant run:
 2. writes `record.json` into the new directory `FILE.evidence/`;
 3. for `--mutant`, replaces the row's `mutant.old` with `mutant.new` in the
    copy's `mutant.path`, where `old` occurs exactly once;
-4. for `tlc`, writes the rewritten configuration `tla/<Model>.judge.cfg`
-   into the copy, from the copy's own configuration;
+4. for `tlc`, writes the rewritten configuration
+   `tla/<Model>.<NAME>.judge.cfg`, which names the row's conjunct, into the
+   copy, from the copy's own configuration;
 5. makes the copy a Git work tree with an index of its files, which the
    workspace's build script that judges the index reads;
 6. runs the version probes, the build phase where the lane has one, and the
@@ -184,8 +185,27 @@ word of `cargo +1.99.0 --version` must equal the `cargo` pin, that of
 each probe's line and the sha256 of the `cargo` and `rustc` that `PATH`
 names, the programs the judge starts. The `tlc` and `quint` lanes' pins are
 those of their documents: `java` and `tla2tools` (with the jar's sha256
-against `jar.sha256` of `verification/tlc/expected.json`), and `node` and
-`quint`.
+against `jar.sha256` of `verification/tlc/expected.json`), and `node`,
+`quint` and `quint-install`, the sha256 of the installed Quint package's tree.
+A live run takes each tool's sha256 again after the last phase and refuses (2)
+a tool that changed. A bare tool name is refused (2) where the `PATH` the
+phases receive holds a relative or empty entry, which a phase would search
+below the copy, and a `tlc` or `quint` plan refuses (2) a bare tool name in a
+live run, since it names each tool it finds by its absolute path. A replay
+refuses (2) a record that holds no sha256, 64 lowercase hexadecimal digits,
+for each tool and artifact the plan names and for each of its inputs. A live
+run writes the sha256 it takes again after the last phase into
+`FILE.evidence/ended.json`, and a replay that credits or names a mismatch
+compares it with the record's starts, as the live run did, and refuses a
+missing one.
+
+The judge reads `PATH` and the tool variables through the environment reader
+`judge` takes, which the binaries fill from the process environment. Each
+phase takes `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
+`SPDK_PKG_CONFIG_PATH` from the process environment, with the plan's own
+`PATH` where it sets one, and the scratch directory stands under the
+process's `TMPDIR`; a caller whose reader differs from the process
+environment gets tool digests for the files its reader names.
 
 ## Deadlines and bounds
 
@@ -200,8 +220,10 @@ of Rust's `Instant` on Linux, which stops while the host is suspended:
 | the run phase | 1200 | 3600 | 3600 (TLC) | 1800 (`quint run`) |
 | grace from SIGTERM to SIGKILL | 10 | 10 | 10 | 10 |
 
-A phase's deadline runs from its spawn to its exit and the end of both its
-output streams, and each phase of each run starts its own. On expiry, on the
+A phase's deadline runs from its spawn to its exit and, for a phase whose
+streams the judge copies through pipes (`Sink::Pipe`), the end of both its
+output streams; a Quint phase writes its own files and ends at its exit.
+Each phase of each run starts its own deadline. On expiry, on the
 judge's SIGINT and on its SIGTERM, the judge sends SIGTERM to the process
 group it made for the phase, SIGKILL to that group 10 seconds after that
 send on the same clock, records 124, 130 or 143, and exits 3. The judge sets
@@ -219,7 +241,7 @@ left the group by their own ids.
   "key": {
     "row": "<row id>",
     "mode": "live | mutant | replay",
-    "command": {"env": {"<lane variable>": "<value>"}, "phases": {"<phase>": ["cargo", "+1.99.0", "..."]}},
+    "command": {"env": {"<lane variable>": "<value>"}, "phases": {"<phase>": ["cargo", "+1.99.0", "..."]}, "dir": "<the copy's directory of the build and run phases, tla for tlc, absent where it is the copy's top>"},
     "inputs": {"<path>": "<sha256>"},
     "judge": "<sha256 over the judge's compiled sources>",
     "tool": {"cargo": {"pin": "1.99.0", "line": "<probe line>", "sha256": "<sha256>"}},

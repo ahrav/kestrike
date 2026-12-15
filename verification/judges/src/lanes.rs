@@ -32,6 +32,12 @@ pub struct Artifact {
     pub sha256: String,
 }
 
+pub struct Install {
+    pub tool: &'static str,
+    pub start: String,
+    pub first: &'static str,
+}
+
 impl Probe {
     pub fn digested(&self) -> &str {
         self.artifact
@@ -87,6 +93,8 @@ pub struct Plan {
     pub env: Vec<(String, String)>,
     pub read: Vec<(String, String)>,
     pub probes: Vec<Probe>,
+    pub installs: Vec<Install>,
+    pub located: bool,
     pub build: Option<Vec<String>>,
     pub run: Vec<String>,
     pub dir: &'static str,
@@ -238,6 +246,8 @@ fn workspace(chosen: &BTreeMap<String, String>, _: &Path, _: &Environ) -> Judged
         ]),
         read: Vec::new(),
         probes: versions(),
+        installs: Vec::new(),
+        located: false,
         build: Some(build),
         run,
         dir: "",
@@ -290,6 +300,8 @@ fn loom(chosen: &BTreeMap<String, String>, _: &Path, _: &Environ) -> Judged<Plan
         ]),
         read: Vec::new(),
         probes,
+        installs: Vec::new(),
+        located: false,
         build: Some(build),
         run,
         dir: "",

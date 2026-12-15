@@ -73,6 +73,33 @@ fn a_stand_in_that_outlives_its_deadline_is_stopped_at_it() {
 }
 
 #[test]
+fn a_deadline_counts_from_the_spawn_though_the_watch_starts_later() {
+    let spawned = Instant::now();
+    let mut child = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .expect("a stand-in");
+    let pid = child.id() as libc::pid_t;
+    thread::sleep(Duration::from_millis(1200));
+    let stop = AtomicI32::new(0);
+    let scratch = fresh();
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let (_, ended) = mpsc::channel();
+    let began = Instant::now();
+    let watched = watch(pid, spawned + Duration::from_secs(1), &context, &ended, 0);
+    let took = began.elapsed();
+    let _ = child.try_wait();
+    let (status, _) = watched.expect("the watch ends");
+    assert_eq!(status, Status::Sent(124));
+    assert!(took < Duration::from_millis(800), "{took:?}");
+}
+
+#[test]
 fn a_stand_in_deaf_to_sigterm_takes_sigkill_a_grace_later() {
     let (status, took, scratch) = stand_in(
         "trap '' TERM; sleep 30 & wait; sleep 30",

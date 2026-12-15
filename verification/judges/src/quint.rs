@@ -1,10 +1,11 @@
 #![doc = include_str!("quint.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
-use crate::lanes::{self, Check, Environ, Plan, Probe, Stream};
+use crate::lanes::{self, Check, Environ, Install, Plan, Probe, Stream};
 use crate::{Judged, Outcome, Verdict, ledger, refuse, tools, tree};
 
 pub const STATEMENTS: &str = "verification/statements/";
@@ -320,16 +321,24 @@ pub fn search(node: &str, path: &str) -> Judged<String> {
     })
 }
 
+pub const INSTALL: &str = "quint-install";
+
+pub const LAUNCH: &str = "#!/usr/bin/env node";
+
 pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
     let selectors = Selectors::parse(selected, root)?;
     let node = tools::tool(env, "JUDGE_NODE", "node", true)?;
-    let quint = tools::tool(env, "JUDGE_QUINT", "quint", true)?;
     let overrides = if node.contains('/') {
         let path = tools::search_path(env)?.unwrap_or_default();
         vec![("PATH".to_owned(), search(&node, &path)?)]
     } else {
         Vec::new()
     };
+    let phases = |key: &str| match (key, overrides.first()) {
+        ("PATH", Some((_, path))) => Some(OsString::from(path)),
+        _ => env(key),
+    };
+    let quint = tools::tool(&phases, "JUDGE_QUINT", "quint", true)?;
     let probe = |name, tool, argv: &str, version| Probe {
         name,
         tool,
@@ -339,12 +348,18 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
         artifact: None,
     };
     Ok(Plan {
-        env: overrides,
+        env: overrides.clone(),
         read: selectors.read().to_vec(),
         probes: vec![
             probe("node-version", "node", &node, node_version),
             probe("quint-version", "quint", &quint, quint_version),
         ],
+        installs: vec![Install {
+            tool: INSTALL,
+            start: quint.clone(),
+            first: LAUNCH,
+        }],
+        located: true,
         build: None,
         run: selectors.run(&quint),
         dir: "",

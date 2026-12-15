@@ -203,15 +203,64 @@ fn the_configuration_checks_typeok_and_the_conjunct_alone() {
         let found = configuration(text, "Safe").expect("a configuration");
         assert_eq!(found, rewritten, "{text:?}");
     }
-    for keyword in ["POSTCONDITIONS", "_PERIODIC", "_RL_REWARD", "_POSSIBLE"] {
-        let text =
-            format!("INVARIANTS TypeOK Safety\n{keyword} Other\nPROPERTY Live\n{keyword} B\n");
-        let found = configuration(&text, "Safe").expect("a configuration");
-        assert_eq!(
-            found,
-            format!("INVARIANTS TypeOK Safe\n{keyword} Other\n{keyword} B\n")
+    let text = "INVARIANTS TypeOK Safety\n_RL_REWARD Other\nPROPERTY Live\n_RL_REWARD B\n";
+    let found = configuration(text, "Safe").expect("a configuration");
+    assert_eq!(
+        found,
+        "INVARIANTS TypeOK Safe\n_RL_REWARD Other\n_RL_REWARD B\n"
+    );
+}
+
+#[test]
+fn a_configuration_with_a_check_beside_the_conjunct_is_refused() {
+    for keyword in ["POSTCONDITION", "POSTCONDITIONS", "_POSSIBLE", "_PERIODIC"] {
+        let text = format!("INVARIANTS TypeOK Safety\n{keyword} Other\nSPECIFICATION Spec\n");
+        let refused = configuration(&text, "Safe").expect_err("another check");
+        let reason = format!(
+            "the configuration holds a {keyword} section, a check beside the row's conjunct"
         );
+        assert_eq!(refused, refuse(reason), "{text:?}");
     }
+}
+
+#[test]
+fn a_token_that_tlc_splits_inside_a_word_is_refused_or_split_as_tlc_splits_it() {
+    let bound = configuration(
+        "CONSTANTS\n    Pad = SF_Safe = TRUE\nINVARIANTS TypeOK Safe\n",
+        "Safe",
+    )
+    .expect_err("a binding behind SF_");
+    assert_eq!(
+        bound,
+        refuse("the configuration binds Safe, which the judge checks")
+    );
+    let hidden = configuration(
+        "INVARIANTS TypeOK Safe\nCONSTANTS\n    N = WF_CONSTRAINT\n",
+        "Safe",
+    )
+    .expect_err("a keyword behind WF_");
+    assert_eq!(
+        hidden,
+        refuse(
+            "the configuration's line 3 holds the section keyword CONSTRAINT outside its first \
+             column"
+        )
+    );
+    let split = "the configuration's line 2 holds a token that TLC splits inside a word";
+    for value in ["x \\in S", "<<a>>_v", "[a]_v", "\u{27e8}a\u{27e9}_v"] {
+        let text = format!("INVARIANTS TypeOK Safe\nCONSTANT N = {value}\n");
+        let refused = configuration(&text, "Safe").expect_err("a split token");
+        assert_eq!(refused, refuse(split), "{value}");
+    }
+    let kept = configuration(
+        "CONSTANTS\n    Name = \"WF_a \\\\in b\"\nINVARIANTS TypeOK Safety\n",
+        "Safe",
+    )
+    .expect("the same words inside a string");
+    assert_eq!(
+        kept,
+        "CONSTANTS\n    Name = \"WF_a \\\\in b\"\nINVARIANTS TypeOK Safe\n"
+    );
 }
 
 #[test]
@@ -435,9 +484,24 @@ fn a_linked_models_directory_or_configuration_is_refused() {
     let refused = chosen.prepare(&leaf).expect_err("a linked configuration");
     assert_eq!(
         refused,
-        refuse("the copy's tla/Device.cfg is a link, a Java class or jar, or no regular file")
+        refuse(
+            "the copy's tla/Device.cfg is a directory, a link, a Java class or jar, or no regular \
+             file"
+        )
     );
     assert!(!leaf.join("tla").join(chosen.checked()).exists());
+    let nested = scratch.path().join("nested");
+    let overrides = models_dir(&nested).join("tlc2/overrides");
+    fs::create_dir_all(&overrides).expect("a package directory");
+    fs::write(overrides.join("TLCOverrides.class"), "class").expect("an inert class file");
+    let refused = chosen.prepare(&nested).expect_err("a nested class file");
+    assert_eq!(
+        refused,
+        refuse(
+            "the copy's tla/tlc2 is a directory, a link, a Java class or jar, or no regular file"
+        )
+    );
+    assert!(!nested.join("tla").join(chosen.checked()).exists());
     let mutant = ledger::Mutant {
         path: "tla/Device.cfg".to_owned(),
         old: "PredecessorEnded = TRUE".to_owned(),

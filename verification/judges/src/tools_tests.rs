@@ -96,3 +96,38 @@ fn a_digest_is_the_sha256_of_a_regular_file_alone() {
     let detail = digest(&fifo).expect_err("a FIFO").detail;
     assert!(detail.ends_with("is no regular file"), "{detail}");
 }
+
+#[test]
+fn a_package_tree_is_the_digest_of_its_sorted_listing_and_refuses_links_and_control_characters() {
+    let scratch = fresh();
+    let root = scratch.path().join("package");
+    fs::create_dir_all(root.join("dist/src")).expect("a package");
+    fs::write(root.join("package.json"), "{}\n").expect("its manifest");
+    fs::write(root.join("dist/src/cli.js"), "cli\n").expect("a file");
+    let listing = format!(
+        "{}  dist/src/cli.js\n{}  package.json\n",
+        crate::tree::sha256(b"cli\n"),
+        crate::tree::sha256(b"{}\n")
+    );
+    assert_eq!(
+        tree(&root).expect("the tree"),
+        crate::tree::sha256(listing.as_bytes())
+    );
+    assert_eq!(
+        package(&root.join("dist/src/cli.js")).expect("the package"),
+        root.canonicalize().expect("its canonical path")
+    );
+    fs::write(root.join("dist/a\nb"), "").expect("a file whose name holds a line feed");
+    let detail = tree(&root).expect_err("a control character").detail;
+    assert!(
+        detail.ends_with("holds a path that is not UTF-8 or holds a control character"),
+        "{detail}"
+    );
+    fs::remove_file(root.join("dist/a\nb")).expect("removed");
+    std::os::unix::fs::symlink("cli.js", root.join("dist/src/linked.js")).expect("a link");
+    let detail = tree(&root).expect_err("a link").detail;
+    assert!(
+        detail.ends_with("holds dist/src/linked.js, a link or no regular file"),
+        "{detail}"
+    );
+}

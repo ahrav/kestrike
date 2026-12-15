@@ -122,6 +122,8 @@ impl Fixture {
             "starts": {"cargo": tree::sha256(b"cargo"), "rustc": tree::sha256(b"rustc")},
         });
         fs::write(dir.join("record.json"), record.to_string()).expect("the record");
+        let ended = json!({"starts": record["starts"]});
+        fs::write(dir.join("ended.json"), ended.to_string()).expect("the end record");
         for (name, out, err, status) in phases {
             fs::write(dir.join(format!("{name}.out")), out).expect("a stream");
             fs::write(dir.join(format!("{name}.err")), err).expect("a stream");
