@@ -2128,14 +2128,16 @@ quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
   local -a argv identity=() artifact=() sources=() inputs=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
-  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
+  # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
+  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt
+    cargo-config.json config.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
     # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
-    rm -f "$EVIDENCE/failure.txt"
+    rm -f "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/config.txt"
     quint_judge
     return
   fi

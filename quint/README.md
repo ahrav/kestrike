@@ -363,6 +363,16 @@ runner sets GitHub's two variables, unset them on each command of a host run:
 the judge refuses an environment that names both kinds, a host run's name in
 a CI variable and a number in the host variable.
 
+Ahead of its first step, a run or a shard removes the records of an earlier
+run from its `EVIDENCE`: its own, and `cargo-config.json` and `config.txt`,
+which an earlier revision of the lane wrote there, the first as
+`cargo config get` printed Cargo's merged configuration, a registry token
+included where the Cargo home holds one. The join removes `failure.txt`,
+`cargo-config.json` and `config.txt` from `JOIN`, behind its refusal of a
+`JOIN` that is a symbolic link, and changes nothing under `JOIN/shards/`: a
+shard directory holds neither file once a shard of this revision has run in
+it.
+
 The join holds both shards to the one name: in the directory names, in each
 identity record and in each results record, so a host shard and a GitHub
 shard join under neither run. It holds each host shard to the revision and

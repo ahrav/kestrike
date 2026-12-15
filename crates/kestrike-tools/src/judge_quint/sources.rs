@@ -1,6 +1,6 @@
-//! [`sources`] checks that HEAD names the commit a Quint lane read and that every file under
-//! [`BUILT`] matches that commit. The byte check hashes each path's raw worktree bytes and compares
-//! the result with the blob ID for that path in the commit.
+//! [`sources`] checks that HEAD names the commit a Quint lane read, ahead of its scans and again
+//! behind them, and that every file under [`BUILT`] matches that commit. The byte check hashes each
+//! path's raw worktree bytes and compares the result with the blob ID for that path in the commit.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -72,6 +72,10 @@ pub fn sources(top: &Path, revision: &OsStr, environ: &Environ) -> Result<(), Er
     sources_within(top, revision, environ, GIT_LIMIT)
 }
 
+/// The check reads, in order: HEAD, Git's status, the index tags, the commit's tree with the bytes
+/// of each built file, and HEAD again. It refuses a HEAD that differs from `revision` at either
+/// read, even when both commits have the same tree. The HEAD checks pass if HEAD names `revision`
+/// at both reads, even if HEAD changes between them.
 pub(super) fn sources_within(
     top: &Path,
     revision: &OsStr,
@@ -97,15 +101,7 @@ pub(super) fn sources_within(
         ceiling: ceiling(top, &own).map_err(tool_failure)?,
         limit,
     };
-    let found = git.head()?;
-    if found != read {
-        let commit = |id: &str| if id.is_empty() { "none" } else { id }.to_owned();
-        return Err(tool_failure(format!(
-            "the checkout moved from the commit {} to the commit {} while the Quint lane ran",
-            commit(read),
-            commit(&found)
-        )));
-    }
+    git.unmoved(read)?;
     match std::fs::symlink_metadata(top.join(UNBOUND_CONFIG)) {
         Ok(_) => {
             return Err(tool_failure(format!(
@@ -152,7 +148,7 @@ pub(super) fn sources_within(
             shown(path.to_string().as_bytes())
         )));
     }
-    Ok(())
+    git.unmoved(read)
 }
 
 fn missing(error: &io::Error) -> bool {
@@ -327,6 +323,19 @@ struct Git<'a> {
 }
 
 impl Git<'_> {
+    fn unmoved(&self, read: &str) -> Result<(), Error> {
+        let found = self.head()?;
+        if found == read {
+            return Ok(());
+        }
+        let commit = |id: &str| if id.is_empty() { "none" } else { id }.to_owned();
+        Err(tool_failure(format!(
+            "the checkout moved from the commit {} to the commit {} while the Quint lane ran",
+            commit(read),
+            commit(&found)
+        )))
+    }
+
     /// Git exits 1 with both streams empty for an unborn HEAD, which `head` returns as the empty
     /// text.
     fn head(&self) -> Result<String, Error> {

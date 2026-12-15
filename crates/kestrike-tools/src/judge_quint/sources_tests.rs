@@ -296,13 +296,14 @@ fn a_changed_file_whose_index_entry_git_skips_is_refused_by_its_tag() {
     }
 }
 
+fn moved(read: &str, found: &str) -> String {
+    format!(
+        "the checkout moved from the commit {read} to the commit {found} while the Quint lane ran"
+    )
+}
+
 #[test]
 fn a_head_at_another_commit_than_the_one_read_is_refused_with_both_commits() {
-    let moved = |read: &str, found: &str| {
-        format!(
-            "the checkout moved from the commit {read} to the commit {found} while the Quint lane ran"
-        )
-    };
     let checkout = committed();
     let before = checkout.head();
     checkout.git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
@@ -312,6 +313,56 @@ fn a_head_at_another_commit_than_the_one_read_is_refused_with_both_commits() {
     assert_eq!(refusal(checkout.checked("")), moved("none", &after));
     assert_eq!(refusal(unborn().checked(&before)), moved(&before, "none"));
     checkout.checked(&after).expect("the commit read passes");
+}
+
+/// The stand-in makes an empty commit ahead of the host Git's `status`, between the check's two
+/// reads of HEAD. When HEAD already names a commit, the empty commit preserves that commit's tree.
+/// For an unborn HEAD, the empty commit creates the root commit.
+#[test]
+fn a_head_that_moves_during_the_scans_to_a_commit_with_the_same_tree_is_refused() {
+    for born in [true, false] {
+        let mut checkout = if born { committed() } else { unborn() };
+        let before = if born { checkout.head() } else { String::new() };
+        let commit = format!(
+            "'{}' -C '{}' {} commit --quiet --allow-empty -m moved || exit 70",
+            host_git().display(),
+            checkout.top.display(),
+            COMMITTER.join(" ")
+        );
+        checkout.stand_in("status", &commit);
+        let refused = refusal(checkout.checked(&before));
+        let after = checkout.head();
+        let tree = |commit: &str| checkout.git(&["rev-parse", &format!("{commit}^{{tree}}")]);
+        let (read, commits) = if born {
+            assert_eq!(tree(&before), tree(&after));
+            (before.as_str(), "2")
+        } else {
+            ("none", "1")
+        };
+        assert_eq!(refused, moved(read, &after), "{born}");
+        assert_eq!(
+            checkout.git(&["rev-list", "--count", "HEAD"]),
+            commits,
+            "{born}"
+        );
+    }
+}
+
+#[test]
+fn a_read_of_head_that_fails_behind_the_scans_is_a_refusal() {
+    let mut checkout = committed();
+    let head = checkout.head();
+    let passed = checkout.scratch.0.join("passed");
+    let failing = format!(
+        "[ ! -e '{passed}' ] || {{ echo broken >&2; exit 1; }}; : > '{passed}'",
+        passed = passed.display()
+    );
+    checkout.stand_in("rev-parse", &failing);
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        "git rev-parse could not read the checkout's commit: git exited 1: broken"
+    );
+    assert!(passed.is_file());
 }
 
 #[test]

@@ -32,7 +32,7 @@ const DECLARATION: &str = concat!(
 );
 
 /// The lane removes these files of an earlier run before its tools step.
-const EARLIER: [&str; 8] = [
+const EARLIER: [&str; 10] = [
     "results.json",
     "quint.exit",
     "quint.argv",
@@ -40,8 +40,13 @@ const EARLIER: [&str; 8] = [
     "receipt.json",
     "credit.json",
     "exit.txt",
+    "cargo-config.json",
+    "config.txt",
     "failure.txt",
 ];
+
+/// A run and a join each remove these two files of [`EARLIER`] from the evidence directory.
+const WITHDRAWN: [&str; 2] = ["cargo-config.json", "config.txt"];
 
 const BASH: &str = r#"#!/bin/bash
 case "$1 $2" in
@@ -178,11 +183,18 @@ fn the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one() {
     for words in [&["quint"][..], &["quint", "1"]] {
         let lane = Lane::new();
         let root = rooted(&lane, true);
+        let evidence = lane.path("evidence");
+        for name in WITHDRAWN {
+            written(&evidence.join(name), "earlier\n");
+        }
         let mut command = quint(&lane, &root, words);
         command.env("KESTRIKE_REPLAY_TOOLS", lane.path("foreign-tools"));
         let step = lane.run(command);
         assert_eq!(step.code, Some(0), "{words:?}: {}", shown(&step));
         assert_eq!(lane.read("evidence/quint.exit"), "0\n", "{words:?}");
+        for name in WITHDRAWN {
+            assert!(absent(&evidence.join(name)), "{words:?}: {name}");
+        }
         let (directory, binary) = built(&lane, &root);
         assert_eq!(
             lane.read("evidence/quint.txt"),
@@ -490,7 +502,7 @@ fn earlier(evidence: &Path) {
 
 fn cleared(evidence: &Path, shown: &str) {
     assert!(absent(&evidence.join("quint")), "{shown}");
-    for name in &EARLIER[..7] {
+    for name in &EARLIER[..EARLIER.len() - 1] {
         assert!(absent(&evidence.join(name)), "{shown}: {name}");
     }
 }
@@ -501,7 +513,7 @@ fn kept(evidence: &Path, shown: &str) {
         "earlier\n",
         "{shown}"
     );
-    for name in &EARLIER[..7] {
+    for name in &EARLIER[..EARLIER.len() - 1] {
         assert_eq!(read(&evidence.join(name)), "earlier\n", "{shown}: {name}");
     }
 }
@@ -1005,7 +1017,7 @@ fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(calls(&lane), "");
     assert_eq!(read(&held.join("results.json")), "earlier\n");
-    for name in &EARLIER[..7] {
+    for name in &EARLIER[..EARLIER.len() - 1] {
         assert!(absent(&evidence.join(name)), "{name}");
     }
     let failure = lane.read("evidence/failure.txt");
@@ -1023,19 +1035,49 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
     let evidence = lane.path("evidence");
     directory(&evidence.join("shards"), 0o700);
     written(&evidence.join("failure.txt"), "earlier\n");
+    let shard = evidence.join("shards/quint-shard-1-42-1");
+    for name in WITHDRAWN {
+        written(&evidence.join(name), "earlier\n");
+        written(&shard.join(name), "the shard's\n");
+    }
     let step = lane.run(quint(&lane, &root, &["quint", "join"]));
     assert_eq!(step.code, Some(0), "{}", shown(&step));
     assert_eq!(calls(&lane), "judge\n");
     assert!(absent(&evidence.join("failure.txt")));
+    for name in WITHDRAWN {
+        assert!(absent(&evidence.join(name)), "{name}");
+        assert_eq!(read(&shard.join(name)), "the shard's\n", "{name}");
+    }
     assert_eq!(lane.read("evidence/exit.txt"), "0\n");
+    let held = evidence.join(WITHDRAWN[0]);
+    written(&held.join("kept"), "kept\n");
+    written(&evidence.join(WITHDRAWN[1]), "earlier\n");
+    let step = lane.run(quint(&lane, &root, &["quint", "join"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "judge\n");
+    let failure = lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("rust-lane.sh failed at line "),
+        "{failure}"
+    );
+    assert!(failure.contains("rm -f"), "{failure}");
+    assert_eq!(read(&held.join("kept")), "kept\n");
+    assert!(absent(&evidence.join(WITHDRAWN[1])));
+    fs::remove_dir_all(&held).expect("the directory is removed");
     let link = lane.path("link");
     symlink(&evidence, &link).expect("the link is made");
     for ending in ["/", "/."] {
+        for name in WITHDRAWN {
+            written(&evidence.join(name), "earlier\n");
+        }
         let mut command = quint(&lane, &root, &["quint", "join"]);
         command.env("EVIDENCE", format!("{}{ending}", link.display()));
         let step = lane.run(command);
         assert_eq!(step.code, Some(1), "{ending}: {}", shown(&step));
         assert_eq!(calls(&lane), "judge\n", "{ending}");
+        for name in WITHDRAWN {
+            assert_eq!(read(&evidence.join(name)), "earlier\n", "{ending}: {name}");
+        }
         assert_eq!(
             lane.read("evidence/failure.txt"),
             format!(
