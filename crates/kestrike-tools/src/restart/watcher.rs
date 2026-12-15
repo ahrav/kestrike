@@ -19,12 +19,15 @@
 //!   SIGKILL to the child when the forking thread exits, provided the thread still lives when the
 //!   child requests the signal; `Command::spawn` returns after the child's `exec`, so its
 //!   children meet that condition. The child then opens a process descriptor of itself and sends
-//!   it to the watcher on the record socket. The child continues once the watcher acknowledges
-//!   that it holds the descriptor. If the handoff fails or the acknowledgment deadline of
-//!   [`ANSWER_MS`] expires, the child requests SIGKILL for itself before `exec`. If the
-//!   child survives its SIGKILL request, it exits with status [`UNSIGNALLED`]. The child
-//!   requests SIGKILL in either case and attempts the descriptor handoff only if the watcher
-//!   answered at startup.
+//!   it to the watcher on the record socket. The watcher acknowledges the handoff by queueing
+//!   [`ACK`] with the value [`HANDED`] through the process descriptor the child sent, and the
+//!   child continues once it takes that acknowledgment. If the kernel refuses the child's request
+//!   to receive SIGKILL when its forking thread exits, if the test process ended first, or if the
+//!   handoff fails or the acknowledgment deadline of [`ANSWER_MS`] expires, the child sends
+//!   SIGKILL to itself before `exec`. The child first writes one line to descriptor 2 if the
+//!   descriptor can accept it immediately. If the child survives its SIGKILL, it exits with
+//!   status [`UNSIGNALLED`]. The child requests SIGKILL at the exit of its forking thread in
+//!   every case and attempts the descriptor handoff only if the watcher answered at startup.
 //!
 //!   The kernel clears the child's request to receive SIGKILL if the child changes its effective
 //!   user or group ID after the fork handler runs. The kernel also clears the request when the
@@ -88,6 +91,7 @@ const GO: u8 = b's';
 const WATCHED: u8 = b'w';
 /// The watcher's startup answer when its group-signal probe succeeds.
 const GROUPED: u8 = b'g';
+/// The byte of a handoff record. [`acknowledge`] queues [`ACK`] with this value.
 const HANDED: u8 = b'h';
 /// The forked child exits with this status if it survives its SIGKILL request.
 const UNSIGNALLED: libc::c_int = 127;
@@ -95,10 +99,16 @@ const UNSIGNALLED: libc::c_int = 127;
 /// streams.
 const FLOOR: RawFd = 3;
 
+/// [`forked`] writes this line if descriptor 2 can accept it immediately and the kernel refuses
+/// the child's request to receive SIGKILL when its forking thread exits.
 const UNREQUESTED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the kernel refused its request for SIGKILL at the exit of the forking thread\n";
+/// [`forked`] writes this line if descriptor 2 can accept it immediately and the child's parent
+/// differs from the process that ran [`arrange`].
 const ORPHANED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the test process ended first\n";
+/// [`forked`] writes this line if descriptor 2 can accept it immediately and [`handed`] returns
+/// false.
 const UNHANDED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the watcher did not acknowledge its process descriptor\n";
 
@@ -365,8 +375,8 @@ extern "C" fn forked() {
     let (report, spare) = (REPORT.load(Ordering::SeqCst), SPARE.load(Ordering::SeqCst));
     let requested = set_parent_process_death_signal(Some(Signal::KILL)).is_ok();
     // SAFETY: the post-fork handler requires async-signal-safe implementations of `close`,
-    // `getpid`, `getppid`, `write`, `kill`, `_exit` and every call in `handed`. `write` reads
-    // the bytes of one constant line.
+    // `getpid`, `getppid`, `kill`, `_exit` and every call in `handed`, in `told` and in
+    // `tests::before_the_line`.
     unsafe {
         if spare >= 0 {
             libc::close(spare);
@@ -383,17 +393,61 @@ extern "C" fn forked() {
             None
         };
         if let Some(line) = failed {
-            let mut out = libc::pollfd {
-                fd: libc::STDERR_FILENO,
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            if libc::poll(&raw mut out, 1, 0) == 1 && out.revents == libc::POLLOUT {
-                libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
-            }
+            tests::before_the_line();
+            let _a_line_left_out_ends_the_child_alike = told(line);
             libc::kill(libc::getpid(), libc::SIGKILL);
             libc::_exit(UNSIGNALLED);
         }
+    }
+}
+
+/// `told` attempts at most one write of `line` to descriptor 2 and returns true only for a full
+/// write. For a regular file or a character device, `told` calls `write`. For a pipe, a FIFO or
+/// a socket, it calls [`unwaited`]. For any other type, or where `fstat` fails, it writes
+/// nothing. Post-fork use of `told` requires async-signal-safe implementations of `fstat`,
+/// `write` and `libc::syscall`.
+fn told(line: &[u8]) -> bool {
+    // SAFETY: all-zero bytes are a valid `stat`, which `fstat` writes and which outlives the call.
+    // `write` reads the `line.len()` bytes of `line`.
+    unsafe {
+        let mut found: libc::stat = std::mem::zeroed();
+        if libc::fstat(libc::STDERR_FILENO, &raw mut found) != 0 {
+            return false;
+        }
+        match found.st_mode & libc::S_IFMT {
+            libc::S_IFREG | libc::S_IFCHR => {
+                let wrote = libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
+                usize::try_from(wrote).is_ok_and(|wrote| wrote == line.len())
+            }
+            libc::S_IFIFO | libc::S_IFSOCK => {
+                let wrote = unwaited(libc::STDERR_FILENO, line);
+                usize::try_from(wrote).is_ok_and(|wrote| wrote == line.len())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// `unwaited` makes one `pwritev2` call of `bytes` to `descriptor` at its current offset with
+/// `RWF_NOWAIT`. An `EAGAIN` error indicates that the requested write would block. On success,
+/// `unwaited` returns the byte count; on error, `libc::syscall` sets `errno` and returns -1.
+fn unwaited(descriptor: RawFd, bytes: &[u8]) -> Word {
+    let part = libc::iovec {
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
+    };
+    // SAFETY: `part` and the bytes it names remain valid until `pwritev2` returns, and the call
+    // only reads them. An offset of -1 in both halves selects the current offset.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pwritev2,
+            Word::from(descriptor),
+            (&raw const part) as Word,
+            Word::from(1_u8),
+            Word::from(-1_i8),
+            Word::from(-1_i8),
+            Word::from(libc::RWF_NOWAIT),
+        )
     }
 }
 
@@ -416,7 +470,10 @@ union Control {
 
 /// `handed` registers the calling process with the watcher behind `report`. It blocks [`ACK`],
 /// sends one record that carries a process descriptor of the caller, waits for [`ACK`] and
-/// restores the signal mask. The send retries and the acknowledgment wait share a budget of
+/// returns true only after restoring the caller's signal mask. If `handed` blocks `ACK` and
+/// `acknowledged` never reaches `Some(true)`, `ACK` stays blocked and a late acknowledgment
+/// stays pending. The send retries and the
+/// acknowledgment wait share a budget of
 /// `wait / SLICE_MS` tries. `handed` allocates nothing and calls async-signal-safe functions,
 /// so a fork handler may call it.
 fn handed(report: RawFd, wait: libc::c_int) -> bool {
@@ -766,7 +823,8 @@ fn polled(looks: &mut [libc::pollfd], pause: libc::c_int) -> io::Result<()> {
 }
 
 /// What one read of the record socket gave. `Handed` carries the process descriptor of a child.
-/// `record` accepts exactly one [`HANDED`] byte with one descriptor. On a format mismatch,
+/// `record` returns `Handed` for an untruncated message containing exactly one [`HANDED`] byte
+/// and one descriptor for which [`names_a_process`] returns true. On a format mismatch,
 /// `record` closes the descriptors it receives and returns `Refused`. `Empty` is a socket with
 /// nothing queued, and `Closed` is the end of the socket or a failed read.
 ///

@@ -249,6 +249,17 @@ impl Image {
         self.sizes.span_kib > limit_kib
     }
 
+    /// # Errors
+    ///
+    /// `read` returns `Err` if any requirement below fails. The listing must contain exactly one
+    /// `Elf file type is ` line whose suffix starts with `DYN `, and at least one `LOAD` line.
+    /// Each `LOAD` line must give the segment start, file size, and memory size as `0x`-prefixed
+    /// hexadecimal `u64` values in fields 3, 5, and 6, respectively. Each segment starts at or
+    /// above the end of the segment before it and holds at most as many file bytes as memory,
+    /// and the first holds file bytes. `page` is a whole number of kibibytes above zero.
+    /// `release` must consist entirely of non-control characters, and `empty_page(release)` must
+    /// return `Some`. Each segment's start plus its memory size must fit in `u64`. `kept` and
+    /// `span` must each return `Some`.
     fn read(listing: &str, page: u64, release: &str) -> Result<Self, String> {
         let kinds: Vec<&str> = listing
             .lines()
@@ -386,6 +397,12 @@ fn span(loads: &[(u64, u64)], page: u64) -> Option<u64> {
 }
 
 /// `image` reads the segments of the built tool image once for the test process.
+///
+/// # Panics
+///
+/// Initialization panics if `readelf` fails to run, exits unsuccessfully, or emits invalid UTF-8;
+/// if `sysconf` returns a negative page size; if `fs::read_to_string` fails; or if `Image::read`
+/// returns an error.
 pub(super) fn image() -> &'static Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -569,7 +586,12 @@ impl Room {
     }
 }
 
+/// If `try_wait` reports a running child and elapsed time exceeds [`LIMIT`], `started` calls
+/// `kill`, calls `wait`, then panics. The outcome's exit is the tool's status, or 128 plus the
+/// number of the signal that ended it.
 /// `limit` uses kibibytes; `None` selects `unlimited`.
+/// The flag is `true` when `stream` gave a file in the tree's parent directory for both output
+/// streams.
 fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
