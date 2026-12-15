@@ -1,0 +1,257 @@
+//! A tick the gate refuses at the bound of its kept baselines keeps each reading against a move, a transfer and a
+//! name, and answers each copy of a command as an ordinary tick does.
+
+use super::complete::{
+    APART, DONE, HELD, TAKEOVER, apart, crowd, crowded, kept_shards, read, removal, run,
+};
+use super::gate::naming;
+use super::rules::{handoff, retried};
+use super::*;
+use crate::failover::report::Restart;
+use crate::failover::standbys::MAX_SLOTS;
+use crate::failover::zone_loop::directory::MAX_HOSTS;
+
+/// [`crowd`] with each further shard in the reports of its owner and its standby.
+fn crowd_reported(world: &mut World) -> Vec<Shard> {
+    let extra = crowd(world);
+    world.unreported.clear();
+    world.unlisted.clear();
+    extra
+}
+
+fn stamps(gate: &Gate) -> Vec<(u64, Option<u64>)> {
+    (gate.host_moves())
+        .map(|held| (held.host.get(), held.read_us))
+        .collect()
+}
+
+/// Host 4 owns no shard and stands under a move the gate stamped. A refused tick reads a record that names host 4
+/// owner, or a view without host 4: the move's evidence lapses, and the fitting tick behind it, which shows
+/// neither, stamps nothing. A refused tick that reads nothing against the move leaves the stamp at its last
+/// fitting tick.
+#[test]
+fn a_refused_tick_lapses_a_standing_move_s_evidence_and_stamps_none() {
+    for against in [Some(false), Some(true), None] {
+        let mut world = solo();
+        world.records.remove(&shard(4));
+        let extra = crowd_reported(&mut world);
+        let mut gate = gate();
+        let id = MoveId::new([4; 16]);
+        let host = host(4);
+        let recorded = tick(&mut gate, &mut world, vec![Command::HostMove { host, id }]);
+        assert_eq!(recorded.decisions, [Decision::Accepted]);
+        assert_eq!(stamps(&gate), [(4, Some(1_000))]);
+        let owned = world.records[&shard(2)];
+        match against {
+            Some(false) => world.put(shard_record(2, 4, Some(2))),
+            Some(true) => world.retired.push(host),
+            None => {}
+        }
+        world.omitted.clone_from(&extra);
+        world.later(1);
+        let over = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&over), HELD, "{against:?}");
+        let lapsed = against.map_or(Some(1_000), |_| None);
+        assert_eq!(stamps(&gate), [(4, lapsed)], "{against:?}");
+        world.put(owned);
+        world.retired.clear();
+        world.omitted.clear();
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        let fitting = against.map_or(Some(1_002), |_| None);
+        assert_eq!(stamps(&gate), [(4, fitting)], "{against:?}");
+    }
+}
+
+/// The gate dispatched a handoff of shard 1 to host 3. A refused tick is the only tick on which the owner's fresh
+/// report reads the exit resumed in place, or the transfer's write refused. On the fitting tick behind it the
+/// owner's report is stale and the record names host 3 owner one attempt above the admission: the handoff
+/// explains that change no more, and the gate halts on the takeover. With no such report on the refused tick the
+/// handoff explains the change.
+#[test]
+fn a_refused_tick_keeps_a_reading_against_a_dispatched_handoff() {
+    let refusal = ExitStatus::Restarting(Restart::TransferRefused);
+    for status in [Some(resumed()), Some(refusal), None] {
+        let mut world = World::new();
+        let extra = crowd(&mut world);
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(1);
+        world.omitted.clone_from(&extra);
+        world.entry(1).exit = status.and_then(|status| exit(action.id, status));
+        let over = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&over), HELD, "{status:?}");
+        assert_eq!(gate.unreleased().count(), 1, "{status:?}");
+        world.entry(1).exit = None;
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.omitted.clear();
+        world.later(1);
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        let halted = read(&listed) == TAKEOVER;
+        assert_eq!(halted, status.is_some(), "{status:?}: {listed:?}");
+        assert_eq!(listed.admitted.len(), 0, "{status:?}");
+        assert_eq!(gate.unreleased().count(), 1, "{status:?}");
+    }
+}
+
+/// An `Abandon` the gate applied reads `Accepted` again on a refused tick, by the action's own id and by the id of
+/// the parent its retry replaced. An `Abandon` of an action that still stands unverified is refused there and
+/// leaves the action unreleased.
+#[test]
+fn a_refused_tick_answers_a_copy_of_an_applied_abandon_and_applies_none() {
+    let (mut world, action, retry) = retried();
+    let extra = crowd(&mut world);
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([action, retry], [], [], None, world.now_us)
+        .unwrap();
+    world.later(1);
+    tick(&mut gate, &mut world, Vec::new());
+    let unreleased =
+        |gate: &Gate| -> Vec<ExitOperation> { gate.unreleased().map(|held| held.id).collect() };
+    let parent = Command::Abandon { id: action.id };
+    let refused = Decision::Refused(Reason::Inventory);
+    world.omitted.clone_from(&extra);
+    world.later(1);
+    let live = tick(&mut gate, &mut world, vec![parent.clone()]);
+    assert_eq!(live.decisions, [refused]);
+    assert_eq!(unreleased(&gate), [retry.id]);
+    world.omitted.clear();
+    world.later(1);
+    let applied = tick(&mut gate, &mut world, vec![parent.clone()]);
+    assert_eq!(applied.decisions, [Decision::Accepted]);
+    assert_eq!(unreleased(&gate), []);
+    world.omitted.clone_from(&extra);
+    world.later(1);
+    let own = Command::Abandon { id: retry.id };
+    let unknown = Command::Abandon {
+        id: operation(0x70),
+    };
+    let copies = tick(&mut gate, &mut world, vec![parent, own, unknown]);
+    let accepted = Decision::Accepted;
+    assert_eq!(copies.decisions, [accepted, accepted, refused]);
+    assert_eq!(copies.admitted, []);
+}
+
+/// Color B is installed behind color A. On a refused tick a `Start` of color A under a current authorization
+/// reads `Accepted`, as it does on any tick, since it installs nothing. The same `Start` under an expired
+/// authorization and a `Start` of another release id are refused.
+#[test]
+fn a_refused_tick_answers_a_start_of_an_earlier_color_as_any_tick_does() {
+    let mut world = World::new();
+    let extra = crowd_reported(&mut world);
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let (earlier, _) = run(&mut gate, &mut world, first.admitted, 12);
+    assert_eq!(earlier.last(), Some(&DONE));
+    world.later(20);
+    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(later.decisions, [Decision::Accepted]);
+    let expired = Command::Start {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us: 0,
+        },
+        release: release(1, NEW),
+    };
+    let earlier = start(A, release(1, NEW));
+    let other = start(B, release(2, NEW));
+    world.later(20);
+    let commands = vec![earlier.clone(), expired.clone()];
+    let fitting = tick(&mut gate, &mut world, commands);
+    let authorization = Decision::Refused(Reason::Authorization);
+    assert_eq!(fitting.decisions, [Decision::Accepted, authorization]);
+    world.omitted.clone_from(&extra);
+    world.later(20);
+    let over = tick(&mut gate, &mut world, vec![earlier, expired, other]);
+    let refused = Decision::Refused(Reason::Inventory);
+    assert_eq!(over.decisions, [Decision::Accepted, refused, refused]);
+    assert_eq!(read(&over), HELD);
+}
+
+/// `Gate::deliverable` reads the view it is given. A view that omits more baselines than the gate keeps, which no
+/// tick read, delivers nothing, and so does a view whose reports name one volume more than the gate keeps, each
+/// detached from both hosts by the listing. The view at each bound delivers.
+#[test]
+fn a_delivery_reads_both_bounds_on_the_view_it_is_given() {
+    let (mut crowded, mut world, extra) = crowded();
+    let id = crowded.unreleased().next().unwrap().id;
+    run(&mut crowded, &mut world, Vec::new(), 1);
+    assert_eq!(crowded.deliverable(id, &world.observation()), Ok(()));
+    let refused = Err(Reason::Inventory);
+    world.omitted.extend(&extra[..MAX_SLOTS]);
+    assert_eq!(crowded.deliverable(id, &world.observation()), Ok(()));
+    world.omitted.push(extra[MAX_SLOTS]);
+    assert_eq!(crowded.deliverable(id, &world.observation()), refused);
+    for (names, expected) in [(MAX_HOSTS, Ok(())), (MAX_HOSTS + 1, refused)] {
+        let mut world = naming(names);
+        let named = std::mem::take(&mut world.departed);
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let id = first.admitted[0].id;
+        assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
+        world.departed = named;
+        let read = gate.deliverable(id, &world.observation());
+        assert_eq!(read, expected, "{names} names");
+    }
+}
+
+/// Shard 2, on a volume of its own that the listing shows attached to its standby, host 4, is omitted, and the
+/// gate keeps the volume's name once every entry of it leaves the reports. The view then lists the shard on one
+/// tick and omits it again. Where the gate refused that tick at its bound, or the tick held no record of the
+/// shard, the name stands: the removal and a handoff onto host 4 read `inventory`. Where the tick judged the
+/// listed shard, the name ended there.
+#[test]
+fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Listing {
+        Refused,
+        Unread,
+        Judged,
+    }
+    for listing in [Listing::Refused, Listing::Unread, Listing::Judged] {
+        let mut world = World::new();
+        apart(&mut world, 2);
+        let extra = crowd(&mut world);
+        let mut gate = gate();
+        tick(&mut gate, &mut world, Vec::new());
+        world.omitted.push(shard(2));
+        run(&mut gate, &mut world, Vec::new(), 1);
+        world.unreported.push(shard(2));
+        world.unlisted.push(shard(2));
+        run(&mut gate, &mut world, Vec::new(), 1);
+        world.omitted.clear();
+        match listing {
+            Listing::Refused => world.omitted.clone_from(&extra),
+            Listing::Unread => {
+                world.unread.push(shard(2));
+                world.inputs.store = false;
+            }
+            Listing::Judged => {}
+        }
+        run(&mut gate, &mut world, Vec::new(), 1);
+        world.unread.clear();
+        world.inputs.store = true;
+        world.omitted = vec![shard(2)];
+        world.later(20);
+        let rows = world.rows();
+        let attached = rows.iter().find(|row| row.volume == volume(APART));
+        assert_eq!(attached.map(|row| row.attachments.len()), Some(2));
+        let commands = vec![removal(&world, 2), handoff(&world, 5, 9)];
+        let decided = tick(&mut gate, &mut world, commands);
+        let named = listing != Listing::Judged;
+        let refused = Decision::Refused(Reason::Inventory);
+        assert_eq!(decided.decisions[0] == refused, named, "{listing:?}");
+        assert_eq!(decided.decisions[1] == refused, named, "{listing:?}");
+        assert_eq!(decided.admitted.len(), usize::from(!named), "{listing:?}");
+        assert_eq!(kept_shards(&gate) == [2], named, "{listing:?}");
+    }
+}

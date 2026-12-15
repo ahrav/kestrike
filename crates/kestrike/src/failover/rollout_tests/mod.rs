@@ -26,7 +26,9 @@ mod baseline;
 mod changed;
 mod complete;
 mod gate;
+mod handover;
 mod host_move;
+mod refused;
 mod rules;
 mod unknown_build;
 

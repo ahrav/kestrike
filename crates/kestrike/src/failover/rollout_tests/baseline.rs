@@ -208,7 +208,8 @@ fn the_gate_refuses_a_tick_whose_view_omits_more_than_max_slots_baselines() {
             false => Decision::Accepted,
         };
         assert_eq!(over.decisions, [answer], "{name}");
-        assert_eq!(gate.kept().count(), omitted, "{name}");
+        let kept = gate.kept().filter(|kept| kept.marked).count();
+        assert_eq!(kept, omitted, "{name}");
         world.later(1);
         take(&mut world, extra[omitted - 1].get());
         world.omitted.clear();

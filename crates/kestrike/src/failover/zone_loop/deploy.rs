@@ -337,11 +337,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Some(rebuilt)
     }
 
-    pub fn members(&self) -> Option<Members> {
+    /// The owed members of the phase's gate, for the controller to hand a successor ([`Gate::members`]). The
+    /// outer `None` is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its
+    /// last record. `Some` is the rebuilt gate's answer and replaces that record, `Some(None)` included, which a
+    /// gate that owes nothing gives.
+    pub fn members(&self) -> Option<Option<Members>> {
         let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
-        rebuilt.and_then(|deploy| deploy.gate.members())
+        rebuilt.map(|deploy| deploy.gate.members())
     }
 
+    /// The recorded owners of the phase's gate, for the controller to hand a successor ([`Gate::kept`]). `None`
+    /// is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its last record.
     pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
         let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
         rebuilt.map(|deploy| deploy.gate.kept())

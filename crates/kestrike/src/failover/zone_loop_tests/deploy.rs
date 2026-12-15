@@ -997,14 +997,19 @@ fn a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_
 }
 
 /// The gate keeps the baseline of a shard that a later directory omits. A reopened phase's gate takes that baseline
-/// during rebuild. For the omitted shard, the gate refuses `Removed` with `Reason::Unknown` at the previous
-/// directory version and `Reason::Inventory` at the view's version.
+/// during rebuild, with the owed members the controller hands it. For the omitted shard, the gate refuses
+/// `Removed` with `Reason::Unknown` at the previous directory version and `Reason::Inventory` at the view's
+/// version. The loop reads no baseline and no owed member of a gate that has not rebuilt, and reads a rebuilt
+/// gate's answer, which is `Some(None)` where the gate owes nothing.
 #[test]
 fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the_view_s_version() {
-    use crate::failover::rollout::Kept;
+    use crate::failover::rollout::{Kept, Member, Members};
     let mut zone = Zone::new();
+    assert_eq!(zone.fixture.zone.members(), None);
     zone.open(100);
+    assert_eq!(zone.fixture.zone.members(), None);
     zone.rebuild(Vec::new());
+    assert_eq!(zone.fixture.zone.members(), Some(None));
     zone.step();
     let record = zone.record();
     let listing = zone.fixture.listing.as_mut().unwrap();
@@ -1018,15 +1023,28 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
         owner: record.owner,
         generation: record.generation,
         attempts: record.attempts,
+        marked: true,
     };
     assert_eq!(kept, [baseline]);
     zone.open(200);
     zone.step();
     assert!(zone.fixture.zone.kept().is_none());
+    assert_eq!(zone.fixture.zone.members(), None);
+    let member = Member {
+        shard: record.shard,
+        owner: record.owner,
+    };
+    let owed = Members {
+        release: 1,
+        colors: vec![(Color(1), vec![member])],
+        canary: None,
+    };
+    let handed = Some(owed.clone());
     let rebuilt =
-        (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), kept, None, zone.now_us);
+        (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), kept, handed, zone.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     assert_eq!(zone.fixture.zone.kept().unwrap().next(), Some(baseline));
+    assert_eq!(zone.fixture.zone.members(), Some(Some(owed)));
     for directory in [version - 1, version] {
         let shard = record.shard;
         let command = Command::Removed { shard, directory };

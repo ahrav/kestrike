@@ -1,0 +1,305 @@
+//! What a successor gate takes from the controller beside the action log: every recorded owner with its mark, each
+//! color's owed members with the host that owes each restart, and a canary short of full evidence.
+
+use super::complete::{
+    DONE, HELD, MOVED, TAKEOVER, apart, gone, owed, read, removal, run, take_over,
+};
+use super::rules::{handoff, logged};
+use super::*;
+use crate::failover::rollout::{Canary, MAX_KEPT};
+
+/// A gate opened anew from `earlier`'s action log, recorded owners and owed members.
+fn successor(earlier: &Gate, world: &World) -> Gate {
+    let mut gate = Gate::new(bounds());
+    let log = earlier.unreleased().copied();
+    gate.rebuild(log, [], earlier.kept(), earlier.members(), world.now_us)
+        .unwrap();
+    gate
+}
+
+/// Runs color A's wave of release 1 on `gate` until it reads done, completing `restored`, the actions the gate
+/// took from its log, with the ones it admits.
+fn run_color_a(gate: &mut Gate, world: &mut World, restored: Vec<Action>) {
+    world.later(20);
+    let first = tick(gate, world, vec![start(A, release(1, NEW))]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    let pending = [restored, first.admitted].concat();
+    let (reads, order) = run(gate, world, pending, 12);
+    assert_eq!(reads.last(), Some(&DONE), "{reads:?} {order:?}");
+}
+
+/// Shard 1, on a volume of its own, holds a restart of release 1 with full evidence on host 1, of color A, and a
+/// handoff then moved it to host 3, of color B. The view omits it, and color B is installed over every other
+/// shard done: the wave holds on shard 1, which host 3 owes.
+fn held_by_a_member_restarted_in_an_earlier_color() -> (Gate, World) {
+    let mut world = World::new();
+    apart(&mut world, 1);
+    let mut gate = gate();
+    run_color_a(&mut gate, &mut world, Vec::new());
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    run(&mut gate, &mut world, moved.admitted, 4);
+    assert_eq!(world.records[&shard(1)].owner, host(3));
+    world.omitted.push(shard(1));
+    gone(&mut world, 1);
+    run(&mut gate, &mut world, Vec::new(), 1);
+    world.later(20);
+    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(later.decisions, [Decision::Accepted]);
+    let installed = admitted_pairs(&later);
+    let (reads, order) = run(&mut gate, &mut world, later.admitted, 10);
+    let restarted = [installed, order].concat();
+    assert_eq!(restarted, [(3, 3), (4, 4)], "color B's listed shards");
+    assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
+    assert_eq!(reads.last(), Some(&HELD));
+    (gate, world)
+}
+
+/// The restart on host 1 completes no member that host 3 owes, also once the directory retires host 3, and the
+/// owed members the gate hands a successor name the shard under host 3.
+#[test]
+fn an_omitted_member_s_restart_on_a_host_of_another_color_leaves_it_owed() {
+    let (mut gate, mut world) = held_by_a_member_restarted_in_an_earlier_color();
+    assert_eq!(gate.members(), Some(owed(B, &[(1, 3)])));
+    world.retired.push(host(3));
+    let (retired, _) = run(&mut gate, &mut world, Vec::new(), 3);
+    assert_eq!(retired, [HELD; 3]);
+    assert_eq!(gate.members(), Some(owed(B, &[(1, 3)])));
+}
+
+/// A first gate holds color B on shard 1, which host 3 owes. A second gate opened from its records runs color A
+/// again, and a third is opened from the second's records while color A is unfinished there. The second gate's
+/// records still carry color B's owed member. The directory retires host 3 before the third gate installs color
+/// B, so that gate knows the member from those records alone, and it holds color B on it until its removal.
+#[test]
+fn a_second_reopen_keeps_the_owed_members_of_a_later_color() {
+    let (first, mut world) = held_by_a_member_restarted_in_an_earlier_color();
+    world.departed.clear();
+    let mut second = successor(&first, &world);
+    world.later(20);
+    let again = tick(&mut second, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(again.decisions, [Decision::Accepted]);
+    let handed = second.members().unwrap();
+    let colors: Vec<Color> = handed.colors.iter().map(|(color, _)| *color).collect();
+    assert_eq!(colors, [B, A]);
+    assert_eq!(handed.colors[0], owed(B, &[(1, 3)]).colors[0]);
+    let mut third = Gate::new(bounds());
+    let log: Vec<Action> = second.unreleased().copied().collect();
+    third
+        .rebuild(log.clone(), [], second.kept(), Some(handed), world.now_us)
+        .unwrap();
+    run_color_a(&mut third, &mut world, log);
+    world.retired.push(host(3));
+    world.later(20);
+    let later = tick(&mut third, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(later.decisions, [Decision::Accepted]);
+    let (reads, _) = run(&mut third, &mut world, later.admitted, 8);
+    assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
+    assert_eq!(reads.last(), Some(&HELD));
+    world.later(20);
+    let command = removal(&world, 1);
+    let removed = tick(&mut third, &mut world, vec![command]);
+    assert_eq!(removed.decisions, [Decision::Accepted]);
+    assert_eq!(read(&removed), DONE);
+}
+
+/// The gate holds `MAX_KEPT` owed members of color A from its rebuild, and a restored restart under a latched
+/// halt. An install whose membership would pass that count is refused and changes nothing: the owed members
+/// stand, and a `Rollback` leaves the halt. Where the listed shards of the color are among the owed members the
+/// count stands at the bound, the install is accepted, and a gate opened anew takes the members it hands on.
+#[test]
+fn an_install_is_refused_where_its_membership_would_pass_the_bound_of_a_rebuild() {
+    let fill = |from: u32, count: usize| -> Vec<(u32, u64)> {
+        (from..from + count as u32).map(|at| (at, 1)).collect()
+    };
+    let apart_from_listed = owed(A, &fill(100, MAX_KEPT));
+    let over_listed = owed(A, &[vec![(1, 1), (5, 1)], fill(100, MAX_KEPT - 2)].concat());
+    let refused = Decision::Refused(Reason::Inventory);
+    for (handed, expected) in [
+        (apart_from_listed, refused),
+        (over_listed, Decision::Accepted),
+    ] {
+        let mut world = solo();
+        let mut gate = Gate::new(bounds());
+        let restored = logged(&world, 7, 1);
+        gate.rebuild([restored], [], [], Some(handed.clone()), world.now_us)
+            .unwrap();
+        world.inputs.store_alarm = true;
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), Some(Reason::StoreRegression));
+        world.inputs.store_alarm = false;
+        world.later(20);
+        let rollback = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: 1_000_000_000,
+            },
+            release: release(1, NEW),
+        };
+        let installed = tick(&mut gate, &mut world, vec![rollback]);
+        assert_eq!(installed.decisions, [expected]);
+        let accepted = expected == Decision::Accepted;
+        assert_eq!(gate.halt().is_none(), accepted);
+        let carried = gate.members().unwrap();
+        assert_eq!(carried, handed);
+        let total: usize = carried.colors.iter().map(|(_, owed)| owed.len()).sum();
+        assert_eq!(total, MAX_KEPT);
+        let mut anew = Gate::new(bounds());
+        let taken = anew.rebuild([], [], [], Some(carried), world.now_us);
+        assert_eq!(taken, Ok(()));
+    }
+}
+
+/// The last tick of a first gate lists shard 2 under host 2 with no action on it. The view first omits the shard
+/// on the successor, which took host 2 as its recorded owner. Listed again under host 4 the shard halts the
+/// successor on the takeover, and listed again under host 2 it halts nothing.
+#[test]
+fn a_successor_compares_a_shard_its_predecessor_listed_and_it_first_omits() {
+    for taken in [true, false] {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)]);
+        let listed = earlier.kept().find(|kept| kept.shard == shard(2));
+        assert_eq!(
+            listed.map(|kept| (kept.owner, kept.marked)),
+            Some((host(2), false))
+        );
+        let mut gate = successor(&earlier, &world);
+        let taken_row = gate.kept().find(|kept| kept.shard == shard(2));
+        assert_eq!(taken_row.map(|kept| kept.marked), Some(false));
+        world.omitted.push(shard(2));
+        let (omitting, _) = run(&mut gate, &mut world, Vec::new(), 1);
+        assert_ne!(omitting, [TAKEOVER]);
+        let marked = gate.kept().find(|kept| kept.shard == shard(2));
+        assert_eq!(
+            marked.map(|kept| (kept.owner, kept.marked)),
+            Some((host(2), true))
+        );
+        if taken {
+            take_over(&mut world, 2, 4);
+        }
+        world.omitted.clear();
+        let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
+        assert_eq!(listed == [TAKEOVER], taken, "{listed:?}");
+    }
+}
+
+/// The solo zone with release 1's canary, host 1's restart of shard 1, verified short of full evidence: the gate,
+/// the world and the canary.
+fn canary_on_basic() -> (Gate, World, Action) {
+    let mut world = solo();
+    world.records.remove(&shard(5));
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.later(20);
+    world.complete(&first.admitted[0]);
+    world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
+    let basic = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&basic), (State::Verifying, None));
+    (gate, world, first.admitted[0])
+}
+
+/// The canary's shard left the zone and its removal is accepted, so the first gate holds color A at `moved` with
+/// no member, no kept baseline and no action in flight. The records it hands on carry the canary. A successor
+/// holds color A the same way and refuses color B `order`, and another release id is installed under a canary of
+/// its own.
+#[test]
+fn a_successor_takes_a_canary_short_of_full_evidence() {
+    let (mut earlier, mut world, canary) = canary_on_basic();
+    world.omitted.push(shard(1));
+    gone(&mut world, 1);
+    run(&mut earlier, &mut world, Vec::new(), 1);
+    world.later(20);
+    let command = removal(&world, 1);
+    let removed = tick(&mut earlier, &mut world, vec![command]);
+    assert_eq!(removed.decisions, [Decision::Accepted]);
+    assert_eq!(read(&removed), MOVED);
+    assert_eq!(earlier.unreleased().count(), 0);
+    let handed = earlier.members().unwrap();
+    let short = Canary {
+        action: canary,
+        abandoned: false,
+    };
+    assert_eq!(handed.canary, Some(short));
+    assert_eq!(handed.colors, [(A, Vec::new())]);
+    for (command, decision, expected) in [
+        (start(A, release(1, NEW)), Decision::Accepted, Some(MOVED)),
+        (
+            start(B, release(1, NEW)),
+            Decision::Refused(Reason::Order),
+            None,
+        ),
+        (start(A, release(2, NEW)), Decision::Accepted, Some(DONE)),
+    ] {
+        let mut gate = successor(&earlier, &world);
+        assert_eq!(gate.unreleased().count(), 0);
+        assert_eq!(
+            gate.deliverable(canary.id, &world.observation()),
+            Err(Reason::Unknown)
+        );
+        let mut world = world.clone();
+        world.later(20);
+        let installed = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(installed.decisions, [decision]);
+        assert_eq!(installed.admitted, []);
+        if let Some(expected) = expected {
+            assert_eq!(read(&installed), expected);
+        }
+    }
+}
+
+/// A successor reads a canary it took as its predecessor does. A canary verified short of full evidence whose
+/// shard stands on its host reaches full evidence on the successor, which then reads the color done. A canary
+/// that an `Abandon` ended holds the successor's color as it holds the first gate's.
+#[test]
+fn a_successor_grades_a_canary_it_took_and_holds_on_an_abandoned_one() {
+    let (earlier, mut world, _) = canary_on_basic();
+    let mut taken = successor(&earlier, &world);
+    world.later(20);
+    let installed = tick(&mut taken, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    assert_eq!(installed.admitted, []);
+    assert_eq!(read(&installed), (State::Verifying, None));
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    let session = session_of(record.generation.get() as u32, record.attempts * 2);
+    record.checkpoint = Some(crate::failover::records::NamedCheckpoint {
+        session,
+        ..Default::default()
+    });
+    let (full, _) = run(&mut taken, &mut world, Vec::new(), 2);
+    assert_eq!(full.last(), Some(&DONE));
+    assert_eq!(taken.members(), None);
+
+    let mut world = solo();
+    world.records.remove(&shard(5));
+    let mut earlier = gate();
+    let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    let id = first.admitted[0].id;
+    world.later(20);
+    let abandoned = tick(&mut earlier, &mut world, vec![Command::Abandon { id }]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    let ended = Canary {
+        action: first.admitted[0],
+        abandoned: true,
+    };
+    assert_eq!(earlier.members().unwrap().canary, Some(ended));
+    let mut after = successor(&earlier, &world);
+    assert_eq!(after.unreleased().count(), 0);
+    for held in [&mut earlier, &mut after] {
+        let mut world = world.clone();
+        world.later(20);
+        let again = tick(held, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(again.decisions, [Decision::Accepted]);
+        assert_eq!(again.admitted, []);
+        assert_ne!(again.state, State::Done);
+        assert_eq!(read(&again), read(&abandoned));
+    }
+}
