@@ -177,6 +177,8 @@
 //!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
 //!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
 //!   each count a replacement only while its record reads short of retired.
+//!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
+//!   `zone_loop::replace`) raises its alarm with no write and no call.
 //! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
 //!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
 //!   for a volume.
@@ -2149,18 +2151,23 @@ enum Bar {
     Window,
 }
 
-/// If `Layout::check_created` refuses an open `receipt`'s layout, the zone loop raises an alarm even when the tick's
-/// budgets are exhausted.
+/// The layout refusal that the create step raises for `receipt` ahead of its spend, also on a tick whose budgets
+/// are spent: for an open receipt the refusal of `Layout::check_created`, else the provider refusal `kept` holds
+/// for the receipt's own request and attempt; for an issued receipt the refusal of `Layout::check_floor`, under
+/// which `Reconciler::create_attempt` returns before any provider call.
 pub(super) fn unissuable(
     receipt: &Receipt,
     kept: Option<&(Request, u32, LayoutRefusal)>,
 ) -> Option<LayoutRefusal> {
-    if receipt.phase != Phase::Open {
-        return None;
+    match receipt.phase {
+        Phase::Open => {
+            let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
+            let refused = receipt.layout.check_created().err();
+            refused.or(kept.map(|kept| kept.2))
+        }
+        Phase::Issued => receipt.layout.check_floor().err(),
+        Phase::Created(_) => None,
     }
-    let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
-    let refused = receipt.layout.check_created().err();
-    refused.or(kept.map(|kept| kept.2))
 }
 
 /// LAYOUT-LISTED for the volume `receipt` records as created: the answer of `Layout::check_listed` for the
