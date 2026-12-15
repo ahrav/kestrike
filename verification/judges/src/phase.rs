@@ -455,6 +455,11 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
     command
 }
 
+/// Runs one phase under the sole-waiter invariant: the phase's child stays unreaped until this
+/// runner's own wait. The unreaped leader reserves both IDs: its PID identifies the child when
+/// `run` opens the pidfd, and its process group ID identifies the group when `run` signals it.
+/// The caller keeps the invariant by reaping its children by their own ids alone; `run`
+/// refuses, before any spawn, a SIGCHLD that is ignored or carries `SA_NOCLDWAIT`.
 pub fn run(phase: &Phase, context: &Context, clock: &mut Clock) -> Judged<Status> {
     run_with(phase, context, clock, SEAMS)
 }
