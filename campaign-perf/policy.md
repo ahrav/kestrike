@@ -86,15 +86,22 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   repository that encloses the copy. It names the commit and its source, `base-commit`
   or `tree`, in the file `check-commit` of the run directory and on the first line of its
   standard output.
-- Oracle mutants, two, on two lines of the surface: one flips a byte of what
-  `ValidatedChunk::bytes` (`crates/kestrike/src/storage/volume/read.rs`) hands its
-  caller, and one flips a byte of the buffer the checksum loop of
-  `crates/kestrike/src/storage/volume/tick.rs` reads. Each must fail `check verify`. A
-  mutant's trigger is one the short workload reaches: the cell's records use windows of
-  8,192 bytes, so a get of the largest class (a payload of 241,059 bytes) hands its chunk
-  from byte 232 of a 262,144-byte buffer. A trigger on a chunk that starts 64 KiB or more
-  into its buffer fires on no chunk of this workload; one on a chunk that ends there fires
-  on every large-object hit.
+- Oracle mutant, one, on a line of the surface: the byte shift on `ValidatedChunk::bytes`
+  (`crates/kestrike/src/storage/volume/read.rs`), which hands its caller a chunk one byte
+  late, with its length kept, where the chunk's range ends at byte 65,536 of its buffer
+  or beyond. `check verify` refuses it through an assertion, as the correctness command
+  must refuse each row's oracle mutant. The survey's record on c-ebs-6 with the mutant in
+  place: `check build --survey` exits 0, and `check verify` exits 101, with 231,127 of the
+  saturation's 916,796 get rows reading `error`. The trigger is one the short workload
+  reaches: the cell's records use windows of 8,192 bytes, so a get of the largest class
+  (a payload of 241,059 bytes) hands its chunk from byte 232 of a 262,144-byte buffer,
+  and that chunk ends beyond byte 65,536, while a chunk of the three smaller classes
+  ends under byte 16,000. A trigger on a chunk that starts 64 KiB or more into its
+  buffer fires on no chunk of this workload.
+- A second guard, which is no oracle mutant: the checksum-loop mutant of
+  `crates/kestrike/src/storage/volume/tick.rs`, under which the loop skips a byte of the
+  buffer it reads. The recipe's probe case refuses it at `check build`, so it reaches no
+  run, and it is no oracle session of the calibration.
 - Surface (**working**): `storage/volume/read.rs`, `storage/volume/tick.rs` and
   `storage/record/crc32c.rs` under `crates/kestrike/src/`, from reading the hit path.
   The saturation-phase profile on c-ebs-6 names the files its samples pass through
@@ -118,8 +125,8 @@ run once its confirmation holds.
 ### What must stay
 
 - Every hit a run counts is a hit the measure compared byte for byte with its key's
-  pattern. No code under `crates/` changes outside the surface, and the oracle mutants
-  stand in the campaign's session copies alone.
+  pattern. No code under `crates/` changes outside the surface, and the oracle mutant
+  stands in the campaign's session copies alone.
 - The read path verifies the checksum of each chunk before it hands the chunk to its
   caller; a change that serves unverified bytes is a wrong result even where the bytes
   match on a healthy device.
