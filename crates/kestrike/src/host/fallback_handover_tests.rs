@@ -61,7 +61,10 @@ fn planted_verdicts() -> Result<(), String> {
             panic!("the load reached Live under an untrusted clock");
         };
         let reason = owner(unbrought).open_reason().to_string();
-        assert_eq!(reason, "LoadRefusal::Unrestorable cause=Clock");
+        assert_eq!(
+            reason,
+            "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot"
+        );
         let decided = unbrought.decided().expect("the bring-up's verdict");
         assert_eq!(
             decided.verdict,

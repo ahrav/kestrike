@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-clock-refused-warm-load-records-its-reason-and-fires-load-refused-clock",
+  "kind": "contract-change",
+  "changed": "The alarm catalog gains the row load-refused-clock, which reads entries.load_cause with an in condition on clock and differs from load-refused in its id, signal, condition, control and clean twin. The invariant of alarm-catalog-controls-and-reference-evaluator counts 65 rows and gains the clause of load-refused-clock, and its tests gain the bring-up case that judges the held entries; the invariant of fleet-alarm-rows-no-judged-scenario-expects counts thirty-five of the catalog's sixty-five rows and lists load-refused-clock after load-refused. The warm stage's refusal arm and the conversion's refusal arm record a ClockReason beside the cause Clock, so the item convert in storage/volume/warm.rs that the row Recover of tla/Recovery.tla cites changed; the row's note holds, since the reason is written on the refusal path alone and changes no omission, binding or order the note states, and the row records the item's new digest.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "The record's invariant states the new row's condition, its firing beside load-refused on a held clock refusal and its silence on an earlier refusal for saved state under an untrusted clock, and the producer's control and clean pairs; fleet-alarm-rows-no-judged-scenario-expects states the new unjudged row by name and count."
+  }
+}

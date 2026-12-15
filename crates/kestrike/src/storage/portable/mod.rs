@@ -17,6 +17,9 @@ mod expiry_tests;
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;
+mod reason;
+#[cfg(test)]
+mod reason_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod recovery_tests;
@@ -45,4 +48,5 @@ pub use contract::{ClockContract, ContractError};
 pub use expiry::Absent;
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
+pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};
 pub use segment_v2::{DEFAULT_MARKER, DEFAULT_SEGMENT, SegmentV2, SegmentV2Error};

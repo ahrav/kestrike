@@ -12,6 +12,7 @@ use super::super::super::device::sim::{Captured, Media, SimControl, media};
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
+use super::super::super::portable::{ClockOther, ClockReason, Untrusted};
 use super::super::super::publication_tests::publish;
 use super::super::super::publish_tests::key;
 use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
@@ -4033,7 +4034,12 @@ fn the_conservation_snapshot_refuses_an_uncommitted_warm_load_and_passes_a_commi
     });
 }
 
-type Caused = (MetadataOutcome, Option<LoadCause>, String, (u64, u64, u64));
+type Caused = (
+    MetadataOutcome,
+    (Option<LoadCause>, Option<ClockReason>),
+    String,
+    (u64, u64, u64),
+);
 
 fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
     let (store, entries, _) = written(2);
@@ -4054,7 +4060,7 @@ fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
             let warm = volume.recovery_record().warm;
             (
                 volume.metadata_outcome(),
-                warm.cause,
+                (warm.cause, warm.reason),
                 volume.open_reason().to_string(),
                 (warm.suffix_unread, warm.suffix_missed, warm.suffix_overlong),
             )
@@ -4067,6 +4073,13 @@ fn reason(refusal: LoadRefusal, cause: Option<LoadCause>) -> String {
     match cause {
         Some(cause) => format!("{code} cause={cause:?}"),
         None => code,
+    }
+}
+
+fn shown(refusal: LoadRefusal, cause: Option<LoadCause>, clocked: Option<ClockReason>) -> String {
+    match clocked {
+        Some(clocked) => format!("{} {clocked}", reason(refusal, cause)),
+        None => reason(refusal, cause),
     }
 }
 
@@ -4291,12 +4304,142 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         // Cases starting with `untrusted == false` expect the same refusal under either clock verdict.
         for untrusted in [false, true].into_iter().skip(usize::from(untrusted)) {
             let name = format!("{name}, clock untrusted: {untrusted}");
-            let (outcome, recorded, printed, counted) = caused_by(edit, untrusted);
+            let (outcome, recorded, open, counted) = caused_by(edit, untrusted);
+            let clocked =
+                (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
+                    crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                        .expect("a provider cause"),
+                )));
             assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
-            assert_eq!(recorded, cause, "{name}");
-            assert_eq!(printed, reason(refusal, cause), "{name}");
+            assert_eq!(recorded, (cause, clocked), "{name}");
+            assert_eq!(open, shown(refusal, cause, clocked), "{name}");
             assert_eq!(counted, counts, "{name}: unread, missed and overlong");
         }
+    }
+}
+
+#[test]
+fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() {
+    use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    use super::super::super::portable::{
+        ClockContract, ClockContractFailure, ClockInput, Reading, Trust,
+    };
+    type Reads = fn(&ClockContract) -> Reading;
+    fn trusted(earliest: u64, latest: u64) -> Reading {
+        Reading {
+            earliest,
+            latest,
+            trust: Trust::Trusted,
+        }
+    }
+    let cases: [(&str, Reads, Option<u64>, ClockReason); 10] = [
+        (
+            "an absent segment",
+            |_| Reading::untrusted(Untrusted::Missing),
+            Some(1),
+            ClockReason::MissingInput(ClockInput::Segment),
+        ),
+        (
+            "an unreadable marker device",
+            |_| Reading::untrusted(Untrusted::MarkerUnavailable),
+            Some(1),
+            ClockReason::MissingInput(ClockInput::Marker),
+        ),
+        (
+            "a missing sample ahead of a trusted reading",
+            |_| trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000),
+            None,
+            ClockReason::MissingInput(ClockInput::Sample),
+        ),
+        (
+            "an absent segment with no sample",
+            |_| Reading::untrusted(Untrusted::Missing),
+            None,
+            ClockReason::MissingInput(ClockInput::Segment),
+        ),
+        (
+            "the writer's order",
+            |_| Reading::untrusted(Untrusted::UnorderedWriter),
+            Some(1),
+            ClockReason::WriterOrder,
+        ),
+        (
+            "a reading one nanosecond wider than the contract",
+            |contract| {
+                trusted(
+                    TEST_EARLIEST,
+                    TEST_EARLIEST + contract.max_uncertainty_ns + 1,
+                )
+            },
+            Some(1),
+            ClockReason::Contract(ClockContractFailure::WidthExceeded),
+        ),
+        (
+            "a reading wider than the contract with no sample",
+            |contract| {
+                trusted(
+                    TEST_EARLIEST,
+                    TEST_EARLIEST + contract.max_uncertainty_ns + 1,
+                )
+            },
+            None,
+            ClockReason::MissingInput(ClockInput::Sample),
+        ),
+        (
+            "a reading with reversed bounds",
+            |_| trusted(TEST_EARLIEST + 1, TEST_EARLIEST),
+            Some(1),
+            ClockReason::Contract(ClockContractFailure::WidthExceeded),
+        ),
+        (
+            "another cause",
+            |_| Reading::untrusted(Untrusted::Stale),
+            Some(1),
+            ClockReason::Other(ClockOther::Provider(
+                crate::storage::portable::ProviderCause::new(Untrusted::Stale)
+                    .expect("a provider cause"),
+            )),
+        ),
+        (
+            "another cause with no sample",
+            |_| Reading::untrusted(Untrusted::NoSnapshot),
+            None,
+            ClockReason::Other(ClockOther::Provider(
+                crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                    .expect("a provider cause"),
+            )),
+        ),
+    ];
+    let refusal = LoadRefusal::Unrestorable;
+    for (name, reads, sample, expected) in cases {
+        let (store, entries, _) = written(2);
+        relaunch(&store, whole(&entries), |storage, volume, control| {
+            let (clock, script) = ScriptedClock::with_script();
+            let later = Reading::untrusted(Untrusted::UnboundedBracket);
+            script.queue(&[reads(&storage.clock), later]);
+            volume.clock = super::super::clock::Clock::new(clock);
+            storage.platform.ticks(&[sample]);
+            script.observe(|| 0);
+            settle(volume, control);
+            assert_eq!(script.observed().len(), 1, "{name}: one provider read");
+            assert!(
+                volume.metadata.helpers.is_none(),
+                "{name}: no helper started"
+            );
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(refusal),
+                "{name}"
+            );
+            let warm = volume.recovery_record().warm;
+            let clocked = (Some(LoadCause::Clock), Some(expected));
+            assert_eq!((warm.cause, warm.reason), clocked, "{name}");
+            assert_eq!(
+                volume.open_reason().to_string(),
+                shown(refusal, clocked.0, clocked.1),
+                "{name}"
+            );
+        });
     }
 }
 
@@ -4388,9 +4531,12 @@ fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
                     MetadataOutcome::Unloadable(refusal),
                     "case {at}"
                 );
-                assert_eq!(volume.recovery_record().warm.cause, cause, "case {at}");
-                let printed = volume.open_reason().to_string();
-                assert_eq!(printed, reason(refusal, cause), "case {at}");
+                let warm = volume.recovery_record().warm;
+                let clocked =
+                    (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::BackwardStep));
+                assert_eq!((warm.cause, warm.reason), (cause, clocked), "case {at}");
+                let open = volume.open_reason().to_string();
+                assert_eq!(open, shown(refusal, cause, clocked), "case {at}");
             },
         );
     }
@@ -4445,7 +4591,9 @@ fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_an
                     "{case}"
                 );
                 let warm = volume.recovery_record().warm;
-                assert_eq!(warm.cause, cause, "{case}");
+                let clocked =
+                    (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::BackwardStep));
+                assert_eq!((warm.cause, warm.reason), (cause, clocked), "{case}");
                 assert_eq!(
                     (warm.unread_units, warm.suffix_missed, warm.installed),
                     (0, 0, 0),
@@ -4454,7 +4602,7 @@ fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_an
                 assert_eq!(warm.cold_root, !cold.is_empty(), "{case}");
                 assert_eq!(
                     volume.open_reason().to_string(),
-                    reason(refusal, cause),
+                    shown(refusal, cause, clocked),
                     "{case}"
                 );
                 assert_eq!(volume.readiness(), State::Withheld, "{case}");
@@ -4486,26 +4634,39 @@ fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_an
 #[test]
 fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_saved() {
     let (store, entries, _) = written(3);
-    relaunch(&store, whole(&entries), |storage, volume, control| {
-        let assumed = volume.metadata.assumed.as_mut().unwrap();
-        let payload_units = storage.pool().descriptor().geometry.payload_units();
-        let bytes = super::warm_bytes(
-            &assumed.load,
-            payload_units,
-            split(storage),
-            &assumed.coverage,
-        )
-        .unwrap();
-        volume.budget = EngineBudget::new(bytes - 1);
-        settle(volume, control);
-        let refusal = LoadRefusal::Memory;
-        assert_eq!(
-            volume.metadata_outcome(),
-            MetadataOutcome::Unloadable(refusal)
-        );
-        assert_eq!(volume.recovery_record().warm.cause, None);
-        assert_eq!(volume.open_reason().to_string(), reason(refusal, None));
-    });
+    for untrusted in [false, true] {
+        relaunch(&store, whole(&entries), |storage, volume, control| {
+            let assumed = volume.metadata.assumed.as_mut().unwrap();
+            let payload_units = storage.pool().descriptor().geometry.payload_units();
+            let bytes = super::warm_bytes(
+                &assumed.load,
+                payload_units,
+                split(storage),
+                &assumed.coverage,
+            )
+            .unwrap();
+            volume.budget = EngineBudget::new(bytes - 1);
+            if untrusted {
+                volume.clock = super::super::clock::Clock::new(
+                    super::super::super::portable::scripted::ScriptedClock::untrusted(),
+                );
+            }
+            settle(volume, control);
+            let refusal = LoadRefusal::Memory;
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(refusal),
+                "clock untrusted: {untrusted}"
+            );
+            let warm = volume.recovery_record().warm;
+            assert_eq!(
+                (warm.cause, warm.reason),
+                (None, None),
+                "clock untrusted: {untrusted}"
+            );
+            assert_eq!(volume.open_reason().to_string(), reason(refusal, None));
+        });
+    }
     let mut planted = entries.clone();
     planted.push(named(&entries[0], 9, 7));
     relaunch(
@@ -4629,8 +4790,13 @@ fn a_pair_whose_local_deadline_reaches_the_last_second_records_clock() {
                     volume.metadata_outcome(),
                     MetadataOutcome::Unloadable(refusal)
                 );
-                assert_eq!(volume.recovery_record().warm.cause, cause);
-                assert_eq!(volume.open_reason().to_string(), reason(refusal, cause));
+                let warm = volume.recovery_record().warm;
+                let clocked = Some(ClockReason::Other(ClockOther::Overflow));
+                assert_eq!((warm.cause, warm.reason), (cause, clocked));
+                assert_eq!(
+                    volume.open_reason().to_string(),
+                    shown(refusal, cause, clocked)
+                );
             },
         );
     }

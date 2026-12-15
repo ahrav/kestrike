@@ -595,7 +595,7 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
                 let owner = owner(unbrought);
                 assert_eq!(
                     owner.open_reason().to_string(),
-                    "LoadRefusal::Unrestorable cause=Clock"
+                    "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot"
                 );
                 fall_back(&gate, unbrought, &mut client(&store), &mut {
                     crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -723,7 +723,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
             || limit_volume(true),
             "LoadRefusal::Unrestorable cause=Limit",
             Some(LoadCause::Clock),
-            "LoadRefusal::Unrestorable cause=Clock",
+            "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot",
         ),
     ];
     for (make, trusted, cause, untrusted) in rows {
@@ -814,7 +814,7 @@ fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
             let owner = owner(unbrought);
             assert_eq!(
                 owner.open_reason().to_string(),
-                "LoadRefusal::Unrestorable cause=Clock"
+                "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=Overflow"
             );
             let warm = owner.recovery_report().warm;
             assert_eq!(warm.cause, Some(LoadCause::Clock));
