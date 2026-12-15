@@ -1204,7 +1204,15 @@ pub(crate) fn bound_record(
     Ok(record)
 }
 
-/// A live attach's instance binding takes precedence over host enrollment.
+/// `enrolled` checks the instance bound by the live attach entry for `holder.host` before checking the enrolled
+/// pair. INSTANCE-BOUND: `volume`'s live attach entry for `holder.host` passes the instance check when the entry
+/// binds `holder.instance` or no instance.
+///
+/// # Errors
+///
+/// `enrolled` returns [`Local::Binding`] when the live attach entry binds an instance other than `holder.instance`,
+/// [`Local::Unenrolled`] when `volume` enrolls no pair for `holder.host`, and [`Local::Altered`] when the enrolled
+/// pair differs from `pair`.
 pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Result<(), Local> {
     if volume
         .live(holder.host)
