@@ -323,7 +323,6 @@ impl LossState {
 enum Assumption {
     /// `Supplies` accepts S1, S2 and S4 unjudged.
     Supplies,
-    /// `Label` gives S4 its label at open, and the mechanisms of S1 and S2 judge their verdicts.
     Label,
 }
 
@@ -372,8 +371,7 @@ pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
     Assumed::selecting(kind, Assumption::Supplies)
 }
 
-/// Each call selects `kind` for S4's label at open on the calling thread. S1 and S2 of the kind read the verdicts
-/// their mechanisms judge on the device's Identify data.
+/// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {

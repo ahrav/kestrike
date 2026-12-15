@@ -2766,7 +2766,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
         assert!(note.contains(sentence), "{sentence}: {note}");
     }
     let early = [
-        "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit",
+        "Where an owner that fails ahead of its serve hands the device back, its release's wait has seven sixteenths of the limit, or none where the unit's stop is already requested, and the owner reads the block node back inside one whole limit",
         "keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1",
     ];
     for sentence in early {
@@ -5004,8 +5004,8 @@ fn the_entries_note_states_the_kind_variable_and_the_directly_attached_disk() {
         "While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and check exit 2 unless the disk's stated serial is the serial of its cache name:",
         "and a cache name's serial is the name without its hyphen.",
         "its volume's open and the measure's zeroing refuse it at the persistence profile.",
-        "An st1 volume needs KESTRIKE_CELL_SERIAL absent from the service manager's environment",
-        "a serial there selects the directly attached disk's row and the owner refuses the volume's record before it serves.",
+        "An st1 volume needs KESTRIKE_CELL_SERIAL unset in its owner unit's environment",
+        "A serial there selects the directly attached disk's row, and the owner refuses the volume's record ahead of its serve: it exits 2 with the record and the device as they stood, and start's unwind attempts the release.",
     ] {
         assert!(note.contains(limit), "{limit}");
     }

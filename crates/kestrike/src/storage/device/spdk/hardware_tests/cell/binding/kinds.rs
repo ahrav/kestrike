@@ -998,10 +998,11 @@ holds a record of kind hdd to the serial of its volume ID, and a cache name's se
 hyphen.
 A disk whose Identify data reports a volatile write cache binds and is released, and its volume's open and the
 measure's zeroing refuse it at the persistence profile.
-An st1 volume needs KESTRIKE_CELL_SERIAL absent from the service manager's environment: start hands its owner
-KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_KIND, and the owner reads KESTRIKE_CELL_SERIAL as the manager holds it,
-so a serial there selects the directly attached disk's row and the owner refuses the volume's record before it
-serves.
+An st1 volume needs KESTRIKE_CELL_SERIAL unset in its owner unit's environment: start hands its owner
+KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_KIND, and the owner reads KESTRIKE_CELL_SERIAL as its unit's environment
+holds it, a value of the service manager's environment included. A serial there selects the directly attached
+disk's row, and the owner refuses the volume's record ahead of its serve: it exits 2 with the record and the
+device as they stood, and start's unwind attempts the release.
 Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
 unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
@@ -1013,8 +1014,8 @@ also exits 1 where the read of the returned block node gives no answer by that e
 bytes or fails. A read with no answer by that end stays in the kernel on a thread of its own: the owner writes
 its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past
 the unit's stop timeout.
-An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
-release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
+Where an owner that fails ahead of its serve hands the device back, its release's wait has seven sixteenths of
+the limit, or none where the unit's stop is already requested, and the owner reads the block node back inside
 one whole limit.";
 
 fn noted(status: i32, case: &str) -> i32 {
