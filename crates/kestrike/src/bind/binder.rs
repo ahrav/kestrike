@@ -340,9 +340,11 @@ impl Trusted {
 #[cfg(test)]
 thread_local! {
     /// Each test thread can override file-system detection independently.
-    pub(super) static STAND_IN_TYPE: Cell<Option<fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>>> =
-        const { Cell::new(None) };
+    pub(super) static STAND_IN_TYPE: Cell<Option<TypeReader>> = const { Cell::new(None) };
 }
+
+#[cfg(test)]
+pub(super) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
 
 fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Magic> {
     #[cfg(test)]

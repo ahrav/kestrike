@@ -28,6 +28,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 #[path = "bind/local_fs.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "the integration targets that include this file by path reach `local_fs` through it"
+)]
 mod local_fs;
 
 /// Name draws [`own_dir`] makes before it gives up.
