@@ -2260,7 +2260,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked configured above nested refusal= made head
-  local index born
+  local index born branch
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2333,13 +2333,17 @@ quint() {
           break
         fi
         if [ ! -e "${index%$'\nx'}" ]; then
+          if ! branch=$("${own[@]}" git -C "${above:-/}" symbolic-ref HEAD) || [[ $branch != refs/* ]]; then
+            refusal="git symbolic-ref could not name the branch of HEAD at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
           born=0
-          "${own[@]}" git -C "${above:-/}" show-ref --verify --quiet HEAD || born=$?
+          "${own[@]}" git -C "${above:-/}" show-ref --exists "$branch" 2> /dev/null || born=$?
           if [ "$born" -eq 0 ]; then
             refusal="$lead, and the repository at ${above:-/} holds a commit and no index, so Git lists no tracked entry under $EVIDENCE"
             break
-          elif [ "$born" -ne 1 ]; then
-            refusal="git show-ref could not read HEAD at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+          elif [ "$born" -ne 2 ]; then
+            refusal="git show-ref could not read $branch at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
             break
           fi
         fi

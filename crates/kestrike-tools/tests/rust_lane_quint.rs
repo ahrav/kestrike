@@ -2318,6 +2318,52 @@ fn a_run_and_a_join_end_at_a_repository_whose_index_is_missing_beside_a_commit()
 }
 
 #[test]
+fn a_run_and_a_join_end_at_a_missing_index_beside_a_branch_git_cannot_read() {
+    let rows = [
+        (&["quint", "1"][..], "emptied", "run"),
+        (&["quint", "join"], "emptied", "join"),
+        (&["quint", "1"], "failed", "run"),
+    ];
+    for (words, arm, kind) in rows {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        git(&lane, &root, &["checkout", "--quiet", "-b", "held"]);
+        let held = root.join("held");
+        directory(&held.join("shards"), 0o700);
+        written(&held.join("report.json"), "tracked\n");
+        git(&lane, &root, &["add", "held/report.json"]);
+        let commit = ["commit", "--quiet", "-m", "held"];
+        git(&lane, &root, &[&IDENTITY[..], &commit[..]].concat());
+        written(&held.join("report.json"), "edited\n");
+        fs::remove_file(root.join(".git/index")).expect("the index is removed");
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &held);
+        let top = fs::canonicalize(&root).expect("the top resolves");
+        let read_of = if arm == "emptied" {
+            fs::write(root.join(".git/refs/heads/held"), "").expect("the branch is emptied");
+            "git symbolic-ref could not name the branch of HEAD"
+        } else {
+            let script = "#!/bin/bash\ncase \" $* \" in *\" --exists \"*) exit 1 ;; esac\n\
+                          exec \"$STUB_GIT\" \"$@\"\n";
+            executable(&lane.bin().join("git"), script);
+            command.env("STUB_GIT", which("git"));
+            "git show-ref could not read refs/heads/held"
+        };
+        let step = lane.run(command);
+        let row = format!("{words:?}: {arm}");
+        assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{row}");
+        let line = format!(
+            "::error::{read_of} at {} for {}, whose earlier records a Quint {kind} removes\n",
+            top.display(),
+            held.display()
+        );
+        assert!(step.stderr.ends_with(&line), "{row}: {}", shown(&step));
+        assert_eq!(read(&held.join("report.json")), "edited\n", "{row}");
+    }
+}
+
+#[test]
 fn a_lane_whose_checkout_is_a_work_tree_inside_its_bare_repository_ends_at_each_evidence_directory()
 {
     let lane = Lane::new();
