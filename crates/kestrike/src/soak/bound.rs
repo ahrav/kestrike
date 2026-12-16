@@ -17,7 +17,7 @@ use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchd
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
-use crate::storage::device::connect::{self, Unready, hold, stop};
+use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
     BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, Disk, EngineBudget,
@@ -249,6 +249,14 @@ type Outcome = Result<Option<SoakFailure>, String>;
 /// line through [`hold`].
 fn notice(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
+}
+
+/// The calling thread blocks `SIGXFSZ` before writing, so a line written past the file size limit fails with
+/// `EFBIG`. The default action of `SIGXFSZ` ends the process. A thread whose mask call fails skips the write.
+pub fn complain(line: impl std::fmt::Display) {
+    if file_size_signal_blocked() {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
 }
 
 const STAT_BYTES: u64 = 4096;

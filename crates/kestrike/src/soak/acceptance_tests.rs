@@ -613,34 +613,50 @@ fn a_sigterm_ahead_of_the_attach_makes_no_native_call_and_ends_with_status_2() {
     );
 }
 
-fn holds_sigterm(status: &str, field: &str) -> bool {
+fn holds(signal: libc::c_int, status: &str, field: &str) -> bool {
     let set = status
         .lines()
         .find_map(|line| line.strip_prefix(field))
         .unwrap_or_else(|| panic!("a status record holds its {field} line"));
-    u64::from_str_radix(set.trim(), 16).unwrap() & (1u64 << (libc::SIGTERM - 1)) != 0
+    u64::from_str_radix(set.trim(), 16).unwrap() & (1u64 << (signal - 1)) != 0
+}
+
+fn holds_sigterm(status: &str, field: &str) -> bool {
+    holds(libc::SIGTERM, status, field)
+}
+
+fn tasks() -> std::collections::BTreeSet<std::ffi::OsString> {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .map(|task| task.unwrap().file_name())
+        .collect()
+}
+
+/// `None` for a thread that ended between its listing and the read of its status.
+fn blocks(task: &std::ffi::OsStr, signal: libc::c_int) -> Option<bool> {
+    let status = Path::new("/proc/self/task").join(task).join("status");
+    match std::fs::read_to_string(status) {
+        Ok(status) => Some(holds(signal, &status, "SigBlk:")),
+        Err(gone)
+            if gone.kind() == std::io::ErrorKind::NotFound
+                || gone.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            None
+        }
+        Err(error) => panic!("a thread's status: {error}"),
+    }
 }
 
 fn every_thread_blocks_sigterm() -> bool {
     let me = std::fs::read_link("/proc/thread-self").unwrap();
     let me = me.file_name().expect("the thread-self link names its task");
     let mut read_me = false;
-    for task in std::fs::read_dir("/proc/self/task").unwrap() {
-        let task = task.unwrap();
-        let status = match std::fs::read_to_string(task.path().join("status")) {
-            Ok(status) => status,
-            Err(gone)
-                if gone.kind() == std::io::ErrorKind::NotFound
-                    || gone.raw_os_error() == Some(libc::ESRCH) =>
-            {
-                continue;
-            }
-            Err(error) => panic!("a thread's status: {error}"),
-        };
-        if !holds_sigterm(&status, "SigBlk:") {
-            return false;
+    for task in tasks() {
+        match blocks(&task, libc::SIGTERM) {
+            Some(true) => read_me |= task == me,
+            Some(false) => return false,
+            None => {}
         }
-        read_me |= task.file_name() == me;
     }
     read_me
 }
@@ -3090,6 +3106,99 @@ fn a_record_past_the_file_size_limit_is_an_output_error_and_the_process_lives() 
                 "{refused}"
             );
             assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        },
+    );
+}
+
+/// The child starts with `SIGXFSZ` at its default action and unblocked, the soft file size limit at zero and
+/// descriptor 2 on a regular file, so one byte written there ends the process. The mode refuses a path that names
+/// no mappings file, its first refusal behind its block of the signal, and the block stays on the calling thread.
+/// The step that thread then runs reaches the stop's admin
+/// poll, a native call that writes to descriptor 2 with the controller attached and the device lock held. The
+/// write fails with `EFBIG`, the watchdog workers started behind the block hold it too, and the step goes on to
+/// detach its driver and release the lock.
+#[test]
+fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thread_and_the_step_stops_its_driver()
+ {
+    child(
+        "a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thread_and_the_step_stops_its_driver",
+        || {
+            use std::os::fd::AsFd;
+            const BDF: &str = "0000:5d:07.0";
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            let log = owner_lock_scratch("capped-native-log").join("log");
+            let file = std::fs::File::create(&log).unwrap();
+            let wrote = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (writing, probed) = (wrote.clone(), locks.clone());
+            let (refused, outcome) = crate::exact_child::on_standard_error(file.as_fd(), || {
+                cap_file_size();
+                let before = tasks();
+                let refused =
+                    super::acceptance::device_acceptance(&setup.state.join("sibling"), false);
+                Scripted::on_admin_poll(Box::new(move || {
+                    // SAFETY: the byte at the pointer is readable through the call.
+                    let written = unsafe { libc::write(2, b"x".as_ptr().cast(), 1) };
+                    let errno = std::io::Error::last_os_error().raw_os_error();
+                    let started: Vec<bool> = tasks()
+                        .difference(&before)
+                        .filter_map(|task| blocks(task, libc::SIGXFSZ))
+                        .collect();
+                    let held = (claimed(&probed, BDF), scripted_attached(BDF));
+                    writing.set(Some((written, errno, held, started)));
+                }));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    mappings.nvme.as_ref().unwrap(),
+                    limits().unwrap(),
+                    &mut Vec::new(),
+                    reserved,
+                );
+                (
+                    refused,
+                    stepped.map(|stepped| ended(env, arena, stepped).outcome),
+                )
+            })
+            .unwrap();
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| error.starts_with("a mappings path")),
+                "the mode refused the path at its owner lock: {refused:?}"
+            );
+            let (written, errno, held, started) =
+                wrote.take().expect("the stop's admin poll ran its hook");
+            assert_eq!(
+                (written, errno),
+                (-1, Some(libc::EFBIG)),
+                "the native call's write to descriptor 2"
+            );
+            assert_eq!(
+                held,
+                (true, true),
+                "the write ran with the device lock held and the controller attached"
+            );
+            assert!(
+                started.len() >= 2 && started.iter().all(|&blocked| blocked),
+                "the stop's and the teardown's workers block the signal: {started:?}"
+            );
+            assert_eq!(outcome, Ok(Ok(Judged::Accepted)));
+            assert_eq!(calls().last(), Some(&Call::Detach));
+            assert!(
+                !scripted_attached(BDF) && !claimed(&locks, BDF),
+                "the step detached its driver and released the lock"
+            );
+            assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
         },
     );
 }

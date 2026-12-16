@@ -493,7 +493,8 @@ pub(crate) fn admit(deadline: &Watchdog, late: &str) {
 
 /// `file_size_signal_blocked` returns `true` if the call to block `SIGXFSZ` on the calling thread succeeds. While
 /// the calling thread blocks `SIGXFSZ`, `write` fails with `EFBIG` if the soft file size limit prevents it from
-/// writing even one byte.
+/// writing even one byte. The block stays on the thread behind the call: the kernel leaves the signal of a refused
+/// write pending on the thread, and an unblock would deliver it.
 pub(crate) fn file_size_signal_blocked() -> bool {
     let signal = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of
@@ -509,7 +510,9 @@ thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Parks the calling thread for good, after one attempt at a notice on standard error. A notice standard error
+/// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
+/// blocks `SIGXFSZ` on itself: a notice written past the file size limit would end the process and the custody
+/// with it. A thread whose mask call fails skips the notice. A notice standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
     if file_size_signal_blocked() {
