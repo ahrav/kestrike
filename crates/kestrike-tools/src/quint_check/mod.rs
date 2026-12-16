@@ -8,7 +8,7 @@ mod allowance;
 mod binder;
 mod board;
 mod burst;
-mod capture;
+pub(crate) mod capture;
 mod case;
 mod claims;
 #[cfg(target_os = "linux")]
