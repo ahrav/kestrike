@@ -3482,7 +3482,8 @@ pub(super) fn fallback_witnesses(
 
 /// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
 /// `drop_of` also requires each record of `ahead`, the versions committed before `named` in the same history row,
-/// to carry `cleared`'s generation or a lower one.
+/// to carry `cleared`'s generation or a lower one. `drop_of` requires `row.activated` to hold exactly one entry
+/// with `cleared`'s tenure, and that entry's host to equal `cleared.owner`.
 fn drop_of<'d>(
     (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
     (ahead, named, cleared): (&[ShardRecord], &ShardRecord, &ShardRecord),
