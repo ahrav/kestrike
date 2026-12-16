@@ -665,7 +665,9 @@ fn attributed(before: &str) -> bool {
 }
 
 /// `crate_root` returns the text of `src/lib.rs` with each `INCLUDE` match that names a readable sibling
-/// and stands in code spliced to that sibling's text.
+/// and stands in code spliced to that sibling's text. An include whose literal holds a backslash
+/// stays as written and opens no file: Rust decodes the escape, so the written spelling can name
+/// another file.
 ///
 /// # Panics
 ///
@@ -680,7 +682,7 @@ fn crate_root(source: &Path) -> String {
     let mut kept = 0;
     for found in INCLUDE.captures_iter(&text) {
         let whole = found.get(0).expect("a match");
-        if code.as_bytes()[whole.end() - 1] != b';' {
+        if code.as_bytes()[whole.end() - 1] != b';' || found[1].contains('\\') {
             continue;
         }
         let Some(sibling) = read_rust(&source.join(&found[1])) else {
@@ -717,7 +719,12 @@ struct Root {
 
 /// `libtest_roots` returns each ordinary target that requires witnesses and runs libtest: the crate's
 /// library, a `[[test]]` target whose root is a file of the library's sources, both read from the
-/// library's root, or the integration test `tests/<target>.rs`.
+/// library's root, or the integration test `tests/<target>.rs`. It reads the checkout alone and
+/// roots a target by its name and the manifest's `name` and `path` lines, with no read of the
+/// target's own table: a library is `src/lib.rs`, a name beside a path of `src` reads the
+/// library's root, and any other name is `tests/<name>.rs`.
+/// [`each_root_of_this_reader_is_the_listing_reader_s_for_the_checkout`] holds each root it
+/// gives to the one the verifier's listing reader takes from the manifest read.
 fn libtest_roots(declared: &Value) -> Vec<Root> {
     let mut roots = Vec::new();
     let Some(Value::Object(crates)) = at(declared, &["ordinary"]) else {
@@ -893,6 +900,35 @@ fn each_lane_architecture_lists_every_required_control() {
                 );
             }
         }
+    }
+}
+
+/// This file's reader roots a target by its name, and the verifier's listing reader by the
+/// manifest read. For each required libtest target of the checkout the two give the same crate
+/// and target in the same order, the same root text, the same module directory and the same
+/// `Running` header, so a target the two would root apart fails here.
+#[test]
+fn each_root_of_this_reader_is_the_listing_reader_s_for_the_checkout() {
+    let (declared, _) = load_declared(&top()).expect("the checkout's inventory loads");
+    let ours = libtest_roots(&declared);
+    let theirs = crate::verify_receipts::libtest_roots(&top(), &declared)
+        .expect("the listing reader roots each target");
+    let named = |roots: &mut dyn Iterator<Item = (&String, &String)>| -> Vec<String> {
+        roots
+            .map(|(krate, target)| format!("{krate}/{target}"))
+            .collect()
+    };
+    assert_eq!(
+        named(&mut ours.iter().map(|root| (&root.krate, &root.target))),
+        named(&mut theirs.iter().map(|(krate, target, _)| (krate, target)))
+    );
+    assert!(!ours.is_empty());
+    for (root, (_, _, listed)) in ours.iter().zip(&theirs) {
+        let place = format!("{}/{}", root.krate, root.target);
+        assert_eq!(root.directory, listed.directory(), "{place}");
+        assert_eq!(root.text, listed.text(), "{place}");
+        let (all, _) = listed.listings(&[], &[]);
+        assert_eq!(all.lines().next(), Some(root.header.as_str()), "{place}");
     }
 }
 
@@ -1175,6 +1211,31 @@ fn an_outer_attribute_on_the_include_of_a_readable_sibling_fails_the_reader() {
     let source = scratch.0.join("guarded");
     let root = crate_root(&source);
     assert_eq!(on_both(&root, &source, "second", false), (false, false));
+}
+
+/// Rust decodes the escapes of a cooked string literal, so `include!("a\x2ers")` includes
+/// `a.rs`. `crate_root` opens no file for a literal that holds a backslash: the include stays
+/// as written beside a file whose name is the written spelling, and the plain include is spliced.
+#[test]
+fn an_include_whose_literal_holds_a_backslash_stays_as_written() {
+    let scratch = Scratch::new("selector-lane-include-escaped");
+    write_all(
+        &scratch,
+        &[
+            (
+                "lib.rs",
+                "include!(\"a\\x2ers\");\ninclude!(\"plain.rs\");\n",
+            ),
+            ("a.rs", "#[test]\nfn real() {}\n"),
+            ("a\\x2ers", "#[test]\nfn decoy() {}\n"),
+            ("plain.rs", "#[test]\nfn held() {}\n"),
+        ],
+    );
+    let root = crate_root(&scratch.0);
+    assert_eq!(root, "include!(\"a\\x2ers\");\n#[test]\nfn held() {}\n\n");
+    assert_eq!(on_both(&root, &scratch.0, "held", false), (true, true));
+    let decoy = lane_compiles(&root, &scratch.0, "decoy", "x86_64", false);
+    assert!(matches!(decoy, Err(Fault::Lookup(_))), "{decoy:?}");
 }
 
 /// A tools package below a directory whose name holds a quote, a backslash, a combining mark
