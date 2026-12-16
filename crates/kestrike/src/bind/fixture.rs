@@ -1719,7 +1719,12 @@ pub(super) fn body_ran(id: &str) -> String {
     format!("body ran {id}")
 }
 
-pub(super) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
+/// Runs `body` as the case `id` in a one-case child of the test executable, and judges the child's run
+/// within `deadline` of its spawn. `id` is the calling test thread's name. The spawn waits for every live
+/// fixture and lock-holding membership to end, so the caller holds none. Where the child's body returns with
+/// no call of [`not_run`] in the child's own process, the child reports [`body_ran`] and the caller prints it;
+/// a body that forks passes a copy's skip to [`not_run`] in the child as a code.
+pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     let caller = std::thread::current();
     assert_eq!(
         caller.name(),
