@@ -6248,3 +6248,89 @@ fn an_expiry_end_whose_only_sample_follows_the_restore_ends_the_hold_of_that_res
     let held = check(&across(Lapsed::AheadOfTheRestore).0);
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
+
+fn restored_behind_two_retries(carrying: bool, supplying: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let retry = |s: &mut Script, retried: bool| {
+        if retried {
+            let retry = s.begin_publish(K, A, BODY, None);
+            s.close_custody(retry, timed_out);
+        }
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    retry(&mut s, carrying);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    retry(&mut s, supplying);
+    let ended = s.begin_ended(K, A, VisibilityCause::GraceEnd);
+    s.restore(K, A, OTHER_CUT);
+    s.close(ended, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_FOURTH), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A label publishes once, so the retry that carries a capture of one tenure and the retry that supplies a
+/// removal of a later tenure cannot both take hold.
+#[test]
+fn a_capture_carried_by_one_retry_and_a_removal_supplied_by_another_are_not_credited_together() {
+    let behind = |carrying: bool, supplying: bool| {
+        let (served, hit) = restored_behind_two_retries(carrying, supplying);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .skip(1)
+            .collect();
+        let tenures: Vec<_> = retries.iter().map(|retry| log.tag(retry)).collect();
+        let expected: Vec<_> = [(carrying, T1_SECOND), (supplying, T1_THIRD)]
+            .into_iter()
+            .filter_map(|(retried, tenure)| retried.then_some(tenure))
+            .collect();
+        assert_eq!(tenures, expected);
+        for retry in &retries {
+            assert!(retry.pending_effect() && !retry.evidence.is_recovery());
+            assert_eq!((retry.key(), retry.label), (Some(K), Some(A)));
+        }
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore inside the end");
+        let captures: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Captured)
+            .collect();
+        let [_, carried, held] = captures[..] else {
+            panic!("a capture ahead of the drop and two behind it: {captures:?}");
+        };
+        assert_eq!(ended.cause, Some(VisibilityCause::GraceEnd));
+        assert_eq!((log.tag(ended), log.tag(restore)), (T1_THIRD, T1_THIRD));
+        assert!(ended.invoked < restore.responded && restore.responded < ended.responded);
+        assert_eq!(
+            (carried.cut, log.tag(carried)),
+            (Some(OTHER_CUT), T1_SECOND)
+        );
+        assert_eq!((held.cut, log.tag(held)), (Some(THIRD_CUT), T1_THIRD));
+        assert_eq!(restore.cut, Some(OTHER_CUT));
+        assert!(ended.responded < held.responded);
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for (carrying, supplying) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (served, hit) = behind(carrying, supplying);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{carrying} {supplying}: {:?}", check(&served)));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}

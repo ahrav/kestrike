@@ -681,6 +681,11 @@ struct Member<'r> {
     dropped: Ordinal,
     hit: &'r Row,
     serving: Tenure,
+    /// Each `Member` judgment considers at most one publication of the
+    /// member's label as a holder or supplier across the tenures behind the
+    /// drop. With `landed` set to `None`, the judgment considers restores
+    /// alone.
+    landed: Option<&'r Row>,
     carried: std::cell::RefCell<std::collections::BTreeMap<usize, Result<bool, Inconclusive>>>,
 }
 
@@ -937,6 +942,7 @@ impl Member<'_> {
                     dropped: self.dropped,
                     hit: self.hit,
                     serving: self.serving,
+                    landed: None,
                     carried: Default::default(),
                 };
                 segments(self.live, publication, self.log) == Some((tenure, tenure))
@@ -1186,6 +1192,8 @@ impl Member<'_> {
     /// places the restore before `bound` and its cut captured the member
     /// before the drop or carries
     /// it ([`Member::carried`]).
+    /// Among the publications of the member's label, `held_while` counts the
+    /// judgment's `landed` publication alone.
     ///
     /// # Errors
     ///
@@ -1201,8 +1209,8 @@ impl Member<'_> {
         let until = bound.interval().1;
         let later = |held: &Row| precedes(self.live, bound, held, tenure, self.log);
         let publications = self.live.iter().filter(|publication| {
-            matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
-                && self.names(publication)
+            self.landed
+                .is_some_and(|landed| std::ptr::eq(**publication, landed))
                 && self.agrees(publication, tenure)
                 && !later(publication)
                 && self.placed(publication, tenure)
@@ -1448,8 +1456,7 @@ impl Member<'_> {
         let follows = |first: usize, last: usize| before[last] >> first & 1 == 1;
         let publications: Vec<&Row> = (self.live.iter().copied())
             .filter(|row| {
-                matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
-                    && self.names(row)
+                self.landed.is_some_and(|landed| std::ptr::eq(*row, landed))
                     && self.placed(row, tenure)
                     && self.agrees(row, tenure)
             })
@@ -1588,22 +1595,35 @@ fn revived(
         served
             && log.tag(hit) == tenure
             && captured.iter().any(|entry| {
-                let member = Member {
-                    rows,
-                    live: &live,
-                    log,
-                    entry,
-                    dropper: dropped.tenure,
-                    dropped: at,
-                    hit,
-                    serving: tenure,
-                    carried: Default::default(),
-                };
-                member.names_hit(hit)
-                    && !member.held(activation, hit).unwrap_or_else(|reason| {
+                let named = |row: &Row| row.key() == entry.key() && row.label == entry.label;
+                hit.acquired_key() == entry.key() && hit.label == entry.label && {
+                    let publications = live.iter().copied().filter(|row| {
+                        matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+                            && named(row)
+                            && segments(&live, row, log)
+                                .is_some_and(|(_, high)| high > dropped.tenure)
+                    });
+                    let landings = std::iter::once(None).chain(publications.map(Some));
+                    let held = any_held(landings.map(|landed| {
+                        let member = Member {
+                            rows,
+                            live: &live,
+                            log,
+                            entry,
+                            dropper: dropped.tenure,
+                            dropped: at,
+                            hit,
+                            serving: tenure,
+                            landed,
+                            carried: Default::default(),
+                        };
+                        member.held(activation, hit)
+                    }));
+                    !held.unwrap_or_else(|reason| {
                         bound.set(Some(reason));
                         true
                     })
+                }
             })
     })?;
     Some(fail(hit.op, EXCLUSION_REVIVED))
