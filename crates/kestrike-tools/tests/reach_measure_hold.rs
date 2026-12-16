@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::chaos_receipt_replay::streams::{polling, watchable};
 use crate::process_support::Pinned;
 use crate::restart::own_proc;
 use crate::rust_lane::scanned;
@@ -89,12 +90,15 @@ fn state(pid: u32) -> Option<u8> {
 }
 
 fn described(tool: u32, child: u32) -> bool {
-    let Ok(entries) = fs::read_dir(format!("/proc/{tool}/fdinfo")) else {
+    let Ok(entries) = fs::read_dir(format!("/proc/{tool}/fd")) else {
         return false;
     };
     let line = format!("Pid:\t{child}");
     entries.flatten().any(|entry| {
-        fs::read_to_string(entry.path()).is_ok_and(|text| text.lines().any(|read| read == line))
+        let link = fs::read_link(entry.path());
+        let record = PathBuf::from(format!("/proc/{tool}/fdinfo")).join(entry.file_name());
+        link.is_ok_and(|link| link.as_os_str() == "anon_inode:[pidfd]")
+            && fs::read_to_string(record).is_ok_and(|text| text.lines().any(|read| read == line))
     })
 }
 
@@ -195,6 +199,19 @@ impl Hold {
 
     fn stop(&mut self) {
         self.stop = None;
+    }
+
+    /// The `Pid:` value of a process descriptor's fdinfo record uses the PID namespace of the procfs
+    /// mount.
+    fn handed(&self, case: &Case, name: &str) -> u32 {
+        own_proc();
+        let child = case.written(name);
+        let tool = self.tool.id();
+        assert!(
+            within(PROMPT, || described(tool, child)),
+            "premise: the tool holds a process descriptor of the child {child}, so its start returned"
+        );
+        child
     }
 
     fn grant(&mut self) {
@@ -798,24 +815,25 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
         text(&taken),
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let tool = hold.tool.id();
-    assert!(
-        within(PROMPT, || described(tool, child)),
-        "premise: the tool holds a process descriptor of the child {child}, so its start returned"
-    );
-    let asked = Instant::now();
     hold.stop();
     assert!(
         within(PROMPT, || taken.exists()),
         "premise: the child {child} takes the stop signal"
     );
+    let polls = watchable(tool).unwrap_or_else(|reason| panic!("premise: {reason}"));
+    assert!(
+        within(PROMPT, || polling(tool, polls).is_ok_and(|one| one)),
+        "premise: the tool waits on the child {child} alone behind the stop signal"
+    );
+    let armed = Instant::now();
     hold.signal(libc::SIGSTOP);
     assert!(
         within(PROMPT, || state(tool) == Some(b'T')),
         "premise: the tool stops"
     );
-    thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(asked.elapsed()));
+    thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(armed.elapsed()));
     hold.signal(libc::SIGCONT);
     let resumed = Instant::now();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
@@ -1188,7 +1206,7 @@ fn a_byte_on_the_stop_end_names_the_signal_of_the_answer() {
         let lines = "echo $$ > \"$1\"; exec sleep 30";
         let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
         let mut hold = Hold::started(&case, &words, false, Stdio::null());
-        let child = case.written("pid");
+        let child = hold.handed(&case, "pid");
         hold.name(bytes);
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{code}\n")), "{bytes:?}");
