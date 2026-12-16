@@ -491,6 +491,18 @@ fn a_second_rig_behind_an_unproven_stop_is_refused_and_the_stop_state_stays_set(
     assert_eq!(volume.draw(), Err(unproven));
 }
 
+/// No member of the stand is open beyond the module, by its source: a caller outside it can build no rig of its own past the stop state, replace no lock and write no member, which no case can show by running.
+#[test]
+fn no_member_of_the_stand_is_open_beyond_the_module() {
+    let source = include_str!("stand.rs");
+    let opened = "pub(crate) struct Volume<'a, 'l> {\n";
+    let body = source.split(opened).nth(1).expect("the stand");
+    let body = body.split("\n}\n").next().unwrap();
+    assert_eq!(body.lines().count(), 12, "{body}");
+    let own = |member: &str| member.starts_with("    pub(super) ");
+    assert!(body.lines().all(own), "{body}");
+}
+
 /// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
 #[test]
 fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
