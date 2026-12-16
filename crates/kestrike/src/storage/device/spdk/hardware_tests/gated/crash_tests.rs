@@ -2484,7 +2484,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
                clock: &mut dyn FnMut() -> Option<u64>| {
         let mut out = Vec::new();
         let custody = (Some(FIRST_BOOT), no_iommu);
-        let exit = kill_run(base, units, clock, |_, _| released, custody, &mut out);
+        let exit = kill_run(base, units, clock, |_, _, _| released, custody, &mut out);
         (exit, String::from_utf8(out).unwrap())
     };
     let kill = |live: bool, released: bool| {
@@ -2556,7 +2556,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         other.base(),
         units,
         &mut clock_us,
-        |_, _| true,
+        |_, _, _| true,
         custody,
         &mut out,
     );
@@ -2574,7 +2574,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         let live = super::super::cell::units::unit_name(unmarked.base(), 1);
         let (units, mut out) = (Signalled(vec![live], true), Vec::new());
         let custody = (None, no_iommu);
-        let released = |_: &str, _: u64| true;
+        let released = |_: &str, _: u64, _: &mut Vec<u8>| true;
         kill_run(
             unmarked.base(),
             units,
@@ -2591,7 +2591,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     );
     std::fs::remove_file(unmarked.dir().join(super::super::cell::record::IDENTITY)).unwrap();
     let (asked, mut out) = (Cell::new(false), Vec::new());
-    let release = |_: &str, _: u64| {
+    let release = |_: &str, _: u64, _: &mut Vec<u8>| {
         asked.set(true);
         true
     };
@@ -2657,7 +2657,7 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
             trail,
         };
         let (asked, mut out) = (Cell::new(false), Vec::new());
-        let release = |_: &str, _: u64| {
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             asked.set(true);
             true
         };
@@ -2679,5 +2679,89 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
         "each row signals a unit that ends and releases the device: the first inside the limit over a start \
          history that scans, the second with the listing behind the signal answered at the wait's limit, the \
          third with an entry of no ordinal under the start records' prefix behind the signal"
+    );
+}
+
+struct Stamped<F> {
+    bytes: Vec<u8>,
+    first: F,
+}
+
+impl<F: FnMut() -> std::io::Result<()>> std::io::Write for Stamped<F> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.is_empty() {
+            (self.first)()?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn kill_writes_its_first_byte_behind_the_wait_and_the_release_in_the_order_kill_release_custody() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    taken(dir, 1, FIRST_BOOT, true).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (listed, released) = (Cell::new(false), Cell::new(false));
+    let run = |out: &mut dyn std::io::Write| {
+        let units = Trailed {
+            units: Signalled(vec![unit.clone()], true),
+            signalled: false,
+            trail: || listed.set(true),
+        };
+        let release = |_: &str, _: u64, line: &mut Vec<u8>| {
+            released.set(true);
+            line.extend_from_slice(b"\nRELEASE {\"kernel_read\":\"Unopened\"}\n");
+            false
+        };
+        let custody = (Some(FIRST_BOOT), true);
+        kill_run(base, units, &mut clock_us, release, custody, out)
+    };
+    let mut plain = Vec::new();
+    let exit = run(&mut plain);
+    let text = String::from_utf8(plain).unwrap();
+    let at = |tag: &str| text.find(&format!("\n{tag} "));
+    let order = [at("KILL"), at("RELEASE"), at("CUSTODY")];
+    assert!(
+        exit == 0 && order.iter().all(Option::is_some) && order.is_sorted(),
+        "an early tenure's kill under its boot's own mark exits 0 and prints KILL, RELEASE and CUSTODY in \
+         that order: exit {exit}, {text}"
+    );
+    listed.set(false);
+    released.set(false);
+    let first = Cell::new(None);
+    let mut stamped = Stamped {
+        bytes: Vec::new(),
+        first: || {
+            first.set(Some((listed.get(), released.get())));
+            Ok(())
+        },
+    };
+    let stamped = (run(&mut stamped), stamped.bytes);
+    assert_eq!(
+        first.get(),
+        Some((true, true)),
+        "the writer's first write stands behind the listing that follows the signal and behind the release"
+    );
+    assert_eq!(
+        stamped,
+        (exit, text.into_bytes()),
+        "the exit and the lines are those of a plain writer"
+    );
+    let mut shut = Stamped {
+        bytes: Vec::new(),
+        first: || Err(std::io::ErrorKind::BrokenPipe.into()),
+    };
+    assert_eq!(
+        run(&mut shut),
+        1,
+        "a writer that refuses the lines is a cut under the boot's own mark"
     );
 }

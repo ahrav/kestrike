@@ -1354,25 +1354,21 @@ impl Signals for Systemd {
     }
 }
 
-/// What the units of a `kill` noted: the units that took the signal, the count of live units in the last
-/// listing, and a `KILL` line that could not be written.
 #[derive(Default)]
 struct Killed {
     units: Vec<String>,
     live: Option<usize>,
-    unsaid: Vec<String>,
 }
 
 /// `Killing` stands for the cycle's units inside the standing stop. Where the stop ends a unit, `Killing` kills
-/// it and prints the `KILL` line that names the unit and the signal; the stop then waits for the unit's end as
-/// it does behind its own stop.
-struct Killing<'k, 'w, S> {
+/// it and records its name. The standing stop waits for the unit to end after `Killing::stop` returns
+/// `Stopped::Ended`.
+struct Killing<'k, S> {
     units: S,
     killed: &'k RefCell<Killed>,
-    out: &'k RefCell<&'w mut (dyn Write + 'w)>,
 }
 
-impl<S: Signals> Units for Killing<'_, '_, S> {
+impl<S: Signals> Units for Killing<'_, S> {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
         let live = self.units.active(prefix, limit_us);
         self.killed.borrow_mut().live = live.as_ref().ok().map(Vec::len);
@@ -1381,14 +1377,7 @@ impl<S: Signals> Units for Killing<'_, '_, S> {
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
         self.units.kill(unit, limit_us)?;
-        let mut killed = self.killed.borrow_mut();
-        killed.units.push(unit.to_owned());
-        let line = json!({"unit": unit, "signal": "SIGKILL"}).to_string();
-        if let Err(error) = tagged(&mut *self.out.borrow_mut(), "KILL", &line) {
-            killed
-                .unsaid
-                .push(format!("standard output: {:?}", error.kind()));
-        }
+        self.killed.borrow_mut().units.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
 }
@@ -1410,8 +1399,15 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     };
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let custody = (boot.as_deref(), no_iommu_allowed());
-    let release =
-        |serial: &str, limit| commands::released(&*binder, serial, None, (&mut clock_us, limit));
+    let release = |serial: &str, limit: u64, line: &mut Vec<u8>| {
+        let reads = (
+            super::super::cell::measure::kernel_read,
+            super::super::cell::measure::unrecorded_read,
+        );
+        let timed: Clock<'_> = (&mut clock_us, limit);
+        let settled = commands::settled_on(&*binder, serial, None, timed, reads);
+        commands::released_by(settled, line)
+    };
     let units = Systemd::new(base.limit_s);
     kill_run(&base, units, &mut clock_us, release, custody, &mut Printed)
 }
@@ -1441,6 +1437,8 @@ fn stood(
 /// 2 where the stop exits 2; 0 where a unit took the signal, the last listing shows no live unit, `release`
 /// answered that the device is released and no custody mark stands; and 1 otherwise, with each reason told.
 ///
+/// `kill_run` emits the `KILL` lines first, followed by the bytes from `release`, then `CUSTODY`.
+///
 /// Where no IOMMU is allowed and the boot's id is read, an early tenure stands under the stop mark of its boot,
 /// which a kill leaves, and the standing release then leaves the device bound. That mark and that device are no
 /// cut: `kill_run` prints `CUSTODY` with both facts and exits 0 behind a signalled unit that ended. It clears no
@@ -1449,21 +1447,20 @@ pub(crate) fn kill_run<S: Signals>(
     base: &Base,
     units: S,
     clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64) -> bool,
+    release: impl FnOnce(&str, u64, &mut Vec<u8>) -> bool,
     (boot, no_iommu): (Option<&str>, bool),
     out: &mut dyn Write,
 ) -> i32 {
     let _said = super::super::cell::said::Deferred::begin();
-    let (killed, out) = (RefCell::new(Killed::default()), RefCell::new(out));
-    let freed = Cell::new(false);
+    let killed = RefCell::new(Killed::default());
+    let (freed, released) = (Cell::new(false), RefCell::new(Vec::new()));
     let noting = |serial: &str, limit: u64| {
-        freed.set(release(serial, limit));
+        freed.set(release(serial, limit, &mut released.borrow_mut()));
         freed.get()
     };
     let mut killing = Killing {
         units,
         killed: &killed,
-        out: &out,
     };
     let stood = match super::super::cell::exercise::identity_serial(&base.state, base) {
         Ok(_) => stood(base, &mut killing, clock, noting).map(Some),
@@ -1476,7 +1473,7 @@ pub(crate) fn kill_run<S: Signals>(
         Ok(cycle) => (cycle, None),
         Err(why) => (None, Some(why)),
     };
-    let (killed, mut out) = (killed.into_inner(), out.into_inner());
+    let killed = killed.into_inner();
     let held = commands::custody_exit(0, &base.state, boot, no_iommu) != 0;
     let mark = held.then(|| match marked(&base.state, boot.unwrap_or("")) {
         Err(mark) => mark,
@@ -1487,19 +1484,29 @@ pub(crate) fn kill_run<S: Signals>(
         standing.is_ok_and(|standing| standing.as_deref() == Some(boot.as_bytes()))
     });
     drop(cycle);
-    let untold = own.then(|| {
-        let line = json!({
-            "stop_mark": "this boot",
-            "released": freed.get(),
-            "next_bind": "the host's next boot",
-        });
-        tagged(&mut out, "CUSTODY", &line.to_string()).err()
+    let mut lines = Vec::new();
+    let kills = killed.units.iter().try_for_each(|unit| {
+        let line = json!({"unit": unit, "signal": "SIGKILL"}).to_string();
+        tagged(&mut lines, "KILL", &line)
     });
+    lines.extend(released.into_inner());
     let custody = match own {
-        true => [
-            (untold.flatten()).map(|error| format!("standard output: {:?}", error.kind())),
-            None,
-        ],
+        true => {
+            let line = json!({
+                "stop_mark": "this boot",
+                "released": freed.get(),
+                "next_bind": "the host's next boot",
+            });
+            tagged(&mut lines, "CUSTODY", &line.to_string())
+        }
+        false => Ok(()),
+    };
+    let written = (kills.and(custody))
+        .and_then(|()| out.write_all(&lines))
+        .and_then(|()| out.flush());
+    let unsaid = (written.err()).map(|error| format!("standard output: {:?}", error.kind()));
+    let custody = match own {
+        true => [None, None],
         false => [
             (!freed.get()).then(|| "the device was not released".to_owned()),
             mark.map(|mark| format!("a custody mark stands: {mark}")),
@@ -1509,11 +1516,9 @@ pub(crate) fn kill_run<S: Signals>(
         unstood,
         (killed.units.is_empty()).then(|| "kill found no unit of the cycle to signal".to_owned()),
         (killed.live != Some(0)).then(|| "a unit stayed live behind the signal".to_owned()),
+        unsaid,
     ];
-    let unsaid = killed.unsaid.iter().cloned().map(Some);
-    let cuts: Vec<String> = (cuts.into_iter().chain(custody).chain(unsaid))
-        .flatten()
-        .collect();
+    let cuts: Vec<String> = (cuts.into_iter().chain(custody)).flatten().collect();
     for why in &cuts {
         told(format_args!("{why}"));
     }
