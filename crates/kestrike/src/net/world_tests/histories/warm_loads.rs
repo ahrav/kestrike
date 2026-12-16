@@ -1891,8 +1891,10 @@ fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// tenure's page write acknowledged, `[0, 0]`, which excludes key 2 at
 /// the version the tenure published; a coverage excludes version 0 of a
 /// key while it holds any interval of the key, so the mark reads the
-/// interval and not the exclusion. A successor whose coverage lacks the
-/// entry runs on to the judgment.
+/// interval and not the exclusion. The mark compares the two bounds of the
+/// one interval the coverage holds for key 2 with zero, so the expected
+/// side passes through no constructor that built the request. A successor
+/// whose coverage lacks the entry runs on to the judgment.
 fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let layout = warm_state(world).layout;
     let Some((record, session)) = bumped(world) else {
@@ -1914,7 +1916,9 @@ fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     }
     let fencing = world.scene.owner.coverage_mut();
     let coverage = fencing.and_then(|fencing| fencing.coverage());
-    if coverage.is_some_and(|coverage| coverage.intervals_of(&key(2)) == [one(0)]) {
+    let held = coverage.map(|coverage| coverage.intervals_of(&key(2)));
+    let bounds = |interval: &Interval| (interval.low().0, interval.high().0);
+    if held.is_some_and(|held| held.iter().map(bounds).eq([(0, 0)])) {
         return mark(world, KEY_2_COVERED);
     }
     open
