@@ -761,6 +761,9 @@ impl CallerStage<TestPlatform> for Caller {
     }
 
     fn completed(&mut self, stage: Stage) {
+        // The hook stands right behind its own stage: the last acquisition step recorded is the one it names, so a hook that runs late, early or with others fails every start through it.
+        let last = ups(&self.script.log.borrow()).last().copied();
+        assert_eq!(last, Some(stage), "the hook behind its own stage");
         self.script.reached.borrow_mut().push(stage);
     }
 }
