@@ -611,6 +611,7 @@ impl Scan {
 impl<'ast> Visit<'ast> for Scan {
     fn visit_file(&mut self, file: &'ast syn::File) {
         if let [syn::Item::Macro(call)] = file.items.as_slice()
+            && let Some(named) = call.mac.path.segments.last()
             && let Some(items) = wrapped(call)
         {
             let report = match &call.ident {
@@ -626,9 +627,7 @@ impl<'ast> Visit<'ast> for Scan {
                 }
             };
             drop(items);
-            if let Some(named) = call.mac.path.segments.last() {
-                self.record(&named.ident, report.to_owned(), false);
-            }
+            self.record(&named.ident, report.to_owned(), false);
         }
         visit::visit_file(self, file);
     }
