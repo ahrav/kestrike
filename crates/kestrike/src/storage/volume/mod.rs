@@ -19,7 +19,7 @@
 //! - Loss: a table admission of `Lost` or unwinding from a tick or `close` permanently loses the volume. A lost volume returns `Lost` from `read` and `receive`, and [`WritableFill::publish`](super::WritableFill::publish) refuses a fill's publication on it with `Lost`, whether or not the fill's writes ended. Operations end `Lost` at the next tick with output room when nothing is outstanding or bytes are under verification, including while a command ahead is outstanding. Operations awaiting their current command end `Lost` at that command's terminal. A read whose driver call unwound during submission stays held until a proven stop.
 //!   A write whose submit's driver call unwound stays counted in its set, so the set keeps its right until the first tick or `release` after the proven stop fails the set and releases the right.
 //! - Early drop: dropping the volume before a proven quiesce frees nothing, so every buffer a command holds stays owned, the arena refuses release, and each operation's right stays counted, which keeps finalization blocked; a new storage, whose attach writes a new, higher tenure session, is the recovery.
-//!   Reads hold at most `read_commands` table slots together, one token each, and metadata commands at most `metadata_commands`, so `depth - read_commands - metadata_commands - report_commands` slots stay for writes, which also hold each metadata slot no metadata command claims (WRITE-ROOM, the `write` module); `read_ops` bounds the read records, which may outnumber the depth.
+//!   Reads hold at most `read_commands` table slots together, one token each, and metadata commands at most `metadata_commands`, so `depth - read_commands - metadata_commands - report_commands` slots stay for writes, which also hold each metadata slot no metadata command claims and, while no read operation is live and no metadata command claims a slot, the free read slots but one (WRITE-ROOM, the `write` module); `read_ops` bounds the read records, which may outnumber the depth.
 //! - ResponseInIncarnation and NoStaleEpochWriteLands: serving admission checks the current token and Report window before reads, fills, metadata submissions and replies. Serving outside the window preserves writer state and command custody; Withdrawn refuses every admission and medium command and preserves command custody; after a deposing status it submits only the Reports of STATUS-REJUDGE, and after a lapsed deferral's withdrawal (`Cause::Unverified`) only its periodic Reports, while the flip stays open.
 //! - Bootstrap: authority-admitted ticks after attach pass the attach gate (the `fence` module) on a restart's fencing-boundary value or, under a serving machine that holds a token, through its Register, Acquire and Report, whose pass admits the driver's medium commands, then probe both root slots and RESET both slots before any payload write, as the `metadata` module states, or install a guarded slot load and commit allocation readiness with no root write (the `warm` module); fills refuse `Bootstrapping` until the readiness reaches `Live`, at `begin_replay` over no restored binding or at `complete_replay` after a warm bootstrap, and every record a fill writes carries the tenure's session.
 //! - A write set counts units complete only at a `Written` terminal; any other terminal fails the set, and a failed set never becomes ready.
@@ -247,6 +247,8 @@ pub(crate) mod write_guard;
 mod write_guard_tests;
 #[cfg(test)]
 mod write_room_metadata_tests;
+#[cfg(test)]
+mod write_room_read_share_tests;
 #[cfg(test)]
 mod write_tests;
 

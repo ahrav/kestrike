@@ -489,12 +489,12 @@ fn fills_share_the_write_share_and_a_read_keeps_its_own() {
             }
         }
     }
-    // The depth less the read share of 2; no metadata command claims the metadata share of 1.
-    let share = usize::from(DEPTH) - 2;
+    // When reads and metadata commands are idle, writes can borrow the metadata slot and one read slot. The read share reserves the other read slot.
+    let share = usize::from(DEPTH) - 1;
     assert_eq!(
         held.len(),
         share,
-        "the writes hold the write share and the metadata slot"
+        "the writes hold the write share, the metadata slot and the lent read slot"
     );
     let table = dev.volume.table_report();
     assert_eq!(table.pending as usize, share);
