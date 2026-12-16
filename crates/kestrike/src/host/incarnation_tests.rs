@@ -1017,6 +1017,11 @@ fn a_stop_that_is_not_proven_is_followed_by_no_park() {
         (Exit::Retired, None, Stopped::Custody(Err(())))
     );
     assert_eq!(ran.events, ["told", "turn", "stop", "lane"]);
+    let behind = ran.recorder.take();
+    assert!(
+        behind.is_empty(),
+        "no role read behind the stop: {behind:?}"
+    );
     let parked = link
         .status
         .take()
