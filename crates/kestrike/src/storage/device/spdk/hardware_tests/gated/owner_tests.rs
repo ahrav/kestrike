@@ -1877,6 +1877,29 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
 }
 
 #[test]
+fn a_loaded_record_s_first_write_keeps_another_writer_s_entry_at_its_name_and_the_start_is_not_accepted()
+ {
+    let setup = owner_setup();
+    let foreign = setup.state.join("cell-loaded.1");
+    std::fs::write(&foreign, FOREIGN).unwrap();
+    let planted = identity(&foreign);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(
+        identity(&foreign),
+        planted,
+        "the entry at the loaded record's name by its inode: {tenured:?}"
+    );
+    assert_eq!(std::fs::read(&foreign).unwrap(), FOREIGN, "its bytes");
+    assert_eq!(
+        tenured.open,
+        Opened::Refused,
+        "a start whose loaded record was refused is not accepted: {tenured:?}"
+    );
+}
+
+#[test]
 fn an_accepted_line_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_returns_its_refusal()
 {
     for arrives in [false, true] {

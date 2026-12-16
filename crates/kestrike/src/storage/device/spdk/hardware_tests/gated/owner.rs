@@ -503,14 +503,15 @@ impl Scope<'_> {
     }
 
     /// `loaded` publishes `cell-loaded.<ordinal>`: the checkpoint the warm source of the tenure's recovery names,
-    /// null for an open that loaded none.
+    /// null for an open that loaded none. It is a first write: an entry that stands at the name, or at its
+    /// staging name, is another writer's and stays, and the start ends with no open record.
     fn loaded(&self, checkpoint: Option<NamedCheckpoint>) -> Result<(), String> {
         let of = (self.run.as_str(), self.cycle, self.ordinal);
         let named = checkpoint.map(super::instants::Checkpoint::from);
         let record = super::instants::Loaded::of(of, named);
         let name = record_name("loaded", self.ordinal);
         let line = super::instants::line(&record);
-        (self.written(&name, line.as_bytes(), Put::Replacing))
+        (self.written(&name, line.as_bytes(), Put::First))
             .map_err(|error| format!("{name}: {:?}", error.kind()))
     }
 

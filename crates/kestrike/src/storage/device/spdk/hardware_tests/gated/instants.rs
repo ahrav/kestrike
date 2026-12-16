@@ -425,8 +425,10 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 /// One command asks a start at a time. `ask_for` takes no lock between its read and its publication: two
 /// commands that ask one start together can publish one number, and the later ask replaces the earlier. The owner
 /// does what the ask it reads wants: the later one where its look follows both publications, and the earlier one
-/// where its look falls between them, since it then passes over the later ask as answered. In both orders one of
-/// the two commands reads a record that states its number for a want the owner did not do.
+/// where its look falls between them and does what that ask wants, since it then passes over the later ask as
+/// answered; an earlier ask for a pass that cannot be let go at that look stands, and the owner then does what
+/// the later ask wants. In each order one of the two commands reads a record that states its number for a want
+/// the owner did not do.
 ///
 /// The owner answers an ask for a pass once it let one go, which waits for the tenure's first Publish and, behind
 /// a released pass, for the idle pass; beside a pass let go and not released it answers at once and lets none go. A

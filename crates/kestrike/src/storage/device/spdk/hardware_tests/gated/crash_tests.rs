@@ -952,6 +952,21 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     );
     asked.ask = Some(1);
     assert!(cut(payload, Some(asked.clone()), None, 0).contains("held at no instant"));
+    for word in [
+        "walk-done",
+        "unit-written",
+        "units-verified",
+        "publish-submitted",
+        "publish-committed",
+    ] {
+        for record in [None, Some(asked.clone())] {
+            let pass = cut(word, record, None, 16);
+            assert!(
+                pass.contains("check judges no pass instant"),
+                "{word}: a cycle armed with a pass instant is no result, whatever its record: {pass}"
+            );
+        }
+    }
     let none = cut(payload, Some(held_record(payload, (0, 1), &[])), None, 0);
     assert!(none.contains("0 device operations"), "{none}");
     let none = cut(suffix, Some(held_record(suffix, (1, 0), &[])), None, 0);
@@ -1137,6 +1152,28 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
     assert!(
         unanswered.contains("stated no record for ask 2"),
         "a record that answers an earlier ask does not answer this one: {unanswered}"
+    );
+}
+
+#[test]
+fn a_fill_given_a_pass_instant_sends_nothing_and_exits_2() {
+    let cycle = Cycle::new();
+    let given = Given {
+        instant: Some(Instant::WalkDone),
+        ..Given::default()
+    };
+    cycle.started(1, &given);
+    let (exit, out) = fill(&cycle.exercise, &given);
+    assert_eq!(
+        (exit, out.as_str()),
+        (2, ""),
+        "no command of the crash cycle holds a pass, so a fill under a pass word is refused"
+    );
+    let asked = cycle.dir().join(record_name("ask", 1)).exists();
+    let filled = Book::open(cycle.dir(), &cycle.exercise.header()).unwrap();
+    assert!(
+        !asked && filled.is_none(),
+        "the refusal stands ahead of the ledger and of any ask"
     );
 }
 

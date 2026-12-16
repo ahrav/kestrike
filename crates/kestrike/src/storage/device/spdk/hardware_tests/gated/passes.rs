@@ -61,17 +61,19 @@ pub(crate) struct Passing {
 }
 
 /// An invalidation that the wire took and the owner did not acknowledge; the record names one, the last taken.
-/// `persisted` reads whether the removal's journal record lies inside the persisted prefix: the journal's end,
-/// sampled on the turn on which the record entered the log, lies at or below the prefix. It reads `false` while
-/// no record of the removal entered the log, and where the watch's reads of the journal missed that turn. The
-/// watch takes the first rise of the log's sequence number during the flight as the removal's record, so a
-/// record of another cause that enters the log in that interval reads the member `true` early.
+/// `persisted` states one of three places of the removal's journal record against the persisted prefix. `true`:
+/// inside it, the journal's end, sampled on the turn on which the record entered the log, lies at or below the
+/// prefix. `false`: above it, or not yet in the log. Null: unknown, where the watch holds no sample of that
+/// turn, where the log's sequence number rose by more than one between two reads of the flight, and where the
+/// flight ended with no record seen. The watch takes a rise of the sequence number by one during the flight as
+/// the removal's record: the harness sends one act at a time and the pass stands at its hold, so no other
+/// writer appends in that interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Removal {
     pub(crate) key: u64,
     pub(crate) version: u64,
-    pub(crate) persisted: bool,
+    pub(crate) persisted: Option<bool>,
 }
 
 /// Where the pass that an ask let go stands.
@@ -212,8 +214,8 @@ pub(super) struct Pass {
 }
 
 /// An invalidation from the turn the wire took it: the acknowledgments counted when it was last taken, whether it
-/// is the act in flight, the journal's sequence number when the watch first read it for this act, and the
-/// journal's end on the first turn that read a higher one.
+/// is the act in flight, the journal's sequence number at the watch's first read for this act, the journal's end
+/// on the turn that read the sequence number one above it, and whether the watch cannot tell that turn.
 struct Taken {
     key: u64,
     version: u64,
@@ -221,6 +223,26 @@ struct Taken {
     in_flight: bool,
     seq: Option<u64>,
     end: Option<u64>,
+    unknown: bool,
+}
+
+impl Taken {
+    /// Whether the watch still looks for the turn on which the removal's record entered the log.
+    fn unseen(&self) -> bool {
+        self.end.is_none() && !self.unknown
+    }
+
+    /// Takes one turn's read of the journal's next sequence number and its end. The record's turn is the one
+    /// that reads the number one above the first read. A turn with no read, and a number that rose by more than
+    /// one between two reads, leave that turn unknown for good.
+    fn sampled(&mut self, read: Option<(u64, u64)>) {
+        match (read, self.seq) {
+            (None, _) => self.unknown = true,
+            (Some((seq, _)), None) => self.seq = Some(seq),
+            (Some((seq, end)), Some(first)) if seq == first + 1 => self.end = Some(end),
+            (Some((seq, _)), Some(first)) => self.unknown = seq > first,
+        }
+    }
 }
 
 impl Pass {
@@ -328,15 +350,25 @@ impl Pass {
     }
 
     /// Follows the invalidation in flight among `acts` at one turn's end. `journal` reads the journal's next
-    /// sequence number and its end under one try of the capture mutex, and runs only while an invalidation is in
-    /// flight whose removal's record is unseen. The watch first reads the journal on the turn the wire takes the
-    /// invalidation, ahead of its first frame; where that try fails, a later first read can stand behind the
-    /// record, which then reads as not persisted.
+    /// sequence number and its end under one try of the capture mutex, and runs at most once a turn, only while
+    /// the removal's record of a standing invalidation is unseen. The watch first reads the journal on the turn
+    /// the wire takes the invalidation, ahead of its first frame, and on every turn of the flight until the
+    /// record enters the log, the turn on which the wire gives the act up included. The place of the record is
+    /// unknown where a try fails on one of those turns, where the sequence number rose by more than one between
+    /// two reads, and where the flight ended with no record seen, since no later turn is read.
     pub(super) fn follow(&mut self, acts: Counts, journal: impl FnOnce() -> Option<(u64, u64)>) {
         let flight = (acts.flight).filter(|request| request.op == Op::Invalidate);
         let flying = |taken: &Taken| {
             flight
                 .is_some_and(|request| (request.key, request.version) == (taken.key, taken.version))
+        };
+        // One read serves the turn: the act whose flight ended on it and the act taken on it.
+        let (mut journal, mut read) = (Some(journal), None);
+        let mut sample = move || {
+            if let Some(journal) = journal.take() {
+                read = journal();
+            }
+            read
         };
         // The flight of the standing invalidation ended: an acknowledgment counted since the wire took it is its
         // own, since the wire holds one act in flight.
@@ -345,18 +377,21 @@ impl Pass {
             .as_mut()
             .filter(|taken| taken.in_flight && !flying(taken))
         {
-            taken.in_flight = false;
             if acts.acked > taken.acked {
                 self.taken = None;
+            } else {
+                if taken.unseen() {
+                    taken.sampled(sample());
+                }
+                taken.in_flight = false;
+                taken.unknown |= taken.end.is_none();
             }
         }
         if let Some(request) = flight {
             match self.taken.as_mut().filter(|taken| flying(taken)) {
-                // The standing invalidation is sent again. A flight that saw no record enter the log left no
-                // sample to keep, so this flight reads the journal anew.
+                // The standing invalidation is sent again: it keeps what its earlier flight saw.
                 Some(taken) if !taken.in_flight => {
                     (taken.in_flight, taken.acked) = (true, acts.acked);
-                    taken.seq = taken.seq.filter(|_| taken.end.is_some());
                 }
                 Some(_) => {}
                 None => {
@@ -367,30 +402,31 @@ impl Pass {
                         in_flight: true,
                         seq: None,
                         end: None,
+                        unknown: false,
                     });
                 }
             }
         }
-        let unseen = |taken: &&mut Taken| taken.in_flight && taken.end.is_none();
-        let Some(taken) = self.taken.as_mut().filter(unseen) else {
-            return;
-        };
-        let Some((seq, end)) = journal() else {
-            return;
-        };
-        match taken.seq {
-            None => taken.seq = Some(seq),
-            Some(first) if seq > first => taken.end = Some(end),
-            Some(_) => {}
+        if let Some(taken) = self.taken.as_mut()
+            && taken.in_flight
+            && taken.unseen()
+        {
+            taken.sampled(sample());
         }
     }
 
-    /// The invalidation that stands taken and not acknowledged, against the journal's persisted prefix.
+    /// The invalidation that stands taken and not acknowledged, with the place of its removal's journal record
+    /// against the journal's persisted prefix.
     pub(super) fn removal(&self, persisted: u64) -> Option<Removal> {
         self.taken.as_ref().map(|taken| Removal {
             key: taken.key,
             version: taken.version,
-            persisted: taken.end.is_some_and(|end| end <= persisted),
+            persisted: match (taken.unknown, taken.end) {
+                (true, _) => None,
+                (false, Some(end)) => Some(end <= persisted),
+                // Every turn since the wire took the act was read, and none saw the record enter the log.
+                (false, None) => Some(false),
+            },
         })
     }
 }

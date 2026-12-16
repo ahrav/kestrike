@@ -314,7 +314,9 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
 /// owed. Behind a pattern or a stream that it sent whole, a fill with an instant waits for the relay to its limit.
 ///
-/// It exits 2 where the standing fill does and where `given` is not what the last start was armed with. With an
+/// It exits 2 where the standing fill does, where `given` is not what the last start was armed with, and where
+/// `given` names a pass instant: no command of this module asks for a pass or relays its hold, so that fill is
+/// refused ahead of the ledger and of any send. With an
 /// instant it exits 0 where the instant was relayed and the fill sent every act or ended on a call with no reply,
 /// and 1 otherwise; with none it exits as the standing fill, and 1 where the acts are not owed at the limit.
 pub(crate) fn filling<C: Call>(
@@ -325,6 +327,13 @@ pub(crate) fn filling<C: Call>(
     out: &mut (impl Write + Send),
 ) -> i32 {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    if given.instant.is_some_and(Instant::pass) {
+        // No command of this module asks for a pass or relays its hold: the fill sends nothing under one.
+        let name = Reader::name(instants::INSTANT);
+        return usage(&format!(
+            "{name}: fill sends no pattern under a pass instant, which the owner alone holds"
+        ));
+    }
     let armed = last_start(dir)
         .map_err(|error| format!("the state directory: {:?}", error.kind()))
         .and_then(|last| Ok((last, Armed::read(dir, base, last)?)));
@@ -718,7 +727,8 @@ fn covered(interrupted: &Interrupted, reused: Option<&Reused>) -> u64 {
     reused.filter(own).map_or(0, |reused| reused.covered)
 }
 
-/// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
+/// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with a
+/// pass instant, which `check` holds no judgment for; the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
 /// device operations of the instant's kind; the reuse record covers fewer ranges than the record names and names
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
@@ -732,6 +742,11 @@ pub(super) fn unreached(
 ) -> Option<String> {
     let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
     let word = instant.word();
+    if instant.pass() {
+        return Some(format!(
+            "start {start} was armed with {word}, and check judges no pass instant"
+        ));
+    }
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"

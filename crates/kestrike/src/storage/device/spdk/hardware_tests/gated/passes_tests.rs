@@ -685,7 +685,10 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
         let missed = read(remote, &acts, gone)?;
         let mut standing = answered(dir, Want::Record)?;
         let begun = Reading::now();
-        while !standing.removal.is_some_and(|removal| removal.persisted) {
+        while !standing
+            .removal
+            .is_some_and(|removal| removal.persisted == Some(true))
+        {
             if begun.elapsed() > SPAN {
                 return Err(format!(
                     "the removal's record stayed unwritten: {standing:?}"
@@ -716,7 +719,7 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
     let above = Removal {
         key: gone,
         version: invalidate.version,
-        persisted: false,
+        persisted: Some(false),
     };
     assert_eq!(unwritten.removal, Some(above), "{unwritten:?}");
     assert!(
@@ -724,7 +727,7 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
         "the removal's journal block is unwritten: {unwritten:?}"
     );
     let inside = Removal {
-        persisted: true,
+        persisted: Some(true),
         ..above
     };
     assert_eq!(standing.removal, Some(inside), "{standing:?}");
@@ -1142,7 +1145,8 @@ fn the_lane_s_hook_waits_at_its_point_for_a_release_and_unwinds_a_hold_that_the_
 }
 
 #[test]
-fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_log() {
+fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_log_and_unknown_without_that_turn()
+ {
     let gone = Request {
         op: Op::Invalidate,
         key: 3,
@@ -1157,6 +1161,7 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
     let unread =
         || -> Option<(u64, u64)> { unreachable!("the watch reads no journal on this turn") };
     let place = |pass: &Pass, prefix: u64| pass.removal(prefix).map(|removal| removal.persisted);
+    let (inside, above, unknown) = (Some(Some(true)), Some(Some(false)), Some(None));
     let mut pass = Pass::of(Some(Instant::PublishSubmitted)).unwrap();
     let fill = Request {
         op: Op::Fill,
@@ -1168,23 +1173,17 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
         None,
         "a fill in flight is no removal"
     );
-    pass.follow(acts(4, Some(gone)), || None);
-    assert_eq!(
-        place(&pass, u64::MAX),
-        Some(false),
-        "taken, with no read of the journal yet"
-    );
     pass.follow(acts(4, Some(gone)), || Some((7, 20)));
     pass.follow(acts(4, Some(gone)), || Some((7, 21)));
     assert_eq!(
         place(&pass, u64::MAX),
-        Some(false),
-        "no record entered the log"
+        above,
+        "every turn was read and no record entered the log"
     );
     pass.follow(acts(4, Some(gone)), || Some((8, 22)));
     assert_eq!(
         [place(&pass, 21), place(&pass, 22), place(&pass, 23)],
-        [Some(false), Some(true), Some(true)],
+        [above, inside, inside],
         "inside the prefix once the prefix reaches the end sampled on the turn the record entered"
     );
     pass.follow(acts(4, Some(gone)), unread);
@@ -1192,7 +1191,7 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
     let stands = Removal {
         key: 3,
         version: 1,
-        persisted: true,
+        persisted: Some(true),
     };
     assert_eq!(
         pass.removal(22),
@@ -1215,32 +1214,57 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
     pass.follow(acts(5, Some(gone)), unread);
     pass.follow(acts(6, None), unread);
     assert_eq!(pass.removal(u64::MAX), None, "sent again and acknowledged");
-    let mut pass = Pass::of(Some(Instant::PublishSubmitted)).unwrap();
-    pass.follow(acts(0, Some(gone)), || Some((3, 9)));
-    pass.follow(acts(0, None), unread);
-    pass.follow(acts(0, Some(gone)), || Some((4, 10)));
+    // The flight of `gone` over the reads of its turns, the first on the turn the wire takes it.
+    let flown = |reads: &[Option<(u64, u64)>]| {
+        let mut pass = Pass::of(Some(Instant::PublishSubmitted)).unwrap();
+        for read in reads {
+            pass.follow(acts(0, Some(gone)), || *read);
+        }
+        pass
+    };
+    let first = Some((3, 9));
     assert_eq!(
-        place(&pass, u64::MAX),
-        Some(false),
-        "a flight that saw no record reads the journal anew when it is sent again"
+        place(&flown(&[None, first, Some((4, 10))]), u64::MAX),
+        unknown,
+        "no read on the turn the wire took the act: a later first read can stand behind the record"
     );
-    pass.follow(acts(0, Some(gone)), || Some((5, 11)));
     assert_eq!(
-        [place(&pass, 10), place(&pass, 11)],
-        [Some(false), Some(true)]
+        place(&flown(&[first, None, Some((4, 10))]), u64::MAX),
+        unknown,
+        "a turn of the flight with no read"
+    );
+    assert_eq!(
+        place(&flown(&[first, Some((5, 11))]), u64::MAX),
+        unknown,
+        "the sequence number rose by more than one between two reads"
+    );
+    let mut ended = flown(&[first]);
+    ended.follow(acts(0, None), || Some((4, 10)));
+    assert_eq!(
+        [place(&ended, 9), place(&ended, 10)],
+        [above, inside],
+        "the record entered the log on the turn the wire gave the act up, which is read too"
+    );
+    let mut unseen = flown(&[first]);
+    unseen.follow(acts(0, None), || first);
+    unseen.follow(acts(0, Some(gone)), unread);
+    assert_eq!(
+        place(&unseen, u64::MAX),
+        unknown,
+        "a flight that ended with no record seen leaves the place unknown, also when the act is sent again"
     );
     let other = Request { key: 5, ..gone };
-    pass.follow(acts(0, None), unread);
-    pass.follow(acts(0, Some(other)), || Some((5, 11)));
-    let replaced = Removal {
+    let mut replaced = flown(&[first]);
+    replaced.follow(acts(0, Some(other)), || first);
+    let last = Removal {
         key: 5,
         version: 1,
-        persisted: false,
+        persisted: Some(false),
     };
     assert_eq!(
-        pass.removal(u64::MAX),
-        Some(replaced),
-        "the record names the invalidation taken last"
+        replaced.removal(u64::MAX),
+        Some(last),
+        "the record names the invalidation taken last, and one read serves both acts of the turn"
     );
 }
 
