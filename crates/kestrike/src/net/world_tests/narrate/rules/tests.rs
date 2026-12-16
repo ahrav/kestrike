@@ -5222,3 +5222,34 @@ fn a_deeply_nested_source_fails_the_scan_before_parsing() {
     );
     assert_ast_rules(ast_scan(&shallow), &["shallow"]);
 }
+
+#[test]
+fn a_dead_module_whose_path_the_scan_cannot_read_fails_the_scan() {
+    let raise = "pub fn raise() { Failure::Violation(0, \"legacy\"); }";
+    for (root, reason) in [
+        (
+            "#[cfg(any())] #[cfg_attr(feature = \"x\", path = \"legacy_impl.rs\")] mod legacy;",
+            "conditional module path",
+        ),
+        (
+            "#![cfg(any())]\n#[cfg_attr(feature = \"x\", path = \"legacy_impl.rs\")] mod legacy;",
+            "conditional module path",
+        ),
+        (
+            "#[cfg(any())] #[path = \"legacy.rs\"] #[path = \"legacy_impl.rs\"] mod legacy;",
+            "duplicate module path",
+        ),
+    ] {
+        let report =
+            ast_fixture(&[("lib.rs", root), ("legacy_impl.rs", raise)], true).scan();
+        assert!(
+            report.failures.iter().any(|failure| failure.ends_with(reason)),
+            "{root}: {report:?}"
+        );
+    }
+    let dead = "#[cfg(any())] #[path = \"legacy_impl.rs\"] mod legacy;";
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", dead), ("legacy_impl.rs", raise)], true).scan(),
+        &[],
+    );
+}

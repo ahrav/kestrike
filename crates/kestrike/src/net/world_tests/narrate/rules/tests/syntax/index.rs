@@ -1139,8 +1139,10 @@ impl Index {
                 return;
             }
         };
-        let Ok(path) = Attributes::read(&item.attrs).and_then(Attributes::module_path) else {
-            return;
+        let path = match Attributes::read(&item.attrs).and_then(Attributes::module_path) {
+            Ok(path) => path,
+            // An attribute error leaves the module target unknown.
+            Err(err) => return self.error(err.span(), err.to_string()),
         };
         let part = modules::Part {
             name: name(&item.ident),
