@@ -7,19 +7,21 @@
 //! tells the two kinds apart by the catalog, and [`Required::resolved`] places one cited test of
 //! one job. A test that the committed list of a target of another crate than the job's holder
 //! holds belongs to that target alone: two committed lists that hold it leave it with no place,
-//! so no rule picks between them.
+//! so no rule picks between them. A record of another job is judged where it was before such a
+//! list took the test: in the target of the holder whose job cites it.
 
 use std::collections::{HashMap, HashSet};
 
 use super::fault::Fault;
+use super::shapes::check_shape;
 use super::values::{key, member, members};
 use crate::json::{Object, Text, Value};
 use crate::python;
 use crate::selector::cited_tests;
 use crate::text::text;
 
-/// A required target whose committed list holds a test, with its crate.
-#[derive(Clone, Copy)]
+/// A required target with its crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place<'a> {
     pub krate: &'a Text,
     pub target: &'a Text,
@@ -32,12 +34,17 @@ impl Place<'_> {
 }
 
 /// Where a record of one job resolves a test it cites.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resolved<'a> {
-    /// No rule places the test: its control's text is searched in every crate, and no test
-    /// function is asked of it.
+    /// No holder and no committed list places the test in a crate's sources. No test function
+    /// is asked of it, and the text of a control whose job reads Rust source is searched in
+    /// every crate. The controls of the other jobs read no source wherever their test is
+    /// placed: a `tlc` or `quint` control is judged against its runner's outcome and a tag
+    /// comparison control against its site's flags.
     Unplaced,
-    /// A holder lists the test, and the roots of the holder's crate, named here, resolve it.
-    Holder(&'a Text),
+    /// A holder, named here, lists the test, or its job cites the test and the committed list of
+    /// a target of another crate took it: the holder's target resolves it.
+    Holder(Place<'a>),
     /// One committed list holds the test, of a target of another crate than the job's holder.
     Target(Place<'a>),
     /// Two committed lists hold the test, the first of them of a target of another crate than
@@ -52,17 +59,19 @@ pub(super) struct Required<'a> {
     /// Each test a committed list holds, with the targets that list it, in the inventory's
     /// order.
     listed: HashMap<Text, Vec<Place<'a>>>,
-    /// Each test a holder lists, committed or added, with the crates of the holders that list
-    /// it, in the inventory's order.
-    held: HashMap<Text, Vec<&'a Text>>,
-    /// Each catalog job a holder names, with the holder's crate.
-    homes: HashMap<&'a Text, &'a Text>,
+    /// Each test a holder lists, committed or added, or that a holder's job cites and the
+    /// committed list of a target of another crate holds, with those holders in the inventory's
+    /// order.
+    held: HashMap<Text, Vec<Place<'a>>>,
+    /// Each catalog job a holder names, with that holder.
+    homes: HashMap<&'a Text, Place<'a>>,
 }
 
-/// The tests each job's records of `catalog` cite. A catalog of another shape than a map with a
-/// list of records cites none here, and the admission reports it. A record the shape rule fails
-/// counts though the declaration takes no test from it: the admission refuses that record.
-fn cited(catalog: &Value) -> HashMap<&Text, HashSet<Text>> {
+/// The tests each job's records of `catalog` cite, as the declaration reads them: a record the
+/// shape rule fails under the fuzz lanes `fuzz` cites none, since the declaration takes no test
+/// from it. A catalog that is no object, or whose `records` is no list, cites none here;
+/// `records_of` and `keyed` of the records module say what the admission makes of those shapes.
+fn cited<'c>(catalog: &'c Value, fuzz: &[Text]) -> HashMap<&'c Text, HashSet<Text>> {
     let mut cited: HashMap<&Text, HashSet<Text>> = HashMap::new();
     let Value::Object(catalog) = catalog else {
         return cited;
@@ -73,6 +82,7 @@ fn cited(catalog: &Value) -> HashMap<&Text, HashSet<Text>> {
     for record in records {
         if let Value::Object(fields) = record
             && let Some(Value::String(job)) = fields.get("job")
+            && check_shape(record, fuzz).is_none()
         {
             cited.entry(job).or_default().extend(cited_tests(record));
         }
@@ -114,20 +124,35 @@ fn holder(witnesses: &Object) -> Result<Vec<Text>, Fault> {
 impl<'a> Required<'a> {
     /// `read` reads the `required` map of each crate under the inventory's `ordinary`. A
     /// holder's test that a record of its own job in `catalog` cites is one the declaration
-    /// added, and every other test of a list is a committed one.
+    /// added, and every other test of a list is a committed one; `fuzz` names the lanes the
+    /// shape rule takes, and a record that rule fails cites nothing. A test that a holder's job
+    /// cites and the committed list of a target of another crate holds is one that list took
+    /// from the holder: the holder still answers for it to a record of another job.
     ///
     /// # Errors
     ///
     /// `read` returns a `TypeError` fault for an inventory that is no object and a `KeyError`
     /// fault for one without `ordinary`, an `AttributeError` fault for an `ordinary`, a crate, a
-    /// `required` map or a target's witnesses that are no object, and the faults of [`holder`].
-    pub(super) fn read(inventory: &'a Value, catalog: &Value) -> Result<Self, Fault> {
-        let cited = cited(catalog);
+    /// `required` map or a target's witnesses that are no object, the faults of [`holder`], and
+    /// a `ValueError` fault for a crate named `*` that holds a `required` map: the source
+    /// reader takes that name for every crate, and a place names one.
+    pub(super) fn read(
+        inventory: &'a Value,
+        catalog: &Value,
+        fuzz: &[Text],
+    ) -> Result<Self, Fault> {
+        let cited = cited(catalog, fuzz);
         let mut lists = Self::default();
+        let mut holders = Vec::new();
         for (krate, declaration) in members(member(inventory, "ordinary")?)?.iter() {
             let Some(required) = members(declaration)?.get("required") else {
                 continue;
             };
+            if *krate == "*" {
+                let reason = "the ordinary crate '*' requires tests, and a required target's \
+                              crate is one named directory";
+                return Err(Fault::new("ValueError", reason));
+            }
             for (target, witnesses) in members(required)?.iter() {
                 let witnesses = members(witnesses)?;
                 let place = Place { krate, target };
@@ -137,19 +162,35 @@ impl<'a> Required<'a> {
                     }
                     continue;
                 };
-                let added = match job {
+                let cited = match job {
                     Value::String(job) => {
-                        lists.homes.insert(job, krate);
+                        lists.homes.insert(job, place);
                         cited.get(job)
                     }
                     _ => None,
                 };
-                for name in holder(witnesses)? {
-                    lists.held.entry(name.clone()).or_default().push(krate);
-                    if !added.is_some_and(|added| added.contains(&name)) {
-                        lists.listed.entry(name).or_default().push(place);
+                let names = holder(witnesses)?;
+                for name in &names {
+                    if !cited.is_some_and(|cited| cited.contains(name)) {
+                        lists.listed.entry(name.clone()).or_default().push(place);
                     }
                 }
+                holders.push((place, names, cited));
+            }
+        }
+        for (place, names, cited) in holders {
+            let elsewhere = |test: &&Text| {
+                let listed = lists.listed.get(*test);
+                listed.is_some_and(|listed| listed.iter().any(|other| other.krate != place.krate))
+            };
+            let taken: Vec<&Text> = cited
+                .into_iter()
+                .flatten()
+                .filter(elsewhere)
+                .filter(|test| !names.contains(test))
+                .collect();
+            for name in names.iter().chain(taken) {
+                lists.held.entry(name.clone()).or_default().push(place);
             }
         }
         Ok(lists)
@@ -158,18 +199,23 @@ impl<'a> Required<'a> {
     /// `resolved` places `test` for a record of `job`. Where the committed list of a target of
     /// another crate than the job's holder holds the test, the test belongs to that target if
     /// no second committed list holds it, and to no target if one does. Every other test is
-    /// placed by the job's holder where its crate holds a holder that lists the test, else by
-    /// the last holder that lists it, or by no rule. A job that no holder names has no other
-    /// crate.
+    /// placed by a holder that answers for it: the job's own holder, else the last such holder
+    /// of that holder's crate, else the last such holder of the inventory; or by no rule. A job
+    /// that no holder names has no other crate, so no committed list takes its record's test
+    /// from the holder that answers for it.
     pub(super) fn resolved(&self, test: &Text, job: &Text) -> Resolved<'a> {
         let listed = self.listed.get(test).map_or(&[][..], Vec::as_slice);
         let home = self.homes.get(job);
-        let abroad = home.and_then(|home| listed.iter().position(|place| place.krate != *home));
+        let abroad =
+            home.and_then(|home| listed.iter().position(|place| place.krate != home.krate));
         let Some(abroad) = abroad else {
             let holders = self.held.get(test).map_or(&[][..], Vec::as_slice);
-            let own = home.filter(|home| holders.contains(home));
+            let own = home.and_then(|home| {
+                let exact = holders.iter().find(|place| *place == home);
+                exact.or_else(|| holders.iter().rfind(|place| place.krate == home.krate))
+            });
             let holder = own.or(holders.last());
-            return holder.map_or(Resolved::Unplaced, |krate| Resolved::Holder(krate));
+            return holder.map_or(Resolved::Unplaced, |place| Resolved::Holder(*place));
         };
         match (0..listed.len()).find(|&at| at != abroad) {
             None => Resolved::Target(listed[abroad]),

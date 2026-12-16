@@ -22,7 +22,7 @@ use super::values::{holds, member, members};
 use super::witnesses::rooted_in_tests;
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
-use crate::control_text::Reader;
+use crate::control_text::{Reader, Start};
 use crate::json::{Integer, Object, Text, Value};
 use crate::selector::selection_of;
 use crate::text::text;
@@ -397,36 +397,44 @@ impl<'a> Catalog<'a> {
         job: &str,
         krate: &Text,
     ) -> Result<Text, Fault> {
-        if let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) {
-            // The cases are listed first, and an id that holds a lone surrogate names none.
-            let cases = self.runner_cases(runner)?;
-            let text = test.to_str().and_then(|name| cases.get(name));
-            return Ok(text
-                .map(|text| Text::from(text.clone()))
-                .unwrap_or_default());
+        if let Some(text) = self.runner_text(test, job)? {
+            return Ok(text);
         }
         // A test id or a crate name that holds a lone surrogate names no item.
-        self.item_text(test, krate, None)
+        self.item_text(test, krate, Origin::Roots)
+    }
+
+    /// `runner_text` returns the declared outcome of the case `test` names where `job` is `tlc`
+    /// or `quint`, whose controls are judged against their runner's cases and never against a
+    /// Rust item, and `None` for every other job. A name that no case holds yields an empty
+    /// text.
+    fn runner_text(&mut self, test: &Text, job: &str) -> Result<Option<Text>, Fault> {
+        let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) else {
+            return Ok(None);
+        };
+        // The cases are listed first, and an id that holds a lone surrogate names none.
+        let cases = self.runner_cases(runner)?;
+        let text = test.to_str().and_then(|name| cases.get(name));
+        Ok(Some(
+            text.map(|text| Text::from(text.clone()))
+                .unwrap_or_default(),
+        ))
     }
 
     /// `item_text` returns the attributes, signature and body of the one `fn` that `test`'s
-    /// module path reaches from the roots of `krate`, `*` for any crate, or with a `target` from
-    /// the root of that integration target of `krate`. An unmatched name yields an empty
-    /// string, and so does a name that holds a lone surrogate. Each answer is read once.
-    fn item_text(
-        &mut self,
-        test: &Text,
-        krate: &Text,
-        target: Option<&Text>,
-    ) -> Result<Text, Fault> {
-        let Some(key) = item_key(test, krate, target) else {
+    /// module path reaches in `krate`, `*` for any crate, from where `origin` names: each root
+    /// of the crate, its first root, or the root of one integration target. An unmatched name
+    /// yields an empty string, and so does a name that holds a lone surrogate. Each answer is
+    /// read once.
+    fn item_text(&mut self, test: &Text, krate: &Text, origin: Origin) -> Result<Text, Fault> {
+        let Some(key) = item_key(test, krate, origin) else {
             return Ok(Text::default());
         };
         if let Some(text) = self.texts.get(&key) {
             return Ok(Text::from(text.clone()));
         }
-        let (krate, target) = (OsStr::new(&key.1), key.2.as_deref());
-        let text = self.reader.control_text_from(&key.0, krate, target)?;
+        let (krate, start) = (OsStr::new(&key.1), key.2.start());
+        let text = self.reader.control_text_from(&key.0, krate, start)?;
         self.texts.insert(key, text.clone());
         Ok(Text::from(text))
     }
@@ -446,38 +454,35 @@ impl<'a> Catalog<'a> {
     }
 
     /// `declares_test` returns whether `test` names a `#[test]` function where
-    /// [`Self::item_text`] reads its text for `krate` and `target`.
-    fn declares_test(
-        &mut self,
-        test: &Text,
-        krate: &Text,
-        target: Option<&Text>,
-    ) -> Result<bool, Fault> {
-        let Some(key) = item_key(test, krate, target) else {
+    /// [`Self::item_text`] reads its text for `krate` and `origin`.
+    fn declares_test(&mut self, test: &Text, krate: &Text, origin: Origin) -> Result<bool, Fault> {
+        let Some(key) = item_key(test, krate, origin) else {
             return Ok(false);
         };
         if let Some(&declared) = self.tests.get(&key) {
             return Ok(declared);
         }
-        let (krate, target) = (OsStr::new(&key.1), key.2.as_deref());
-        let declared = self.reader.declares_test_from(&key.0, krate, target)?;
+        let (krate, start) = (OsStr::new(&key.1), key.2.start());
+        let declared = self.reader.declares_test_from(&key.0, krate, start)?;
         self.tests.insert(key, declared);
         Ok(declared)
     }
 
-    /// `integration` returns the target of `place` where it is an integration target, whose
-    /// root is `tests/<target>.rs` of its crate, and `None` for the crate's library and a
-    /// target of the library's sources, which the crate's own roots resolve. It reads the
-    /// crate's manifest once for each place. A place whose crate or target holds a lone
-    /// surrogate keeps its target, which names no item, so no root of the crate answers for it.
+    /// `origin` returns where the sources of `place` are read from. An integration target, whose
+    /// root is `tests/<target>.rs` of its crate, is read from that root. The crate's library and
+    /// a target of the library's sources are read from the crate's first root, `lib.rs` ahead of
+    /// `main.rs`, or from each of the crate's roots where `holder` says that the place is a
+    /// holder's, as a holder's crate was read before a place had a target. `origin` reads the
+    /// crate's manifest once for each place whose target is not the crate's library, and returns
+    /// `None` for a place whose crate or target holds a lone surrogate, which names no item.
     ///
     /// # Errors
     ///
-    /// `integration` returns the faults of [`rooted_in_tests`]: the manifest's read, and a
-    /// crate or target that names no directory entry.
-    fn integration<'p>(&mut self, place: Place<'p>) -> Result<Option<&'p Text>, Fault> {
+    /// `origin` returns the faults of [`rooted_in_tests`]: the manifest's read, and a crate or
+    /// target that names no directory entry.
+    fn origin(&mut self, place: Place<'_>, holder: bool) -> Result<Option<Origin>, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
-            return Ok(Some(place.target));
+            return Ok(None);
         };
         let key = (krate.to_owned(), target.to_owned());
         let rooted = match self.rooted.get(&key) {
@@ -488,25 +493,44 @@ impl<'a> Catalog<'a> {
                 rooted
             }
         };
-        Ok(rooted.then_some(place.target))
+        Ok(Some(if rooted {
+            Origin::Target(target.to_owned())
+        } else if holder {
+            Origin::Roots
+        } else {
+            Origin::Library
+        }))
     }
 }
 
-/// The key of an item's cached answer: the test id, the crate and, for a lookup from an
-/// integration target's root, the target.
-type Item = (String, String, Option<String>);
+/// A [`Start`] as a cached answer's key holds it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Origin {
+    Roots,
+    Library,
+    Target(String),
+}
 
-/// `item_key` returns the key of `test` in `krate` and `target`, or `None` where one of them
-/// holds a lone surrogate, which names no item.
-fn item_key(test: &Text, krate: &Text, target: Option<&Text>) -> Option<Item> {
-    let target = match target {
-        Some(target) => Some(target.to_str()?.to_owned()),
-        None => None,
-    };
+impl Origin {
+    fn start(&self) -> Start<'_> {
+        match self {
+            Self::Roots => Start::Roots,
+            Self::Library => Start::Library,
+            Self::Target(target) => Start::Target(target),
+        }
+    }
+}
+
+/// The key of an item's cached answer: the test id, the crate and where the lookup starts.
+type Item = (String, String, Origin);
+
+/// `item_key` returns the key of `test` in `krate` from `origin`, or `None` where the test or
+/// the crate holds a lone surrogate, which names no item.
+fn item_key(test: &Text, krate: &Text, origin: Origin) -> Option<Item> {
     Some((
         test.to_str()?.to_owned(),
         krate.to_str()?.to_owned(),
-        target,
+        origin,
     ))
 }
 
@@ -557,7 +581,7 @@ impl Catalog<'_> {
                 .map(|(_, job)| job)
         };
         let needs = job(GATE).map_or(&[][..], |gate| &gate.needs[..]);
-        let required = Required::read(inventory, catalog)?;
+        let required = Required::read(inventory, catalog, self.fuzz)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
         refusals.extend(keyed(catalog, self.fuzz));
@@ -616,51 +640,72 @@ impl Catalog<'_> {
     ///
     /// # Errors
     ///
-    /// `unresolved` propagates the faults of a source read and, for a test another crate's
-    /// target lists, the faults of [`Self::integration`], among them a crate without a manifest.
+    /// `unresolved` propagates the faults of a source read and the faults of [`Self::origin`]
+    /// for the place of a test: for a target that is not its crate's library, among them a
+    /// crate without a manifest.
     fn unresolved(&mut self, test: &Text, resolved: Resolved<'_>) -> Result<Option<Text>, Fault> {
-        let head = " is no #[test] fn under its module path in the ";
-        Ok(match resolved {
-            Resolved::Unplaced => None,
-            Resolved::Holder(krate) => (!self.declares_test(test, krate, None)?)
-                .then(|| text!(*test, head, *krate, " sources")),
-            Resolved::Target(place) => {
-                let target = self.integration(place)?;
-                (!self.declares_test(test, place.krate, target)?).then(|| {
-                    let target = text!("target ", place.target, " of the ", place.krate);
-                    text!(*test, head, target, " sources")
-                })
-            }
+        let (place, holder) = match resolved {
+            Resolved::Unplaced => return Ok(None),
+            Resolved::Holder(place) => (place, true),
+            Resolved::Target(place) => (place, false),
             Resolved::Shared(first, second) => {
                 let targets = text!(first.shown(), " and ", second.shown());
                 let listed = text!(*test, " is listed by the required targets ", targets);
-                Some(text!(listed, ", and a cited test belongs to one target"))
+                let reason = text!(listed, ", and a cited test belongs to one target");
+                return Ok(Some(reason));
             }
-        })
+        };
+        let origin = self.origin(place, holder)?;
+        // A holder read from its crate's roots is named by the crate, as it was before a place
+        // had a target.
+        let whole = holder && !matches!(origin, Some(Origin::Target(_)));
+        let declared = match origin {
+            Some(origin) => self.declares_test(test, place.krate, origin)?,
+            None => false,
+        };
+        Ok((!declared).then(|| {
+            let head = text!(*test, " is no #[test] fn under its module path in the ");
+            if whole {
+                text!(head, *place.krate, " sources")
+            } else {
+                let target = text!("target ", place.target, " of the ", place.krate);
+                text!(head, target, " sources")
+            }
+        }))
     }
 
     /// `resolved_text` returns the text a control of `test` is judged against where `resolved`
-    /// places the test: its own target's function for a test another crate lists, the holder's
-    /// crate's for a holder's test, and the one definition among all crates for a test no rule
-    /// places. `None` for a test two targets share, for which no one function stands.
+    /// places the test. For a `tlc` job that is the runner case's declared outcome, wherever the
+    /// test is placed, as [`Self::control_text`] gives it; a `quint` control and a tag comparison
+    /// control are judged before a placement is asked. For a job that reads Rust source it is
+    /// the function of the test's own target for a test another crate lists, the function of
+    /// the holder's target for a holder's test, and the one definition among all crates for a
+    /// test no rule places. `None` for a test two targets share, for which no one function
+    /// stands.
     ///
     /// # Errors
     ///
-    /// The faults of [`Self::unresolved`].
-    fn resolved_text(
+    /// The faults of [`Self::unresolved`], and the fault of a runner's listing.
+    pub(super) fn resolved_text(
         &mut self,
         test: &Text,
         job: &str,
         resolved: Resolved<'_>,
     ) -> Result<Option<Text>, Fault> {
-        Ok(Some(match resolved {
-            Resolved::Unplaced => self.control_text(test, job, &Text::from("*"))?,
-            Resolved::Holder(krate) => self.control_text(test, job, krate)?,
-            Resolved::Target(place) => {
-                let target = self.integration(place)?;
-                self.item_text(test, place.krate, target)?
+        let (place, holder) = match resolved {
+            Resolved::Unplaced => {
+                return self.control_text(test, job, &Text::from("*")).map(Some);
             }
+            Resolved::Holder(place) => (place, true),
+            Resolved::Target(place) => (place, false),
             Resolved::Shared(..) => return Ok(None),
+        };
+        if let Some(outcome) = self.runner_text(test, job)? {
+            return Ok(Some(outcome));
+        }
+        Ok(Some(match self.origin(place, holder)? {
+            Some(origin) => self.item_text(test, place.krate, origin)?,
+            None => Text::default(),
         }))
     }
 

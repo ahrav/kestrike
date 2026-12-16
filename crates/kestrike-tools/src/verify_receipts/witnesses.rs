@@ -161,14 +161,18 @@ pub fn rooted_in_tests(top: &Path, krate: &str, target: &str) -> Result<bool, Fa
 /// root in the crate's first root, `lib.rs` ahead of `main.rs`, with each sibling `include!`
 /// spliced, and resolve their modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`.
-/// Either root holds the declarations of [`spliced`] where it includes a module list of the tools
-/// crate's build script.
+/// The root `tests/tools.rs` of a tools package holds the case declarations of [`spliced`] in
+/// the place of its include. No library root includes a module list of the tools crate's build
+/// script: a walk from the tools crate's library root reads `src/tools/mod.rs` spliced.
 ///
 /// # Errors
 ///
 /// `libtest_root` propagates manifest and source read faults. It returns `IndexError` if a
 /// library or tree target lacks a crate root file, and `ValueError` if `krate` or `target` is
-/// empty, equals `.` or `..`, or contains `/` or NUL.
+/// empty, equals `.` or `..`, or contains `/` or NUL. For the root `tests/tools.rs` of a tools
+/// package it returns the faults of [`spliced`], each with the path it implicates: the listed
+/// directory for a listing that fails, and the entry for one the build script refuses or whose
+/// status lookup fails.
 pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;
