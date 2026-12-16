@@ -658,6 +658,16 @@ fn fits(
     Ok(false)
 }
 
+/// `Excuse` names a candidate witness for a visibility end by expiry: a
+/// clock sample at or past a publication's deadline, a member removal, or
+/// an invalidation that covers the publication ([`Member::excuse`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Excuse {
+    Sample,
+    Removal,
+    Cover,
+}
+
 /// One labelled entry of a dropped cut, with the rows that decide which
 /// tenures behind the drop hold the entry's key and label.
 struct Member<'r> {
@@ -1026,6 +1036,16 @@ impl Member<'_> {
         tenure: Tenure,
         apart: Option<&Row>,
     ) -> bool {
+        !self.live.iter().any(|row| {
+            !apart.is_some_and(|apart| std::ptr::eq(*row, apart))
+                && self.excuse(row, ended, publication, tenure).is_some()
+        })
+    }
+
+    fn excuse(&self, row: &Row, ended: &Row, publication: &Row, tenure: Tenure) -> Option<Excuse> {
+        if precedes(self.live, ended, row, tenure, self.log) {
+            return None;
+        }
         let admits = |row: &Row| match self.log.place(row) {
             Place::In(placed) => placed == tenure,
             Place::AtLeast(floor) => {
@@ -1035,35 +1055,36 @@ impl Member<'_> {
                     && self.may_sample_in(row, tenure)
             }
         };
-        let covering = |row: &Row| self.covering(row, publication, ended, tenure);
+        let sampled = row.samples_clock()
+            && admits(row)
+            && Self::read_before(row, ended, publication)
+            && expired(publication.deadline, row.clock);
+        if sampled {
+            return Some(Excuse::Sample);
+        }
         let behind = |end: &&Row| precedes(self.live, ended, end, tenure, self.log);
-        !self.live.iter().any(|row| {
-            let sampled = row.samples_clock()
-                && admits(row)
-                && Self::read_before(row, ended, publication)
-                && expired(publication.deadline, row.clock);
-            let removed = self.removes(row, tenure)
-                && !(row.kind == ActionKind::VisibilityEnded
-                    && row.cause == Some(VisibilityCause::Expiry))
-                && !self.resupplied(row, ended, tenure)
-                && !(self.awaited(row, tenure).iter()).any(|ends| ends.iter().all(behind));
-            let covering = row.kind == ActionKind::Invalidate
-                && row.key() == publication.key()
-                && match row.covers {
-                    Some(cover) => {
-                        cover.contains(publication.version)
-                            && covering(row).iter().any(|&landed| landed <= tenure)
-                    }
-                    None => {
-                        covering(row).contains(&tenure)
-                            && !precedes(self.live, row, publication, tenure, self.log)
-                    }
-                };
-            (sampled || removed || covering)
-                && !std::ptr::eq(*row, ended)
-                && !apart.is_some_and(|apart| std::ptr::eq(*row, apart))
-                && !precedes(self.live, ended, row, tenure, self.log)
-        })
+        let removed = self.removes(row, tenure)
+            && !(row.kind == ActionKind::VisibilityEnded
+                && row.cause == Some(VisibilityCause::Expiry))
+            && !self.resupplied(row, ended, tenure)
+            && !(self.awaited(row, tenure).iter()).any(|ends| ends.iter().all(behind));
+        if removed {
+            return Some(Excuse::Removal);
+        }
+        let covering = || self.covering(row, publication, ended, tenure);
+        let covers = row.kind == ActionKind::Invalidate
+            && row.key() == publication.key()
+            && match row.covers {
+                Some(cover) => {
+                    cover.contains(publication.version)
+                        && covering().iter().any(|&landed| landed <= tenure)
+                }
+                None => {
+                    covering().contains(&tenure)
+                        && !precedes(self.live, row, publication, tenure, self.log)
+                }
+            };
+        covers.then_some(Excuse::Cover)
     }
 
     /// Whether a restore of the member recorded in `tenure` makes its label
@@ -1425,12 +1446,15 @@ impl Member<'_> {
             }
         }
         let follows = |first: usize, last: usize| before[last] >> first & 1 == 1;
-        let published = self.live.iter().any(|row| {
-            matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
-                && self.names(row)
-                && self.placed(row, tenure)
-                && self.agrees(row, tenure)
-        });
+        let publications: Vec<&Row> = (self.live.iter().copied())
+            .filter(|row| {
+                matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+                    && self.names(row)
+                    && self.placed(row, tenure)
+                    && self.agrees(row, tenure)
+            })
+            .collect();
+        let published = !publications.is_empty();
         let removing = pick(restored..removed, &|_| true);
         if pick(restored..removed, &|removal| follows(held, removal)) != 0 {
             return Ok(false);
@@ -1449,6 +1473,34 @@ impl Member<'_> {
                     & (supplying | removing | looked)
             })
             .collect();
+        let all = supplying | removing | looked;
+        let sampled = |ended: &Row| -> Option<Vec<&Row>> {
+            let expiry = ended.kind == ActionKind::VisibilityEnded
+                && ended.cause == Some(VisibilityCause::Expiry);
+            let mut samples = Vec::new();
+            for publication in publications.iter().filter(|_| expiry) {
+                for row in self.live {
+                    match self.excuse(row, ended, publication, tenure) {
+                        Some(Excuse::Cover) => return None,
+                        Some(Excuse::Sample) => samples.push(*row),
+                        Some(Excuse::Removal) | None => {}
+                    }
+                }
+            }
+            (expiry && published).then_some(samples)
+        };
+        let dated: Vec<u128> = (0..rows.len())
+            .map(|at| {
+                let removal = (restored..removed).contains(&at);
+                let samples = removal.then(|| sampled(rows[at])).flatten();
+                let behind = |other: usize| {
+                    (samples.iter().flatten()).all(|sample| ordered(rows[other], sample))
+                };
+                let lapsing = pick(0..captured, &|other| samples.is_some() && behind(other));
+                waits[at] | (lapsing & all)
+            })
+            .collect();
+        let undated = dated == waits;
         let (absent, resident): (&[Residency], &[Residency]) = if published {
             (
                 &[Residency::Held, Residency::Unheld],
@@ -1461,13 +1513,17 @@ impl Member<'_> {
         let mut some =
             |steps: u128, goal: u128, starts: &[Residency]| -> Result<bool, Inconclusive> {
                 for &start in starts {
-                    if fits(&rows, (&before, &waits), (steps, goal), start, &mut budget)? {
+                    let held = start == Residency::Held;
+                    if start == Residency::Start && undated && starts.contains(&Residency::Held) {
+                        continue;
+                    }
+                    let waits = if held { &dated } else { &waits };
+                    if fits(&rows, (&before, waits), (steps, goal), start, &mut budget)? {
                         return Ok(true);
                     }
                 }
                 Ok(false)
             };
-        let all = supplying | removing | looked;
         let starts = if some(all, removing | looked, absent)? {
             absent
         } else {

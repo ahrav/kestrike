@@ -6135,3 +6135,116 @@ fn a_cover_that_an_expiry_end_of_another_label_orders_ahead_of_the_hit_leaves_it
     let unordered = check(&around(false).0);
     assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lapsed {
+    BehindTheRestore,
+    BehindTheRestoreOfAnAcknowledgedRetry,
+    AheadOfTheRestore,
+}
+
+fn restored_inside_an_expiry_end_ahead_of_its_sample(lapsed: Lapsed) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let acknowledged = lapsed == Lapsed::BehindTheRestoreOfAnAcknowledgedRetry;
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(THIRD_CUT));
+    let mut retry = s.begin_publish(K, A, BODY, Some(3));
+    retry.set_version(2);
+    if acknowledged {
+        s.close(retry, Some(Outcome::Acknowledged));
+    } else {
+        s.close_custody(retry, timed_out);
+    }
+    let ended = s.begin_ended(K, A, VisibilityCause::Expiry);
+    if lapsed == Lapsed::AheadOfTheRestore {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(3));
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.restore(K, A, THIRD_CUT);
+    if lapsed == Lapsed::AheadOfTheRestore {
+        s.close(ended, None);
+    } else {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(3));
+        s.close(ended, None);
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 1, hi: 1 });
+    s.close(cover, Some(Outcome::Acknowledged));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A visibility end by expiry of a label published in its tenure takes effect at a sample at or past the
+/// deadline, so an end whose only such sample follows the restore takes out that restore's hold.
+#[test]
+fn an_expiry_end_whose_only_sample_follows_the_restore_ends_the_hold_of_that_restore() {
+    let across = |lapsed: Lapsed| {
+        let (served, hit) = restored_inside_an_expiry_end_ahead_of_its_sample(lapsed);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the retry");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore inside the end");
+        let miss = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+            .expect("the miss");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let cover = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the cover of the first version");
+        let acknowledged = lapsed == Lapsed::BehindTheRestoreOfAnAcknowledgedRetry;
+        assert_eq!(retry.pending_effect(), !acknowledged, "{lapsed:?}");
+        assert_eq!((retry.version, retry.deadline), (Some(2), Some(3)));
+        assert_eq!((log.tag(retry), miss.sample()), (T1_SECOND, Some(3)));
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        for row in [ended, restore, miss, capture] {
+            assert_eq!(log.tag(row), T1_SECOND, "{lapsed:?}");
+        }
+        assert_eq!(
+            (restore.cut, capture.cut),
+            (Some(THIRD_CUT), Some(OTHER_CUT))
+        );
+        assert!(ended.invoked < restore.responded && restore.responded < ended.responded);
+        assert!(ended.invoked < miss.invoked && ended.responded < capture.responded);
+        assert_eq!(
+            miss.responded < restore.responded,
+            lapsed == Lapsed::AheadOfTheRestore,
+            "{lapsed:?}"
+        );
+        if lapsed != Lapsed::AheadOfTheRestore {
+            assert!(restore.responded < miss.invoked && miss.invoked < ended.responded);
+        }
+        assert_eq!(cover.covers, Some(Cover::Range { lo: 1, hi: 1 }));
+        assert_eq!(log.domain(cover), T1_THIRD);
+        (served, hit)
+    };
+    for behind in [
+        Lapsed::BehindTheRestore,
+        Lapsed::BehindTheRestoreOfAnAcknowledgedRetry,
+    ] {
+        let (served, hit) = across(behind);
+        assert!(revived_at(&served, hit), "{behind:?}: {:?}", check(&served));
+    }
+    let held = check(&across(Lapsed::AheadOfTheRestore).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
