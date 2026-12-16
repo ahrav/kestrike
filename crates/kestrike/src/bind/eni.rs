@@ -2853,9 +2853,10 @@ impl<'o> HostRoutes<'o> {
                     ));
                 }
                 section = Section::Links;
-                // A link line names its device behind its index, `3: ens6:`.
+                // A link line names its device behind its index, `3: ens6:`, and an empty name names none.
                 let name = (words.clone().next())
                     .and_then(|word| word.strip_suffix(':'))
+                    .filter(|name| !name.is_empty())
                     .ok_or_else(|| {
                         unreadable("a line led by an index that names no device", line)
                     })?;

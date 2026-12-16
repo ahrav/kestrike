@@ -989,7 +989,9 @@ fn a_refusal_of_the_route_read_names_the_read_the_index_and_the_head_of_its_line
 /// that names no device, the ENI's own or the first of the complete
 /// listing, each fail the read as
 /// `InvalidData`, where the first would name another device as the ENI and
-/// the others would pass for link lines.
+/// the others would pass for link lines. A link line whose name is empty,
+/// `6: :`, names no device either, the ENI's own or another device's: the
+/// kernel gives no device an empty name.
 #[test]
 fn a_route_read_out_of_its_three_sections_or_with_two_link_lines_of_the_eni_is_refused() {
     let read = |output: &str| {
@@ -1028,6 +1030,20 @@ fn a_route_read_out_of_its_three_sections_or_with_two_link_lines_of_the_eni_is_r
             format!(
                 "{}{OTHER_PREFIX}",
                 LINK_LINES.replace("6: ens6: <", "6: ens6 <")
+            ),
+            Err(std::io::ErrorKind::InvalidData),
+        ),
+        (
+            format!(
+                "{}{OTHER_PREFIX}",
+                LINK_LINES.replace("6: ens6: <", "6: : <")
+            ),
+            Err(std::io::ErrorKind::InvalidData),
+        ),
+        (
+            format!(
+                "{}{OTHER_PREFIX}",
+                LINK_LINES.replace("7: ens7: <", "7: : <")
             ),
             Err(std::io::ErrorKind::InvalidData),
         ),
