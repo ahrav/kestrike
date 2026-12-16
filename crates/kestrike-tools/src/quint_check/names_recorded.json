@@ -709,6 +709,7 @@
 ["capture", "capture-mutant-LedgerConserved-release-before-hook"],
 ["capture", "capture-mutant-LoadRetains-cold-load"],
 ["capture", "capture-mutant-LoadRetains-other-id"],
+["capture", "capture-replay"],
 ["preserve", "preserve-typecheck"],
 ["preserve", "preserve-safety"],
 ["preserve", "preserve-safety-damage"],

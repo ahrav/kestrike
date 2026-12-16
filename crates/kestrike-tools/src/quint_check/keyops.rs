@@ -8,7 +8,7 @@ use crate::json::{Integer, Object, Value};
 
 #[cfg(test)]
 #[path = "keyops_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 const FAMILY_NAME: &str = "keyops";
 const MODEL: &str = "keyops.qnt";
