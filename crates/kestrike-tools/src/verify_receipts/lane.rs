@@ -20,7 +20,9 @@ use super::fault::Fault;
 use super::items::{ATTRIBUTE, Items, Kind};
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled};
-use crate::control_text::{Declared, Formula, Input, Refusal, cfg_formula, cfg_truth, walk};
+use crate::control_text::{
+    Declared, Formula, Input, Refusal, cfg_formula, cfg_truth, listing_walk,
+};
 use crate::json::Value;
 use crate::python;
 use crate::text::{Text, words};
@@ -337,7 +339,8 @@ impl<'a> LaneRoot<'a> {
     /// A [`no_scope`] fault with `the module path '<path>' resolves to <n> module scopes` where
     /// the walk gives no scope text or two that differ. The walk's fault for a module file it
     /// fails to read and for a path of 128 names or more, and the views' fault for a block
-    /// comment that never closes.
+    /// comment that never closes. If the walk finds a lone carriage return in a module file, it
+    /// returns a fault with the file's path and the line containing the carriage return.
     pub fn scope_views(&self, names: &[&str]) -> Result<Rc<ScopeViews>, Fault> {
         let key: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
         if let Some(read) = self.scopes.borrow().get(&key) {
@@ -348,7 +351,7 @@ impl<'a> LaneRoot<'a> {
             self.directory.to_owned(),
             self.source.to_owned(),
         );
-        let texts = walk(first, names, &mut self.declared.borrow_mut())?;
+        let texts = listing_walk(first, names, &mut self.declared.borrow_mut())?;
         let distinct: HashSet<&str> = texts.iter().map(String::as_str).collect();
         let path = names.join("::");
         let read = match distinct.iter().next() {

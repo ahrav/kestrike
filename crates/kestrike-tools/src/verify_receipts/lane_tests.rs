@@ -582,3 +582,40 @@ fn the_lane_values_are_the_ones_rustc_prints_for_each_architecture() {
     }
     assert!(lane_values("target_arch", Arch::X86_64).is_none());
 }
+
+/// Rust reads on through a lone carriage return inside a line comment, so `hidden` is comment
+/// text.
+#[test]
+fn a_module_file_with_a_lone_carriage_return_is_refused_and_lists_no_test() {
+    let scratch = Scratch::new("lane-lone-return");
+    let commented: &[u8] = b"// note\r#[test]\rfn hidden() {}\n";
+    written(
+        &scratch,
+        &[
+            ("helper.rs", commented),
+            ("moved.rs", commented),
+            ("clean.rs", b"#[test]\r\nfn t() {}\r\n"),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "mod helper;\n#[path = \"moved.rs\"]\nmod placed;\nmod clean;\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    for (module, file) in [("helper", "helper.rs"), ("placed", "moved.rs")] {
+        let Err(viewed) = root.scope_views(&[module]) else {
+            panic!("{module} gives a scope");
+        };
+        let listed = root.lane_witness(module, Arch::X86_64).unwrap_err();
+        for fault in [viewed, listed] {
+            assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+            let reason = fault.reason().to_str().unwrap();
+            assert!(reason.contains(file), "{fault}");
+            let words = "line 1: a carriage return with no line feed behind it";
+            assert!(reason.starts_with(words), "{fault}");
+        }
+    }
+    let clean = Some("clean::t".to_owned());
+    assert_eq!(
+        both(|arch| root.lane_witness("clean", arch)),
+        (clean.clone(), clean)
+    );
+}

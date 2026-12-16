@@ -10,8 +10,8 @@ use std::path::Path;
 use crate::paths::tests::Scratch;
 
 use super::roots::{
-    crate_roots, open_source, open_source_with, read_source, sibling_text, sibling_with,
-    source_text,
+    crate_roots, open_source, open_source_with, placed_root, read_source, sibling_text,
+    sibling_with, source_text,
 };
 
 fn flags(file: &File) -> i32 {
@@ -403,4 +403,37 @@ fn a_root_whose_text_with_its_includes_passes_the_limit_is_refused_with_its_path
     let error = crate_roots(&package).unwrap_err();
     assert_eq!(error.path(), source.join("lib.rs"));
     assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+/// In CR CR LF, the second CR pairs with LF and the first is lone. `placed_root` checks an
+/// included sibling before CRLF normalization, so the first CR triggers `InvalidData` with the
+/// sibling's path and line. A sibling whose lines end in CR LF is the control.
+#[test]
+fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_end() {
+    let scratch = Scratch::new("sibling-returns");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("lib.rs"), "include!(\"body.rs\");\n").unwrap();
+    let body = source.join("body.rs");
+    fs::write(&body, "#[test]\r\nfn t() {}\r\n").unwrap();
+    let read = ("lib.rs", "#[test]\nfn t() {}\n\n".to_owned());
+    assert_eq!(placed_root(&package, false).unwrap(), Some(read));
+    fs::write(
+        &body,
+        "#[test]\r\nfn t() {}\r\n// note\r\r\nfn hidden() {}\n",
+    )
+    .unwrap();
+    let refused = placed_root(&package, false).unwrap_err();
+    assert_eq!(refused.path(), body);
+    assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        refused.error().to_string(),
+        "line 3: a carriage return with no line feed behind it"
+    );
+    let spliced = "#[test]\nfn t() {}\n// note\r\nfn hidden() {}\n\n";
+    assert_eq!(
+        crate_roots(&package).unwrap(),
+        [("lib.rs", spliced.to_owned())]
+    );
 }

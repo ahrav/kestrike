@@ -25,7 +25,7 @@ pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth};
 pub(crate) use generated::spliced;
 pub use reader::{Reader, control_text, declares_test};
 pub(crate) use roots::placed_root;
-pub(crate) use walk::{Declared, Input, walk};
+pub(crate) use walk::{Declared, Input, listing_walk};
 pub use walk::{Scope, Start, module_scopes};
 
 pub(crate) fn name_of(written: &str) -> String {

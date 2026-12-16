@@ -23,6 +23,7 @@ use crate::text::{LONE_RETURN, lone_return, newlines};
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
 use super::generated;
+use super::walk::Walk;
 
 const LIMIT: u64 = 8 << 20;
 /// The byte order mark, which Rust drops from the start of a source file.
@@ -103,6 +104,9 @@ pub(super) fn sibling_with(path: &Path, under: &Path, step: impl FnOnce()) -> Op
     sibling_text(included(path, under, step)?)
 }
 
+/// `sibling_text` returns the text of the regular file `file` with its own line ends and one
+/// leading U+FEFF dropped. It returns `None` for any other entry, a failed read or close, more
+/// than [`LIMIT`] bytes, and bytes outside UTF-8.
 pub(super) fn sibling_text(mut file: File) -> Option<String> {
     if !file.metadata().ok()?.is_file() {
         return None;
@@ -114,10 +118,13 @@ pub(super) fn sibling_text(mut file: File) -> Option<String> {
         return None;
     }
     let text = std::str::from_utf8(&bytes).ok()?;
-    let text = text
-        .strip_prefix(MARK)
-        .unwrap_or(text)
-        .replace("\r\n", "\n");
+    Some(text.strip_prefix(MARK).unwrap_or(text).to_owned())
+}
+
+/// `closed` replaces each `\r\n` with `\n` and returns the resulting text, or `None` if a block
+/// comment stays open at the text's end.
+fn closed(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
     lexemes(&text)
         .iter()
         .all(|item| item.0 != Lexeme::Unclosed)
@@ -177,28 +184,29 @@ fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     })
 }
 
-/// `placed_text` uses [`source_text`] semantics with two exceptions for placed tests. It drops
-/// one U+FEFF at the file's start, as Rust drops a byte order mark, and keeps a later one as
-/// text. It refuses a carriage return with no line feed behind it: Rust reads on through it
-/// inside a line comment, so taking it for a line end would read the comment's rest as code.
+/// `strict_text` uses [`source_text`] semantics with two exceptions for a strict [`Walk`]. It
+/// drops one U+FEFF at the file's start, as Rust drops a byte order mark, and keeps a later one
+/// as text. It rejects a lone carriage return because Rust treats it as part of a line comment;
+/// treating it as a newline would expose the rest of the comment as code.
 ///
 /// # Errors
 ///
 /// The errors of [`source_text`], and `InvalidData` with the line of the first such carriage
 /// return.
-fn placed_text(file: File, path: &Path) -> Result<String, PathError> {
+fn strict_text(file: File, path: &Path) -> Result<String, PathError> {
     let mut text = decoded(file, path)?;
     if text.starts_with(MARK) {
         text.drain(..MARK.len_utf8());
     }
     match lone_return(&text) {
-        Some(line) => {
-            let words = format!("line {line}: {LONE_RETURN}");
-            let error = io::Error::new(io::ErrorKind::InvalidData, words);
-            Err(PathError::new(path, error))
-        }
+        Some(line) => Err(returned(path, line)),
         None => Ok(newlines(text)),
     }
+}
+
+fn returned(path: &Path, line: usize) -> PathError {
+    let words = format!("line {line}: {LONE_RETURN}");
+    PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
 /// The text of the regular file at `path` with each line ending read as `\n`, and with the
@@ -206,25 +214,26 @@ fn placed_text(file: File, path: &Path) -> Result<String, PathError> {
 /// crate's build script; `None` for a path that names no regular file.
 #[cfg(test)]
 pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
-    read_with(path, false)
+    read_with(path, Walk::Roots)
 }
 
-fn read_with(path: &Path, placed: bool) -> Result<Option<String>, PathError> {
+fn read_with(path: &Path, walk: Walk) -> Result<Option<String>, PathError> {
     open_source(path)?
-        .map(|file| spliced_text(file, path, placed))
+        .map(|file| spliced_text(file, path, walk))
         .transpose()
 }
 
 /// The text of `file`, the regular file opened at `path`, as [`source_text`] reads it, or for a
-/// `placed` read as [`placed_text`] reads it, with the declarations of [`generated::spliced`]
+/// strict `walk` as [`strict_text`] reads it, with the declarations of [`generated::spliced`]
 /// where the file includes a module list of the tools crate's build script.
 ///
 /// # Errors
 ///
-/// The errors of [`source_text`] or of [`placed_text`], and of [`generated::spliced`].
-pub(super) fn spliced_text(file: File, path: &Path, placed: bool) -> Result<String, PathError> {
-    let text = if placed {
-        placed_text(file, path)?
+/// Propagates errors from the selected reader ([`source_text`] or [`strict_text`]) and from
+/// [`generated::spliced`].
+pub(super) fn spliced_text(file: File, path: &Path, walk: Walk) -> Result<String, PathError> {
+    let text = if walk.strict() {
+        strict_text(file, path)?
     } else {
         source_text(file, path)?
     };
@@ -238,7 +247,7 @@ pub(super) fn target_root(
     target: &str,
 ) -> Result<Option<(PathBuf, String)>, PathError> {
     let source = package.join("tests").join(format!("{target}.rs"));
-    Ok(read_with(&source, true)?.map(|text| (source, text)))
+    Ok(read_with(&source, Walk::Placed)?.map(|text| (source, text)))
 }
 
 pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
@@ -246,8 +255,8 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
     let mut roots = Vec::new();
     for name in ["lib.rs", "main.rs"] {
         let root = source.join(name);
-        if let Some(text) = read_with(&root, false)? {
-            roots.push((name, spliced(&text, &source, package, &root, false)?));
+        if let Some(text) = read_with(&root, Walk::Roots)? {
+            roots.push((name, spliced(&text, &source, package, &root, Walk::Roots)?));
         }
     }
     Ok(roots)
@@ -270,8 +279,8 @@ pub(crate) fn placed_root(
     };
     for &name in names {
         let root = source.join(name);
-        if let Some(text) = read_with(&root, true)? {
-            let text = spliced(&text, &source, package, &root, true)?;
+        if let Some(text) = read_with(&root, Walk::Placed)? {
+            let text = spliced(&text, &source, package, &root, Walk::Placed)?;
             return Ok(Some((name, text)));
         }
     }
@@ -286,14 +295,14 @@ pub(crate) fn placed_root(
 /// `FileTooLarge` for a root that passes the limit with its includes, and `InvalidData` for an
 /// include of a readable sibling that an outer attribute stands directly before: Rust applies
 /// such an attribute to every item of the file, and the spliced text would carry it on the
-/// first alone. For a `placed` read, `InvalidData` with the sibling's path for an included file
-/// that holds a carriage return with no line feed behind it.
+/// first alone. If a strict `walk` finds a lone carriage return in an included file, it returns
+/// `InvalidData` with the sibling's path and the line containing the carriage return.
 fn spliced(
     text: &str,
     source: &Path,
     package: &Path,
     root: &Path,
-    placed: bool,
+    walk: Walk,
 ) -> Result<String, PathError> {
     let masked = code(text);
     let mut whole = String::new();
@@ -304,15 +313,18 @@ fn spliced(
         if masked.as_bytes()[call.end() - 1] != b';' {
             continue;
         }
-        let included = source.join(&found[1]);
-        let Some(body) = sibling(&included, package) else {
+        let file = source.join(&found[1]);
+        let Some(body) = sibling(&file, package) else {
             continue;
         };
-        if let Some(line) = lone_return(&body).filter(|_| placed) {
-            let words = format!("line {line}: {LONE_RETURN}");
-            let error = io::Error::new(io::ErrorKind::InvalidData, words);
-            return Err(PathError::new(&included, error));
+        if walk.strict()
+            && let Some(line) = lone_return(&body)
+        {
+            return Err(returned(&file, line));
         }
+        let Some(body) = closed(&body) else {
+            continue;
+        };
         if generated::attributed(&masked[..call.start()]) {
             let words = "an outer attribute on the include of a sibling file applies to every \
                          item of the file, which the reader cannot restate";

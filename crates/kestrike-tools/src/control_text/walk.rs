@@ -31,6 +31,26 @@ pub enum Start<'t> {
     Target(&'t str),
 }
 
+/// The declarations a walk follows and the way it reads each file it reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Walk {
+    /// A package-root walk follows every declaration of a name. It reads a file leniently: a
+    /// carriage return alone ends a line and a leading U+FEFF stays as text.
+    Roots,
+    /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
+    /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
+    Listing,
+    /// A placed walk follows a module declared at its scope's outer depth alone and reads a
+    /// file strictly. It serves a test that a list places in one target.
+    Placed,
+}
+
+impl Walk {
+    pub(super) fn strict(self) -> bool {
+        self != Self::Roots
+    }
+}
+
 /// The root distinguishes scopes from a package's library and binary even when their text agrees;
 /// a scope reached from an integration target's root names `tests`.
 #[derive(Debug, PartialEq, Eq)]
@@ -249,7 +269,7 @@ pub(super) fn scopes_from(
     };
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
-    let texts = walked(first, &names, declared, true, &mut |_| {})?;
+    let texts = walked(first, &names, declared, Walk::Placed, &mut |_| {})?;
     let scope = |text| Scope {
         crate_name: crate_name.to_owned(),
         root,
@@ -294,19 +314,18 @@ enum Child {
 
 struct Scanned {
     scan: Scan,
-    names: HashMap<(String, bool), Rc<[Child]>>,
+    names: HashMap<(String, Walk), Rc<[Child]>>,
 }
 
 /// The declarations of each name in each scope text, read once: a text's masked code and inline
-/// modules on its first lookup, and a name's declarations in it on that name's first lookup, for
-/// a walk that takes every declaration and for one that takes those at the outer depth. An
-/// entry depends on the text, the name and that choice alone, so one value serves every walk of
-/// a caller.
+/// modules on its first lookup, and a name's declarations in it on that name's first lookup by
+/// each [`Walk`]. The text, name, and walk determine the declarations, so callers can reuse one
+/// `Declared` across walks.
 #[derive(Default)]
 pub(crate) struct Declared(HashMap<String, Scanned>);
 
 impl Declared {
-    fn children(&mut self, body: &str, name: &str, outer: bool) -> Rc<[Child]> {
+    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Rc<[Child]> {
         if !self.0.contains_key(body) {
             let scanned = Scanned {
                 scan: Scan::new(body),
@@ -315,11 +334,11 @@ impl Declared {
             self.0.insert(body.to_owned(), scanned);
         }
         let scanned = self.0.get_mut(body).expect("the text was just inserted");
-        let key = (name.to_owned(), outer);
+        let key = (name.to_owned(), walk);
         if let Some(children) = scanned.names.get(&key) {
             return Rc::clone(children);
         }
-        let children: Rc<[Child]> = declarations(body, &scanned.scan, name, outer)
+        let children: Rc<[Child]> = declarations(body, &scanned.scan, name, walk)
             .into_iter()
             .map(|declaration| match declaration {
                 Declaration::Unknown => Child::Unknown,
@@ -334,12 +353,28 @@ impl Declared {
     }
 }
 
-pub(crate) fn walk(
+pub(super) fn walk(
     first: Input,
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
     walk_with(first, names, declared, &mut |_| {})
+}
+
+/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`].
+///
+/// # Errors
+///
+/// `listing_walk` returns `InvalidData` with the module file's path and line for a carriage
+/// return at the end of the file or directly before a byte other than a line feed. At module
+/// depth 128, `listing_walk` returns `InvalidData` with the scope's file path. A fault checking
+/// or reading a module file reports its path.
+pub(crate) fn listing_walk(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+) -> Result<Vec<String>, PathError> {
+    walked(first, names, declared, Walk::Listing, &mut |_| {})
 }
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
@@ -349,17 +384,14 @@ pub(super) fn walk_with(
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
-    walked(first, names, declared, false, step)
+    walked(first, names, declared, Walk::Roots, step)
 }
 
-/// The walk of [`walk_with`]. With `placed`, the walk is of a test that a list places in one
-/// target: it follows a module declared at its scope's outer depth alone and refuses a module
-/// file with a carriage return that no line feed follows.
 fn walked(
     first: Input,
     names: &[&str],
     declared: &mut Declared,
-    placed: bool,
+    walk: Walk,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
@@ -377,7 +409,7 @@ fn walked(
                 let Some(file) = opened(&target)? else {
                     continue;
                 };
-                let text = spliced_text(file, &target, placed)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -391,7 +423,7 @@ fn walked(
                     (None, Some(file)) => (file, nested),
                     (None, None) => continue,
                 };
-                let text = spliced_text(file, &target, placed)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
@@ -410,7 +442,7 @@ fn walked(
             continue;
         };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
-        for decl in declared.children(&body, name, placed).iter().rev() {
+        for decl in declared.children(&body, name, walk).iter().rev() {
             let child = match decl {
                 Child::Unknown => Input::Unknown,
                 Child::Inline(text, path) => {

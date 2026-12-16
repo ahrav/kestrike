@@ -8,6 +8,8 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
+use super::walk::Walk;
+
 fn header_prefix() -> String {
     format!(r"(?:pub(?:\([^)]*\))?{SPACE}+)?mod{SPACE}")
 }
@@ -171,14 +173,13 @@ impl Scan {
     }
 }
 
-/// `scan` is the [`Scan`] of `source`. With `outer`, a declaration counts only at the text's
-/// outer depth: one inside a function's body or a macro's definition declares no module of the
-/// scope.
+/// `scan` is the [`Scan`] of `source`. For [`Walk::Placed`], only declarations at the text's
+/// outer depth contribute modules to the scope.
 pub(super) fn declarations<'a>(
     source: &'a str,
     scan: &Scan,
     name: &str,
-    outer: bool,
+    walk: Walk,
 ) -> Vec<Declaration<'a>> {
     let Scan {
         code,
@@ -206,7 +207,7 @@ pub(super) fn declarations<'a>(
         let attrs = c.get(1).expect("the header captures its attributes");
         if enclosing(header.start()).is_some_and(|r| r.start < header.start())
             || NEVER.is_match(attrs.as_str())
-            || outer && !outermost(groups, header.start())
+            || walk == Walk::Placed && !outermost(groups, header.start())
         {
             continue;
         }
