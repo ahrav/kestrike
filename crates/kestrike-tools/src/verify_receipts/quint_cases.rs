@@ -4,9 +4,11 @@
 //! the runner's order from their declarations alone; the runner keeps that list for the
 //! judgments behind it, since the committed runner and models stay unchanged for one command. A
 //! judgment that reads the texts of passing cases starts `quint-check cases` with one `--case`
-//! pair for each of them, so the runner writes the input texts of those cases alone.
+//! pair for each of them, so the runner writes the input texts of those cases alone, and a
+//! judgment that reads the names of the input files of the cases a record names does the same
+//! for the cases it has not asked for yet.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::num::NonZeroU32;
@@ -125,28 +127,39 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     Ok((fields, texts))
 }
 
-/// `listed` starts `quint-check` with `words` under [`LISTING`] and reads its output as UTF-8 and
-/// as strict JSON: one array of case objects.
+/// `printed` starts `quint-check` with `words` under [`LISTING`] and reads its output as UTF-8
+/// and as strict JSON: one array, whose items are the cases.
 ///
 /// # Errors
 ///
-/// `listed` returns a `Crash` fault: the crash of [`Starts::output`], or `quint-check cases
-/// printed no list of cases: <reason>` for any other output and for a case that lacks a member
-/// the verifier reads or holds it as another kind.
-fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Passing>)>, Fault> {
+/// `printed` returns a `Crash` fault: the crash of [`Starts::output`], or `quint-check cases
+/// printed no list of cases: <reason>` for any other output.
+fn printed(starts: &Starts, words: &[OsString]) -> Result<Vec<Value>, Fault> {
     let printed = starts.output(TOOL, words, LISTING, &[])?;
     let text = str::from_utf8(&printed).map_err(|error| unlisted(&error.to_string()))?;
-    let Value::Array(cases) = strict_json(text).map_err(|reason| unlisted(&reason))? else {
-        return Err(unlisted("it holds no JSON array"));
-    };
-    cases.iter().map(case).collect()
+    match strict_json(text).map_err(|reason| unlisted(&reason))? {
+        Value::Array(cases) => Ok(cases),
+        _ => Err(unlisted("it holds no JSON array")),
+    }
+}
+
+/// `listed` reads the cases that [`printed`] gives for `words`.
+///
+/// # Errors
+///
+/// `listed` returns the fault of [`printed`], and `quint-check cases printed no list of cases:
+/// <reason>` for a case that lacks a member the verifier reads or holds it as another kind.
+fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Passing>)>, Fault> {
+    printed(starts, words)?.iter().map(case).collect()
 }
 
 /// The Quint runner's cases for one command: the fields of every case, listed once by the first
-/// call of [`Runner::cases`] that succeeds, and the texts of the cases [`Runner::passing`] names.
+/// call of [`Runner::cases`] that succeeds, the texts of the cases [`Runner::passing`] names, and
+/// the names of the input files of the cases [`Runner::inputs`] names, each case asked for once.
 pub(super) struct Runner {
     starts: Starts,
     cases: OnceCell<Vec<Listed>>,
+    inputs: RefCell<HashMap<String, Vec<String>>>,
 }
 
 impl Runner {
@@ -154,6 +167,7 @@ impl Runner {
         Self {
             starts,
             cases: OnceCell::new(),
+            inputs: RefCell::default(),
         }
     }
 
@@ -207,6 +221,51 @@ impl Runner {
             return Err(unlisted("its passing cases differ from the cases named"));
         }
         Ok(texts)
+    }
+
+    /// `inputs` returns, under the name of each case of `named` that the runner lists for it, the
+    /// names of the files the runner writes as that case's inputs: the models the case reads and
+    /// the instance the runner generates for it. One start names each case of `named` that no
+    /// earlier call asked for, once, and the runner keeps each answer for the calls behind it,
+    /// since the committed runner and models stay unchanged for one command; a selection that
+    /// asks for no new case starts nothing. A case the answer lacks has no entry.
+    ///
+    /// # Errors
+    ///
+    /// `inputs` returns the fault of [`printed`], and `quint-check cases printed no list of
+    /// cases: <reason>` for a case with no text `name` or whose `inputs` are no object of names
+    /// that are texts.
+    pub(super) fn inputs(&self, named: &[&str]) -> Result<HashMap<String, Vec<String>>, Fault> {
+        let mut kept = self.inputs.borrow_mut();
+        let mut words = vec![OsString::from(COMMAND)];
+        let mut asked = HashSet::new();
+        for name in named {
+            if !kept.contains_key(*name) && asked.insert(*name) {
+                words.extend([OsString::from(CASE), OsString::from(*name)]);
+            }
+        }
+        let read = |listed: &Value| {
+            let Value::Object(case) = listed else {
+                return Err(unlisted("a case is no object"));
+            };
+            let Value::Object(inputs) = held(case, "inputs")? else {
+                return Err(unlisted("a case's inputs are no object"));
+            };
+            let names = inputs
+                .iter()
+                .map(|(name, _)| name.to_str().map(str::to_owned));
+            let names: Option<Vec<String>> = names.collect();
+            let unnamed = || unlisted("a case's inputs hold a name that is no text");
+            Ok((word(case, "name")?, names.ok_or_else(unnamed)?))
+        };
+        if !asked.is_empty() {
+            for case in &printed(&self.starts, &words)? {
+                let (name, names) = read(case)?;
+                kept.insert(name, names);
+            }
+        }
+        let held = |name: &&str| Some(((*name).to_owned(), kept.get(*name)?.clone()));
+        Ok(named.iter().filter_map(held).collect())
     }
 
     /// `outcomes` maps each case's name to `<expected> <property>`, with `None` for a case that

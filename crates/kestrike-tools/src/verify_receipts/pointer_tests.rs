@@ -679,7 +679,11 @@ fn a_pathspec_mode_of_the_environment_reaches_no_git_child_of_the_rule() {
 /// A record's case is resolved to the one case the Quint runner lists under its name: a name
 /// the runner lists more than once stands for no model and no exhaustive check, since its first
 /// case would give the model and any of them the check, and the property that links the record
-/// is refused by the case's name. The same record with the name's one case passes.
+/// is refused by the case's name. The same record with the name's one case passes. Each model
+/// that a case reads is asked of the target's paths, by the names of the case's input files
+/// that are files of the models' directory: a target without one is refused by the model's
+/// path, and a case whose inputs the runner does not list refuses the link, where the family's
+/// model alone would pass it.
 #[test]
 fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
     use super::quint_cases_tests::{case, listing};
@@ -695,6 +699,7 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
               "intent": {"ref": "verification/obligations.json, record m"}}]}"#,
         ),
         ("quint/a.qnt", "module a {}\n"),
+        ("quint/read.qnt", "module read {}\n"),
         ("crates/kestrike-tools/src/quint_check/a.rs", "\n"),
     ];
     for (path, text) in files {
@@ -707,18 +712,32 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
             "controls": [{"test": "twice"}]}]}"#,
     )
     .unwrap();
-    let said = |cases: &[String]| {
+    let said = |cases: &[String], second: &str| {
         let listed = Scratch::new("pointer-cases-runner");
         let quint = listing(&listed, &format!("[{}]", cases.join(", ")));
+        if !second.is_empty() {
+            fs::write(listed.0.join("supervisor.case.2"), second).unwrap();
+        }
         let named = [OsString::from("formal/ledger.json")];
         let pointed = judgment(top, &Environ::new(), &catalog, &quint, &named, None).unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
+    let head = "ledger-link: formal/ledger.json: property p: ";
     let (kept, twice) = (case("kept", "a", ""), case("twice", "a", ""));
-    assert_eq!(said(&[kept.clone(), twice.clone()]), [""; 0]);
+    assert_eq!(said(&[kept.clone(), twice.clone()], ""), [""; 0]);
     let other = case("twice", "b", r#""command": "simulate""#);
-    let refused = said(&[kept, twice, other]);
-    let reason = r#"ledger-link: formal/ledger.json: property p: its record names the case "twice", which the Quint runner lists more than once"#;
-    assert_eq!(refused, [reason]);
+    let reason =
+        r#"its record names the case "twice", which the Quint runner lists more than once"#;
+    let refused = said(&[kept.clone(), twice.clone(), other], "");
+    assert_eq!(refused, [format!("{head}{reason}")]);
+    let reads = r#""inputs": {"a.qnt": "", "case.qnt": "", "read.qnt": ""}"#;
+    let reason =
+        "its target's paths hold no quint/read.qnt, a model that a case of its record reads";
+    let refused = said(&[kept.clone(), case("twice", "a", reads)], "");
+    assert_eq!(refused, [format!("{head}{reason}")]);
+    let reason =
+        r#"its record names the case "twice", whose inputs the Quint runner does not list"#;
+    let refused = said(&[kept, twice], r#"{"name": "another", "inputs": {}}"#);
+    assert_eq!(refused, [format!("{head}{reason}")]);
 }
