@@ -53,7 +53,8 @@ fn a_publish_for_the_kept_incarnation_gets_the_status_and_one_for_another_gets_n
 }
 
 /// The end of the next child replaces what the keeper held: the earlier incarnation's status is gone and the
-/// later one's is handed out.
+/// later one's is handed out, with its own counts. That end's label is the one given with the end, a fault,
+/// and not the `ended` its status carries, so the restart behind the hand-over carries the fault.
 #[test]
 fn a_new_end_replaces_the_kept_status() {
     let mut core = Core::new(policy(), None);
@@ -66,16 +67,25 @@ fn a_new_end_replaces_the_kept_status() {
     );
     assert_eq!(core.step(published(7, true)), wake(6 * S));
     assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
+    let later = Box::new(Status {
+        io: 19,
+        completions: 17,
+        pending: 0,
+        ..*held(6 * S)
+    });
+    let fault = Some(Ended::Fault);
     assert_eq!(
-        keeper.end(&mut core, inc(6 * S), 9 * S, label, Some(held(6 * S))),
+        keeper.end(&mut core, inc(6 * S), 9 * S, fault, Some(later.clone())),
         publish(6 * S)
     );
     assert_eq!(keeper.status(inc(7)), None);
-    assert_eq!(keeper.status(inc(6 * S)), Some(&*held(6 * S)));
+    assert_eq!(keeper.status(inc(6 * S)), Some(&*later));
+    assert_eq!(core.step(published(6 * S, true)), wake(11 * S));
+    assert_eq!(core.step(tick(11 * S)), start(11 * S, fault));
 }
 
 /// The end of a child that returned no unpublished status opens no hand-over and leaves the keeper with
-/// none, the status of an earlier end included.
+/// none, the status of an earlier end included. The restart behind it carries that end's label.
 #[test]
 fn an_end_with_no_status_leaves_none() {
     let mut core = Core::new(policy(), None);
@@ -95,6 +105,7 @@ fn an_end_with_no_status_leaves_none() {
     );
     assert_eq!(keeper.status(inc(7)), None);
     assert_eq!(keeper, Unpublished::new());
+    assert_eq!(core.step(tick(11 * S)), start(11 * S, label));
 }
 
 /// An end that arrives out of place while a hand-over is pending, one with no status and one with another

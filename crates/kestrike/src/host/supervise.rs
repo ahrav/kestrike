@@ -64,13 +64,19 @@
 //!   that is not pending is ignored. The incarnation is the token that tells a late event.
 //! - GRACE-SUM: a [`Policy`] exists only for terms whose run-behind bound, cap and start bound sum to at most
 //!   [`RESTART_GRACE_US`], or beside a [`Wait`] that names the wait past the grace and its effect (HOST-HEALTH of
-//!   [`super::agent`]). The sum bounds the time from an ended incarnation's last status to its successor's first
-//!   for one restart: a successor that the caller starts and that reaches its first status, behind an end the
-//!   caller read as the child ended, a hand-over it closed inside the backoff and a tick at the wake. The core
-//!   starts at the first tick at or past the backoff's end and behind the hand-over's close, while
-//!   [`Incarnation::next`] assigns an incarnation, so an end read late, a hand-over that outlasts the backoff and
-//!   a late tick add their time, which the caller bounds, and each start that reaches no status adds its own run
-//!   and one more backoff.
+//!   [`super::agent`]). The sum bounds the host agent's count of silence across one restart, which HOST-HEALTH
+//!   takes from receipt to receipt: from the agent's receipt of the last status of the ended incarnation that it
+//!   kept to its receipt of the successor's first status. The run-behind bound covers the time from the earlier
+//!   receipt to the child's end, the backoff the time from the end to the start, and the start bound the time
+//!   from the [`Output::Start`] to the later receipt, the caller's launch of the child included. A status the
+//!   child published that was replaced untaken in the cell, or that the agent dropped, moves no receipt, so
+//!   the run-behind bound counts from the last status the agent kept and not from the last one the child
+//!   published. The sum holds for one restart: a successor that the caller starts and that reaches its first
+//!   status, behind an end the caller read as the child ended, a hand-over it closed inside the backoff and a
+//!   tick at the wake. The core starts at the first tick at or past the backoff's end and behind the
+//!   hand-over's close, while [`Incarnation::next`] assigns an incarnation, so an end read late, a hand-over
+//!   that outlasts the backoff and a late tick add their time, which the caller bounds, and each start that
+//!   reaches no status adds its own run and one more backoff.
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
@@ -90,18 +96,21 @@ pub struct Terms {
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,
-    /// The longest time an incarnation runs behind the last status it published.
+    /// The longest time from the host agent's receipt of the last status of an incarnation that the agent kept
+    /// to that incarnation's end. A status that was replaced untaken in the cell, or that the agent dropped, is
+    /// no such receipt.
     pub run_behind_us: u64,
-    /// The longest time from a successor's start to its first status at the host agent.
+    /// The longest time from an [`Output::Start`] to the host agent's receipt of that incarnation's first
+    /// status, the caller's launch of the child included.
     pub start_us: u64,
     /// The publish tries of one hand-over.
     pub tries: u32,
 }
 
 impl Terms {
-    /// The longest time from an ended incarnation's last status to its successor's first, for one restart under
-    /// the caller's conditions that GRACE-SUM states: the run-behind bound, the cap and the start bound together,
-    /// and `None` where the sum passes `u64::MAX`.
+    /// The longest time from the host agent's receipt of the last status it kept of an ended incarnation to its
+    /// receipt of the successor's first, for one restart under the caller's conditions that GRACE-SUM states:
+    /// the run-behind bound, the cap and the start bound together, and `None` where the sum passes `u64::MAX`.
     pub const fn sum_us(&self) -> Option<u64> {
         match self.run_behind_us.checked_add(self.cap_us) {
             Some(behind) => behind.checked_add(self.start_us),
@@ -317,7 +326,9 @@ impl Event {
 /// What the core asks of its caller. An event has at most one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
-    /// Start an incarnation numbered `incarnation`, whose statuses carry `ended`.
+    /// Start an incarnation numbered `incarnation`. `ended` is for that incarnation to report as
+    /// [`Status::ended`] in the statuses it publishes while it runs; a status it parks under carries the label
+    /// of its own exit ([`Status::parked`]).
     Start {
         incarnation: Incarnation,
         /// The exit label of the volume's last end, and `None` for a first start and behind a death by signal.
@@ -328,9 +339,12 @@ pub enum Output {
     /// Make one try to publish into the volume's cell the final status that the child of `incarnation` returned
     /// unpublished, which [`Unpublished::status`] hands out, and answer with [`Event::Published`].
     Publish { incarnation: Incarnation },
-    /// Send [`Event::Tick`] once the clock reads `at_us`. The time is counted as [`State::Backoff`] states, from
-    /// the child's end or from the tick that started the child where the end reads earlier, so behind a late end
-    /// or a hand-over that closed late it can lie at or behind the caller's clock; the tick is then due at once.
+    /// Send [`Event::Tick`] once the clock reads `at_us`, the end of the backoff ([`State::Backoff`]). A wake
+    /// answers the end that starts a backoff, the close of a hand-over and a tick short of the backoff's end,
+    /// each with that time; a backoff whose end passes `u64::MAX` has none. The time counts from the reading
+    /// the child's end carried, or from the tick that started the child where that reading is earlier. Where
+    /// the caller gave the end later than the reading it carries, or the hand-over closed past the backoff's
+    /// end, the time lies at or behind the caller's clock and the tick is due at once.
     Wake { at_us: u64 },
     /// Forward the stop request to the running child.
     Forward,

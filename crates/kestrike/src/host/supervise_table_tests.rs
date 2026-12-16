@@ -875,8 +875,8 @@ fn no_start_follows_a_stop_request() {
     }
 }
 
-/// Control of rule 5: the planted core `DeafInBackoff` drops a stop request that arrives in a backoff, so the
-/// tick at the backoff's end starts an incarnation behind the request, which the judge refuses.
+/// Control of rule 5: the planted core `DeafInBackoff` drops a stop request that arrives in a backoff, so a
+/// tick past the backoff's end starts an incarnation behind the request, which the judge refuses.
 #[test]
 fn control_a_core_that_drops_a_stop_request_in_a_backoff_fails_no_start_after_a_stop_request() {
     let script = [
