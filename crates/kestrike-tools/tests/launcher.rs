@@ -1686,6 +1686,7 @@ fn a_caller_s_startup_file_changes_no_start_of_the_build_s_shell() {
         "declare -i entry\n",
         "declare -n entry=PATH\n",
         "declare -n fields=PATH\n",
+        "declare -n saved=PATH\n",
         "declare -A fields\n",
         "declare -Ax CARGO_HOME=([0]=/value)\n",
         "declare -i POSIXLY_CORRECT\ny='a[$(. \"@INNER@\")0]'\n",
@@ -2004,22 +2005,30 @@ fn a_caller_s_variables_reach_the_build_as_listed_names() {
 /// byte the caller wrote, such as Git's ref lines.
 #[test]
 fn the_preparation_reads_no_byte_of_the_binary_s_standard_input() {
-    let tree = Tree::new(workflow_text("\n").as_bytes());
-    tree.answer("read-stdin", Some(""));
     let input = b"refs/heads/a 1 refs/heads/a 2\nrefs/heads/b 3 refs/heads/b 4\n";
-    let output = tree.start_with_input(
-        &tree.launcher(),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &[],
-        &["pre-push-checks"],
-        input,
-    );
-    ran("input", &output, 1);
-    let read = fs::read(tree.at("rustup.stdin")).expect("the preparation's read is recorded");
-    assert_eq!(read, b"");
-    let stdin = fs::read(tree.at("binary.stdin")).expect("the binary's standard input reads");
-    assert_eq!(stdin, input);
+    for row in ["a shared build", "a fresh build"] {
+        let tree = Tree::new(workflow_text("\n").as_bytes());
+        tree.answer("read-stdin", Some(""));
+        let directory = tree.at("fresh").display().to_string();
+        let mut args = vec!["pre-push-checks"];
+        if row == "a fresh build" {
+            fs::create_dir(&directory).expect("the directory is made");
+            args.splice(0..0, ["--fresh-build", directory.as_str()]);
+        }
+        let output = tree.start_with_input(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[],
+            &args,
+            input,
+        );
+        ran(row, &output, 1);
+        let read = fs::read(tree.at("rustup.stdin")).expect("the preparation's read is recorded");
+        assert_eq!(read, b"", "{row}");
+        let stdin = fs::read(tree.at("binary.stdin")).expect("the binary's standard input reads");
+        assert_eq!(stdin, input, "{row}");
+    }
 }
 
 /// A successful call prints nothing of its own: the binary's standard output, standard error and exit
@@ -3120,7 +3129,32 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
         refused_unbuilt(&tree, row, &output, line, "no-clean-shell");
     }
 
-    for words in [&["a", "b"][..], &[], &["9"], &["-", "a", "b"]] {
+    let wrapper = tree.at("wrapper.sh");
+    fs::write(&wrapper, format!(". '{launcher}' \"$@\"\n")).expect("the wrapper is written");
+    let wrapper = wrapper.display().to_string();
+    let starts: [(&str, [&str; 4]); 2] = [
+        (
+            "an option in the place of --",
+            ["--noprofile", "--norc", "-e", launcher.as_str()],
+        ),
+        (
+            "another file that sources the launcher",
+            ["--noprofile", "--norc", "--", wrapper.as_str()],
+        ),
+    ];
+    for (row, start) in starts {
+        let mut command = Command::new("/usr/bin/env");
+        command
+            .args(["-i", path.as_str(), "/bin/bash"])
+            .args(start)
+            .args(["--build", "-"])
+            .current_dir(tree.at("caller"))
+            .env_clear();
+        let output = finish(command, b"");
+        refused_unbuilt(&tree, row, &output, words, "no-clean-shell");
+    }
+
+    for words in [&["a", "b"][..], &[], &["9"], &["10x"], &["-", "a", "b"]] {
         let output = by_hand(&[path.as_str()], "/bin/bash", &clean, words);
         assert_eq!(output.status.code(), Some(127), "{words:?}: {output:?}");
         assert_eq!(
@@ -3219,6 +3253,32 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
         let output = tree.call(&["scan-weakened-tests"]);
         let line = format!("tool.sh: no build outside a clean shell: {reason}\n");
         refused_unbuilt(&tree, reason, &output, &line, "");
+    }
+
+    let releases = [
+        ("3", "9", false),
+        ("4", "3", false),
+        ("4", "4", true),
+        ("5", "0", true),
+        ("10", "0", true),
+    ];
+    for (major, minor, builds) in releases {
+        let row = format!("a bash of release {major}.{minor}");
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        patch(&tree, &row, "BASH_VERSINFO[0]", major, 2);
+        patch(&tree, &row, "BASH_VERSINFO[1]", minor, 1);
+        let output = tree.call(&["scan-weakened-tests"]);
+        if builds {
+            ran(&row, &output, 2);
+            assert_eq!(
+                tree.take_log(),
+                tree.resolved(PIN, ("unset", "unset"), 2),
+                "{row}"
+            );
+        } else {
+            let line = "tool.sh: no build outside a clean shell: bash is older than bash 4.4\n";
+            refused_unbuilt(&tree, &row, &output, line, "");
+        }
     }
 }
 
@@ -3387,7 +3447,7 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
     let path = format!("PATH={}", tree.default_path());
     let names = "tool.sh: no build outside a clean shell: /proc/self/environ is not the launcher's list of \
                  names\n";
-    for word in ["exec", "read"] {
+    for word in ["exec", "read", "printf"] {
         let exported =
             format!("BASH_FUNC_{word}%%=() {{ echo {word} >> '{marks}'; builtin {word} \"$@\"; }}");
         let mut command = Command::new(bash());
@@ -3468,16 +3528,24 @@ fn the_launcher_leaves_each_descriptor_of_the_caller_s_in_place() {
     let held = tree.at("held");
     let stderr = tree.at("stderr");
     let rows = [
-        ("standard error open", r#"exec 9>>"$1" 2>"$2""#, None),
-        ("standard error closed", r#"exec 9>>"$1" 2>&-"#, None),
+        (
+            "standard error open",
+            r#"exec 9>>"$1" 10>>"$1" 11>>"$1" 2>"$2""#,
+            None,
+        ),
+        (
+            "standard error closed",
+            r#"exec 9>>"$1" 10>>"$1" 11>>"$1" 2>&-"#,
+            None,
+        ),
         (
             "standard error open, a fresh build",
-            r#"exec 9>>"$1" 2>"$2""#,
+            r#"exec 9>>"$1" 10>>"$1" 11>>"$1" 2>"$2""#,
             Some("fresh-open"),
         ),
         (
             "standard error closed, a fresh build",
-            r#"exec 9>>"$1" 2>&-"#,
+            r#"exec 9>>"$1" 10>>"$1" 11>>"$1" 2>&-"#,
             Some("fresh-closed"),
         ),
     ];
@@ -3511,11 +3579,13 @@ fn the_launcher_leaves_each_descriptor_of_the_caller_s_in_place() {
         tree.take_log();
         let descriptors =
             fs::read_to_string(tree.at("cargo.fds")).expect("Cargo's descriptors read");
-        let nine = format!("9 {}", held.display());
-        assert!(
-            descriptors.lines().any(|line| line == nine),
-            "{row}: Cargo holds the caller's descriptor 9: {descriptors}"
-        );
+        for number in [9, 10, 11] {
+            let held = format!("{number} {}", held.display());
+            assert!(
+                descriptors.lines().any(|line| line == held),
+                "{row}: Cargo holds the caller's descriptor {number}: {descriptors}"
+            );
+        }
         let caller_s = format!(" {}", stderr.display());
         assert!(
             !descriptors.lines().any(|line| line.ends_with(&caller_s)),
@@ -3659,6 +3729,51 @@ fn a_record_read_short_of_its_end_builds_nothing() {
         unread,
         "no-clean-shell",
     );
+
+    let words = "tool.sh: no build outside a clean shell: /proc/self/cmdline is not the launcher's start \
+                 of the build's shell\n";
+    for (record, tail, line) in [
+        ("/proc/self/environ", "KESTRIKE_CASE=1", names),
+        ("/proc/self/cmdline", "x", words),
+    ] {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let path = format!("PATH={}", tree.default_path());
+        let launcher = tree.launcher().display().to_string();
+        let whole = if record == "/proc/self/environ" {
+            format!("{path}\0")
+        } else {
+            format!("/bin/bash\0--noprofile\0--norc\0--\0{launcher}\0--build\0-\0")
+        };
+        let copy = tree.at("record");
+        fs::write(&copy, &whole).expect("the record is written");
+        let read = format!("<'{}'", copy.display());
+        patch(&tree, record, &format!("<{record}"), &read, 1);
+        let by_hand = || {
+            let mut command = Command::new("/usr/bin/env");
+            command
+                .args(["-i", path.as_str()])
+                .args(["/bin/bash", "--noprofile", "--norc", "--"])
+                .args([launcher.as_str(), "--build", "-"])
+                .current_dir(tree.at("caller"))
+                .env_clear();
+            finish(command, b"")
+        };
+        let output = by_hand();
+        assert_eq!(output.status.code(), Some(0), "{record}: {output:?}");
+        assert_eq!(text(&output.stdout), tree.binary().display().to_string());
+        let mut log = tree.resolved(PIN, ("unset", "unset"), 0);
+        log.pop();
+        assert_eq!(
+            tree.take_log(),
+            log,
+            "{record}: a copy of the record builds"
+        );
+
+        fs::write(&copy, format!("{whole}{tail}")).expect("the record is written");
+        let output = by_hand();
+        let row = format!("{record}: a field with no NUL behind the launcher's own");
+        refused_unbuilt(&tree, &row, &output, line, "no-clean-shell");
+    }
 }
 
 #[test]
