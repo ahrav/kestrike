@@ -39,6 +39,25 @@ pub struct Identity {
     changed: (i64, i64),
 }
 
+impl Identity {
+    /// Whether `self` and `read` agree in device, inode, size and
+    /// modification time. Adding or removing a hard link updates the
+    /// status-change time.
+    pub(crate) fn relinked(&self, read: &Self) -> bool {
+        let file = |identity: &Self| {
+            let Self {
+                device,
+                inode,
+                size,
+                modified,
+                changed: _,
+            } = *identity;
+            (device, inode, size, modified)
+        };
+        file(self) == file(read)
+    }
+}
+
 impl From<&Metadata> for Identity {
     fn from(status: &Metadata) -> Self {
         Self {

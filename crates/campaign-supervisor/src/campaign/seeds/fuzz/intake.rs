@@ -743,22 +743,37 @@ fn discarded(
         }
     }
     failure.standing()?;
-    owned
-        .iter()
-        .try_for_each(|(file, read)| removed(&failure.artifacts, file, *read))
+    let mut unlinked = Vec::new();
+    for (file, read) in owned {
+        unlinked.extend(removed(&failure.artifacts, file, *read, &unlinked)?);
+    }
+    Ok(())
 }
 
-fn removed(artifacts: &HeldDir, file: &OsStr, read: Option<Identity>) -> Result<(), Error> {
+fn removed(
+    artifacts: &HeldDir,
+    file: &OsStr,
+    read: Option<Identity>,
+    unlinked: &[Identity],
+) -> Result<Option<Identity>, Error> {
     let Some(read) = read else {
-        return Ok(());
+        return Ok(None);
     };
     let standing = artifacts
         .opened(file)
         .map_err(|error| unread(file, &error))?;
-    if standing.map(|opened| opened.identity()) != Some(read) {
-        return Ok(());
+    let Some(standing) = standing.map(|opened| opened.identity()) else {
+        return Ok(None);
+    };
+    // Unlinking a hard link updates the shared inode's status-change time,
+    // so the comparison permits a status-change time mismatch when this
+    // pass has unlinked another link to the same inode.
+    let sibling = unlinked.iter().any(|gone| gone.relinked(&read));
+    if standing != read && !(sibling && standing.relinked(&read)) {
+        return Ok(None);
     }
-    artifacts.unlink(file).map_err(held)
+    artifacts.unlink(file).map_err(held)?;
+    Ok(Some(read))
 }
 
 fn taken(

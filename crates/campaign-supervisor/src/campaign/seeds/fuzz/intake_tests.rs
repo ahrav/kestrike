@@ -4886,3 +4886,20 @@ fn a_changed_copy_returns_to_the_corpus_it_left_whatever_directory_takes_the_cor
     assert_eq!(std::fs::read(first.join("entry")).unwrap(), b"THE input");
     assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
 }
+
+#[test]
+fn a_second_link_of_a_failure_s_file_is_removed_with_it_and_counted_once() {
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &[("crash-1", "the input")]);
+    std::fs::hard_link(artifacts.join("crash-1"), artifacts.join("crash-2")).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let run = session.held_run().unwrap();
+    let failure = Failure::new("campaign", &[], &run, OsStr::new("w0")).unwrap();
+    let first = session.drained(&session.origin(), &failure, None).unwrap();
+    assert_eq!(
+        first.map(|filed| filed.key).as_deref(),
+        Some("libfuzzer: crash")
+    );
+    assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(1));
+}
