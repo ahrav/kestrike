@@ -8,11 +8,11 @@ use super::report::{Output, TOOL};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any};
 use crate::text::Text;
 
-const USAGE: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}";
-const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\n\
+const USAGE: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}";
+const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\n\n\
     Admit obligation records and credit them from lane receipts.\n\n\
     options: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n\
-    --receipt --read-only --base --ledger\n\n\
+    --receipt --read-only --base --ledger --project --row --record --package --target --test\n\n\
     admit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\n\
     checkout's top, and refuses an entry whose link to a record of verification/obligations.json\n\
     does not resolve. A verification ledger holds rows, each with the judge that names its record;\n\
@@ -20,9 +20,29 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     file of another form is refused by name. With no --ledger, admit reads each ledger that a line\n\
     of verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n\
     --base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\n\
-    base of REF and HEAD.\n";
+    base of REF and HEAD.\n\n\
+    row --ledger PATH [--project PATH] --row ID --job LANE with --record ID, or with --package\n\
+    NAME --target TARGET and --test ID once or more, judges one row of a verification ledger\n\
+    through its lane's own judge; the row's judge is scripts/tool.sh verify-receipts row and\n\
+    these words in this order. It reads the lane run whose evidence directory EVIDENCE names,\n\
+    with the receipt the lane's receipt step saved there. --receipt FILE names the row's\n\
+    receipt, outside the tree. Exit 0 is credited, 1 a mismatch, 3 an incomplete run and 2 a\n\
+    tool failure, which leaves no receipt.\n";
 
-pub(super) const COMMANDS: [&str; 5] = ["admit", "receipt", "credit", "aggregate", "gate"];
+pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
+
+/// The options `row` takes: three it shares with another command, then its own.
+const ROW: [&str; 9] = [
+    "--ledger",
+    "--job",
+    "--receipt",
+    "--project",
+    "--row",
+    "--record",
+    "--package",
+    "--target",
+    "--test",
+];
 
 const fn value(names: &'static [&'static str]) -> Opt {
     Opt {
@@ -62,6 +82,15 @@ const OPTIONS: &[Opt] = &[
         names: &["--ledger"],
         kind: Kind::Repeated { check: any },
     },
+    value(&["--project"]),
+    value(&["--row"]),
+    value(&["--record"]),
+    value(&["--package"]),
+    value(&["--target"]),
+    Opt {
+        names: &["--test"],
+        kind: Kind::Repeated { check: any },
+    },
 ];
 
 /// `refused` returns the reader's diagnostic for `message` with exit code 2.
@@ -94,7 +123,7 @@ pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
                     .expect("command is a required positional");
                 if !COMMANDS.iter().any(|command| word == *command) {
                     return reader.refuse(format!(
-                        "argument command: invalid choice: {} (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')",
+                        "argument command: invalid choice: {} (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')",
                         Text::from_os(word).repr()
                     ));
                 }
@@ -115,8 +144,10 @@ fn present(values: &Values, name: &str) -> bool {
     values.get(name).is_some_and(|value| !value.is_empty())
 }
 
-/// `checked` returns the first argument error in this order: `--base`, then `--ledger`, on a
-/// command other than `admit`; for `aggregate`, missing `--lanes` or an unrecognized or missing
+/// `checked` returns the first argument error in this order: `--base` on a command other than
+/// `admit`; for `row`, an option outside [`ROW`], its other needs being the judge's, which the
+/// command holds to the row's own; `--ledger` on a command other than `admit`, then an option
+/// of `row` alone; for `aggregate`, missing `--lanes` or an unrecognized or missing
 /// `--event`, then a missing or empty `--revision`, `--run`, or `--run-attempt`; for `receipt` and
 /// `credit`, missing `--job` or `--evidence`; then, for `admit` as well, missing `--module` for
 /// jobs `loom`, `genmc`, `kani`, or `tlc`.
@@ -125,8 +156,17 @@ fn checked(values: &Values) -> Option<String> {
     if values.get("--base").is_some() && command != "admit" {
         return Some("--base names the commit admit compares the catalog with".into());
     }
+    let given = |name: &&&str| !values.all(name).is_empty();
+    if command == "row" {
+        let names = OPTIONS.iter().flat_map(|option| option.names);
+        let mut foreign = names.filter(|name| **name != "command" && !ROW.contains(name));
+        return Some(format!("{} is no option of row", foreign.find(given)?));
+    }
     if values.get("--ledger").is_some() && command != "admit" {
         return Some("--ledger names a ledger admit reads".into());
+    }
+    if let Some(name) = ROW[3..].iter().find(given) {
+        return Some(format!("{name} is an option of row alone"));
     }
     if command == "gate" {
         return None;

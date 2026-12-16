@@ -3,10 +3,11 @@
 //! verification ledger names its record in its `judge`; a lane-backed property of a formal
 //! ledger, one whose `intent.ref` names a record, names it there, and a held status carries the
 //! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value and
-//! judges each at the head. The rule reads a row's link to a `workspace` or a `quint` record and
-//! a property's link to a `quint` record, and refuses every other link until its reading is
-//! added here: [`row_gap`] holds the jobs a row links, and [`property_gap`] the lane whose
-//! target and evidence form a property is held to.
+//! judges each at the head. The rule reads a row's link to a `workspace` or a `quint` record, a
+//! row's selection of exact tests for the `workspace` lane and a property's link to a `quint`
+//! record, and refuses every other link until its reading is added here: [`row_gap`] holds the
+//! jobs a row links, and [`property_gap`] the lane whose target and evidence form a property is
+//! held to.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -34,8 +35,8 @@ const NO_LINK: &str = "ledger-no-link";
 const HELD: &str = "ledger-held";
 /// The notice of the properties the rule leaves to the formal validator.
 const LEFT: &str = "ledger-left";
-/// The job whose records a row links beside [`QUINT`].
-const WORKSPACE: &str = "workspace";
+/// The job whose records a row links beside [`QUINT`], and whose tests a row selects by id.
+pub(super) const WORKSPACE: &str = "workspace";
 /// The directory of the Quint case runner, a file of which a Quint target's paths hold.
 const QUINT_RUNNER: &str = "crates/kestrike-tools/src/quint_check/";
 
@@ -61,25 +62,45 @@ fn gap(reason: impl Into<String>) -> Result<Option<String>, Fault> {
 }
 
 /// `row_gap` says why the link of the row `id` does not resolve in `catalog`, the working
-/// tree's catalog.
-fn row_gap(catalog: &Value, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
+/// tree's catalog: its judge names another ledger or row than its own or a project file that is
+/// no file of the tree, its record is none of the catalog under the named job, or its exact
+/// tests are selected for another lane than `workspace`.
+fn row_gap(
+    tree: &Tree,
+    catalog: &Value,
+    ledger: &Ledger,
+    id: &str,
+    row: &Object,
+) -> Result<Option<Gap>, Fault> {
     let Some(named) = judge(row) else {
-        let reason = format!("its judge is not `{JUDGE_FORM}`");
+        let reason = format!("its judge is not {JUDGE_FORM}");
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
     };
-    let (job, linked) = (named.job, named.record);
-    let held = match record(catalog, linked)? {
-        Some(Value::Object(held)) => text(held, "job"),
+    let job = named.job;
+    let unfiled = match named.project {
+        Some(project) if tree.side.file(project)?.is_none() => Some(project),
         _ => None,
     };
     let reason = if named.ledger != ledger.path {
         format!("its judge names the ledger {}, not its own", named.ledger)
     } else if named.row != id {
         format!("its judge names the row {}, not itself", named.row)
-    } else if held != Some(job) {
-        format!("{CATALOG} holds no record {linked} of the job {job}, which its judge names")
-    } else if ![WORKSPACE, QUINT].contains(&job) {
-        format!("the rule reads no link of a row to a record of the job {job}")
+    } else if let Some(project) = unfiled {
+        format!("its judge names the project file {project}, which is no file of the tree")
+    } else if let Some(linked) = named.record {
+        let held = match record(catalog, linked)? {
+            Some(Value::Object(held)) => text(held, "job"),
+            _ => None,
+        };
+        if held != Some(job) {
+            format!("{CATALOG} holds no record {linked} of the job {job}, which its judge names")
+        } else if ![WORKSPACE, QUINT].contains(&job) {
+            format!("the rule reads no link of a row to a record of the job {job}")
+        } else {
+            return Ok(None);
+        }
+    } else if job != WORKSPACE {
+        format!("its judge selects exact tests, which the rule reads for the job {WORKSPACE} alone")
     } else {
         return Ok(None);
     };
@@ -234,7 +255,7 @@ fn head(tree: &Tree, catalog: &Value, ledger: &Ledger, pointed: &mut Pointed) ->
     let mut left = Vec::new();
     for (id, held) in entries(&ledger.doc, ledger.kind.member()) {
         let gap = match ledger.kind {
-            Kind::Verification => row_gap(catalog, ledger, id, held)?,
+            Kind::Verification => row_gap(tree, catalog, ledger, id, held)?,
             Kind::Formal => property_gap(tree, catalog, ledger, id, held)?,
         };
         match gap {

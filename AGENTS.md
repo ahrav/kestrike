@@ -84,6 +84,19 @@ block device.
   pull request of this repository and every push to `main`, so it reads the
   listed ledgers. The pre-push hook starts the admission for no change to a
   ledger or to the list alone, so run it yourself.
+- Judge a row of a verification ledger with
+  `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
+  add no second one: a further lane is one arm of that command. Its words
+  are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
+  --job <lane>` and a selection, `--record <record id>` or, for the
+  `workspace` lane, `--package <package> --target <target>` with
+  `--test <test id>` once or more. It reads the lane run whose evidence
+  directory `EVIDENCE` names, with the receipt the lane's receipt step saved
+  there, through the read-only path of `credit`, and exits 0 for a credited
+  row, 1 for a mismatch, 3 for an incomplete run and 2 for a tool failure.
+  `--receipt FILE` names the one file it writes, outside the tree. The head
+  and the evidence name one commit, and the checkout holds no tracked
+  change. `bash scripts/tool.sh verify-receipts -h` states the command.
 - Before pushing changes to `verification/verus/inventory.json` or any source
   file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the

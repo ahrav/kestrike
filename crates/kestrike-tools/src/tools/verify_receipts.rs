@@ -1,5 +1,5 @@
-//! [`run`] serves the receipt verifier's commands `admit`, `receipt`, `credit`, `aggregate` and
-//! `gate` for the checkout at `top`.
+//! [`run`] serves the receipt verifier's commands `admit`, `receipt`, `credit`, `aggregate`,
+//! `gate` and `row` for the checkout at `top`.
 
 pub const NAME: &str = "verify-receipts";
 

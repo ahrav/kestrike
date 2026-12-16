@@ -78,13 +78,18 @@ pub(super) fn refused(code: &'static str, path: &str, reason: &str) -> Refusal {
     refusal(code, path, path, reason)
 }
 
+/// `beside` is the path of `name` in the directory of the ledger at `ledger`.
+pub(super) fn beside(ledger: &str, name: &str) -> String {
+    match ledger.rsplit_once('/') {
+        Some((directory, _)) => format!("{directory}/{name}"),
+        None => name.to_owned(),
+    }
+}
+
 impl Ledger {
     /// `beside` is the path of `name` in the ledger's directory.
     pub(super) fn beside(&self, name: &str) -> String {
-        match self.path.rsplit_once('/') {
-            Some((directory, _)) => format!("{directory}/{name}"),
-            None => name.to_owned(),
-        }
+        beside(&self.path, name)
     }
 
     /// `refused` is a refusal of the entry `id` of the member the rule judges; the entry's id is

@@ -73,6 +73,12 @@ mod regression;
 mod rejudge;
 mod report;
 mod results;
+#[cfg(target_os = "linux")]
+mod row;
+#[cfg(target_os = "linux")]
+mod row_receipt;
+#[cfg(target_os = "linux")]
+mod row_workspace;
 mod rows;
 #[cfg(target_os = "linux")]
 mod saved;

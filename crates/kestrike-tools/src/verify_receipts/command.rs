@@ -294,10 +294,10 @@ fn relative(top: &Path, path: &Path) -> Text {
     Text::from_os(path.strip_prefix(top).unwrap_or(path).as_os_str())
 }
 
-struct Judged {
-    records: Vec<Value>,
-    refusals: Vec<Refused>,
-    receipt: Value,
+pub(super) struct Judged {
+    pub records: Vec<Value>,
+    pub refusals: Vec<Refused>,
+    pub receipt: Value,
 }
 
 /// `judged` derives or imports the lane's receipt and credits the lane's records from it, in
@@ -313,7 +313,7 @@ struct Judged {
 /// 5. Otherwise it credits the records through [`credited`] over the receipt. Where the credit of
 ///    an imported receipt that differs from the derived one faults with a class other than
 ///    `Refusal`, it credits the derived receipt in its place.
-fn judged(
+pub(super) fn judged(
     checkout: &Checkout<'_>,
     lane: (&str, &Text, Option<&Text>, &Path, Option<&OsStr>, bool),
     admission: Vec<Refused>,
@@ -576,7 +576,7 @@ fn summarized(environ: &Environ, lines: &[Text]) -> Result<(), Fault> {
     Ok(())
 }
 
-fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
+pub(super) fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
     let (refusals, _) = checkout.admission()?;
     Ok(refusals
         .into_iter()

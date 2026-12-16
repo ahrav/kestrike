@@ -3311,7 +3311,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: unrecognized arguments: --r\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: unrecognized arguments: --r\n",
      "stdout": "",
      "written": {}
     }
@@ -3335,7 +3335,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: unrecognized arguments: second\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: unrecognized arguments: second\n",
      "stdout": "",
      "written": {}
     }
@@ -3354,10 +3354,10 @@
     "written": {}
    },
    "stated": {
-    "difference": "usage, program name and the option --ledger, which the tool alone holds",
+    "difference": "usage, program name and the options the tool alone holds, --ledger and those of row",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: ambiguous option: --=x could match --help, --lanes, --event, --action, --run, --run-attempt, --job, --module, --evidence, --revision, --receipt, --read-only, --base, --ledger\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: ambiguous option: --=x could match --help, --lanes, --event, --action, --run, --run-attempt, --job, --module, --evidence, --revision, --receipt, --read-only, --base, --ledger, --project, --row, --record, --package, --target, --test\n",
      "stdout": "",
      "written": {}
     }
@@ -3376,7 +3376,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: the following arguments are required: command\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: the following arguments are required: command\n",
      "stdout": "",
      "written": {}
     }
@@ -3398,7 +3398,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: ambiguous option: --ev could match --event, --evidence\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: ambiguous option: --ev could match --event, --evidence\n",
      "stdout": "",
      "written": {}
     }
@@ -3417,10 +3417,10 @@
     "written": {}
    },
    "stated": {
-    "difference": "usage and program name",
+    "difference": "usage, program name and the options --row and --record, which the tool alone holds",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: ambiguous option: --r could match --run, --run-attempt, --revision, --receipt, --read-only\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: ambiguous option: --r could match --run, --run-attempt, --revision, --receipt, --read-only, --row, --record\n",
      "stdout": "",
      "written": {}
     }
@@ -3444,7 +3444,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: argument --action: expected one argument\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: argument --action: expected one argument\n",
      "stdout": "",
      "written": {}
     }
@@ -3468,7 +3468,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: argument --read-only: ignored explicit argument '1'\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: argument --read-only: ignored explicit argument '1'\n",
      "stdout": "",
      "written": {}
     }
@@ -3492,7 +3492,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: unrecognized arguments: second\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: unrecognized arguments: second\n",
      "stdout": "",
      "written": {}
     }
@@ -3516,7 +3516,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: unrecognized arguments: --unknown\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: unrecognized arguments: --unknown\n",
      "stdout": "",
      "written": {}
     }
@@ -3541,7 +3541,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: --base names the commit admit compares the catalog with\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: --base names the commit admit compares the catalog with\n",
      "stdout": "",
      "written": {}
     }
@@ -3565,7 +3565,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: --base names the commit admit compares the catalog with\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: --base names the commit admit compares the catalog with\n",
      "stdout": "",
      "written": {}
     }
@@ -3585,10 +3585,10 @@
     "written": {}
    },
    "stated": {
-    "difference": "usage and program name",
+    "difference": "usage, program name and the options --row and --record, which the tool alone holds",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: ambiguous option: --r could match --run, --run-attempt, --revision, --receipt, --read-only\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: ambiguous option: --r could match --run, --run-attempt, --revision, --receipt, --read-only, --row, --record\n",
      "stdout": "",
      "written": {}
     }
@@ -3610,7 +3610,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')\n",
      "stdout": "",
      "written": {}
     }
@@ -3632,7 +3632,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')\n",
      "stdout": "",
      "written": {}
     }
@@ -3654,7 +3654,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')\n",
      "stdout": "",
      "written": {}
     }
@@ -3677,7 +3677,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: argument command: invalid choice: 'other' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')\n",
      "stdout": "",
      "written": {}
     }
@@ -3700,7 +3700,7 @@
     "tool": {
      "code": 0,
      "stderr": "",
-     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base --ledger\n\nadmit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\ncheckout's top, and refuses an entry whose link to a record of verification/obligations.json\ndoes not resolve. A verification ledger holds rows, each with the judge that names its record;\na formal ledger holds targets and properties, a property naming its record in intent.ref. A\nfile of another form is refused by name. With no --ledger, admit reads each ledger that a line\nof verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n--base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\nbase of REF and HEAD.\n",
+     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base --ledger --project --row --record --package --target --test\n\nadmit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\ncheckout's top, and refuses an entry whose link to a record of verification/obligations.json\ndoes not resolve. A verification ledger holds rows, each with the judge that names its record;\na formal ledger holds targets and properties, a property naming its record in intent.ref. A\nfile of another form is refused by name. With no --ledger, admit reads each ledger that a line\nof verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n--base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\nbase of REF and HEAD.\n\nrow --ledger PATH [--project PATH] --row ID --job LANE with --record ID, or with --package\nNAME --target TARGET and --test ID once or more, judges one row of a verification ledger\nthrough its lane's own judge; the row's judge is scripts/tool.sh verify-receipts row and\nthese words in this order. It reads the lane run whose evidence directory EVIDENCE names,\nwith the receipt the lane's receipt step saved there. --receipt FILE names the row's\nreceipt, outside the tree. Exit 0 is credited, 1 a mismatch, 3 an incomplete run and 2 a\ntool failure, which leaves no receipt.\n",
      "written": {}
     }
    }
@@ -3722,7 +3722,7 @@
     "tool": {
      "code": 0,
      "stderr": "",
-     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base --ledger\n\nadmit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\ncheckout's top, and refuses an entry whose link to a record of verification/obligations.json\ndoes not resolve. A verification ledger holds rows, each with the judge that names its record;\na formal ledger holds targets and properties, a property naming its record in intent.ref. A\nfile of another form is refused by name. With no --ledger, admit reads each ledger that a line\nof verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n--base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\nbase of REF and HEAD.\n",
+     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base --ledger --project --row --record --package --target --test\n\nadmit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\ncheckout's top, and refuses an entry whose link to a record of verification/obligations.json\ndoes not resolve. A verification ledger holds rows, each with the judge that names its record;\na formal ledger holds targets and properties, a property naming its record in intent.ref. A\nfile of another form is refused by name. With no --ledger, admit reads each ledger that a line\nof verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n--base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\nbase of REF and HEAD.\n\nrow --ledger PATH [--project PATH] --row ID --job LANE with --record ID, or with --package\nNAME --target TARGET and --test ID once or more, judges one row of a verification ledger\nthrough its lane's own judge; the row's judge is scripts/tool.sh verify-receipts row and\nthese words in this order. It reads the lane run whose evidence directory EVIDENCE names,\nwith the receipt the lane's receipt step saved there. --receipt FILE names the row's\nreceipt, outside the tree. Exit 0 is credited, 1 a mismatch, 3 an incomplete run and 2 a\ntool failure, which leaves no receipt.\n",
      "written": {}
     }
    }
@@ -3792,7 +3792,7 @@
     "difference": "empty explicit help argument",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: argument -h/--help: ignored explicit argument ''\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: argument -h/--help: ignored explicit argument ''\n",
      "stdout": "",
      "written": {}
     }
@@ -3839,7 +3839,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: the loom job needs --module\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: the loom job needs --module\n",
      "stdout": "",
      "written": {}
     }
@@ -3860,7 +3860,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: credit needs --job and --evidence\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: credit needs --job and --evidence\n",
      "stdout": "",
      "written": {}
     }
@@ -3881,7 +3881,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
      "stdout": "",
      "written": {}
     }
@@ -3902,7 +3902,7 @@
     "difference": "usage and program name",
     "tool": {
      "code": 2,
-     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: receipt needs --job and --evidence\n",
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\nverify-receipts: error: receipt needs --job and --evidence\n",
      "stdout": "",
      "written": {}
     }
@@ -3925,7 +3925,7 @@
     "tool": {
      "code": 0,
      "stderr": "",
-     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base --ledger\n\nadmit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\ncheckout's top, and refuses an entry whose link to a record of verification/obligations.json\ndoes not resolve. A verification ledger holds rows, each with the judge that names its record;\na formal ledger holds targets and properties, a property naming its record in intent.ref. A\nfile of another form is refused by name. With no --ledger, admit reads each ledger that a line\nof verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n--base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\nbase of REF and HEAD.\n",
+     "stdout": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\n\nAdmit obligation records and credit them from lane receipts.\n\noptions: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n--receipt --read-only --base --ledger --project --row --record --package --target --test\n\nadmit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\ncheckout's top, and refuses an entry whose link to a record of verification/obligations.json\ndoes not resolve. A verification ledger holds rows, each with the judge that names its record;\na formal ledger holds targets and properties, a property naming its record in intent.ref. A\nfile of another form is refused by name. With no --ledger, admit reads each ledger that a line\nof verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n--base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\nbase of REF and HEAD.\n\nrow --ledger PATH [--project PATH] --row ID --job LANE with --record ID, or with --package\nNAME --target TARGET and --test ID once or more, judges one row of a verification ledger\nthrough its lane's own judge; the row's judge is scripts/tool.sh verify-receipts row and\nthese words in this order. It reads the lane run whose evidence directory EVIDENCE names,\nwith the receipt the lane's receipt step saved there. --receipt FILE names the row's\nreceipt, outside the tree. Exit 0 is credited, 1 a mismatch, 3 an incomplete run and 2 a\ntool failure, which leaves no receipt.\n",
      "written": {}
     }
    }

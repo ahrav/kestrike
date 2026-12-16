@@ -17,19 +17,46 @@ fn object(text: &str) -> Object {
     }
 }
 
-/// A judge names its ledger, row, job and record in the one form of words, one space apart: a
-/// form without the ledger, a further word, another order, an empty word, a word with a tab or
-/// a control character and a value that is no text name nothing.
+/// A judge names its ledger, row, job and selection in the one form of words, one space apart:
+/// a form without the ledger, a further word, another order, an empty word, a word with a tab
+/// or a control character and a value that is no text name nothing. A selection is one record
+/// or, behind a package and a target, exact tests of `[A-Za-z0-9_:]+`, each once; a project
+/// file stands behind the ledger alone.
 #[test]
-fn a_judge_is_read_in_its_one_form_alone() {
+fn a_judge_is_read_in_its_forms_alone() {
     let form =
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m";
     let read = |text: &str| {
         let row = object(&format!(r#"{{"judge": "{text}"}}"#));
         let named = judge(&row)?;
-        Some([named.ledger, named.row, named.job, named.record].join(" "))
+        assert_eq!(
+            named.words().join(" "),
+            text,
+            "a judge's words are its text"
+        );
+        let shown = |part: Option<&str>| part.unwrap_or("-").to_owned();
+        let tests = named.tests.join(",");
+        let parts = [
+            named.ledger.to_owned(),
+            shown(named.project),
+            named.row.to_owned(),
+            named.job.to_owned(),
+            shown(named.record),
+            shown(named.package),
+            shown(named.target),
+            tests,
+        ];
+        Some(parts.join(" "))
     };
-    assert_eq!(read(form).as_deref(), Some("a/l.json r quint m"));
+    assert_eq!(read(form).as_deref(), Some("a/l.json - r quint m - - "));
+    let opening = "scripts/tool.sh verify-receipts row --ledger a/l.json";
+    let tests = format!(
+        "{opening} --project a/p.yaml --row r --job workspace --package p --target lib --test a::b --test c_1"
+    );
+    assert_eq!(
+        read(&tests).as_deref(),
+        Some("a/l.json a/p.yaml r workspace - p lib a::b,c_1")
+    );
     for other in [
         "scripts/tool.sh verify-receipts row --row r --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m --mutant",
@@ -40,6 +67,15 @@ fn a_judge_is_read_in_its_one_form_alone() {
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\tx --job quint --record m",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m\u0001",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\u00a0x --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --project a/p.yaml --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --target lib --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a-b",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --record m --package p --target lib --test a",
     ] {
         assert_eq!(read(other), None, "{other}");
     }

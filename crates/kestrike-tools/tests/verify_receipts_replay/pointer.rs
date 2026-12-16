@@ -416,6 +416,13 @@ const J_LEDGER: &str = r#""scripts/tool.sh verify-receipts row --ledger verifica
 const J_FORM: &str = r#""scripts/tool.sh verify-receipts row --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_UNREAD: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job ledger --record ledger-one""#;
 const J_OWN: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one""#;
+/// The judge of the same row in its second selection form, exact tests of one cargo target; the
+/// same for a lane that takes no such selection; one with a test named twice; and the row's own
+/// judge with a project file named behind the ledger.
+const J_TESTS: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::two""#;
+const J_TESTS_JOB: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --package replay --target lib --test unit::one""#;
+const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::one""#;
+const J_PROJECT: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 
 /// The table: each falsifier of the rule's four properties, refused by name.
 #[rustfmt::skip]
@@ -447,6 +454,24 @@ const CASES: &[Case] = &[
         falsifier: "a link the rule has no reading of passes",
         head: &[&[Set(E, JUDGE, J_UNREAD)]],
         refused: &[("ledger-link", ROW, "reads no link of a row to a record of the job ledger")], ..ON_E },
+    Case { name: "a row selects exact tests of one cargo target for the workspace lane",
+        falsifier: "PT1: a judge of the second selection form is refused",
+        head: &[&[Set(E, JUDGE, J_TESTS)]], ..ON_E },
+    Case { name: "a row selects exact tests for another lane",
+        falsifier: "PT1: a selection of exact tests passes for a lane whose judge reads none",
+        head: &[&[Set(E, JUDGE, J_TESTS_JOB)]],
+        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the job workspace alone")], ..ON_E },
+    Case { name: "a row selects one test twice",
+        falsifier: "PT1: a judge outside the forms passes",
+        head: &[&[Set(E, JUDGE, J_TESTS_TWICE)]],
+        refused: &[("ledger-no-link", ROW, "its judge is not")], ..ON_E },
+    Case { name: "a row's judge names a project file of the tree",
+        falsifier: "PT1: a judge that names its project file is refused",
+        head: &[&[Set(E, JUDGE, J_PROJECT), Write("verification/e/project.yaml", "frozen_paths:\n  - verification/e/\n")]], ..ON_E },
+    Case { name: "a row's judge names a project file the tree lacks",
+        falsifier: "PT1: a judge passes that names a project file which is no file",
+        head: &[&[Set(E, JUDGE, J_PROJECT)]],
+        refused: &[("ledger-link", ROW, "its judge names the project file verification/e/project.yaml, which is no file of the tree")], ..ON_E },
     Case { name: "a property names a record the catalog lacks",
         falsifier: "PT2: a lane-backed property passes with a missing record",
         head: &[&[Set(F, REF, r#""verification/obligations.json, record binder-no-such-model""#)]],

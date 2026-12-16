@@ -21,7 +21,7 @@ fn a_base_with_another_command_is_an_argument_error() {
 }
 
 #[test]
-fn a_word_outside_the_five_commands_is_an_invalid_choice() {
+fn a_word_outside_the_six_commands_is_an_invalid_choice() {
     for line in [
         &["merge"][..],
         &["--event", "push", "merge"],
@@ -32,7 +32,7 @@ fn a_word_outside_the_five_commands_is_an_invalid_choice() {
         assert_eq!((code, out.as_str()), (2, ""), "{line:?}");
         assert!(
             err.ends_with(
-                "error: argument command: invalid choice: 'merge' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n"
+                "error: argument command: invalid choice: 'merge' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')\n"
             ),
             "{err}"
         );
