@@ -142,7 +142,7 @@ pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args}
 pub use records::unlisted;
 #[cfg(target_os = "linux")]
 pub(crate) use register::{
-    DESCRIPTORS, Unreopened, on_procfs, open_followed, reopened, reopened_within,
+    DESCRIPTORS, Unreopened, on_procfs, open_at, open_followed, reopened, reopened_within,
 };
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use regression::Regressions;
