@@ -231,6 +231,8 @@ mod memory_rebuild_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]
+mod miss_herd_tests;
+#[cfg(test)]
 mod missing_collision_tests;
 mod namespace;
 #[cfg(kani)]
