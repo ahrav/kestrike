@@ -2906,7 +2906,7 @@ fn a_walk_that_takes_the_kept_units_bytes_waits_for_their_discard_to_land() {
     });
 }
 
-fn capturing_on<'w, S: Store>(
+pub(super) fn capturing_on<'w, S: Store>(
     stage: &Stage<'w>,
     store: S,
     log: MemLog,
@@ -3318,6 +3318,16 @@ fn reserved_under(
     session: u64,
     write: crate::storage::device::BlockWrite,
 ) -> (PossiblyNamed, StagedCheckpoint) {
+    reserved_over(named, (session, layout()), write)
+}
+
+/// A set of `session` under the layout `over` and a stage of `named`'s capture that holds the set's reservation of
+/// `named`'s slot.
+fn reserved_over(
+    named: NamedCheckpoint,
+    (session, over): (u64, crate::failover::records::Layout),
+    write: crate::storage::device::BlockWrite,
+) -> (PossiblyNamed, StagedCheckpoint) {
     let checkpoint = Checkpoint {
         shard: shard(),
         session,
@@ -3325,7 +3335,7 @@ fn reserved_under(
     };
     let units = units_of(checkpoint, write);
     assert_eq!(units.len(), 2, "unit 0 and one data unit");
-    let mut set = PossiblyNamed::new((shard(), session), layout(), None);
+    let mut set = PossiblyNamed::new((shard(), session), over, None);
     let staged = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, units);
     assert_eq!(staged.block_write(), write, "premise");
     (set, staged)
@@ -3460,11 +3470,20 @@ fn unit_zero_of(slot: u32) -> crate::storage::device::DeviceRange {
 }
 
 fn unit_write_under(session: impl Fn(u64) -> u64) -> (UnitWritten, u32) {
+    unit_write_over(layout(), session)
+}
+
+/// [`unit_write_of`] over a stage and a set rebuilt under the layout `over` for `session` of the pass's session.
+fn unit_write_over(
+    over: crate::failover::records::Layout,
+    session: impl Fn(u64) -> u64,
+) -> (UnitWritten, u32) {
     use crate::storage::device::BlockWrite;
     let slot = Cell::new(None);
     let written = unit_write_of(|named, duties| {
         slot.set(Some(named.slot));
-        let (set, staged) = reserved_under(named, session(named.session), BlockWrite::Atomic);
+        let tenure = (session(named.session), over);
+        let (set, staged) = reserved_over(named, tenure, BlockWrite::Atomic);
         duties.returned(set);
         staged
     });
@@ -3491,21 +3510,63 @@ fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
     );
 }
 
+/// [`layout`] with one entry fewer: the same units, slots and slot width, and another entry cap.
+fn other_entry_cap() -> crate::failover::records::Layout {
+    let other = crate::failover::records::Layout {
+        entries: layout().entries - 1,
+        ..layout()
+    };
+    assert_eq!(other.check_floor(), Ok(()), "premise: a valid layout");
+    other
+}
+
+/// Appends to the stored shard record a suffix of the tenure `pair` one block longer than the delta region of
+/// [`layout`], through a set under a layout whose region holds it, as a tenure under that other layout records it.
+fn record_overlong_own_suffix(
+    store: &Shared,
+    own: crate::failover::retire::Target,
+    pair: (crate::net::ownership::Shard, u64),
+) {
+    use crate::failover::records::{Layout, ShardRecord};
+    use crate::storage::checkpoint::{required_history, reserve_suffix, suffix_start};
+    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let (required, region) = required_history(read.value(), &layout());
+    let wide = Layout {
+        units: layout().units + required + 1,
+        ..layout()
+    };
+    let start = suffix_start(read.value());
+    let long = Suffix {
+        session: pair.1,
+        start,
+        certified: start,
+        end: start + region + 1,
+    };
+    let mut set = PossiblyNamed::new(pair, wide, read.value().checkpoint);
+    reserve_suffix(&mut client, &mut set, (&read, own), long)
+        .expect("premise: the wider layout's region holds the suffix");
+}
+
 /// `open_under` returns the final `duties.open`, `log_open(storage)`, and a per-turn trace of `duties.open` with the
 /// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
 /// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
-/// When `foreign` is true, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
-fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
+/// For `Some(WriteRefused::Tenure)`, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
+/// For `Some(WriteRefused::Layout)`, `storage` records [`other_entry_cap`] as its warm layout ahead of the first turn that finds the duty in `Open::Confirming`: the duty built its set, and the lane has not run the open.
+/// For `Some(WriteRefused::Manifest)`, the store's record holds an own suffix longer than the delta region before the first View.
+/// The lane runs one open, which returns `refusing`, or opens for `None`.
+fn open_under(refusing: Option<WriteRefused>) -> (Open, bool, Vec<(Open, usize)>) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         let (store, storage) = (stage.store.clone(), stage.storage);
         let (attached, session) = storage.attached_pair().expect("premise: a published pair");
-        if foreign {
+        if refusing == Some(WriteRefused::Tenure) {
             storage.set_attached_pair((attached, session + 2)).unwrap();
         }
         let first = Cell::new(None::<u64>);
         let ended = Cell::new(false);
         let mut settled = Vec::new();
+        let mut relaid = false;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if ended.get() {
@@ -3513,6 +3574,21 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
                 }
             },
             |owner, now| {
+                if refusing == Some(WriteRefused::Manifest) && first.get().is_none() {
+                    record_overlong_own_suffix(
+                        &store,
+                        owner.tenure().target(),
+                        (attached, session),
+                    );
+                }
+                if refusing == Some(WriteRefused::Layout)
+                    && duties.open == Open::Confirming
+                    && !relaid
+                {
+                    assert!(duties.layout.is_some(), "premise: the duty built its set");
+                    storage.set_loaded_layout(other_entry_cap()).unwrap();
+                    relaid = true;
+                }
                 let exit = duties.turn(owner, now);
                 assert_eq!(owner.tenure().get(), session, "premise");
                 let began = first.get().unwrap_or(now);
@@ -3527,32 +3603,94 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
         );
         assert_eq!(served.exit, Exit::Stopped);
         let opens = duties.lane.inline_mut().opens();
-        if foreign {
-            assert_eq!(
+        match refusing {
+            Some(refused) => assert_eq!(
                 opens,
-                [Err(WriteRefused::Tenure)],
-                "the lane runs one open, refused for its tenure"
-            );
-        } else {
-            assert_eq!(opens, [Ok(true)], "the control's lane runs one open");
+                [Err(refused)],
+                "the lane runs one open, which the storage refuses"
+            ),
+            None => assert_eq!(opens, [Ok(true)], "the control's lane runs one open"),
         }
         (duties.open, log_open(storage), settled)
     })
 }
 
-#[test]
-fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
-    let (open, log, settled) = open_under(true);
-    assert_eq!(open, Open::Stopped, "the refused open stops");
-    assert!(!log, "the log stays closed");
+/// The lane's open returns `refused` and the duty stops its open with the log closed. From the turn of the stop to
+/// the run's end, twelve view periods after the first turn, the open stays stopped and the shard record takes no
+/// commit, and the lane ran that one open, so the duty submits no Confirm and no second open.
+fn stops_the_open(refused: WriteRefused) {
+    let (open, log, settled) = open_under(Some(refused));
+    assert_eq!(open, Open::Stopped, "{refused:?}: the refused open stops");
+    assert!(!log, "{refused:?}: the log stays closed");
     let stopped = settled.first().copied().expect("the open stopped");
-    assert!(settled.len() > 1, "turns follow the stop");
+    assert!(settled.len() > 1, "{refused:?}: turns follow the stop");
     assert!(
         settled.iter().all(|turn| *turn == stopped),
-        "the open stays stopped and the record takes no write: {settled:?}"
+        "{refused:?}: the open stays stopped and the record takes no write: {settled:?}"
     );
-    let (open, log, _) = open_under(false);
+}
+
+#[test]
+fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
+    stops_the_open(WriteRefused::Tenure);
+    let (open, log, _) = open_under(None);
     assert_eq!((open, log), (Open::Opened, true), "the control opens");
+}
+
+/// The storage records another layout than the duty's set once the set is built, and the lane's open returns
+/// `WriteRefused::Layout`. A retry of the open would read the same storage, so the duty stops.
+#[test]
+fn an_open_refused_for_its_layout_stops_the_open_and_the_duty_submits_no_other() {
+    stops_the_open(WriteRefused::Layout);
+}
+
+/// The viewed record holds a suffix of the tenure longer than the delta region, and the lane's open returns
+/// `WriteRefused::Manifest`. A retry of the open would read the same record, so the duty stops.
+#[test]
+fn an_open_refused_for_its_manifest_stops_the_open_and_the_duty_submits_no_other() {
+    stops_the_open(WriteRefused::Manifest);
+}
+
+/// An opening that ends `Layout` or `Manifest` stops the open; one that ends with a store error of unknown outcome
+/// returns the open to its View.
+#[test]
+fn a_settled_layout_or_manifest_refusal_stops_the_open_and_a_store_error_views_again() {
+    staged_over(warm_volume_certified(0), |stage| {
+        let rows = [
+            (WriteRefused::Layout, Open::Stopped),
+            (WriteRefused::Manifest, Open::Stopped),
+            (WriteRefused::Store(StoreError::Unknown), Open::Viewing),
+        ];
+        for (refused, settled) in rows {
+            let mut duties = capture_duties(&stage);
+            (duties.open, duties.writing) = (Open::Opening, true);
+            duties.settle(Err(refused), Open::Opened, 0);
+            assert_eq!(duties.open, settled, "{refused:?}");
+            assert!(!duties.writing, "{refused:?}: the write ended");
+        }
+    });
+}
+
+/// A warm volume admits its source's layout alone. A stage whose set is under a layout of another entry cap, with
+/// the session, the reservation and the unit's address of the control, ends the pass abandoned with no unit write.
+#[test]
+fn a_stage_under_another_layout_ends_the_pass_abandoned_with_no_unit_write() {
+    let (refused, _) = unit_write_over(other_entry_cap(), |own| own);
+    assert!(refused.finishing, "the pass ends as it finishes");
+    assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
+    assert_eq!(refused.writes, [], "no unit write reaches the device");
+    let (control, slot) = unit_write_over(layout(), |own| own);
+    assert_eq!(
+        control.step,
+        (4, Some(Unit::Written(0))),
+        "the control stages its unit"
+    );
+    assert_eq!(control.abandoned, 0, "the control's pass goes on");
+    assert_eq!(
+        control.writes,
+        [unit_zero_of(slot)],
+        "the control's one write is unit 0 of its reserved slot"
+    );
 }
 
 /// Where the duty's next open comes from: a Confirm, its own Publish, or an open that returned the log closed.
