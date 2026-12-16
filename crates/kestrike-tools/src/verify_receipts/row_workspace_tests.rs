@@ -1,16 +1,30 @@
-//! The workspace arm's unit cases: a child of the arm in a scratch copy, and the arm's recipe
-//! against the hosted workflow: the steps the arm runs in a scratch copy are the steps of the
-//! workflow's `workspace` job, under the job's count of Cargo's jobs.
+//! The workspace arm's unit cases: the reading of the reproducer's exit, a child of the arm in
+//! a scratch copy, and the arm's recipe against the hosted workflow: the steps the arm runs in
+//! a scratch copy are the steps of the workflow's `workspace` job, under the job's count of
+//! Cargo's jobs.
 
 use std::fs;
 use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
-use super::{JOBS, RECIPE, child};
+use super::{JOBS, RECIPE, child, halt};
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::paths::tests::Scratch as Directory;
+use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
+
+/// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
+/// own code; a passed and a failed test are its verdicts, and every other exit is none.
+#[test]
+fn the_reproducer_s_interruption_and_watchdog_alone_halt_a_rerun() {
+    assert_eq!(halt(INTERRUPTED), Some("interrupted"));
+    assert_eq!(halt(WATCHDOG), Some("watchdog"));
+    let others = (-1..=255).filter(|status| ![INTERRUPTED, WATCHDOG].contains(status));
+    for status in others.chain([NOT_REPRODUCED, REPRODUCED]) {
+        assert_eq!(halt(status), None, "exit {status}");
+    }
+}
 
 /// A scratch copy of a commit that the repository lacks is refused ahead of its directory, and
 /// a child that cannot start in a copy is a refusal that names the child; the copy's removal
@@ -29,21 +43,21 @@ fn a_child_that_cannot_start_is_refused_by_name_and_the_copy_is_removed() {
             .count()
     };
     let absent = "0123456789abcdef0123456789abcdef01234567";
-    let refused = Scratch::new(top, &environ, absent).err().expect("no copy");
-    let reason = refused.reason().to_string();
+    let refused = Scratch::within(top, &environ, absent, |_| Ok(()));
+    let reason = refused.expect_err("no copy").reason().to_string();
     assert!(
         reason.starts_with("no scratch copy: git lists no tree of "),
         "{reason}"
     );
     assert_eq!(held(), 0, "a refused copy leaves no directory");
-    let copy = Scratch::new(top, &environ, &head).expect("a scratch copy");
-    assert_eq!(held(), 1);
-    let program = copy.beside("no-such-program");
-    let ended = child(&copy, "step", &[program.as_os_str()], &environ);
-    let refused = ended.err().expect("a child that cannot start");
-    let reason = refused.reason().to_string();
+    let ended = Scratch::within(top, &environ, &head, |copy| {
+        assert_eq!(held(), 1, "the copy stands while its work runs");
+        let program = copy.beside("no-such-program");
+        child(copy, "step", &[program.as_os_str()], &environ).map(drop)
+    });
+    let reason = ended.expect_err("a child that cannot start");
+    let reason = reason.reason().to_string();
     assert!(reason.starts_with("step did not run: "), "{reason}");
-    copy.close().expect("the copy is removed");
     assert_eq!(held(), 0, "a closed copy leaves no directory");
     let listed = tracked_tree::git(top, &["worktree", "list", "--porcelain"]).stdout;
     let listed = String::from_utf8_lossy(&listed)

@@ -4,30 +4,31 @@
 //!
 //! Invariants: a copy stands only where its `HEAD` is the judged commit and its files are the
 //! commit's. Its removal leaves neither the scratch directory nor an entry of the tree's
-//! worktree list behind, and a run that could not remove its copy ends as a refusal. The
-//! signal handlers are installed ahead of the copy, so SIGINT, SIGTERM and SIGHUP are recorded
-//! and the run ends through the removal.
+//! worktree list behind, and a run that could not remove its copy ends as a refusal:
+//! [`Scratch::within`] is the one way to a copy, and it removes the copy behind the work. The
+//! command installs the signal handlers ahead of its first copy, so SIGINT, SIGTERM and SIGHUP
+//! are recorded and the run ends through the removal.
 //!
-//! Limits: a process that the system kills leaves its copy, the directory
-//! `verify-receipts-row-*` under the temporary directory with its entry in the worktree list,
-//! and no later run clears it; `git worktree remove --force --force <directory>/tree` and the
-//! directory's removal do. A child that started a session of its own is outside the group the
-//! run stops, so a grandchild that ignores its own stop can outlive the copy.
+//! Limits: a process that SIGKILL, another signal than those three or an abort ends leaves its
+//! copy, the directory `verify-receipts-row-*` under the temporary directory with its entry in
+//! the worktree list, and no later run clears it; `git worktree remove --force --force
+//! <directory>/tree` and the directory's removal do. A signal that also reaches a Git child of
+//! the run, as a terminal's interrupt does, ends the run as a refusal where that Git fails,
+//! with the copy removed. A child that started a session of its own is outside the group the
+//! run stops: a grandchild still running ten seconds behind its SIGTERM loses its supervisor
+//! and can outlive the copy.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use sha1::Sha1;
-use sha2::Sha256;
 
 use super::contract::git_read;
 use super::fault::Fault;
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
 use crate::paths::realpath;
-use crate::process;
 use crate::red_green::tree::{EXECUTABLE, Entries, FILE, blob_id, named_entries, tree_difference};
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
@@ -70,11 +71,12 @@ pub(super) fn mutated(text: &str, old: &str, new: &str) -> Result<String, usize>
     }
 }
 
-/// The one installation of the process's signal handlers, ahead of its first scratch copy.
-static HANDLERS: OnceLock<Result<(), String>> = OnceLock::new();
+/// The refusal of a copy that does not stand.
+fn unmade(why: &dyn std::fmt::Display) -> Fault {
+    refusal(format!("no scratch copy: {why}"))
+}
 
-/// A run's scratch directory with the worktree `tree` in it. [`Scratch::close`] removes both
-/// and says whether it could; dropping an open copy removes what it can.
+/// A run's scratch directory with the worktree `tree` in it.
 pub(super) struct Scratch<'a> {
     top: &'a Path,
     environ: &'a Environ,
@@ -84,25 +86,34 @@ pub(super) struct Scratch<'a> {
 }
 
 impl<'a> Scratch<'a> {
-    /// `new` installs the signal handlers, makes a directory under the temporary directory
-    /// `environ` names, `/tmp` where it names none, and adds `commit` there as a detached
-    /// worktree of the repository at `top`, with hooks off.
+    /// `within` makes a scratch copy of `commit`, runs `work` on it and removes the copy: the
+    /// end of `work` where the removal passed, and a refusal where it failed, which names both
+    /// where both failed. A panic of `work` removes what it can.
     ///
     /// # Errors
     ///
-    /// The handlers cannot be installed, the temporary directory stands inside `top`, Git
-    /// lists no tree of `commit`, the directory cannot be made, Git refuses the worktree, or
-    /// the copy's `HEAD` or a file of it differs from `commit`. What was made by then is
-    /// removed, and the refusal names a removal that failed.
-    pub(super) fn new(top: &'a Path, environ: &'a Environ, commit: &str) -> Result<Self, Fault> {
-        let unmade = |why: &dyn std::fmt::Display| refusal(format!("no scratch copy: {why}"));
-        let installed = HANDLERS.get_or_init(|| {
-            let installed = process::install_handlers();
-            installed.map_err(|error| error.to_string())
-        });
-        if let Err(error) = installed {
-            return Err(unmade(&format!("no signal handler stands: {error}")));
-        }
+    /// The refusals of [`Scratch::new`], the error of `work`, and a copy that stays.
+    pub(super) fn within<T>(
+        top: &'a Path,
+        environ: &'a Environ,
+        commit: &str,
+        work: impl FnOnce(&Self) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let copy = Self::new(top, environ, commit)?;
+        closing(work(&copy), copy.close())
+    }
+
+    /// `new` makes a directory under the temporary directory `environ` names, `/tmp` where it
+    /// names none, and adds `commit` there as a detached worktree of the repository at `top`,
+    /// with hooks off.
+    ///
+    /// # Errors
+    ///
+    /// The temporary directory stands inside `top`, Git lists no tree of `commit`, the
+    /// directory cannot be made, Git refuses the worktree, or the copy's `HEAD` or a file of it
+    /// differs from `commit`. What was made by then is removed, and the refusal names a removal
+    /// that failed.
+    fn new(top: &'a Path, environ: &'a Environ, commit: &str) -> Result<Self, Fault> {
         let named = environ::get(environ, "TMPDIR").filter(|root| !root.is_empty());
         let root = named.map_or(Path::new("/tmp"), |root| Path::new(root));
         let root = realpath(root).map_err(|error| unmade(&error))?;
@@ -130,7 +141,6 @@ impl<'a> Scratch<'a> {
     /// `added` adds `commit` as the copy's worktree and holds its `HEAD` and its files to the
     /// commit.
     fn added(&self, commit: &str) -> Result<(), Fault> {
-        let unmade = |why: &dyn std::fmt::Display| refusal(format!("no scratch copy: {why}"));
         let tree = self.tree();
         let place = tree
             .to_str()
@@ -169,7 +179,8 @@ impl<'a> Scratch<'a> {
     /// `differs` is the first path at which the copy's worktree differs from the commit's
     /// entries, or `None`. With `changed`, a tree-relative path and bytes, the commit's regular
     /// file at that path is compared as those bytes, so `None` says that the copy differs from
-    /// the commit in that one file alone.
+    /// the commit in that one file alone. The judged commit is one of 40 digits, so a blob's
+    /// id is its SHA-1.
     ///
     /// # Errors
     ///
@@ -183,10 +194,7 @@ impl<'a> Scratch<'a> {
             let entry = entry.filter(|entry| regular(&entry.mode));
             let unnamed = || refusal(format!("the judged commit holds no regular file {path}"));
             let entry = entry.ok_or_else(unnamed)?;
-            entry.id = Text::from(match entry.id.len() {
-                40 => blob_id::<Sha1>(bytes),
-                _ => blob_id::<Sha256>(bytes),
-            });
+            entry.id = Text::from(blob_id::<Sha1>(bytes));
         }
         Ok(tree_difference(&self.tree(), &entries)?)
     }
@@ -197,7 +205,7 @@ impl<'a> Scratch<'a> {
     /// # Errors
     ///
     /// The worktree stays listed or the directory stays.
-    pub(super) fn close(mut self) -> Result<(), Fault> {
+    fn close(mut self) -> Result<(), Fault> {
         self.open = false;
         self.removed()
     }

@@ -40,7 +40,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 
-/// The options `row` shares with another command.
+/// The options `row` shares with another command. The reader keeps each value of an option
+/// that `row` takes once, so that `row` refuses a second value where another command takes the
+/// last.
 const SHARED: [&str; 3] = ["--ledger", "--job", "--receipt"];
 /// The options of `row` alone. `row` takes each but `--test` once, which it holds its words to.
 const ROW: [&str; 7] = [
@@ -84,11 +86,11 @@ const OPTIONS: &[Opt] = &[
     value(&["--action"]),
     value(&["--run"]),
     value(&["--run-attempt"]),
-    value(&["--job"]),
+    repeated(&["--job"]),
     value(&["--module"]),
     value(&["--evidence"]),
     value(&["--revision"]),
-    value(&["--receipt"]),
+    repeated(&["--receipt"]),
     Opt {
         names: &["--read-only"],
         kind: Kind::Flag,

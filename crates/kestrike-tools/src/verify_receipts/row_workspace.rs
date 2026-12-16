@@ -17,7 +17,7 @@ use super::fault::Fault;
 use super::pointer::WORKSPACE;
 use super::pointer_links::{Selection, record, texts};
 use super::row::{Arm, Run, Verdict};
-use super::row_copy::{Scratch, closing};
+use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
@@ -53,13 +53,16 @@ enum Ended {
 }
 
 /// `child` runs `argv` in the worktree of `copy` as the leader of a session of its own with
-/// exactly `environ`, its streams in the files `<name>.stdout` and `<name>.stderr` beside the
-/// worktree, and stops its group at a signal recorded for this process, one recorded ahead of
-/// its start among them.
+/// `environ` and the temporary directory `tmp` beside the worktree, its streams in the files
+/// `<name>.stdout` and `<name>.stderr` beside the worktree, and stops its group at a signal
+/// recorded for this process, one recorded ahead of its start among them. The temporary
+/// directory is the copy's own, so what a child leaves there goes with the copy, and the
+/// lane's evidence lies beside it and not below it.
 ///
 /// # Errors
 ///
-/// The child cannot start, or its group cannot be stopped.
+/// The temporary directory cannot be made, the child cannot start, or its group cannot be
+/// stopped.
 fn child(
     copy: &Scratch<'_>,
     name: &str,
@@ -70,8 +73,11 @@ fn child(
     let [stdout, stderr] =
         ["stdout", "stderr"].map(|stream| copy.beside(&format!("{name}.{stream}")));
     let unstarted = |why: &dyn std::fmt::Display| refusal(format!("{name} did not run: {why}"));
-    let tree = copy.tree();
-    match supervise(&INTERRUPT, &argv, &stdout, &stderr, Some(&tree), environ) {
+    let (tree, tmp) = (copy.tree(), copy.beside("tmp"));
+    fs::create_dir_all(&tmp).map_err(|error| Fault::system(&tmp, &error))?;
+    let mut environ = environ.clone();
+    environ::set(&mut environ, "TMPDIR", tmp.into());
+    match supervise(&INTERRUPT, &argv, &stdout, &stderr, Some(&tree), &environ) {
         Ok(Supervised::Exited(status)) => Ok(Ended::Exit(status)),
         Ok(Supervised::Unstarted(error)) => Err(unstarted(&error)),
         Err(Stop::Refused { code, .. }) if code == INTERRUPTED => {
@@ -81,12 +87,20 @@ fn child(
     }
 }
 
+/// One test of a selection as the reproducer takes it.
+#[derive(Clone, Copy)]
+struct Rerun<'a> {
+    package: &'a str,
+    target: &'a str,
+    test: &'a str,
+}
+
 /// `tests` is each test of the run's selection with the package and the target the reproducer
 /// takes it by: the judge's own for a selection of exact tests, and for a record each of its
 /// tests under the one required target of the declared test inventory that lists it, the
 /// package's library as `lib`. The declared inventory holds, beside the tests the committed
 /// file lists, the ones it derives from the catalog.
-fn tests<'a>(run: &Run<'a>) -> Result<Vec<[&'a str; 3]>, Fault> {
+fn tests<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     let id = match &run.judge.selection {
         Selection::Record(id) => *id,
         Selection::Exact {
@@ -94,7 +108,12 @@ fn tests<'a>(run: &Run<'a>) -> Result<Vec<[&'a str; 3]>, Fault> {
             target,
             tests,
         } => {
-            let named = tests.iter().map(|test| [*package, *target, *test]);
+            let (package, target) = (*package, *target);
+            let named = tests.iter().map(|test| Rerun {
+                package,
+                target,
+                test,
+            });
             return Ok(named.collect());
         }
     };
@@ -131,7 +150,12 @@ fn tests<'a>(run: &Run<'a>) -> Result<Vec<[&'a str; 3]>, Fault> {
             )));
         };
         let library = target == package.replace('-', "_");
-        resolved.push([package, if library { "lib" } else { target }, test]);
+        let target = if library { "lib" } else { target };
+        resolved.push(Rerun {
+            package,
+            target,
+            test,
+        });
     }
     Ok(resolved)
 }
@@ -178,10 +202,20 @@ enum Step {
     Ended(Verdict),
 }
 
-/// `step` reruns the test `selected`, the one at `at` of the selection, through the
-/// reproducer in the copy's worktree, its artifacts beside it: a mismatch where the test
-/// fails with the row's expected text in its stored output, and an incomplete run at an
-/// interruption or the reproducer's watchdog.
+/// `halt` is the code under which the reproducer's exit `status` ends a rerun as incomplete:
+/// its interruption and its watchdog, and `None` for every other exit.
+fn halt(status: i32) -> Option<&'static str> {
+    match status {
+        INTERRUPTED => Some("interrupted"),
+        WATCHDOG => Some("watchdog"),
+        _ => None,
+    }
+}
+
+/// `step` reruns `selected`, the test at `at` of the selection, through the reproducer in the
+/// copy's worktree, its artifacts beside it: a mismatch where the test fails with the row's
+/// expected text in its stored output, and an incomplete run at an interruption or the
+/// reproducer's watchdog.
 ///
 /// # Errors
 ///
@@ -192,17 +226,17 @@ fn step(
     copy: &Scratch<'_>,
     environ: &Environ,
     at: usize,
-    selected: [&str; 3],
+    selected: Rerun<'_>,
 ) -> Result<Step, Fault> {
-    let [package, target, test] = selected;
+    let test = selected.test;
     let name = format!("reproduce-{at}");
     let (tree, artifacts) = (copy.tree(), copy.beside(&name));
     let words = [
         "reproduce-test",
         "--package",
-        package,
+        selected.package,
         "--target",
-        target,
+        selected.target,
         "--test",
         test,
         "--attempts",
@@ -236,13 +270,14 @@ fn step(
                 detail: format!("{test} FAILED: {line}"),
             }),
         },
-        Ended::Exit(INTERRUPTED) => stopped("interrupted", said),
-        Ended::Exit(WATCHDOG) => stopped("watchdog", said),
-        Ended::Exit(status) => {
-            return Err(refusal(format!(
-                "the reproducer gave no verdict on {test}: exit {status}: {said}"
-            )));
-        }
+        Ended::Exit(status) => match halt(status) {
+            Some(code) => stopped(code, said),
+            None => {
+                return Err(refusal(format!(
+                    "the reproducer gave no verdict on {test}: exit {status}: {said}"
+                )));
+            }
+        },
         Ended::Signal(signal) => stopped("interrupted", &format!("signal {signal}")),
     })
 }
@@ -259,7 +294,7 @@ fn step(
 /// judged commit in another file than the target, before or after the rerun; the reproducer
 /// gives no verdict on a test; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
-fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[[&str; 3]]) -> Result<Verdict, Fault> {
+fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
     let path = run.mutant.path;
     let file = copy.tree().join(path);
     let unread = |error: std::io::Error| Fault::system(&file, &error);
@@ -281,7 +316,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[[&str; 3]]) -> Result<Verdi
         match step(run, copy, &environ, at, *selected)? {
             Step::Passed => {}
             Step::Unrelated => {
-                unrelated.get_or_insert(selected[2]);
+                unrelated.get_or_insert(selected.test);
             }
             Step::Ended(verdict) => {
                 ended = Some(verdict);
@@ -296,7 +331,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[[&str; 3]]) -> Result<Verdi
             "{test} failed without the row's expected text in its stored output, which is no rejection through the row's own check"
         ))),
         (None, None) => {
-            let passed = tests.iter().map(|[.., test]| format!("{test} ... ok"));
+            let passed = tests.iter().map(|rerun| format!("{} ... ok", rerun.test));
             let passed: Vec<String> = passed.collect();
             let (commit, passed) = (run.commit, passed.join("; "));
             Ok(Verdict {
@@ -310,6 +345,10 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[[&str; 3]]) -> Result<Verdi
 impl Arm for Workspace {
     fn jobs(&self) -> &'static [&'static str] {
         &[WORKSPACE]
+    }
+
+    fn exact(&self) -> bool {
+        true
     }
 
     fn entry(&self, _checkout: &Checkout<'_>, name: &str) -> Result<String, Fault> {
@@ -327,7 +366,7 @@ impl Arm for Workspace {
         run: &Run<'_>,
         copy: &Scratch<'_>,
         evidence: &Path,
-    ) -> Result<Option<Verdict>, Fault> {
+    ) -> Result<Option<String>, Fault> {
         let home = copy.beside("home");
         fs::create_dir(&home).map_err(|error| Fault::system(&home, &error))?;
         let mut environ = run.environ.clone();
@@ -346,9 +385,7 @@ impl Arm for Workspace {
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
             if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {
-                let reason = format!("signal {signal} stopped the lane's run");
-                let (judge, stopped) = (run.judge, Outcome::Incomplete);
-                return Ok(Some(Verdict::ended(judge, stopped, "interrupted", &reason)));
+                return Ok(Some(format!("signal {signal} stopped the lane's run")));
             }
         }
         let tree = copy.tree();
@@ -368,7 +405,8 @@ impl Arm for Workspace {
 
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
         let tests = tests(run)?;
-        let copy = Scratch::new(run.top, run.environ, run.commit)?;
-        closing(rerun(run, &copy, &tests), copy.close())
+        Scratch::within(run.top, run.environ, run.commit, |copy| {
+            rerun(run, copy, &tests)
+        })
     }
 }

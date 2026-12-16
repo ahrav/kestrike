@@ -17,8 +17,8 @@ use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read};
 use super::pointer_links::{
-    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, UNCHECKED, check, judge, linked, record, reference,
-    text, texts,
+    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, check, judge, linked, record,
+    reference, text, texts,
 };
 use super::pointer_sides::{Tree, plain};
 use super::report::{Refusal, TOOL};
@@ -82,29 +82,42 @@ fn row_gap(
         _ => None,
     };
     let reason = if named.ledger != ledger.path {
-        format!("its judge names the ledger {}, not its own", named.ledger)
+        Some(format!(
+            "its judge names the ledger {}, not its own",
+            named.ledger
+        ))
     } else if named.row != id {
-        format!("its judge names the row {}, not itself", named.row)
+        Some(format!("its judge names the row {}, not itself", named.row))
     } else if let Some(project) = unfiled {
-        format!("its judge names the project file {project}, which is no file of the tree")
-    } else if let Some(linked) = named.record() {
-        let held = match record(catalog, linked)? {
-            Some(Value::Object(held)) => text(held, "job"),
-            _ => None,
-        };
-        if held != Some(job) {
-            format!("{CATALOG} holds no record {linked} of the job {job}, which its judge names")
-        } else if ![WORKSPACE, QUINT].contains(&job) {
-            format!("the rule reads no link of a row to a record of the job {job}")
-        } else {
-            return Ok(None);
-        }
-    } else if job != WORKSPACE {
-        format!("its judge selects exact tests, which the rule reads for the job {WORKSPACE} alone")
+        Some(format!(
+            "its judge names the project file {project}, which is no file of the tree"
+        ))
     } else {
-        return Ok(None);
+        match named.selection {
+            Selection::Record(linked) => {
+                let held = match record(catalog, linked)? {
+                    Some(Value::Object(held)) => text(held, "job"),
+                    _ => None,
+                };
+                if held != Some(job) {
+                    Some(format!(
+                        "{CATALOG} holds no record {linked} of the job {job}, which its judge names"
+                    ))
+                } else if ![WORKSPACE, QUINT].contains(&job) {
+                    Some(format!(
+                        "the rule reads no link of a row to a record of the job {job}"
+                    ))
+                } else {
+                    None
+                }
+            }
+            Selection::Exact { .. } if job != WORKSPACE => Some(format!(
+                "its judge selects exact tests, which the rule reads for the job {WORKSPACE} alone"
+            )),
+            Selection::Exact { .. } => None,
+        }
     };
-    Ok(Some(Gap::Refused(LINK, reason)))
+    Ok(reason.map(|reason| Gap::Refused(LINK, reason)))
 }
 
 /// `quint_target_gap` says why the target of a property that links a Quint record does not

@@ -9,7 +9,7 @@ use super::records::records_of;
 use crate::json::{Object, Text, Value};
 
 /// The forms of a row's judge.
-pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that opens with no `-`";
+pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that opens with no `-` and each test an id of `[A-Za-z0-9_:]` named once";
 /// The words every judge opens with.
 const OPENING: [&str; 3] = ["scripts/tool.sh", "verify-receipts", "row"];
 /// The opening of an `intent.ref` that links a property to a record.
@@ -114,11 +114,19 @@ impl<'a> Judge<'a> {
             let named = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
             !word.is_empty() && !word.starts_with('-') && word.chars().all(named)
         };
-        let words = self.words();
-        let values = words[OPENING.len()..].chunks(2).map(|pair| pair[1]);
+        let mut values = vec![self.ledger, self.row, self.job];
+        values.extend(self.project);
         let tests = match &self.selection {
-            Selection::Record(_) => true,
-            Selection::Exact { tests, .. } => {
+            Selection::Record(record) => {
+                values.push(record);
+                true
+            }
+            Selection::Exact {
+                package,
+                target,
+                tests,
+            } => {
+                values.extend([*package, *target]);
                 let once = |at: usize| !tests[..at].contains(&tests[at]);
                 !tests.is_empty()
                     && tests.iter().all(|test| of(test, "_:"))

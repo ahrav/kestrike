@@ -67,6 +67,8 @@ const OTHER_JOB: &str = "e-ledger-one";
 const ASSUMES: &str = "e-assumes-the-interpreter";
 const ASSUMES_NONE: &str = "e-assumes-no-record";
 const ASSUMES_PROVED: &str = "e-assumes-while-proved";
+const ASSUMES_TEXT: &str = "e-assumes-in-a-text";
+const NO_PROJECT: &str = "e-names-a-project-no-commit-holds";
 const NO_MUTANT: &str = "e-holds-no-mutant";
 const NAMED: &str = "e-names-its-project";
 const UNFROZEN: &str = "e-names-an-unfrozen-project";
@@ -97,9 +99,10 @@ const PROJECTS: [(&str, &str); 3] = [
 
 /// `ledger` is the fixture's ledger with `mutant` as each row's old and new text: two rows on
 /// records of the workspace lane, two on exact tests of the library target, one on a record of
-/// another job, three that assume a record, one whose mutant holds no expected text, two
-/// whose judge names its project file, one whose statement file no commit holds, one of a lane
-/// no arm serves, and one whose judge holds a word that is none of the form.
+/// another job, three that assume a record and one whose assumptions are a text, one whose
+/// mutant holds no expected text, two whose judge names its project file and one that names a
+/// project file no commit holds, one whose statement file no commit holds, one of a lane no
+/// arm serves, and one whose judge holds a word that is none of the form.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -120,6 +123,8 @@ fn ledger(mutant: [&str; 2]) -> String {
         assumes(ASSUMES, "sampled", ASSUMED),
         assumes(ASSUMES_NONE, "sampled", UNRESOLVED),
         assumes(ASSUMES_PROVED, "proved", ASSUMED),
+        assumes(ASSUMES_TEXT, "sampled", r#""one caller""#),
+        plain(NO_PROJECT, project(NO_PROJECT, "verification/none.yaml")),
         plain(NO_MUTANT, record(NO_MUTANT, "unit-one"))
             .replace(r#""expect": "the counter moved by 2""#, r#""expect": """#),
         plain(NAMED, project(NAMED, PROJECTS[1].0)),
@@ -133,22 +138,24 @@ fn ledger(mutant: [&str; 2]) -> String {
 
 /// The stand-in of the lane's recipe, behind the declarations the verifier reads from the lane
 /// script. Started as the lane, it requires a clean worktree in a directory `tree` of a scratch
-/// copy under the temporary directory, the home directory and the evidence directory beside
-/// it, the workflow's count of Cargo's jobs and no step summary, and writes the recorded
-/// evidence; with `ROW_STANDIN=interrupt` it sends SIGTERM to the command that started the
-/// lane's step, the parent of the `timeout` that runs this script, and waits to be stopped;
-/// with `ROW_STANDIN=trace` it leaves a file in the receipts' directory, so a case that holds
-/// that directory to its one receipt shows that the lane did not run.
+/// copy under the case's temporary directory, the home directory, the evidence directory and
+/// a temporary directory of its own beside it, the workflow's count of Cargo's jobs and no
+/// step summary, and writes the recorded evidence; with `ROW_STANDIN=interrupt` it sends
+/// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
+/// this script, and waits to be stopped; with `ROW_STANDIN=trace` it leaves a file in the
+/// receipts' directory, so a case that holds that directory to its one receipt shows that the
+/// lane did not run.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
-  workspace:trace) : > "${TMPDIR%/tmp}/out/the-lane-ran" ;;
+  workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:interrupt)
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
     sleep 600 ;;
   workspace:*)
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
-    case "${PWD%/tree}" in "$(cd "$TMPDIR" && pwd -P)"/verify-receipts-row-*) ;; *) exit 1 ;; esac
+    [ "$TMPDIR" = "${PWD%/tree}/tmp" ] && [ -d "$TMPDIR" ] || exit 1
+    case "$PWD" in */tmp/verify-receipts-row-*/tree) ;; *) exit 1 ;; esac
     [ "${CARGO_BUILD_JOBS-}" = 2 ] && [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
     [ -z "$(git status --porcelain)" ] || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/ ;;
@@ -156,12 +163,19 @@ esac
 "#;
 
 /// The stand-in Git: Git itself, behind a SIGTERM to the command that starts it where
-/// `ROW_STANDIN=interrupt-copy` and the call adds a worktree.
+/// `ROW_STANDIN=interrupt-copy` and the call adds a worktree; with `ROW_STANDIN=spoil-copy`
+/// it leaves a file in the worktree it added.
 const GIT: &str = r#"#!/bin/sh
+git=$(PATH=/usr/bin:/bin command -v git)
 case "${ROW_STANDIN-}: $* " in
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
+  spoil-copy:*" worktree add "*)
+    "$git" "$@" || exit
+    eval "place=\${$(($# - 1))}"
+    : > "$place/stray.txt"
+    exit 0 ;;
 esac
-exec "$(PATH=/usr/bin:/bin command -v git)" "$@"
+exec "$git" "$@"
 "#;
 
 /// The stand-in Cargo: its version, the one package of the working directory's tree, and a
@@ -190,7 +204,9 @@ esac
 /// another text, the row's text standing in a line the harness prints around a failure; 4
 /// fails the second unit's test with another text and the first with the row's text beside
 /// the target's absolute path; 5 sends SIGTERM to the reproducer and waits; 6 fails the first
-/// unit's test with the row's text and leaves a file in the tree.
+/// unit's test with the row's text and leaves a file in the tree; 8 fails it with the row's
+/// text beside a path outside the copy; 9 fails it with a tab in the row's line; 10 fails
+/// every test with the row's text. The stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -216,6 +232,9 @@ case "$step:$id" in
   4:unit::one) failed "the counter moved by 2 in $PWD/src/lib.rs" ;;
   5:*) kill -TERM "$PPID"; sleep 600 ;;
   6:unit::one) : > ../../stray.txt; failed "the counter moved by 2" ;;
+  8:unit::one) failed "the counter moved by 2 in /outside/the/copy.rs" ;;
+  9:unit::one) failed "$(printf 'the counter moved by 2\tat step 9')" ;;
+  10:*) failed "the counter moved by 2" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -273,7 +292,7 @@ struct Case {
     /// Whether `EVIDENCE` names the evidence directory; without it the command runs the lane.
     stored: bool,
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
-    /// where not empty.
+    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -474,23 +493,26 @@ fn ran(case: &Case) -> Ran {
     let search = format!("{}/bin:/usr/bin:/bin", path(&work));
     let mut environ: Vec<(OsString, OsString)> = vec![
         ("PATH".into(), search.into()),
-        ("HOME".into(), home.into()),
+        ("HOME".into(), home.clone().into()),
         ("TMPDIR".into(), tmp.clone().into()),
         ("GITHUB_STEP_SUMMARY".into(), work.join("summary.md").into()),
     ];
     if case.stored {
         environ.push(("EVIDENCE".into(), directory.clone().into()));
     }
-    if !case.standin.is_empty() {
+    if case.standin == "empty-evidence" {
+        environ.push(("EVIDENCE".into(), OsString::new()));
+    } else if !case.standin.is_empty() {
         environ.push(("ROW_STANDIN".into(), case.standin.into()));
     }
     let index = || fs::read(git_directory.join("index")).expect("the index reads");
-    let before = (snapshot(&top), snapshot(&work), index());
+    let stands = || (snapshot(&top), snapshot(&work), snapshot(&home), index());
+    let before = stands();
     let (code, stdout, stderr) = CommandLine.run(&top, &args, &environ);
-    let after = (snapshot(&top), snapshot(&work), index());
+    let after = stands();
     assert!(
         before == after,
-        "{}: the run changed the checkout, its index or the evidence",
+        "{}: the run changed the checkout, its index, the evidence or the home directory",
         case.name
     );
     let listed = git(&top, &["worktree", "list", "--porcelain"]).expect("the worktrees list");
@@ -682,6 +704,10 @@ const CASES: &[Case] = &[
     Case { name: "an exact test with no ok outcome",
         shows: "RW1: exit 0 on a test the run did not pass; exit 1",
         row: GUEST, exit: 1, said: "replay lib: workspace missing-result: guest::binds has no ok outcome", leaves: "mismatch", ..GOOD },
+    Case { name: "an exact test that failed in the lane's run",
+        shows: "the selection: an exact test is held to the rule of a record's test, so its failure is exit 1 behind the passed-over refusals, as the record's is",
+        evidence: FAILED, judged: true, row: UNITS, exit: 1,
+        said: "replay lib: workspace missing-result: unit::one has no ok outcome", leaves: "mismatch", ..GOOD },
     Case { name: "a record's test with no ok outcome behind passed-over refusals",
         shows: "RW1: exit 0 on a record the run refused; the refused selection and the failed raw run are passed over; exit 1",
         evidence: FAILED, judged: true, exit: 1,
@@ -725,7 +751,7 @@ const CASES: &[Case] = &[
     Case { name: "a judge that differs from the command's words",
         shows: "exit 2 for a command that names another record than the row's judge",
         words: &["row", "--ledger", LEDGER, "--row", ONE, "--job", "workspace", "--record", "unit-two"],
-        said: "the judge of the row e-unit-one-holds differs from the command's words", ..REFUSED },
+        said: "the judge of the row e-unit-one-holds is `scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one`, not the command's words", ..REFUSED },
     Case { name: "a file that is no verification ledger",
         shows: "exit 2 for a ledger argument that names another file",
         words: &["row", "--ledger", STATEMENT, "--row", ONE, "--job", "workspace", "--record", "unit-one"],
@@ -735,7 +761,34 @@ const CASES: &[Case] = &[
         row: UNTRACKED, said: "verification/e/later.md is no regular file of the judged commit", ..REFUSED },
     Case { name: "a judge that is none of the form",
         shows: "exit 2 for a row whose judge the pointer rule refuses, told apart from other words",
-        row: FORMLESS, said: "the judge of the row e-holds-a-judge-of-no-form is not `scripts/tool.sh verify-receipts row", ..REFUSED },
+        words: &["row", "--ledger", LEDGER, "--row", FORMLESS, "--job", "workspace", "--record", "unit-one"],
+        said: "the judge of the row e-holds-a-judge-of-no-form is not `scripts/tool.sh verify-receipts row", ..REFUSED },
+    Case { name: "words that are none of the form",
+        shows: "exit 2 ahead of any read for words that no judge may hold",
+        row: FORMLESS, receipt: "", said: "the command's words are not `scripts/tool.sh verify-receipts row", ..REFUSED },
+    Case { name: "a word that is an absolute path",
+        shows: "equal keys: exit 2 ahead of any read for a word that a second checkout would hold under another name",
+        words: &["row", "--ledger", LEDGER, "--row", ONE, "--job", "workspace", "--record", "/unit-one"], receipt: "",
+        said: "the command's words hold an absolute path, /unit-one", ..REFUSED },
+    Case { name: "a job given twice",
+        shows: "exit 2 for a shared option given twice: the last is not taken for the judge's",
+        words: &["{judge}", "--job", "workspace"], receipt: "", said: "row takes --job once", ..REFUSED },
+    Case { name: "a receipt named twice",
+        shows: "exit 2 for two receipts, so no stale file stays at the first place",
+        words: &["{judge}", "--receipt", "a.json", "--receipt", "b.json"], receipt: "",
+        said: "row takes --receipt once", ..REFUSED },
+    Case { name: "an evidence variable that is set and empty",
+        shows: "exit 2 for an empty EVIDENCE, which would start the lane's whole run unasked",
+        stored: false, standin: "empty-evidence", receipt: "", said: "EVIDENCE is set and names no directory", ..REFUSED },
+    Case { name: "a project file that no commit holds",
+        shows: "exit 2 in the live mode for a judge whose project file the judged commit lacks",
+        row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
+    Case { name: "assumptions that are no list",
+        shows: "an assumed record: assumptions of another form are refused, not read as none",
+        row: ASSUMES_TEXT, said: "the assumptions of the row e-assumes-in-a-text are no list of texts", ..REFUSED },
+    Case { name: "a mutant of two lines",
+        shows: "the mutant: one line; exit 2 for an old text that holds a line feed",
+        mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "a mutant is one line", ..REFUSED },
     Case { name: "a lane no arm serves",
         shows: "exit 2 for a job with no arm: no fallback judge",
         row: OTHER_ARM, said: "no arm of row serves the job loom", ..REFUSED },
@@ -755,7 +808,7 @@ const CASES: &[Case] = &[
         words: &["{judge}", "--package", "replay"], receipt: "", said: "row takes one selection", ..REFUSED },
     Case { name: "an empty receipt path",
         shows: "exit 2 for a receipt asked for at no place, not a verdict without its receipt",
-        words: &["{judge}", "--receipt", ""], receipt: "", said: "--receipt names no file", ..REFUSED },
+        words: &["{judge}", "--receipt", ""], receipt: "", said: "row takes --receipt once, with the path of a file", ..REFUSED },
     Case { name: "a catalog the admission refuses",
         shows: "exit 2 for a catalog the admission refuses",
         committed: BASELINE, said: "the admission refuses the catalog: baseline-mismatch", ..REFUSED },
@@ -833,6 +886,10 @@ const SCRATCH: &[Case] = &[
         shows: "RW3: a mutant receipt from an unapplied line",
         mutant: ["fetch_add(9, Ordering::Relaxed)", NEW],
         said: "the mutant's old text stands 0 times in crates/replay/src/lib.rs, not once", ..UNJUDGED },
+    Case { name: "an unapplied mutant with no stored lane run",
+        shows: "RW3: an unapplied line is refused ahead of the lane's run, which would leave its trace",
+        mutant: ["fetch_add(9, Ordering::Relaxed)", NEW], stored: false, standin: "trace",
+        said: "the mutant's old text stands 0 times in crates/replay/src/lib.rs, not once", ..UNJUDGED },
     Case { name: "an ambiguous mutant",
         shows: "RW3: a mutant receipt from an ambiguous line",
         mutant: ["Ordering", "Ordered"],
@@ -867,6 +924,24 @@ const SCRATCH: &[Case] = &[
         shows: "RW3: a mutant receipt where the copy differs from the commit in another file than the target",
         mutant: [OLD, "fetch_add(6, Ordering::Relaxed)"],
         said: "the scratch copy differs from the judged commit at stray.txt, beside crates/replay/src/lib.rs", ..UNJUDGED },
+    Case { name: "a rejection whose line names a place outside the copy",
+        shows: "RW2: a detail with an absolute path, which a second run would hold under another name; exit 2",
+        mutant: [OLD, "fetch_add(8, Ordering::Relaxed)"], said: "no receipt's key holds an absolute path", ..UNJUDGED },
+    Case { name: "such a rejection with no receipt asked for",
+        shows: "the exit does not turn on the receipt: the same detail is exit 2 without one",
+        mutant: [OLD, "fetch_add(8, Ordering::Relaxed)"], receipt: "",
+        said: "no receipt's key holds an absolute path", ..UNJUDGED },
+    Case { name: "a rejection whose line holds a control character",
+        shows: "the detail is one line: a control character of the test's line reads as a space",
+        mutant: [OLD, "fetch_add(9, Ordering::Relaxed)"],
+        said: "unit::one FAILED: the counter moved by 2 at step 9", ..REJECTED },
+    Case { name: "two tests that reject the mutant",
+        shows: "the mutant: the tests are rerun in the selection's order, and the run ends at the first that rejects",
+        row: UNITS, mutant: [OLD, "fetch_add(10, Ordering::Relaxed)"],
+        said: "unit::two FAILED: the counter moved by 2", ..REJECTED },
+    Case { name: "a scratch copy that differs from the commit",
+        shows: "one full commit: a copy that holds a file the commit lacks is no copy; exit 2, and the copy is removed",
+        stored: false, standin: "spoil-copy", said: "no scratch copy: it differs from {head} at stray.txt", ..REFUSED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

@@ -161,8 +161,10 @@ fn a_path_below_the_top_has_one_spelling() {
 
 /// With `--ledger` in the option table, `--l` names two options and is refused, where it named
 /// `--lanes` before; every longer abbreviation reads as it did, and `--le` reads the new option,
-/// which keeps each of its values in order and belongs to `admit` and `row` alone. An option
-/// of `row` alone is refused on each other command, and `row` refuses an option of another.
+/// which keeps each of its values in order and belongs to `admit` and `row` alone. The options
+/// of `row` change two more abbreviations on every command: `--rec`, which named `--receipt`,
+/// and `--m`, which named `--module`, each name two options and are refused. An option of
+/// `row` alone is refused on each other command, and `row` refuses an option of another.
 #[test]
 fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
     let parsed = |words: &[&str]| {
@@ -197,6 +199,14 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
         (
             &["admit", "--ledger"],
             "argument --ledger: expected one argument",
+        ),
+        (
+            &["gate", "--rec", "x"],
+            "ambiguous option: --rec could match --receipt, --record",
+        ),
+        (
+            &["gate", "--m", "x"],
+            "ambiguous option: --m could match --module, --mutant",
         ),
         (&["admit", "--row", "x"], "--row is an option of row alone"),
         (
