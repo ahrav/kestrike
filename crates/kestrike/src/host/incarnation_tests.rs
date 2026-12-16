@@ -1216,7 +1216,8 @@ fn held_load(short: Short) -> (Ran, usize, ShardRecord) {
 
 /// The rule of FALLBACK-PAIRED over an incarnation's end: a bring-up that ended short of `Live` carries the outcome
 /// of its one fallback, and no other end carries one. `short` says the bring-up ended short.
-fn paired(short: bool, fallback: Option<&Fell>) -> Result<(), &'static str> {
+/// `fallback` is the outcome the driver reports, or an effect of the fallback read from the records.
+fn paired<F>(short: bool, fallback: Option<F>) -> Result<(), &'static str> {
     match (short, fallback) {
         (true, None) => Err("a bring-up short of Live reached no fall_back"),
         (false, Some(_)) => Err("a fall_back ran behind no bring-up short of Live"),
@@ -1246,6 +1247,9 @@ fn a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back()
         (3, 5, None),
         "the seed, the restart's bump and the fallback's one clear"
     );
+    // A drop verdict clears the checkpoint, so `cleared` serves as evidence of the fallback.
+    let cleared = record.checkpoint.is_none().then_some(());
+    assert_eq!(paired(ran.events.contains(&"short"), cleared), Ok(()));
     let cause = Cause::Open(OpenReason::Caused(
         LoadRefusal::StaleWrite,
         LoadCause::Saved,
@@ -1465,11 +1469,12 @@ fn control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule() {
         panic!("the bring-up returns its owner");
     };
     assert!(teardown(&gate, *owner, ticks, u64::MAX).is_ok());
+    // The shard still names the checkpoint that a drop verdict would clear.
+    let cleared = shard_now(&world.store).checkpoint.is_none().then_some(());
     assert_eq!(
-        paired(short, None),
+        paired(short, cleared),
         Err("a bring-up short of Live reached no fall_back")
     );
-    assert!(shard_now(&world.store).checkpoint.is_some());
 }
 
 /// The inputs of the builders `mask` names, in the order capture policy, roll cap, request intake and status
