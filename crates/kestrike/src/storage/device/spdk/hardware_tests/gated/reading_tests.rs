@@ -37,12 +37,12 @@ use super::reading::{
     Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, observed, replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::storage::device::sim::{Fault as DeviceFault, SimControl};
+use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
 use crate::storage::{
-    CommandToken, DeviceRange, DeviceStatus, Disk, Operation, PoolKind, RefusalReason,
-    SubmitRefusal,
+    CommandToken, DeviceRange, DeviceStatus, Disk, Operation, PoolKind, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 
 const UNIT: u64 = PIECE as u64;
@@ -1849,12 +1849,8 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
         control.tick(u32::MAX);
     };
     let mut into = Box::new([0_u8; PIECE]);
-    let mut driven = Driven {
-        disk: &mut disk,
-        arena: &arena,
-        turn: &turn,
-        outstanding: false,
-    };
+    // SAFETY: the attached driver holds no command, and nothing but the value submits to it while it lives.
+    let mut driven = unsafe { Driven::over(&mut disk, &arena, &turn) };
     assert_eq!(driven.read(2 * UNIT, &mut into), Ok(PIECE));
     assert_eq!(into[..], unit[..], "the device's unit");
     control.refuse_next(SubmitRefusal {
@@ -1871,12 +1867,8 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
     assert!(driven.read(512, &mut into).is_err(), "a start off a unit");
     let (mut odd, odd_control) = crate::storage::device::sim::sim(config_for(42));
     odd_control.set_block_size(8192);
-    let mut blocked = Driven {
-        disk: &mut odd,
-        arena: &arena,
-        turn: &turn,
-        outstanding: false,
-    };
+    // SAFETY: the driver holds no command, and the value submits none to a device of these blocks.
+    let mut blocked = unsafe { Driven::over(&mut odd, &arena, &turn) };
     let blocks = blocked.read(0, &mut into).unwrap_err();
     assert!(
         blocks.contains("8192-byte blocks reads no whole piece"),
@@ -1884,12 +1876,9 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
     );
     assert_eq!(free(), before, "each ended read returned its buffer");
     let unwinding = || panic!("a turn that unwinds");
-    let mut driven = Driven {
-        disk: &mut disk,
-        arena: &arena,
-        turn: &unwinding,
-        outstanding: false,
-    };
+    // SAFETY: each earlier read ended at its picked completion, so the driver holds no command. Behind the
+    // read that unwinds, the case submits nothing to the driver and proves its stop ahead of the arena's drop.
+    let mut driven = unsafe { Driven::over(&mut disk, &arena, &unwinding) };
     let read = std::panic::AssertUnwindSafe(|| driven.read(2 * UNIT, &mut into));
     assert!(std::panic::catch_unwind(read).is_err(), "the turn unwound");
     assert_eq!(control.outstanding(), 1, "the read is outstanding");
@@ -1905,6 +1894,8 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
         reads,
         "no read behind the unwound one"
     );
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     let (mut busy, busy_control) = attached(config_for(43));
     let pool = arena_with(1, 1);
     let other = pool.acquire(PoolKind::ReadResponse).unwrap();
@@ -1913,17 +1904,28 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
     // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the last pick.
     unsafe { busy.submit_read(CommandToken::from_raw(9), range, memory) }.unwrap();
     let ticking = || busy_control.tick(u32::MAX);
-    let mut driven = Driven {
-        disk: &mut busy,
-        arena: &pool,
-        turn: &ticking,
-        outstanding: false,
-    };
+    // SAFETY: the driver's one command holds another token than the reading's. Behind the read that unwinds,
+    // the case submits nothing to the driver and proves its stop ahead of the arena's drop.
+    let mut driven = unsafe { Driven::over(&mut busy, &pool, &ticking) };
     let read = std::panic::AssertUnwindSafe(|| driven.read(2 * UNIT, &mut into));
     let unwound = std::panic::catch_unwind(read).unwrap_err();
     let said = unwound.downcast_ref::<&str>().copied().unwrap_or_default();
     assert!(
         said.contains("a command the reading did not submit"),
         "{said}"
+    );
+    busy_control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(busy.quiesce(), QuiesceStatus::Stopped);
+    // The owner's adapter ends the process where a read through its driver unwinds, so nothing submits to that
+    // driver behind such a read and its arena is never unmapped under the read's buffer.
+    let source = include_str!("reading.rs");
+    let wrap = &source[source.find("\n    fn wrap(").unwrap()..];
+    let wrap = &wrap[..wrap.find("\n    }\n").unwrap()];
+    let guard = wrap.find("let guard = AbortOnUnwind;");
+    let reading = wrap.find("taken(&owed.dir");
+    let ended = wrap.find("drop(guard);");
+    assert!(
+        guard.is_some() && guard < reading && reading < ended,
+        "the reading stands under the guard: {wrap}"
     );
 }

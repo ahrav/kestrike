@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::super::AbortOnUnwind;
 use super::super::cell::binding::Host;
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
@@ -905,14 +906,36 @@ pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
 }
 
 /// The driver a start's owner attached, read one unit a call into a maintenance buffer of the tenure's arena.
-/// `disk` has no command outstanding when the first read begins, and `turn` runs between two looks for a
-/// read's completion. `outstanding` is set while a read's command is with the device: a read that unwound
-/// leaves it set, and every later read is refused.
+/// `turn` runs between two looks for a read's completion. `outstanding` is set while a read's command is with
+/// the device: a read that unwound leaves it set, and every later read through the value is refused.
 pub(crate) struct Driven<'d, D> {
-    pub(crate) disk: &'d mut D,
-    pub(crate) arena: &'d BufferArena<TestPlatform>,
-    pub(crate) turn: &'d dyn Fn(),
-    pub(crate) outstanding: bool,
+    disk: &'d mut D,
+    arena: &'d BufferArena<TestPlatform>,
+    turn: &'d dyn Fn(),
+    outstanding: bool,
+}
+
+impl<'d, D: Disk> Driven<'d, D> {
+    /// `over` is the reading's medium over `disk`, which the value has alone while it lives.
+    ///
+    /// # Safety
+    ///
+    /// `disk` holds no outstanding command under token 0, the token of every read through the value; a command
+    /// it holds under another token ends the read that picks its completion by a panic. Behind a read through
+    /// the value that unwound, the caller submits nothing to `disk`, and keeps the arena's memory mapped until
+    /// the process ends or a stop of the driver is proven: the device may still write that read's buffer.
+    pub(crate) unsafe fn over(
+        disk: &'d mut D,
+        arena: &'d BufferArena<TestPlatform>,
+        turn: &'d dyn Fn(),
+    ) -> Self {
+        Self {
+            disk,
+            arena,
+            turn,
+            outstanding: false,
+        }
+    }
 }
 
 impl<D: Disk> Medium for Driven<'_, D> {
@@ -948,10 +971,11 @@ impl<D: Disk> Medium for Driven<'_, D> {
         // SAFETY: `memory` is a prefix of `buffer`, an arena buffer that stays out of its pool until the submit
         // is refused or the read's completion is picked, so its bytes stay mapped, and this function forms no
         // reference to them before that pick. `range` and `memory` are both one piece, a multiple of the
-        // device's block size by the check above. Token 0 is the driver's one outstanding token: the caller
-        // hands over a driver with no command outstanding, each read ends at its picked completion, ahead of
-        // the next submit and of the driver's return to its caller, and a read that unwound ahead of that pick
-        // leaves `outstanding` set, which refuses every later read.
+        // device's block size by the check above. Token 0 is unique among the driver's outstanding tokens: the
+        // caller of [`Driven::over`] hands over a driver that holds none under it, each read ends at its picked
+        // completion, ahead of the next submit and of the driver's return to its caller, and a read that
+        // unwound ahead of that pick leaves `outstanding` set, which refuses every later read through this
+        // value, while that caller submits nothing to the driver behind it.
         let submitted = unsafe { self.disk.submit_read(token, range, memory) };
         if let Err(refusal) = submitted {
             self.outstanding = false;
@@ -985,7 +1009,8 @@ impl<D: Disk> Medium for Driven<'_, D> {
 /// The gated owner's adapter for a tenure that owes a reading. It reads through the first driver its inner
 /// adapter hands out, ahead of handing that driver to the cache, and gives every driver on and back unchanged.
 /// The inner adapter hands out a driver with no command outstanding, as the rig's does: [`Driven`] reads on
-/// that ground.
+/// that ground. A reading that unwinds ends the process: a read may then be with the device, so no caller
+/// that contains the unwind may submit to that driver again or let the arena's memory go.
 ///
 /// The hand-over stands ahead of the tenure's fence. The device adapter's driver starts under the medium
 /// gate and refuses every read until its fence's gate pass, so on a cell each read here is refused, the
@@ -1034,15 +1059,16 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         let mut capped = self.inner.wrap(capped, pair);
         if let Some(owed) = self.owed.take() {
             let read = |settled: &[Judged]| {
-                let mut driven = Driven {
-                    disk: &mut capped,
-                    arena: self.arena,
-                    turn: &*owed.turn,
-                    outstanding: false,
-                };
+                // SAFETY: The inner adapter hands out a driver with no command outstanding, and this reading has
+                // it alone until `wrap` returns. `guard` ends the process where the reading unwinds, so nothing
+                // submits to the driver behind a read that unwound, and the arena stays mapped while the
+                // process lives.
+                let mut driven = unsafe { Driven::over(&mut capped, self.arena, &*owed.turn) };
                 observed(&mut driven, settled)
             };
+            let guard = AbortOnUnwind;
             told_of(&taken(&owed.dir, &owed.by, Road::Attach, read));
+            drop(guard);
         }
         capped
     }
