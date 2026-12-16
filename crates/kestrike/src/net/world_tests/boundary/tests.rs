@@ -324,15 +324,16 @@ fn restart_ran(
 /// and the restore judgment. The look-up's turn is given only where a turn
 /// of that step behind the relaunch's and ahead of the look-up's own, a
 /// turn on which the step stayed, collected client 0's GET as complete:
-/// the step collects a GET on one turn and advances on a later one. The
-/// warm-load state keeps its index of the next key across the relaunch:
-/// after an earlier step ran the look-up through every published key for
-/// the closed tenure, the `look-up` step behind the relaunch finds no key
-/// left and advances with no GET, and its turn is `None`. A step that
-/// recorded a failure advances too, so a turn alone shows neither a
-/// started successor nor a passed judgment: [`tabled`] refuses a run with
-/// a first failure. A step that the script lacks or that never advanced
-/// gives `None`.
+/// a GET that passes the read check is collected on a turn on which the
+/// step stays, and the step advances on a later one. The warm-load state
+/// keeps its index of the next key across the relaunch: after an earlier
+/// step ran the look-up through every published key while the first
+/// tenure lived, the `look-up` step behind the relaunch finds no key left
+/// and advances with no GET, and its turn is `None`. A step that recorded
+/// a failure advances too, so a turn alone shows neither a started
+/// successor nor a passed judgment: [`tabled`] refuses a run with a first
+/// failure. A step that the script lacks or that never advanced gives
+/// `None`.
 fn premise_turns(ran: &Ran, script: &[super::super::Step]) -> [Option<usize>; 3] {
     let turns = &ran.report.turns;
     let step = |name: &str| Some(script.iter().position(|step| step.name == name)? as u32);
@@ -494,9 +495,9 @@ fn contained<T>(label: &str, run: impl FnOnce() -> Result<T, String>) -> Result<
 /// ([`restart_run`]). An unplanted case runs the standing run under the
 /// catalog's own plan, which `collision_plan(true)` builds. A run that
 /// panics is its form's failure under that form's label ([`contained`]),
-/// so it hides no failure of the other form; a panic of the payload's
-/// destructor escapes the containment, and the simulation worker's case
-/// then reports `panicked` alone.
+/// so it hides no failure of the other form; a panic of the caught
+/// payload's destructor escapes the containment, and the simulation
+/// worker's case then reports `panicked` alone.
 fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<String>, String> {
     let planted = super::super::Plan {
         plant,
@@ -521,8 +522,9 @@ fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<
 /// its own: the standing run's begins with `root {root}: ` and the restart
 /// run's with `root {root} behind a restart: `. A run that panicked errs
 /// as its form's failure, `panicked at` and the panic's identity behind
-/// its label; a panic of the payload's destructor escapes the containment,
-/// and the simulation worker's case then reports `panicked` alone.
+/// its label; a panic of the caught payload's destructor escapes the
+/// containment, and the simulation worker's case then reports `panicked`
+/// alone.
 #[allow(
     dead_code,
     reason = "its one caller, the simulation worker's case `a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`, builds in the `sim_worker` target alone"
