@@ -17,7 +17,7 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::{Left, NODE_POLL, marked};
+use super::measure::{CONTROLLERS, Left, MODEL_OR_PAIR, NODE_POLL, Unlocated, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
@@ -155,6 +155,27 @@ impl Host {
         (self.0.resolve(serial))
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
+    }
+
+    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {
+        let expected = self.0.controller_identity();
+        Some((expected.model, expected.pci))
+    }
+
+    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.0.resolve(serial).map(Resolved).map_err(|error| {
+            let unread = match &error {
+                IdentityError::NotFound => Some(CONTROLLERS),
+                IdentityError::NotEbs => Some(MODEL_OR_PAIR),
+                IdentityError::Attribute(name) => Some(*name),
+                _ => None,
+            };
+            Unlocated {
+                answer: format!("{error:?}"),
+                absent: matches!(error, IdentityError::Namespaces(0)),
+                unread: unread.map(str::to_owned),
+            }
+        })
     }
 
     fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
@@ -960,7 +981,7 @@ impl<'r> Restoring<'r> {
 
     fn end(&self) -> (Instant, Duration) {
         let opened = || {
-            let (now, within) = (self.kernel.now(), (self.left)());
+            let (now, within) = (self.kernel.now(), self.left.remaining());
             let end = (now.checked_add(within).unwrap_or(now), within);
             self.end.set(Some(end));
             end

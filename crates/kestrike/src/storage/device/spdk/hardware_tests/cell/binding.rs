@@ -17,7 +17,7 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::{Left, NODE_POLL, marked};
+use super::measure::{Left, MODEL, NODE_POLL, PAIR, Unlocated, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
@@ -155,11 +155,39 @@ impl Host {
             .map_err(|error| format!("{error:?}"))
     }
 
+    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {
+        None
+    }
+
+    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.0
+            .resolve(&DeviceRequest::ebs(serial))
+            .map(Resolved)
+            .map_err(unlocated)
+    }
+
     fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
         match self.0.resolve(&DeviceRequest::ebs(serial)) {
             Err(IdentityError::NotFound) => Ok(None),
             found => found.map(|controller| Some(Resolved(controller))),
         }
+    }
+}
+
+fn unlocated(error: IdentityError) -> Unlocated {
+    let unread = match &error {
+        IdentityError::Attribute(name) => Some(*name),
+        IdentityError::KindModel { read: None, .. } => Some(MODEL),
+        IdentityError::KindPci { read: None, .. } => Some(PAIR),
+        _ => None,
+    };
+    Unlocated {
+        answer: format!("{error:?}"),
+        absent: matches!(
+            error,
+            IdentityError::NotFound | IdentityError::Namespaces(0)
+        ),
+        unread: unread.map(str::to_owned),
     }
 }
 
@@ -1037,7 +1065,7 @@ impl<'r> Restoring<'r> {
 
     fn end(&self) -> (Instant, Duration) {
         let opened = || {
-            let (now, within) = (self.kernel.now(), (self.left)());
+            let (now, within) = (self.kernel.now(), self.left.remaining());
             let end = (now.checked_add(within).unwrap_or(now), within);
             self.end.set(Some(end));
             end
