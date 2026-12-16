@@ -2789,6 +2789,8 @@ fn a_block_import_beside_a_callable_keeps_or_reports_its_uses() {
         assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
         assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
     }
+    let renamed = "fn send(rule: &'static str) { Violation { rule }; }\nmod wire { pub mod relay {} }\npub fn run() { use wire::relay as send; send(\"real\"); }";
+    assert_ast_refusal(&ast_scan(renamed), "an import can rebind send");
 }
 
 /// A nested block's same-named import under an undecided `cfg` predicate

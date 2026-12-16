@@ -2314,8 +2314,13 @@ impl Index {
             Some(Binding::Undetermined(id, _)) => *id,
             Some(Binding::Rule(..)) => None,
             None => {
-                if renamed {
+                // A renamed import can bind its alias in the type namespace
+                // alone, where a call of the name reaches the module's
+                // helper, so a callable spelling stays undetermined.
+                if renamed && rule_name(&bound) {
                     self.unavailable(ident);
+                } else if renamed {
+                    self.bind(ident, Binding::Undetermined(None, Hiding::Import));
                 }
                 return;
             }
