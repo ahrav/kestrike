@@ -94,6 +94,10 @@ thread_local! {
 /// process.
 static REFUSALS: AtomicUsize = AtomicUsize::new(0);
 
+/// A read that observes `MENDED` as true uses [`Clock::Read`], whatever
+/// state the calling thread holds.
+static MENDED: AtomicBool = AtomicBool::new(false);
+
 /// `bears` returns `true` when the process has a child, running or exited.
 /// The wait leaves an exited child's record for a later wait.
 fn bears() -> bool {
@@ -123,7 +127,10 @@ pub unsafe extern "C" fn clock_gettime(
     time: *mut libc::timespec,
 ) -> libc::c_int {
     static NEXT: OnceLock<Reads> = OnceLock::new();
-    let state = CLOCK.try_with(Cell::get).unwrap_or(Clock::Read);
+    let state = match MENDED.load(Ordering::SeqCst) {
+        true => Clock::Read,
+        false => CLOCK.try_with(Cell::get).unwrap_or(Clock::Read),
+    };
     let answer = match state {
         _ if clock != libc::CLOCK_MONOTONIC => None,
         Clock::Armed {
@@ -961,6 +968,118 @@ fn a_launch_whose_clock_reads_keep_failing_gives_up_a_held_thread_id_behind_the_
         drop(writer);
         assert_eq!(attended.ended(), Ok(()));
         left_unowned(id, &before.0, &told);
+    });
+}
+
+/// The listener holds the child's thread-ID write until the launching
+/// thread accumulates 401 failed clock reads. It answers the launch's
+/// `SIGKILL` with 0 while the child keeps running, and sets [`MENDED`]
+/// before that answer.
+#[test]
+fn a_launch_that_kills_its_child_past_its_deadline_behind_failed_clock_reads_waits_until_one_grace_past_the_deadline()
+ {
+    let id = "child::tests::clock::\
+              a_launch_that_kills_its_child_past_its_deadline_behind_failed_clock_reads_waits_until_one_grace_past_the_deadline";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent(), unreaped());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let filter = reporting(&[
+            (libc::SYS_write, &counted),
+            (libc::SYS_pidfd_send_signal, &[]),
+        ]);
+        let refusals = REFUSALS.load(Ordering::SeqCst);
+        let late = 401;
+        let (arriving, arrived) = std::sync::mpsc::channel::<Instant>();
+        let (mut held, mut killed) = (false, false);
+        let attended = attending_after(id, filter, move |notice| {
+            if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                if notice.pid != this || std::mem::replace(&mut killed, true) {
+                    return Ok(continued());
+                }
+                MENDED.store(true, Ordering::SeqCst);
+                return Ok(value(0));
+            }
+            if notice.pid != this && !std::mem::replace(&mut held, true) {
+                let until = Instant::now() + REAP;
+                while REFUSALS.load(Ordering::SeqCst) < refusals + late {
+                    if Instant::now() >= until {
+                        return Err(format!("the launch's clock read {late} failed at no time"));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let _ = arriving.send(Instant::now());
+            }
+            Ok(continued())
+        });
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let lasting = Clock::Armed {
+            passes: 0,
+            created: true,
+            lasting: true,
+            answer: DENIED,
+        };
+        let (bound, slack) = (Duration::from_millis(500), Duration::from_secs(2));
+        let began = Instant::now();
+        let (launched, clock) = refusing(lasting, move || launch.spawn_within(bound));
+        let took = began.elapsed();
+        let arrived = arrived.try_recv().map(|at| at.duration_since(began));
+        assert!(
+            arrived.is_ok_and(|arrived| arrived >= bound + slack),
+            "premise: the thread ID arrives {slack:?} or more past the launch's deadline, so a \
+             wait of `GRACE` from the kill ends past the limit below: {arrived:?}"
+        );
+        assert!(
+            matches!(
+                clock,
+                Clock::Refused {
+                    child: true,
+                    lasting: Some(_),
+                    ..
+                }
+            ),
+            "premise: the clock read behind the creation and each later one fail until the \
+             launch's kill: {clock:?}"
+        );
+        let Err(error) = launched else {
+            panic!("a launch returned a child behind clock reads that failed");
+        };
+        let told = error.to_string();
+        let unread = format!("and the read of its child's thread ID failed: {UNREAD_CLOCK}");
+        assert!(
+            error.kind() == io::ErrorKind::PermissionDenied && told.ends_with(&unread),
+            "{told}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        let listed = UNREAPED.lock().unwrap().first().map(Launched::id);
+        assert_eq!(
+            (signals_sent(), unreaped(), listed.is_some()),
+            (before.1 + 1, before.2 + 1, true),
+            "the launch sent other than one `SIGKILL`, or left the standing child unlisted: {told}"
+        );
+        assert!(
+            took >= bound + GRACE && took < bound + GRACE + slack,
+            "the launch's wait for the standing child ended {took:?} behind its entry, where \
+             `GRACE` past its deadline lies {:?} behind it",
+            bound + GRACE
+        );
+        drop(writer);
+        if let Some(pid) = listed {
+            exits(pid);
+            reap_unreaped(None);
+        }
+        assert_eq!(
+            (open_descriptors(), unreaped()),
+            (before.0, before.2),
+            "the launch left a descriptor open, or a sweep left its child: {told}"
+        );
+        assert!(childless(), "a sweep left the launch's child: {told}");
     });
 }
 

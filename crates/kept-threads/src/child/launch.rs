@@ -845,14 +845,17 @@ impl Launch {
         };
         if let Err(errno) = restored {
             let error = call_error(errno);
-            return Err(launched.abandoned(io::Error::new(
-                error.kind(),
-                format!(
-                    "the restore of the launcher's signal mask behind the creation of child \
-                     {pid} failed, and the calling thread keeps all blockable signals blocked: \
-                     {error}"
+            return Err(launched.abandoned(
+                until,
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "the restore of the launcher's signal mask behind the creation of child \
+                         {pid} failed, and the calling thread keeps all blockable signals \
+                         blocked: {error}"
+                    ),
                 ),
-            )));
+            ));
         }
         let mut errno = [0_u8; size_of::<libc::c_int>()];
         match filled(&mut report, &mut errno, until, false) {
@@ -861,22 +864,30 @@ impl Launch {
                 launched.ended_by(until);
                 Err(call_error(libc::c_int::from_ne_bytes(errno)))
             }
-            Ok(Filled::Read(count)) => Err(launched.abandoned(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("the child's error report ended after {count} bytes"),
-            ))),
-            Ok(Filled::Late(_)) => Err(launched.abandoned(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("the child executed no program inside {bound:?}"),
-            ))),
-            Ok(Filled::Untimed(_, error)) | Err((_, error)) => Err(launched.abandoned(error)),
+            Ok(Filled::Read(count)) => Err(launched.abandoned(
+                until,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the child's error report ended after {count} bytes"),
+                ),
+            )),
+            Ok(Filled::Late(_)) => Err(launched.abandoned(
+                until,
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("the child executed no program inside {bound:?}"),
+                ),
+            )),
+            Ok(Filled::Untimed(_, error)) | Err((_, error)) => {
+                Err(launched.abandoned(until, error))
+            }
         }
     }
 }
 
 impl Launched {
-    fn abandoned(self, error: io::Error) -> io::Error {
-        self.killed(true);
+    fn abandoned(self, until: Moment, error: io::Error) -> io::Error {
+        self.killed(Some(until));
         error
     }
 
@@ -884,9 +895,8 @@ impl Launched {
     /// that reported the descriptor, `ended_by` sleeps between waits for
     /// the lesser of [`PACE`] and the time left. When `try_wait` returns
     /// `Ok(None)` and the deadline has arrived or the clock read fails,
-    /// `ended_by` calls
-    /// [`Self::killed`] with `awaited` set; when a sleep between two waits
-    /// fails, it calls [`Self::killed`] with `awaited` clear.
+    /// `ended_by` calls [`Self::killed`] with `Some(until)`; when a sleep
+    /// between two waits fails, it calls [`Self::killed`] with `None`.
     fn ended_by(mut self, until: Moment) {
         let mut reported = false;
         loop {
@@ -896,13 +906,13 @@ impl Launched {
                 Err(_) => return self.kept(),
             }
             let Some(left) = until.spare() else {
-                return self.killed(true);
+                return self.killed(Some(until));
             };
             if reported {
                 if paused(left.min(PACE)) {
                     continue;
                 }
-                return self.killed(false);
+                return self.killed(None);
             }
             // The kernel reports a process descriptor readable once its
             // process has exited.
@@ -915,19 +925,19 @@ impl Launched {
     }
 
     /// `killed` sends the child `SIGKILL`. After a signal the kernel
-    /// accepted, `killed` calls [`Self::reaped_within`] with a bound of
-    /// [`GRACE`](super::GRACE) when `awaited` is true and calls
-    /// [`Self::released`] otherwise. On `ESRCH`, `killed`
+    /// accepted, `killed` calls [`Self::reaped_past`] with the launch's
+    /// deadline where `awaited` is `Some` and calls [`Self::released`]
+    /// where `awaited` is `None`. On `ESRCH`, `killed`
     /// calls [`Self::released`]. The module's list retains the child
-    /// when [`Self::reaped_within`] or [`Self::released`] returns
+    /// when [`Self::reaped_past`] or [`Self::released`] returns
     /// `false`. After any other refusal, the module's list retains the
     /// child because the child may still run.
-    fn killed(mut self, awaited: bool) {
-        let gone = match self.kill() {
-            Ok(()) if awaited => self.reaped_within(super::GRACE),
-            Ok(()) => self.released(),
-            Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => self.released(),
-            Err(_) => false,
+    fn killed(mut self, awaited: Option<Moment>) {
+        let gone = match (self.kill(), awaited) {
+            (Ok(()), Some(until)) => self.reaped_past(until),
+            (Ok(()), None) => self.released(),
+            (Err(refused), _) if refused.raw_os_error() == Some(libc::ESRCH) => self.released(),
+            (Err(_), _) => false,
         };
         if !gone {
             self.kept();
@@ -965,13 +975,28 @@ impl Launched {
         }
     }
 
+    /// `reaped_past` bounds its wait for the exit record by both
+    /// [`GRACE`](super::GRACE) past its own clock reading and
+    /// [`GRACE`](super::GRACE) past `until`, the launch's deadline. For a
+    /// clock reading at or after `until`, the deadline it passes to
+    /// [`Self::reaped_by`] is `until` plus [`GRACE`](super::GRACE). If the
+    /// clock read fails, `reaped_past` returns the result of a single
+    /// [`Self::released`] call.
+    fn reaped_past(&mut self, until: Moment) -> bool {
+        self.reaped_from(|now| now.min(until).after(super::GRACE))
+    }
+
     /// `reaped_within` reads the clock and calls [`Self::reaped_by`] with
     /// the deadline `bound` past that reading. If the clock read fails,
     /// `reaped_within` returns the result of a single [`Self::released`]
     /// call.
     pub(super) fn reaped_within(&mut self, bound: Duration) -> bool {
+        self.reaped_from(|now| now.after(bound))
+    }
+
+    fn reaped_from(&mut self, ends: impl FnOnce(Moment) -> Moment) -> bool {
         match Moment::now() {
-            Ok(now) => self.reaped_by(now.after(bound)),
+            Ok(now) => self.reaped_by(ends(now)),
             Err(_) => self.released(),
         }
     }
@@ -1232,7 +1257,7 @@ fn failed_past(call: &str, error: &io::Error) -> io::Error {
 }
 
 /// A reading of `CLOCK_MONOTONIC`, as the time since the clock's origin.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Moment(Duration);
 
 impl Moment {
@@ -1452,7 +1477,7 @@ fn confirmed(
             status: None,
             pipes: None,
         };
-        unconfirmed.abandoned(failed)
+        unconfirmed.abandoned(until, failed)
     };
     let whole = u32::try_from(told) == Ok(pid);
     let reread = |report: &mut File, count: usize, error: io::Error| {

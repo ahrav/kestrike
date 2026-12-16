@@ -48,7 +48,8 @@
 //! executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
 //! unreaped children where the kernel refuses the kill or where no exit
-//! record comes inside [`GRACE`] behind the kill. If the launch
+//! record arrives by the reaping deadline: [`GRACE`] after the kill or
+//! after the launch deadline, whichever is earlier. If the launch
 //! fails, `start` returns its error. If the first wait for the child
 //! fails, `start` waits for it once more at the handoff to that list,
 //! keeps the child there where that wait returns `Ok(None)` or an error
