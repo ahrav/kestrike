@@ -77,7 +77,7 @@ pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, S
         &mut set,
     );
     #[cfg(not(target_os = "linux"))]
-    let started = crate::git::spawned(environ, program, set);
+    let started = crate::git::spawned(environ, program, &mut set);
     let child = started.map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
     captured(&shown, child)
 }

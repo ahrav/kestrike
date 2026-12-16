@@ -10,7 +10,8 @@
 //! lane's `preflight` starts. In the lineage, build and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
 //! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare and both
-//! scripts split its flags on whitespace.
+//! scripts split its flags on whitespace. The case of `record`'s scratch steps puts a stand-in
+//! `mktemp` ahead of the one on `PATH`, and the case of the default ACL starts `setfacl`.
 
 #![cfg(target_os = "linux")]
 
@@ -18,19 +19,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::tools::native_install::cleared::KEPT;
 use kestrike_tools::tools::native_install::prefix::LISTED;
 use regex::Regex;
 
 use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, directory, top};
 use crate::restart::{bounded, executable, shell_word};
-use crate::rust_lane::{LIMIT, Lane};
+use crate::rust_lane::{LIMIT, Lane, own_path};
+use crate::scratch_support::executable_on;
 
 /// The digest the scratch crate's `native/header-digest.sh` prints for every install.
 const HEADER_DIGEST: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -434,20 +437,79 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
     }
 }
 
-/// The stand-in `make install` copies `STUB_INSTALL` into `STUB_PREFIX`, and any other `make`
-/// call exits 0.
+/// `build` starts `configure` and `make` under a cleared environment, so the stand-in
+/// `make install` finds the lane's `staged` directory beside its own and copies it under the
+/// `DESTDIR` of its command line, at the prefix `configure` kept. Any other `make` call exits 0.
 const MAKE: &str = concat!(
     "#!/usr/bin/env bash\n",
-    "[ \"$1\" != install ] || { mkdir -p \"$STUB_PREFIX\" && cp -a \"$STUB_INSTALL\"/. \"$STUB_PREFIX\"/; }\n",
+    "[ \"$1\" = install ] || exit 0\n",
+    "into=${2#DESTDIR=}$(cat configured)\n",
+    "mkdir -p \"$into\" && cp -a \"$(dirname \"$0\")/../staged\"/. \"$into\"/\n",
 );
 
 /// The stand-in `configure` exits 1 unless its tree holds `isa-l/autogen.sh` and
-/// `isa-l-crypto/autogen.sh`.
+/// `isa-l-crypto/autogen.sh`, and keeps its `--prefix`, as SPDK's keeps it for the install.
 const CONFIGURE: &str = concat!(
     "#!/bin/sh\nfor module in isa-l isa-l-crypto; do\n",
     "  [ -f \"$module/autogen.sh\" ] || { echo \"$module is required but was not found\" >&2; exit 1; }\n",
     "done\n",
+    "for word; do case $word in --prefix=*) echo \"${word#--prefix=}\" > configured ;; esac; done\n",
 );
+
+/// `script_pin` returns the commit the install script assigns to `name`.
+fn script_pin(name: &str) -> String {
+    let script = read(&top().join(INSTALL));
+    let pattern = Regex::new(&format!(r"(?m)^{name}=(\w+)$")).expect("the pattern compiles");
+    let found = pattern.captures(&script);
+    found.unwrap_or_else(|| panic!("the install script sets {name}"))[1].to_owned()
+}
+
+/// `build_stand_ins` writes the stand-ins of `git` and `make` into the lane's `bin/` and returns
+/// the SPDK and DPDK commits the install script pins, which the `git` stand-in prints. Its clone
+/// installs `configure` into the tree.
+fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String) {
+    let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
+    let file = lane.path("configure");
+    written(&file, configure);
+    // On `submodule update` with no module named the stand-in writes all three markers, so a build
+    // that names its modules and leaves out `isa-l` or `isa-l-crypto` fails at `configure`.
+    let git = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "[ \"$1\" != clone ] || {{ [ -z \"$STUB_CLONE_FAILS\" ] || exit 1; mkdir -p \"${{!#}}\"; ",
+            "install -m 755 {configure} \"${{!#}}/configure\"; exit 0; }}\n",
+            "[ \"$3\" != submodule ] || {{ tree=$2; shift 6; ",
+            "[ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; ",
+            "for module; do mkdir -p \"$tree/$module\"; : > \"$tree/$module/autogen.sh\"; done; exit 0; }}\n",
+            "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
+            "*) echo {spdk} ;; esac; }}\n",
+        ),
+        configure = shell_word(&file),
+        dpdk = dpdk,
+        spdk = spdk,
+    );
+    executable(&lane.bin().join("git"), &git);
+    executable(&lane.bin().join("make"), make);
+    (spdk, dpdk)
+}
+
+/// The variables a Bash script sets for itself under an empty environment.
+const SHELL_SET: [&str; 4] = ["OLDPWD", "PWD", "SHLVL", "_"];
+
+/// The tool refuses a PREFIX that holds a byte outside [`LISTED`], as spelled or as resolved.
+fn in_list(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    bytes.iter().all(|byte| LISTED.as_bytes().contains(byte))
+}
+
+/// `plain` is the install script's test of a PREFIX it configures as spelled: no component of
+/// `path` is empty, `.` or `..`.
+fn plain(path: &Path) -> bool {
+    let spelled = format!("{}/", path.display());
+    !["//", "/./", "/../"]
+        .iter()
+        .any(|form| spelled.contains(form))
+}
 
 /// `install.sh build` exits nonzero on a failed clone and 0 on a successful one, and both runs
 /// leave `TMPDIR` empty. The recorded build's `build-inputs.txt` names its prefix and
@@ -465,38 +527,26 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     // `install.sh build` takes a prefix that is absent or empty; the stand-in `make install` copies
     // the staged files into it.
     fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
-    let script = read(&top().join(INSTALL));
-    let commit = |name: &str| {
-        let pattern = Regex::new(&format!(r"(?m)^{name}=(\w+)$")).expect("the pattern compiles");
-        let found = pattern.captures(&script);
-        found.unwrap_or_else(|| panic!("the install script sets {name}"))[1].to_owned()
-    };
-    let (spdk, dpdk) = (commit("SPDK_COMMIT"), commit("DPDK_COMMIT"));
+    // The staged install holds a link at each of the two names `build` writes, so a write
+    // through either name lands in a file outside the install.
+    let outside = lane.path("outside-build.txt");
+    let outside_inputs = lane.path("outside-build-inputs.txt");
+    made(&staged.join("share/spdk-sys"));
+    for (file, name) in [
+        (&outside, "build.txt"),
+        (&outside_inputs, "build-inputs.txt"),
+    ] {
+        written(file, "kept\n");
+        linked(file, &staged.join("share/spdk-sys").join(name));
+    }
+    let (spdk, dpdk) = build_stand_ins(&lane, CONFIGURE, MAKE);
     let krate = scratch_crate(&lane);
+    // `build` measures from the directory it installs into, and the patch set stands in the crate.
+    made(&krate.join("native/patches"));
+    written(&krate.join("native/patches/0001-fix.patch"), PATCH);
     let machine = machine();
     let record = stub_record(&krate, &machine);
     written(&record, record_head(&machine, HEADER_DIGEST));
-    let configure = lane.path("configure");
-    written(&configure, CONFIGURE);
-    // On `submodule update` with no module named the stand-in writes all three markers, so a build
-    // that names its modules and leaves out `isa-l` or `isa-l-crypto` fails at `configure`.
-    let git = format!(
-        concat!(
-            "#!/usr/bin/env bash\n",
-            "[ \"$1\" != clone ] || {{ [ -z \"$STUB_CLONE_FAILS\" ] || exit 1; mkdir -p \"${{!#}}\"; ",
-            "install -m 755 {configure} \"${{!#}}/configure\"; exit 0; }}\n",
-            "[ \"$3\" != submodule ] || {{ tree=$2; shift 6; ",
-            "[ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; ",
-            "for module; do mkdir -p \"$tree/$module\"; : > \"$tree/$module/autogen.sh\"; done; exit 0; }}\n",
-            "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
-            "*) echo {spdk} ;; esac; }}\n",
-        ),
-        configure = shell_word(&configure),
-        dpdk = dpdk,
-        spdk = spdk,
-    );
-    executable(&lane.bin().join("git"), &git);
-    executable(&lane.bin().join("make"), MAKE);
     let hook = lane.path("no-trap.sh");
     written(&hook, "trap() { :; }\n");
     let scratch = lane.path("build-tmp");
@@ -504,6 +554,12 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     let resolved = fs::canonicalize(lane.dir())
         .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
         .join("install");
+    // The build configures and records under PREFIX as spelled where its components are plain.
+    let used = if plain(&install) {
+        install.clone()
+    } else {
+        resolved.clone()
+    };
     let build = |env: &[(&str, &OsStr)]| {
         let mut command = lane.command("bash");
         command
@@ -511,18 +567,15 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
             .arg("build")
             .arg(&install)
             .arg("--target-arch=stub")
-            .env("SPDK_PKG_CONFIG_PATH", resolved.join("lib/pkgconfig"))
+            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
             .env("TMPDIR", &scratch)
-            .env("STUB_INSTALL", &staged)
-            .env("STUB_PREFIX", &install)
             .envs(env.iter().copied());
         lane.run(command)
     };
     let fails = ("STUB_CLONE_FAILS", OsStr::new("1"));
     let untrapped = ("BASH_ENV", hook.as_os_str());
     let none: Vec<OsString> = Vec::new();
-    let spelled = resolved.as_os_str().as_bytes();
-    if !spelled.iter().all(|byte| LISTED.as_bytes().contains(byte)) {
+    if !in_list(&install) || !in_list(&resolved) {
         let step = build(&[]);
         assert_eq!(step.code, Some(1), "{}", step.stderr);
         assert!(
@@ -563,10 +616,14 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         "TMPDIR holds the recorded build's tree"
     );
     let inputs = read(&install.join("share/spdk-sys/build-inputs.txt"));
-    let shown = resolved.display();
+    let shown = used.display();
     let options = format!("configure --prefix={shown}\nconfigure --target-arch=stub\n");
     assert!(inputs.contains(&options), "{inputs}");
-    let named = format!("prefix {} resolves to {shown}\n", install.display());
+    let named = format!(
+        "prefix {} resolves to {}\n",
+        install.display(),
+        resolved.display()
+    );
     assert_eq!(
         inputs.ends_with(&named),
         install.as_os_str() != resolved.as_os_str(),
@@ -577,6 +634,24 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     assert!(recorded.contains(&source), "{recorded}");
     let digest = format!("Build inputs: {}\n", hexdigest(inputs.as_bytes()));
     assert!(recorded.contains(&digest), "{recorded}");
+    let listing = format!("{}  patches/0001-fix.patch\n", hexdigest(PATCH.as_bytes()));
+    let patches = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
+    assert!(recorded.contains(&patches), "{recorded}");
+    let built = read(&install.join("share/spdk-sys/build.txt"));
+    assert!(built.contains(&patches), "{built}");
+    for (file, name) in [
+        (&outside, "build.txt"),
+        (&outside_inputs, "build-inputs.txt"),
+    ] {
+        assert_eq!(
+            read(file),
+            "kept\n",
+            "the build wrote {name} through a staged link"
+        );
+        let entry = install.join("share/spdk-sys").join(name);
+        let found = fs::symlink_metadata(&entry).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(found.is_file(), "the build left the staged link at {name}");
+    }
     removed(&install);
     written(&record, record_head(&machine, HEADER_DIGEST));
     let step = build(&[untrapped]);
@@ -586,6 +661,259 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         none,
         "the untrapped recorded build left no tree in TMPDIR"
     );
+}
+
+/// Where `build` calls `record`, `record` compares the install's `build.txt` with the file the
+/// build wrote in its scratch tree ahead of its first read and again ahead of its write, and reads
+/// the lineage from the scratch tree's file. The stand-in `pkg-config`, which `record` starts
+/// between the two comparisons, appends an empty line to the install's `build.txt` on its first
+/// start: the file's lineage lines stay those the build measured, and its bytes are no longer the
+/// ones the build wrote. `build` exits 1 at the second comparison and leaves the record as it
+/// stood.
+#[test]
+fn the_controlled_build_refuses_a_build_txt_that_changed_between_record_s_two_comparisons() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    build_stand_ins(&lane, CONFIGURE, MAKE);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    written(&record, record_head(&machine, HEADER_DIGEST));
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
+    if !in_list(&install) || !in_list(&resolved) {
+        eprintln!("skipped: the lane's directory holds a byte outside the tool's list");
+        return;
+    }
+    let used = if plain(&install) {
+        install.clone()
+    } else {
+        resolved
+    };
+    let real = lane.bin().join("pkg-config-of-the-install");
+    fs::rename(lane.bin().join("pkg-config"), &real)
+        .unwrap_or_else(|error| panic!("{}: {error}", real.display()));
+    let marker = lane.path("appended");
+    let hook = format!(
+        "#!/usr/bin/env bash\n[ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\nexec {real} \"$@\"\n",
+        marker = shell_word(&marker),
+        built = shell_word(&used.join("share/spdk-sys/build.txt")),
+        real = shell_word(&real),
+    );
+    executable(&lane.bin().join("pkg-config"), &hook);
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("build")
+        .arg(&install)
+        .arg("--target-arch=stub")
+        .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+        .env("TMPDIR", &scratch);
+    let step = lane.run(command);
+    assert!(
+        marker.exists(),
+        "record started no pkg-config: {}",
+        step.stderr
+    );
+    refused(&step, " holds other bytes than this build wrote");
+    assert_eq!(
+        read(&record),
+        record_head(&machine, HEADER_DIGEST),
+        "the refused build wrote the record"
+    );
+    let built = read(&install.join("share/spdk-sys/build.txt"));
+    assert!(built.ends_with("\n\n"), "{built:?}");
+}
+
+/// The stand-in `configure` keeps its `--prefix`, as SPDK's keeps it for the install.
+const KEEPING_CONFIGURE: &str = concat!(
+    "#!/bin/sh\n",
+    "for word; do case $word in --prefix=*) echo \"${word#--prefix=}\" > configured ;; esac; done\n",
+);
+
+/// The stand-in `make install` copies the lane's `staged` directory as [`MAKE`] does and writes a
+/// header that holds the configured prefix, as the installed `rte_build_config.h` does.
+const PREFIXED_MAKE: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "[ \"$1\" = install ] || exit 0\n",
+    "into=${2#DESTDIR=}$(cat configured)\n",
+    "mkdir -p \"$into\" && cp -a \"$(dirname \"$0\")/../staged\"/. \"$into\"/ ",
+    "&& cp configured \"$into/include/prefix.h\"\n",
+);
+
+/// A record's header digest covers a header that holds the prefix `configure` got. A PREFIX that
+/// is a link to an empty directory is configured as spelled, so the build through the link passes
+/// `record` against the digest of an install configured at that spelling, and one configured at
+/// the link's target would be refused there.
+#[test]
+fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    made(&install);
+    let link = lane.path("linked");
+    linked(&install, &link);
+    if !plain(&link) || !in_list(&link) || !in_list(&fs::canonicalize(&link).unwrap()) {
+        eprintln!("skipped: the lane's directory is no plain spelling of listed bytes");
+        return;
+    }
+    let (spdk, _) = build_stand_ins(&lane, KEEPING_CONFIGURE, PREFIXED_MAKE);
+    // This stand-in answers under either spelling of the install, so `record` reaches the digest.
+    let answers = lane.bin().join("pkg-config");
+    let guard = "[ \"$PKG_CONFIG_LIBDIR\" = \"$SPDK_PKG_CONFIG_PATH\" ] || exit 1\n";
+    let unguarded = read(&answers);
+    assert!(unguarded.contains(guard), "{unguarded}");
+    written(&answers, unguarded.replace(guard, ""));
+    let krate = scratch_crate(&lane);
+    // The stand-in digest reads the header that holds the configured prefix.
+    let digest = "#!/usr/bin/env bash\nsha256sum < \"$1/prefix.h\" | cut -c1-64\n";
+    executable(&krate.join("native/header-digest.sh"), digest);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let spelled = format!("{}\n", link.display());
+    written(
+        &record,
+        record_head(&machine, &hexdigest(spelled.as_bytes())),
+    );
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("build")
+        .arg(&link)
+        .env("SPDK_PKG_CONFIG_PATH", link.join("lib/pkgconfig"))
+        .env("TMPDIR", &scratch);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(read(&install.join("include/prefix.h")), spelled);
+    let inputs = read(&install.join("share/spdk-sys/build-inputs.txt"));
+    let option = format!("configure --prefix={}\n", link.display());
+    assert!(inputs.contains(&option), "{inputs}");
+    let recorded = read(&record);
+    assert!(
+        recorded.contains(&format!("Source: SPDK {spdk} ")),
+        "{recorded}"
+    );
+    let digest = format!("Build inputs: {}\n", hexdigest(inputs.as_bytes()));
+    assert!(recorded.contains(&digest), "{recorded}");
+    // The second build installs into an empty directory through the same link. `measure` starts
+    // `paste` once the build has copied its stage and compared PREFIX for the last time, and the
+    // stand-in points the link at the first install before it starts the `paste` behind the
+    // lane's `bin/` on `PATH`.
+    let second = lane.path("second");
+    made(&second);
+    fs::remove_file(&link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+    linked(&second, &link);
+    let head = record_head(&machine, &hexdigest(spelled.as_bytes()));
+    written(&record, &head);
+    let turn = format!(
+        "#!/usr/bin/env bash\nln -sfn {} {}\nPATH=${{PATH#*:}} exec paste \"$@\"\n",
+        shell_word(&install),
+        shell_word(&link)
+    );
+    executable(&lane.bin().join("paste"), &turn);
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("build")
+        .arg(&link)
+        .env("SPDK_PKG_CONFIG_PATH", link.join("lib/pkgconfig"))
+        .env("TMPDIR", &scratch);
+    let step = lane.run(command);
+    assert_ne!(step.code, Some(0), "{}", step.stderr);
+    let reason = format!(
+        "install.sh: {} no longer names the directory the build installed into",
+        link.display()
+    );
+    assert!(step.stderr.contains(&reason), "{}", step.stderr);
+    assert_eq!(
+        read(&record),
+        head,
+        "the record holds another install's lineage"
+    );
+    let made_inputs = read(&second.join("share/spdk-sys/build-inputs.txt"));
+    assert!(made_inputs.contains(&option), "{made_inputs}");
+    assert!(
+        second.join("share/spdk-sys/build.txt").is_file(),
+        "the build measured the directory it installed into ahead of the refusal"
+    );
+}
+
+/// After `git apply` reads the patch, each non-`install` call to the stand-in `make` appends
+/// `+later` to the patch. An `install` call copies the staged files as [`MAKE`] does.
+fn changing_make(patch: &Path) -> String {
+    format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "[ \"$1\" = install ] || {{ echo '+later' >> {patch}; exit 0; }}\n",
+            "into=${{2#DESTDIR=}}$(cat configured)\n",
+            "mkdir -p \"$into\" && cp -a \"$(dirname \"$0\")/../staged\"/. \"$into\"/\n",
+        ),
+        patch = shell_word(patch)
+    )
+}
+
+/// The `Patches` line of a lineage names the patch bytes `git apply` read. A patch that changes
+/// in the crate after the apply ends the build with the record unchanged.
+#[test]
+fn the_controlled_build_refuses_a_patch_set_that_changed_behind_its_apply() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    let krate = scratch_crate(&lane);
+    made(&krate.join("native/patches"));
+    let patch = krate.join("native/patches/0001-fix.patch");
+    written(&patch, PATCH);
+    build_stand_ins(&lane, CONFIGURE, &changing_make(&patch));
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let head = record_head(&machine, HEADER_DIGEST);
+    written(&record, &head);
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
+    if !in_list(&install) || !in_list(&resolved) {
+        eprintln!("skipped: the lane's directory holds a byte outside the tool's list");
+        return;
+    }
+    let used = if plain(&install) { &install } else { &resolved };
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("build")
+        .arg(&install)
+        .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+        .env("TMPDIR", &scratch);
+    let step = lane.run(command);
+    assert_ne!(step.code, Some(0), "{}", step.stderr);
+    assert!(
+        step.stderr
+            .contains("native/patches holds other patches than the build applied"),
+        "{}",
+        step.stderr
+    );
+    assert_eq!(read(&record), head, "the record holds a lineage");
+    assert!(
+        absent(&install.join("share/spdk-sys/build.txt")),
+        "the refused build left its build.txt"
+    );
+    assert_eq!(read(&patch), format!("{PATCH}+later\n"));
 }
 
 /// `install.sh record` exits 1 on an install without `build.txt`, on a `build.txt` whose
@@ -656,12 +984,25 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         measure.replacen(&archive[..64], &flipped(archive), 1),
         measure.replacen(&inputs[..64], &flipped(inputs), 1),
     ];
+    let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
+    let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     for other in others {
         assert_ne!(other, measure, "the row changes the measurement");
-        written(&build, format!("Source: SPDK a DPDK b\n{other}"));
+        written(&build, format!("{source}{other}"));
         refused_keeping("measures other than its controlled build");
     }
-    written(&build, format!("Source: SPDK a DPDK b\n{measure}"));
+    for unpinned in [
+        "Source: SPDK a DPDK b\n".to_owned(),
+        source.replace(&dpdk, &"0".repeat(40)),
+        source.replace(&spdk, &"0".repeat(40)),
+        source.replace(" DPDK ", "  DPDK "),
+    ] {
+        assert_ne!(unpinned, source, "the row changes the Source line");
+        written(&build, format!("{unpinned}{measure}"));
+        let reason = format!("not the pinned SPDK {spdk} and DPDK {dpdk}");
+        refused_keeping(&reason);
+    }
+    written(&build, format!("{source}{measure}"));
     let digest = "1".repeat(64);
     written(
         &record,
@@ -678,10 +1019,77 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         "the refused record lost its lineage: {kept}"
     );
     written(&record, format!("{head}{old}{gone}"));
+    // `record` requires the checkout's record path to name a regular file directly.
+    let aside = krate.join("src/generated/aside");
+    fs::rename(&record, &aside).unwrap_or_else(|error| panic!("{}: {error}", aside.display()));
+    linked(&aside, &record);
+    let before = bytes(&aside);
+    refused(
+        &run(),
+        "is a link; record rewrites a regular file of this checkout",
+    );
+    assert!(
+        bytes(&aside) == before,
+        "the refusal wrote through the link"
+    );
+    removed(&record);
+    fs::rename(&aside, &record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+    // The stand-in digest lists the variables it starts under and then answers by `ANSWER`.
+    let digest_script = krate.join("native/header-digest.sh");
+    let reached = lane.path("digest-environment");
+    let startup = lane.path("startup.sh");
+    written(&startup, "[[ $0 != */header-digest.sh ]] || echo startup\n");
+    let listing = format!(
+        "#!/usr/bin/env bash\ncompgen -e > {}\necho \"${{ANSWER-{HEADER_DIGEST}}}\"\n",
+        shell_word(&reached)
+    );
+    executable(&digest_script, &listing);
+    let mut command = lane.command("bash");
+    command
+        .arg(&script)
+        .arg("record")
+        .arg(&install)
+        .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
+        .env("ANSWER", "0")
+        .env("CPATH", lane.path("elsewhere"))
+        .env("BASH_ENV", &startup);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let reached: Vec<String> = read(&reached).lines().map(str::to_owned).collect();
+    let outside: Vec<&String> = reached
+        .iter()
+        .filter(|name| !KEPT.contains(&name.as_str()) && !SHELL_SET.contains(&name.as_str()))
+        .collect();
+    assert!(
+        outside.is_empty() && reached.iter().any(|name| name == "PATH"),
+        "the header digest started under {outside:?} beside the tool's KEPT: {reached:?}"
+    );
+    written(&record, format!("{head}{old}{gone}"));
+    let upper = "A".repeat(64);
+    for answer in ["", "2222", upper.as_str()] {
+        let script = format!("#!/usr/bin/env bash\necho '{answer}'\n");
+        executable(&digest_script, &script);
+        refused_keeping("which is no SHA-256 digest");
+    }
+    let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
+    executable(&digest_script, &digest);
+    // Replacing the record preserves its original bytes at `second`.
+    let second = lane.path("second-name");
+    fs::hard_link(&record, &second).unwrap_or_else(|error| panic!("{}: {error}", second.display()));
     let step = run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let rewritten = read(&record);
-    assert_eq!(rewritten, format!("{head}Source: SPDK a DPDK b\n{measure}"));
+    assert_eq!(rewritten, format!("{head}{source}{measure}"));
+    assert_eq!(
+        read(&second),
+        format!("{head}{old}{gone}"),
+        "record wrote through the record's second hard link"
+    );
+    assert_eq!(
+        entries(&krate.join("src/generated")),
+        [OsString::from("installs")],
+        "record left its temporary file"
+    );
     let digest = hexdigest(&bytes(&install.join("lib/librte_eal.a")));
     let line = format!("Archive: {digest}  librte_eal.a\n");
     assert!(rewritten.contains(&line), "{rewritten}");
@@ -696,6 +1104,344 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     let reason = "-DNDEBUG -include rte_config.h -march=stub -mrtm -Inative`, not this install's";
     refused_keeping(reason);
+}
+
+#[test]
+fn record_stops_at_a_failed_scratch_step_of_its_own_and_of_its_measure() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!(
+            "skipped: this user can write the root directory, where a measure with no scratch \
+             directory writes its files"
+        );
+        return;
+    }
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let stand_in = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "[ \"${{1-}}\" = -d ] || exec {real} \"$@\"\n",
+            "if [ -e \"$RECORD_MADE_ITS_DIRECTORY\" ]; then\n",
+            "  [ \"$MEASURE_STEP\" != fails ] || {{ echo 'mktemp: the stand-in makes no second directory' >&2; exit 1; }}\n",
+            "  exec {real} \"$@\"\n",
+            "fi\n",
+            ": > \"$RECORD_MADE_ITS_DIRECTORY\"\n",
+            "made=$({real} \"$@\") || exit\n",
+            "[ \"$MEASURE_STEP\" != refused ] || chmod 0775 \"$TMPDIR\" || exit\n",
+            "echo \"$made\"\n",
+        ),
+        real = shell_word(&executable_on("mktemp", &own_path())),
+    );
+    executable(&lane.bin().join("mktemp"), &stand_in);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let head = record_head(&machine, HEADER_DIGEST);
+    let install = lane.path("install");
+    let script = krate.join("native/install.sh");
+    recorded_inputs(&install);
+    let measure = lineage_of(&lane, &script);
+    let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
+    let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    written(
+        &install.join("share/spdk-sys/build.txt"),
+        format!("{source}{measure}"),
+    );
+    let run = |measure_step: &str, mode: u32| {
+        written(&record, &head);
+        let parent = lane.path(&format!("scratch-{measure_step}"));
+        directory(&parent, mode);
+        let marker = lane.path(&format!("made-{measure_step}"));
+        let mut command = lane.command("bash");
+        command
+            .arg(&script)
+            .arg("record")
+            .arg(&install)
+            .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
+            .env("TMPDIR", &parent)
+            .env("RECORD_MADE_ITS_DIRECTORY", &marker)
+            .env("MEASURE_STEP", measure_step);
+        let step = lane.run(command);
+        assert_eq!(
+            entries(&parent),
+            Vec::<OsString>::new(),
+            "{measure_step}: record left an entry in its scratch parent: {}",
+            step.stderr
+        );
+        (step, parent, marker.exists())
+    };
+    let (step, _, made_its_directory) = run("runs", 0o700);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(made_its_directory, "record started no mktemp -d");
+    assert_eq!(read(&record), format!("{head}{source}{measure}"));
+    for (measure_step, mode, makes_its_directory) in [
+        ("unreached", 0o775, false),
+        ("refused", 0o700, true),
+        ("fails", 0o700, true),
+    ] {
+        let (step, parent, made_its_directory) = run(measure_step, mode);
+        let line = if measure_step == "fails" {
+            "mktemp: the stand-in makes no second directory".to_owned()
+        } else {
+            format!(
+                "native-install: the scratch directory {} is writable by its group or by other \
+                 users and has no sticky bit",
+                parent.display()
+            )
+        };
+        refused(&step, &line);
+        assert_eq!(
+            made_its_directory, makes_its_directory,
+            "{measure_step}: whether record started mktemp -d: {}",
+            step.stderr
+        );
+        for behind in ["hashing the archives", "/digests", "/archives"] {
+            assert!(
+                !step.stderr.contains(behind),
+                "{measure_step}: measure went on to {behind}: {}",
+                step.stderr
+            );
+        }
+        assert_eq!(
+            read(&record),
+            head,
+            "{measure_step}: the refusal changed the record"
+        );
+    }
+}
+
+fn mode_of(path: &Path) -> u32 {
+    let status =
+        fs::symlink_metadata(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    status.permissions().mode() & 0o7777
+}
+
+/// The stand-in `make install` of the default-ACL case and of the held-identity case writes two
+/// modes to the lane's `stage-modes`: the one of its `DESTDIR` and the one of the stage's PREFIX,
+/// both directories `build` made. It copies the entries of the lane's `staged` directory into the
+/// stage's PREFIX, whose own mode it leaves as `build` made it, and then runs the lane's `staging`
+/// file, where the case wrote one, with `stage` naming `DESTDIR` and `into` the stage's PREFIX.
+const NOTING_MAKE: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "[ \"$1\" = install ] || exit 0\n",
+    "lane=$(dirname \"$0\")/..\n",
+    "stage=${2#DESTDIR=}\n",
+    "into=$stage$(cat configured)\n",
+    "stat -c %a \"$stage\" \"$into\" > \"$lane/stage-modes\" || exit\n",
+    "cp -a \"$lane/staged\"/* \"$into\"/ || exit\n",
+    "[ ! -f \"$lane/staging\" ] || . \"$lane/staging\"\n",
+);
+
+/// `default_acl` gives `directory` a default ACL whose group entry holds write access and returns
+/// whether a directory that a plain `mkdir` then makes there under a umask of 022 is writable by
+/// its group. It returns false where `setfacl` cannot be started or exits nonzero, as on a file
+/// system that keeps no ACL.
+fn default_acl(directory: &Path) -> bool {
+    let mut granting = Command::new("sh");
+    let script = "exec setfacl -d -m g::rwx \"$1\"";
+    granting.args(["-c", script, "sh"]).arg(directory);
+    if !bounded(granting, LIMIT).status.success() {
+        return false;
+    }
+    let probe = directory.join("probe");
+    let words = ["-c", "umask 022 && mkdir \"$1\"", "sh"].map(OsStr::new);
+    ran("sh", &[&words[..], &[probe.as_os_str()]].concat(), None);
+    let inherited = mode_of(&probe) & 0o020 != 0;
+    fs::remove_dir(&probe).unwrap_or_else(|error| panic!("{}: {error}", probe.display()));
+    inherited
+}
+
+/// `shared` returns each entry at or below `root`, other than a link, whose mode holds a group or
+/// other write bit, with that mode.
+fn shared(root: &Path) -> Vec<(PathBuf, u32)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let status = fs::symlink_metadata(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        if status.is_symlink() {
+            continue;
+        }
+        let mode = status.permissions().mode() & 0o7777;
+        if mode & 0o022 != 0 {
+            found.push((path.clone(), mode));
+        }
+        if status.is_dir() {
+            pending.extend(entries(&path).into_iter().map(|name| path.join(name)));
+        }
+    }
+    found
+}
+
+/// Under a `TMPDIR` of mode 0700 whose default ACL gives its group write access, the directories
+/// `build` makes for its stage are writable by that group, which the stand-in `make install` notes
+/// of its `DESTDIR` and of the stage's PREFIX. `build` reads the modes of the entries below the
+/// stage's PREFIX, the set its copy takes: it exits 0, writes the record's lineage, and no entry
+/// at or below the made PREFIX, other than a link, holds a group or other write bit. A staged
+/// directory its group can write, and a staged file two directories down that others can write,
+/// each end `build` at exit 1 ahead of the copy, with PREFIX not made and the record as it stood.
+/// The case is skipped with a line where `setfacl` gives a new directory no group write access.
+#[test]
+fn the_controlled_build_passes_under_a_tmpdir_whose_default_acl_gives_its_group_write_access() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    build_stand_ins(&lane, CONFIGURE, NOTING_MAKE);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let head = record_head(&machine, HEADER_DIGEST);
+    written(&record, &head);
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
+    if !in_list(&install) || !in_list(&resolved) {
+        eprintln!("skipped: the lane's directory holds a byte outside the tool's list");
+        return;
+    }
+    let used = if plain(&install) { &install } else { &resolved };
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    if !default_acl(&scratch) {
+        eprintln!("skipped: no default ACL gives a new directory group write access here");
+        return;
+    }
+    assert_eq!(mode_of(&scratch), 0o700, "the scratch directory's own mode");
+    let build = || {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/install.sh"))
+            .arg("build")
+            .arg(&install)
+            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+            .env("TMPDIR", &scratch);
+        lane.run(command)
+    };
+    let step = build();
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let noted = read(&lane.path("stage-modes"));
+    let modes: Vec<u32> = noted
+        .lines()
+        .map(|mode| u32::from_str_radix(mode, 8))
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|error| panic!("the stage's modes {noted:?}: {error}"));
+    assert!(
+        modes.len() == 2 && modes.iter().all(|mode| mode & 0o020 != 0),
+        "the stage directories `build` made have the modes {noted:?}, and the group writes both \
+         under the default ACL"
+    );
+    assert!(
+        install.join("lib/librte_eal.a").is_file(),
+        "the made PREFIX holds no archive"
+    );
+    let open = shared(&install);
+    assert!(open.is_empty(), "the made PREFIX holds {open:?}");
+    let recorded = read(&record);
+    assert!(recorded.contains("\nSource: SPDK "), "{recorded}");
+    let none: Vec<OsString> = Vec::new();
+    assert_eq!(entries(&scratch), none, "TMPDIR holds the build's tree");
+    let rows = [
+        (
+            "a directory its group can write",
+            "mkdir \"$into/shared\" && chmod 0775 \"$into/shared\"\n",
+        ),
+        (
+            "a file others can write, two directories down",
+            "chmod 0646 \"$into/include/spdk/version.h\"\n",
+        ),
+    ];
+    for (row, staging) in rows {
+        removed(&install);
+        written(&record, &head);
+        written(&lane.path("staging"), staging);
+        let step = build();
+        let reason =
+            "install.sh: the stage holds an entry whose mode lets its group or others write it";
+        assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
+        assert!(step.stderr.contains(reason), "{row}: {}", step.stderr);
+        assert!(absent(&install), "{row}: the refused build made PREFIX");
+        assert_eq!(
+            read(&record),
+            head,
+            "{row}: the refused build wrote the record"
+        );
+        assert_eq!(
+            entries(&scratch),
+            none,
+            "{row}: TMPDIR holds the refused build's tree"
+        );
+    }
+}
+
+/// `build` hands `record` the device and inode of the directory it installed into, which it
+/// notes in the file `held` of its scratch tree, and `record` runs its two identity comparisons
+/// for a nonempty note alone. The stand-in `make install` puts a link to `/dev/null` at that
+/// name, so the note's write passes and its read gives no line. `build` exits 1 at that read with
+/// the install made and the record as it stood. Without the link the same build exits 0 and
+/// writes the record's lineage.
+#[test]
+fn the_controlled_build_stops_ahead_of_record_where_its_held_identity_reads_empty() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    build_stand_ins(&lane, CONFIGURE, NOTING_MAKE);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let head = record_head(&machine, HEADER_DIGEST);
+    written(&record, &head);
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
+    if !in_list(&install) || !in_list(&resolved) {
+        eprintln!("skipped: the lane's directory holds a byte outside the tool's list");
+        return;
+    }
+    let used = if plain(&install) { &install } else { &resolved };
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    let build = || {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/install.sh"))
+            .arg("build")
+            .arg(&install)
+            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+            .env("TMPDIR", &scratch);
+        lane.run(command)
+    };
+    let staging = lane.path("staging");
+    written(&staging, "ln -s /dev/null \"${stage%/stage}/held\"\n");
+    let step = build();
+    refused(
+        &step,
+        "install.sh: the build's note of the directory it installed into cannot be read whole",
+    );
+    assert!(
+        install.join("share/spdk-sys/build.txt").is_file(),
+        "the build stopped ahead of its install: {}",
+        step.stderr
+    );
+    assert_eq!(read(&record), head, "the refused build wrote the record");
+    let none: Vec<OsString> = Vec::new();
+    assert_eq!(
+        entries(&scratch),
+        none,
+        "TMPDIR holds the refused build's tree"
+    );
+    removed(&install);
+    fs::remove_file(&staging).unwrap_or_else(|error| panic!("{}: {error}", staging.display()));
+    let step = build();
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let recorded = read(&record);
+    assert!(recorded.contains("\nSource: SPDK "), "{recorded}");
 }
 
 /// The ten archives hold distinct bytes, so a digest paired with the wrong name fails the case.
