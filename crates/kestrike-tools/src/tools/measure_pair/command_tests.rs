@@ -216,6 +216,43 @@ fn a_targets_file_prints_only_the_rows_it_holds() {
     }
 }
 
+/// A targets file the targets reader refuses, or one that is unread, prints no line beside a
+/// samples file of either form: the command exits 1 with the file's path in its refusal and
+/// does not read it as no targets file. The files: one of another kind than the workload
+/// file's, one that names a row the kind does not hold, one that is no JSON, and a path with
+/// no entry. With `--record` the ending is the same and no entry stands at the record's path.
+#[test]
+fn a_targets_file_that_is_refused_prints_no_line() {
+    let desk = Desk::new();
+    let record = desk.path("refused.json");
+    for samples in [driver(), gate()] {
+        for (name, body) in [
+            ("other.json", Some(r#"{"kind":"ebs","targets":[]}"#)),
+            (
+                "unknown.json",
+                Some(r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p75"}]}"#),
+            ),
+            ("broken.json", Some("{")),
+            ("absent.json", None),
+        ] {
+            let path = body.map_or_else(|| desk.path(name), |body| desk.put(name, body));
+            let path = path.to_str().expect("UTF-8");
+            let ended = desk.lines(&samples, &["--targets", path]);
+            assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{name}");
+            assert!(ended.err[0].contains(name), "{name}: {:?}", ended.err);
+            let words = [
+                "--targets",
+                path,
+                "--record",
+                record.to_str().expect("UTF-8"),
+            ];
+            assert_eq!(desk.lines(&samples, &words), ended, "{name} with --record");
+            let entry = fs::symlink_metadata(&record).expect_err("no record for a refused input");
+            assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{name}: {entry}");
+        }
+    }
+}
+
 /// Each line carries the run's members behind its bounds: the header's members of a driver's
 /// file, in the header's order, and the `--member` words beside the hit gate's file, in the
 /// words' order, wherever the words stand among the others. The members change nothing else:

@@ -104,17 +104,26 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
 const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 
 /// The reader refuses, at its line, a row whose four times are out of order, a row intended
-/// before its phase begins, a closed-loop row started behind its first attempt, an owner or a
+/// before its phase begins, a closed-loop row started behind its first attempt, a GET that
+/// ended as `acked` and a fill that ended as a miss, an owner or a
 /// `zero_unix_us` that is no whole number, a `compared` beside another outcome than a hit, a GET
 /// in `load`, a fill in `saturation`, a phase out of order or closed before it begins, a row past
 /// its phase's end, a line behind the closing line, a line longer than its bound, a line with a
-/// blank ahead of its value or a carriage return behind it, line 1 among them, and a file with
+/// blank ahead of its value or a carriage return behind it, line 1 among them, a member over
+/// the form's in the header, in a phase line and in the closing line, a closing line ahead of
+/// the third phase's end, inside an open phase and behind two closed ones, a `failed` line
+/// whose phase or cause is outside the form's words or whose key or offset is no whole number,
+/// a header whose digest is no SHA-256 or whose `run` is no text, and a file with
 /// no final line feed. A file that ends ahead of its closing line is refused with no line
 /// number.
 #[test]
 fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let steady = "is no row of the phase steady in form 2";
     let long = LOAD_ROW.replace(",0]", &format!(",{}0]", " ".repeat(LINE_MAX_BYTES)));
+    let (digest, unhexed) = ("ab".repeat(32), "zz".repeat(32));
+    let closing = "{\"closed\":{\"hits\":2,\"compared_bytes\":16480,\"fills\":2,\"read_back\":1}}";
+    let unfailed = "line 13: is no failed line of form 2";
+    let unheaded = "line 1: is no header of form 2";
     for (from, to, refusal) in [
         (
             LOAD_ROW,
@@ -191,6 +200,63 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             "\"members\":{\"a\":-1}",
             "line 1: is no header of form 2".to_owned(),
         ),
+        (
+            "[100,100,160,\"get\",0,8192,\"hit\",8240,100,0]",
+            "[100,100,160,\"get\",0,8192,\"acked\",null,100,0]",
+            format!("line 6: {steady}"),
+        ),
+        (
+            "\"fill\",1,8192,\"acked\",null,1800,0]",
+            "\"fill\",1,8192,\"miss\",null,1800,0]",
+            format!("line 8: {steady}"),
+        ),
+        (
+            "\"zero_unix_us\":0}",
+            "\"zero_unix_us\":0,\"spare\":0}",
+            "line 1: is no header of form 2".to_owned(),
+        ),
+        (
+            "{\"phase\":\"load\",\"end_us\":50}",
+            "{\"phase\":\"load\",\"end_us\":50,\"spare\":0}",
+            "line 4: is no phase line the file's order admits".to_owned(),
+        ),
+        (
+            "\"read_back\":1}}",
+            "\"read_back\":1,\"spare\":0}}",
+            "line 13: is no closing line of form 2".to_owned(),
+        ),
+        (
+            "{\"phase\":\"saturation\",\"end_us\":2100}\n",
+            "",
+            "line 12: closes a file ahead of its third phase's end".to_owned(),
+        ),
+        (
+            "{\"phase\":\"saturation\",\"begin_us\":2000}\n[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0]\n{\"phase\":\"saturation\",\"end_us\":2100}\n",
+            "",
+            "line 10: closes a file ahead of its third phase's end".to_owned(),
+        ),
+        (
+            closing,
+            "{\"failed\":{\"phase\":\"warm\",\"key\":1,\"why\":\"differs\",\"offset\":0}}",
+            unfailed.to_owned(),
+        ),
+        (
+            closing,
+            "{\"failed\":{\"phase\":\"steady\",\"key\":1,\"why\":\"lost\",\"offset\":0}}",
+            unfailed.to_owned(),
+        ),
+        (
+            closing,
+            "{\"failed\":{\"phase\":\"steady\",\"key\":\"k\",\"why\":\"differs\",\"offset\":0}}",
+            unfailed.to_owned(),
+        ),
+        (
+            closing,
+            "{\"failed\":{\"phase\":\"steady\",\"key\":1,\"why\":\"differs\",\"offset\":\"x\"}}",
+            unfailed.to_owned(),
+        ),
+        (digest.as_str(), unhexed.as_str(), unheaded.to_owned()),
+        ("\"run\":\"fixture\"", "\"run\":7", unheaded.to_owned()),
         (
             "{\"phase\":\"steady\",\"begin_us\":100}",
             "{\"phase\":\"saturation\",\"begin_us\":100}",

@@ -329,11 +329,26 @@ fn left_out(lines: &[String], name: &str, phase: &str, expected: &str) -> String
     )
 }
 
+/// The note that counts the rows of `lines`, of every phase, that are neither a hit nor an
+/// acknowledged fill.
+fn uncounted(lines: &[String]) -> String {
+    let rows = lines.iter().filter(|line| line.starts_with('['));
+    let others = rows.filter(|line| !line.contains("\"hit\"") && !line.contains("\"acked\""));
+    format!(
+        "measure-pair: {} samples are neither a hit nor an acknowledged fill and count for no \
+         measure",
+        others.count()
+    )
+}
+
 /// Each throughput line holds the body bytes of its phase's hits or acknowledged fills over the
 /// phase's span, in bytes a second, and as `low` and `high` the least and the greatest rate among
 /// ten equal parts of the span, a row counting in the part its end falls in. A saturation GET
 /// that ended in an error counts for neither: among 4,800 saturation GETs it is one of 1,000
-/// or more of its record size, under the row's bound.
+/// or more of its record size, under the row's bound. A request that ends at its phase's end
+/// counts in the tenth part: the load phase closes at its last fill's end, and the last
+/// saturation GET ends at its phase's end. The one note counts the rows of every phase that
+/// count for no measure, the saturation GET that ended in an error beside the steady misses.
 #[test]
 fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
     let driver = saturated(&driver(), 4_800);
@@ -346,9 +361,17 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
         .clone()
         .find(|at| sized(number(&driver[*at], 5)) >= 1_000);
     let failed = failed.expect("a record size that 1,000 saturation GETs hold");
-    let driver = errored(&driver, failed);
+    let mut driver = errored(&driver, failed);
+    let load = rows(&driver, "load");
+    let closes = number(&driver[load.end - 1], 2);
+    driver[load.end] = format!("{{\"phase\":\"load\",\"end_us\":{closes}}}");
+    let last = place.end - 1;
+    assert!(driver[last].contains("\"hit\""), "{}", driver[last]);
+    let ends = number(&driver[place.start], 1) + workload().saturation_s() * 1_000_000;
+    driver[last] = with(&driver[last], 2, ends);
     let ended = Desk::new().lines(&driver, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.err, [uncounted(&driver)]);
     for (name, phase) in [
         ("hit-throughput", "saturation"),
         ("fill-throughput", "load"),
@@ -375,7 +398,8 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
 /// 1,000 of them hold, so the row gives its note; a saturation phase of one GET holds no
 /// request of three record sizes of positive weight, and the row gives its note with no
 /// request ended otherwise; and one load fill refused is above one in a thousand of its
-/// record size's fills, so `fill-throughput` gives its note.
+/// record size's fills, so `fill-throughput` gives its note. In each of the three files the
+/// first note counts the rows of every phase that count for no measure.
 ///
 /// Under weights that draw the large object once in 3,000,001, no key of the population is of
 /// that record size: neither phase starts a request of it, and both rows give their notes.
@@ -437,6 +461,7 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
+        assert_eq!(ended.err[0], uncounted(&lines), "{what}");
         let note = left_out(&lines, out.0, out.1, expected);
         assert!(ended.err.contains(&note), "{what}: {note}\n{:?}", ended.err);
         assert!(!named(&ended.out, out.0), "{what}: {}", ended.out);
