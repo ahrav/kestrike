@@ -17,8 +17,8 @@ use super::commands::{Cased, admitted, arms, earlier, owner_under, recorded, sta
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
 use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
-use super::instant::{ARM, INSTANT, Instant, WORDS, named};
-use super::instants::Given;
+use super::instant::{ARM, INSTANT, Instant, WORDS, crash_words, named};
+use super::instants::{self, Given};
 use super::owner_tests::{Doubled, Run, rig, shape};
 use super::reading::READING;
 use super::reading_tests::By;
@@ -83,24 +83,7 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
         assert_eq!(read(Some("control"), Some(name)), Ok(None), "{name}");
     }
     assert_eq!(read(Some("control"), Some("no state")), Ok(None));
-    let crash = [
-        "",
-        "payload-write-outstanding",
-        "suffix-write-outstanding",
-        "streaming",
-    ];
-    for word in crash {
-        let own = Given::read(&words(None, Some(word))).map(|given| given.instant.is_some());
-        assert_eq!(own, Ok(!word.is_empty()), "{word:?}: the crash's reader");
-        assert_eq!(read(None, Some(word)), Ok(None), "{word:?}");
-        assert_eq!(read(Some("event"), Some(word)), Ok(None), "{word:?}");
-    }
-    for name in NAMES {
-        let crash = Given::read(&words(None, Some(name)));
-        assert_eq!(crash, Ok(Given::default()), "{name}: no crash's instant");
-    }
-    for word in ["no state", "SEGMENT-WRITE", "suffix-write-outstanding "] {
-        assert!(Given::read(&words(None, Some(word))).is_err(), "{word:?}");
+    for word in ["no state", "SEGMENT-WRITE"] {
         let refused = read(None, Some(word)).unwrap_err();
         assert!(
             refused.starts_with("KESTRIKE_CELL_INSTANT: ") && refused.ends_with(WORDS),
@@ -128,6 +111,139 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
             found.map(|(_, value)| OsString::from(value))
         };
         assert_eq!(named(&set), Ok(Some(instant)), "the words a start passes");
+    }
+}
+
+/// ONE-WORD-TWO-READERS: the instant's variable has two readers, and each word is taken by exactly one. The
+/// crash's three words come from that reader's own refusal, which lists them, and the nine from this
+/// module's list. The two lists share no word. The crash's reader takes each of its three and, behind
+/// [`crash_words`], reads each of the nine as absent, under either arm; handed a word of the nine itself it
+/// refuses it, so the filter is what stands between the two. The reader of the nine takes each of its own and
+/// reads each of the crash's three, and the empty word, as no state. A word either list gains that the other
+/// reader also takes fails here.
+#[test]
+fn the_instant_s_variable_has_two_readers_and_each_word_is_taken_by_exactly_one() {
+    let crash = |arm, word| Given::read(&crash_words(&words(arm, word)));
+    let listed = Given::read(&words(None, Some("no state"))).unwrap_err();
+    let listed = listed.strip_prefix("KESTRIKE_CELL_INSTANT: it admits one of ");
+    let three: Vec<&str> = listed
+        .expect("the crash reader's list")
+        .split(", ")
+        .collect();
+    assert_eq!(three.len(), 3, "{three:?}");
+    let nine = Instant::ALL.map(Instant::name);
+    for word in &three {
+        let own = instants::Instant::parse(word);
+        assert!(own.is_some(), "{word}: a word of the crash's own list");
+        assert_eq!(Instant::parse(word), None, "{word}: no name of the nine");
+        for arm in [None, Some("event"), Some("control")] {
+            let taken = crash(arm, Some(word)).map(|given| given.instant);
+            assert_eq!(taken, Ok(own), "{word}: the crash's reader takes it");
+            assert_eq!(named(&words(arm, Some(word))), Ok(None), "{word}: no state");
+        }
+    }
+    for name in nine {
+        assert_eq!(
+            instants::Instant::parse(name),
+            None,
+            "{name}: no crash's word"
+        );
+        let state = Instant::parse(name);
+        assert!(state.is_some(), "{name}");
+        for arm in [None, Some("event"), Some("control")] {
+            assert_eq!(
+                crash(arm, Some(name)),
+                Ok(Given::default()),
+                "{name}: absent"
+            );
+            assert!(
+                Given::read(&words(arm, Some(name))).is_err(),
+                "{name}: unfiltered"
+            );
+        }
+        assert_eq!(named(&words(None, Some(name))), Ok(state), "{name}");
+    }
+    assert_eq!(
+        crash(None, Some("")),
+        Ok(Given::default()),
+        "the empty word"
+    );
+    assert_eq!(named(&words(None, Some(""))), Ok(None), "the empty word");
+    assert_eq!(crash(None, None), Ok(Given::default()));
+    for word in ["no state", "SEGMENT-WRITE", "suffix-write-outstanding "] {
+        assert!(
+            crash(None, Some(word)).is_err(),
+            "{word:?}: the crash's reader"
+        );
+        assert!(
+            named(&words(None, Some(word))).is_err(),
+            "{word:?}: the nine's"
+        );
+    }
+    let raw = |name: &str| {
+        use std::os::unix::ffi::OsStringExt;
+        (name == "KESTRIKE_CELL_INSTANT").then(|| OsString::from_vec(vec![0xff]))
+    };
+    assert!(
+        Given::read(&crash_words(&raw)).is_err(),
+        "a word that is no text passes on"
+    );
+    let other = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from("segment-write"));
+    let passed = crash_words(&other)("KESTRIKE_CELL_RUN");
+    assert_eq!(
+        passed,
+        Some(OsString::from("segment-write")),
+        "another variable's value"
+    );
+}
+
+/// ONE-WORD-TWO-READERS, a word neither reader takes: the gated start and the gated owner each end with 2 at
+/// their first read of the variable, the crash reader's, under any arm's word. Each reads the variable once and
+/// no other, the start makes no units and no launch, and the owner builds no owner object.
+#[test]
+fn a_word_neither_reader_takes_ends_the_start_and_the_owner_with_2_at_their_first_read() {
+    let cycle = Cycle::new();
+    let host = Host::system();
+    let caller = (own_euid(), (0, &host));
+    let records = cycle.records(&cycle.host.0);
+    for word in ["no state", "SEGMENT-WRITE", "payload-write"] {
+        for arm in [None, Some("event"), Some("control")] {
+            let read = std::cell::RefCell::new(Vec::new());
+            let given = words(arm, Some(word));
+            let looked = |name: &str| {
+                read.borrow_mut().push(name.to_owned());
+                given(name)
+            };
+            let launched = Cell::new(0);
+            let started = start_under(
+                &looked,
+                caller,
+                |_| -> Lingering { panic!("a refused word makes no units") },
+                |_, _, _, _, _, _| {
+                    launched.set(launched.get() + 1);
+                    7
+                },
+            );
+            assert_eq!((started, launched.get()), (2, 0), "{word:?} {arm:?}");
+            assert_eq!(
+                *read.borrow(),
+                ["KESTRIKE_CELL_INSTANT"],
+                "{word:?}: the start"
+            );
+            read.borrow_mut().clear();
+            let built = Cell::new(0);
+            let kind = |binder: Binder, word: Option<&str>| {
+                built.set(built.get() + 1);
+                super::commands::ebs(binder, word)
+            };
+            let owned = owner_under(&looked, caller, &kind, &records);
+            assert_eq!((owned, built.get()), (2, 0), "{word:?} {arm:?}");
+            assert_eq!(
+                *read.borrow(),
+                ["KESTRIKE_CELL_INSTANT"],
+                "{word:?}: the owner"
+            );
+        }
     }
 }
 

@@ -2915,11 +2915,14 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     );
     let (_, owner) = source.split_once("pub(crate) fn owner_under(").unwrap();
     let (owner, _) = owner.split_once("\n}\n").unwrap();
-    assert!(owner.contains("Given::read(var)") && owner.contains("(records, &crash)"));
+    assert!(
+        owner.contains("Given::read(&instant::crash_words(var))")
+            && owner.contains("(records, &crash)")
+    );
     let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
-        "Given::read(var)",
+        "Given::read(&instant::crash_words(var))",
         "worded(var, binder, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",

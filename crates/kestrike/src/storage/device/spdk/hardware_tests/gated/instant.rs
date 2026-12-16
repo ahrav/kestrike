@@ -5,9 +5,11 @@
 //! - EVENT-ALONE: The instant's word is read under the event arm alone. Under the control arm a command names no
 //!   instant, whatever the instant's word holds.
 //! - ONE-WORD-TWO-READERS: The instant's variable also names the instant of a crash exercise's kill, which
-//!   [`super::instants::Given::read`] reads. An empty word and a word of that reader's three name no state of the
-//!   write path here, and a word of the nine names no crash there, so each reader refuses the words that neither
-//!   takes and a command arms by at most one of the two.
+//!   [`super::instants::Given::read`] reads, and that reader refuses a word outside its three. The gated start
+//!   and its owner hand it their words through [`crash_words`], where a word of the nine reads as absent, and
+//!   [`named`] reads an empty word and a word of that reader's three as no state. So a command arms by at most
+//!   one of the two readers, and a word that neither takes is refused once, by the crash's reader, which both
+//!   commands call first.
 
 use super::super::cell::commands::Var;
 use super::super::cell::inputs::Reader;
@@ -124,4 +126,16 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
         return Ok(None);
     }
     Instant::parse(&word).map(Some).ok_or_else(|| refused(rule))
+}
+
+/// `crash_words` is `var` as the crash's reader takes it ([`super::instants::Given::read`]): the instant's
+/// variable reads as absent where its word is one of the nine names, whatever the arm's word holds, and every
+/// other variable and word reads as `var` gives it. Each lookup reads `var` once.
+pub(crate) fn crash_words(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+    move |name| {
+        let value = var(name)?;
+        let state = name == Reader::name(INSTANT)
+            && (value.to_str()).is_some_and(|word| Instant::parse(word).is_some());
+        (!state).then_some(value)
+    }
 }

@@ -161,21 +161,18 @@ fn stream_admitted(rounds: u64, pace_ms: u64) -> Result<(), String> {
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults. The instant's variable also names a state of the
-    /// write path for the writes record ([`super::instant::named`] reads it): a word of those nine names no
-    /// crash, and reads here as no instant.
+    /// variables are not read, and the stream holds its defaults.
     ///
     /// # Errors
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
-    /// three and the write path's nine, and beside `streaming` for text that is no whole number, for 0 rounds and
-    /// for a pace above `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
+    /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
+    /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
         let instant = match set(INSTANT)? {
             None => None,
-            Some(word) if super::instant::Instant::parse(&word).is_some() => None,
             Some(word) => Some(Instant::parse(&word).ok_or_else(|| {
                 let words = Instant::ALL.map(Instant::word).join(", ");
                 admits(INSTANT, &format!("one of {words}"))
