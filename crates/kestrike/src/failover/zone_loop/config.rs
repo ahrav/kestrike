@@ -317,9 +317,7 @@ impl ZoneConfig {
     /// The configuration of `zone` named `name` serving `shards` shards, with the owners' bounds `owner`, the
     /// replacement layout `replacement`, the directory at `directory`, the host report period `report_period_us`
     /// and `controller`, which states whether a deploy controller serves the loop. The census cap defaults to
-    /// `shards`; timers and limits with fixed defaults use their matching constants. `controller` has no default: a
-    /// loop built [`Controller::Absent`] beside a deploy controller reads the known empty set of moves until that
-    /// controller's first call reaches it (SERVED in `zone_loop::deploy`).
+    /// `shards`.
     ///
     /// With the timer defaults, [`ZoneConfig::validate`] accepts only `shards` from 1 to [`MAX_SLOTS`] and a report
     /// period from [`TICK_US`] to below [`STANDBY_TARGET_US`] / [`SILENT_PERIODS`], 10 s to under 100 s. These are

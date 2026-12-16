@@ -662,8 +662,8 @@ fn start_command(var: Var<'_>) -> i32 {
 }
 
 /// `start_under` launches the owner of a cycle whose crash `var` names. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable and where the sizing refuses the pattern with the stream's refills. Its binder
-/// hands the owner's unit what `var` names. Behind the launch it exits as [`behind_launch`] does.
+/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the crash. Its binder hands the owner's
+/// unit what `var` names. Behind the launch it exits as [`behind_launch`] does.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -682,13 +682,29 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         &kind,
         units,
         |exercise, held, manifest, units, binder, workload_sha256| {
-            if let Err(why) = carried(exercise, workload_sha256, &crash) {
+            if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
             let exit = launch(exercise, held, manifest, units, binder, workload_sha256);
             behind_launch(exit, exercise, &crash)
         },
     )
+}
+
+/// `ahead_of_launch` is the start's own refusal of `crash` ahead of its launch.
+///
+/// # Errors
+///
+/// `ahead_of_launch` returns [`carried`]'s refusal, where the sizing refuses the pattern with the stream's
+/// refills, and [`instants::same_stream`]'s, where the start stands behind an earlier start of its cycle that was
+/// armed with another stream.
+pub(super) fn ahead_of_launch(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+) -> Result<(), String> {
+    carried(exercise, workload_sha256, crash)?;
+    instants::same_stream(&exercise.base.state, &exercise.base, crash)
 }
 
 /// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that
