@@ -35,6 +35,9 @@ use crate::storage::device::sim::Captured;
 use crate::storage::gate_fixture::Control;
 use crate::storage::{IO_UNIT, SECTOR};
 
+#[path = "duties_full_volume_tests.rs"]
+mod full_volume_tests;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Mutation {
     Fill(u8, Vec<u8>),
@@ -91,6 +94,42 @@ struct Left {
     /// The start of the tenure's suffix in the store's record and the log's durable end, once the record holds
     /// the suffix.
     own: Option<(u64, u64)>,
+    /// `live` holds the tenure owner's answer to a GET of each key, read from the round `Press::probe` sets.
+    live: Option<BTreeMap<u8, Got>>,
+    /// `pressed` counts, for a tenure under a [`Press`]: `[0]` INVALIDATEs that removed nothing, `[1]` FILLs whose
+    /// reservation was refused, `[2]` FILLs of a key the ledger held, and at the last serving turn `[3]` resident
+    /// slots, `[4]` retired slots and `[5]` free units.
+    pressed: [u64; 6],
+}
+
+/// `Press` sets the keys, the length and the flush interval of a tenure whose storage evicts.
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    /// The keys in play are `1..=keys`.
+    keys: u8,
+    /// `span` limits the number of acknowledged mutations in a tenure.
+    span: usize,
+    replace: bool,
+    /// Starting in serving round `probe`, the tenure owner answers a GET for every key.
+    probe: Option<u64>,
+    /// `flush_ns` replaces the suffix log's flush interval.
+    flush_ns: Option<u64>,
+}
+
+thread_local! {
+    static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
+}
+
+fn pressed<R>(press: Press, body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            PRESS.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    PRESS.set(Some(press));
+    body()
 }
 
 /// A defect a control plants behind a cut.
@@ -444,7 +483,12 @@ fn tenure(
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
             };
-            let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+            let mut bounds = wide();
+            if let Some(flush_ns) = PRESS.get().and_then(|press| press.flush_ns) {
+                bounds.limits.flush_ns = flush_ns;
+            }
+            let policy = Some(policy_every(1_000_000));
+            let mut duties = step_duties_bounded(&stage, faulty, policy, (STEP_US, bounds));
             if matches!(acquire, Start::Owner) {
                 duties.records = crate::host::duties::tests::records_for(identity.host);
             }
@@ -457,7 +501,13 @@ fn tenure(
             let table = stage.registry.clone();
             let storage = stage.storage;
             let (store, media) = (stage.store.clone(), stage.media.clone());
-            let keys: Vec<u8> = KEYS.collect();
+            let press = PRESS.get();
+            let keys: Vec<u8> = press.map_or(KEYS, |press| 1..=press.keys).collect();
+            let mut replacing = false;
+            let counted = Cell::new([0u64; 6]);
+            let (probing, probed) = (Cell::new(false), Cell::new(false));
+            let live = RefCell::new(BTreeMap::<u8, Got>::new());
+            let mut asked: Option<(u8, RequestId, Vec<u8>)> = None;
             let mut held = start.clone();
             let failure = RefCell::new(None::<String>);
             let (mut mutations, mut published_at) = (0, None);
@@ -479,6 +529,31 @@ fn tenure(
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
+                    if let Some(offset) = press.and_then(|press| press.probe)
+                        && turn >= span.get().0 + offset
+                    {
+                        probing.set(true);
+                    }
+                    if probing.get() && !probed.get() {
+                        let active = rounds.client.borrow().state() == SessionState::Active;
+                        let answered = live.borrow().len();
+                        if active && asked.is_none() && answered < keys.len() {
+                            let n = keys[answered];
+                            asked = Some((n, rounds.get(n), Vec::new()));
+                        }
+                        if let Some((n, id, bytes)) = asked.as_mut()
+                            && let Some(outcome) = rounds.fetched(*id, bytes)
+                        {
+                            let got = match outcome {
+                                Fetched::Complete => Got::Bytes(std::mem::take(bytes)),
+                                Fetched::Missing => Got::Missing,
+                                other => Got::Other(format!("{other:?}")),
+                            };
+                            live.borrow_mut().insert(*n, got);
+                            asked = None;
+                        }
+                        probed.set(live.borrow().len() == keys.len());
+                    }
                     if let Some((offset, seed)) = cut
                         && turn == span.get().0 + offset
                         && !dead.get()
@@ -518,10 +593,12 @@ fn tenure(
                             ended: String::new(),
                             first_ack: first_ack.get(),
                             own: own.get(),
+                            live: None,
+                            pressed: counted.get(),
                         });
                         dead.set(true);
                     }
-                    if dead.get() || ended.get() || failure.borrow().is_some() {
+                    if dead.get() || ended.get() || probed.get() || failure.borrow().is_some() {
                         stop.store(true, Ordering::Release);
                     }
                 },
@@ -532,9 +609,15 @@ fn tenure(
                     let exit = duties.turn(owner, now);
                     turns += 1;
                     if turns > CYCLE_TURNS {
+                        let log = storage.with_suffix(|log| {
+                            (log.idle(), log.head(), log.durable(), log.capacity())
+                        });
                         failure.replace(Some(format!(
-                            "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}",
-                            last.borrow()
+                            "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}; publications {} History {} counts {:?} log {log:?}",
+                            last.borrow(),
+                            published(&duties),
+                            histories.get(),
+                            counted.get(),
                         )));
                     }
                     set_clock(storage, &[Some(nanos(now))]);
@@ -564,15 +647,40 @@ fn tenure(
                     if published_at.is_none() && mutations >= 4 && published(&duties) > 0 {
                         published_at = Some(mutations);
                     }
-                    let mutating = published_at.is_none_or(|at| mutations < at + 3);
+                    let mutating = match press {
+                        Some(press) => {
+                            let bound = storage
+                                .with_suffix(|log| log.tenure().is_some() && log.head() >= log.bound());
+                            mutations < press.span && !probing.get() && bound != Ok(true)
+                        }
+                        None => published_at.is_none_or(|at| mutations < at + 3),
+                    };
+                    if let (Some(_), Some(ledger)) =
+                        (press, storage.pool_report().and_then(|report| report.ledger))
+                    {
+                        let mut counts = counted.get();
+                        counts[3] = ledger.slots.resident as u64;
+                        counts[4] = ledger.slots.retired as u64;
+                        counts[5] = ledger.raw.free as u64 / IO_UNIT as u64;
+                        counted.set(counts);
+                    }
+                    let count = |at: usize| {
+                        let mut counts = counted.get();
+                        counts[at] += 1;
+                        counted.set(counts);
+                    };
                     if mutating {
-                        let (n, payload) = target.get_or_insert_with(|| {
+                        if target.is_none() {
                             let n = keys[choices.next(keys.len() as u64) as usize];
-                            (n, sized(n, *fills, shape.body))
-                        });
+                            replacing = press.is_some_and(|press| press.replace)
+                                && held.contains_key(&n)
+                                && choices.next(3) != 0;
+                            target = Some((n, sized(n, *fills, shape.body)));
+                        }
+                        let (n, payload) = target.as_mut().expect("a chosen target");
                         let n = *n;
                         match held.entry(n) {
-                            Entry::Occupied(object) => {
+                            Entry::Occupied(object) if !replacing => {
                                 let mut budget = WorkBudget::new(1 << 20);
                                 let removed = match shape.cover {
                                     false => owner.invalidate(&object_key(n), 4, &mut budget),
@@ -599,6 +707,12 @@ fn tenure(
                                         acked.borrow_mut().push(Mutation::Invalidate(n));
                                         mutations += 1;
                                     }
+                                    Ok(_) if press.is_some() => {
+                                        object.remove();
+                                        acked.borrow_mut().push(Mutation::Invalidate(n));
+                                        mutations += 1;
+                                        count(0);
+                                    }
                                     Ok(_) => {
                                         failure.replace(Some(format!(
                                             "object {n}: the INVALIDATE of a held object removed nothing"
@@ -616,14 +730,20 @@ fn tenure(
                                 }
                                 target = None;
                             }
-                            Entry::Vacant(object) => {
+                            object => {
                                 let filled = fill_sized(owner, storage, &mut filling, (n, payload));
                                 pending.replace(filling.is_some().then(|| (n, payload.clone())));
                                 match filled {
-                                    None if filling.is_none() => target = None,
+                                    None if filling.is_none() => {
+                                        count(1);
+                                        target = None;
+                                    }
                                     None => {}
                                     Some(Ok(())) => {
-                                        object.insert(payload.clone());
+                                        if replacing {
+                                            count(2);
+                                        }
+                                        object.insert_entry(payload.clone());
                                         acked.borrow_mut().push(Mutation::Fill(n, payload.clone()));
                                         *fills += 1;
                                         mutations += 1;
@@ -655,7 +775,7 @@ fn tenure(
                         first_ack.set(Some(turns));
                     }
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
-                    ended.set(!mutating && idle);
+                    ended.set(!mutating && idle && !probing.get());
                     exit
                 },
             );
@@ -692,6 +812,8 @@ fn tenure(
                 ended: format!("{:?}", served.exit),
                 first_ack: first_ack.get(),
                 own: own.get(),
+                live: probed.get().then(|| live.take()),
+                pressed: counted.get(),
             }))
         };
         match (acquire, shape.wide()) {
@@ -707,7 +829,12 @@ fn tenure(
                 served,
             ),
             (Start::Fresh, _) => staged_fresh(volume.0, served),
-            (Start::Table(..), _) => staged_over_on(volume, registry, plain_storage, served),
+            (Start::Table(..), _) => staged_over_on(
+                volume,
+                registry,
+                MADE.get().unwrap_or(plain_storage),
+                served,
+            ),
         }
     });
     let cut_left = left.borrow_mut().take();
@@ -738,7 +865,7 @@ fn read_keys(mut stage: Stage<'_>) -> Opened {
     let owner = stage.owner.as_ref().expect("a Live stage holds its owner");
     let reason = owner.open_reason().to_string();
     let installed = format!("{:?}", owner.recovery_report().warm.installed);
-    let keys: Vec<u8> = KEYS.collect();
+    let keys: Vec<u8> = (PRESS.get()).map_or(KEYS, |press| 1..=press.keys).collect();
     let mut served = BTreeMap::new();
     let mut pending: Option<(u8, RequestId, Vec<u8>)> = None;
     stage.serve_until(
@@ -796,9 +923,12 @@ fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> O
                     Ok(stage) => read_keys(stage),
                 })
             }
-            (Start::Fresh | Start::Table(..), _) => {
-                staged_over_on(volume, registry, plain_storage, read_keys)
-            }
+            (Start::Fresh | Start::Table(..), _) => staged_over_on(
+                volume,
+                registry,
+                MADE.get().unwrap_or(plain_storage),
+                read_keys,
+            ),
         })
     });
     ran.unwrap_or_else(Opened::Panicked)
