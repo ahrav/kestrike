@@ -411,19 +411,12 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
     );
 }
 
-unsafe extern "C" fn reports_tmpfs(
-    _: *const libc::c_char,
-    found: *mut libc::statfs,
-) -> libc::c_int {
-    // SAFETY: `tmpfs_probe` passes a record writable for one `statfs`.
-    unsafe { (*found).f_type = libc::TMPFS_MAGIC };
+fn reports_tmpfs(_: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {
+    found.f_type = libc::TMPFS_MAGIC;
     0
 }
 
-unsafe extern "C" fn reports_success_alone(
-    _: *const libc::c_char,
-    _: *mut libc::statfs,
-) -> libc::c_int {
+fn reports_success_alone(_: &std::ffi::CStr, _: &mut libc::statfs) -> libc::c_int {
     0
 }
 

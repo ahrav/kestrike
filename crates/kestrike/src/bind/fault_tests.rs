@@ -57,6 +57,7 @@ use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step}
 /// neither `ENOSPC` nor `EDQUOT`. Those cases check that the binder returns
 /// such an errno from a failing step, and that a failed best-effort staging
 /// unlink leaves the exclusive create to refuse any file it left.
+/// An `EINTR` at the `Create` step is reachable: `HeldDirectory::entry` returns it once its retries are spent.
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
 /// How long [`Run::judge`] waits for a case's completion before it reports

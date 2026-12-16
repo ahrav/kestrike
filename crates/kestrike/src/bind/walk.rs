@@ -2279,6 +2279,12 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
 /// An open directory, read through its descriptor.
 pub(super) struct Directory(OwnedFd);
 
+impl From<fs::File> for Directory {
+    fn from(directory: fs::File) -> Self {
+        Self(OwnedFd::from(directory))
+    }
+}
+
 impl Directory {
     /// Opens `path`, relative to the directory `at` unless absolute.
     pub(super) fn open(at: RawFd, path: &CStr) -> io::Result<Self> {
