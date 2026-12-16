@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::paths::tests::Scratch;
 
 use super::recorded_tests::padded;
-use super::walk::{Declared, Input, scopes_from, walk, walk_with};
+use super::walk::{Declared, Input, listing_walk, scopes_from, walk, walk_with};
 use super::{Reader, Start, module_scopes};
 
 pub(super) fn planted(name: &str, files: &[(&str, &str)]) -> Scratch {
@@ -371,4 +371,55 @@ fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
         &mut Declared::default(),
     );
     assert_eq!(scopes.unwrap()[0].text, marked);
+}
+
+/// Rust decodes the escapes of a cooked `#[path]` literal, so `"leaf\x2ers"` names `leaf.rs`,
+/// while a raw `#[path]` literal preserves the backslash. A strict walk gives the escaped
+/// cooked literal an empty scope.
+#[test]
+fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
+    let decoded = "#[test]\nfn t() {\n    decoded()\n}\n";
+    let spelled = "#[test]\nfn t() {\n    spelled()\n}\n";
+    let root = concat!(
+        "#[path = \"leaf\\x2ers\"]\nmod leaf;\n",
+        "#[path = r\"leaf.rs\"]\nmod raw;\n",
+        "#[path = r#\"leaf\\x2ers\"#]\nmod kept;\n",
+        "#[path = \"leaf.rs\"]\nmod plain;\n",
+    );
+    let top = planted(
+        "walk-cooked-path",
+        &[
+            ("crates/k/tests/probe.rs", root),
+            ("crates/k/tests/leaf.rs", decoded),
+            ("crates/k/tests/leaf\\x2ers", spelled),
+            ("crates/k/src/lib.rs", root),
+            ("crates/k/src/leaf.rs", decoded),
+            ("crates/k/src/leaf\\x2ers", spelled),
+        ],
+    );
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for start in [Start::Target("probe"), Start::Library] {
+        let declared = reader.declares_test_from("leaf::t", k, start).unwrap();
+        assert!(!declared, "{start:?}");
+        let text = reader.control_text_from("leaf::t", k, start).unwrap();
+        assert_eq!(text, "", "{start:?}");
+        for (id, body) in [
+            ("raw::t", "decoded()"),
+            ("plain::t", "decoded()"),
+            ("kept::t", "spelled()"),
+        ] {
+            assert!(reader.declares_test_from(id, k, start).unwrap(), "{id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert!(text.contains(body), "{start:?} {id}: {text}");
+        }
+    }
+    let text = reader.control_text("leaf::t", k).unwrap();
+    assert!(text.contains("spelled()"), "{text}");
+    let tests = top.0.join("crates/k/tests");
+    let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
+    let listed = listing_walk(first(), &["leaf"], &mut Declared::default());
+    assert_eq!(listed.unwrap(), [""]);
+    let read = walk(first(), &["leaf"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [spelled]);
 }

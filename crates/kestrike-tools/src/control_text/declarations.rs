@@ -32,7 +32,7 @@ static NEVER: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##
+        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(r#*)?"([^"]+)"#*{SPACE}*\]"##
     ))
 });
 
@@ -174,7 +174,9 @@ impl Scan {
 }
 
 /// `scan` is the [`Scan`] of `source`. For [`Walk::Placed`], only declarations at the text's
-/// outer depth contribute modules to the scope.
+/// outer depth contribute modules to the scope. Rust decodes the escapes of a cooked `#[path]`
+/// literal, so on a strict walk a cooked literal that holds a backslash is
+/// [`Declaration::Unknown`]; a raw literal names its file byte for byte.
 pub(super) fn declarations<'a>(
     source: &'a str,
     scan: &Scan,
@@ -214,7 +216,8 @@ pub(super) fn declarations<'a>(
         let path = PATH
             .captures_iter(&source[attrs.range()])
             .find(|p| code.as_bytes()[attrs.start() + p.get_match().start()] == b'#')
-            .and_then(|p| p.get(1))
+            .filter(|p| !walk.strict() || p.get(1).is_some() || !p[2].contains('\\'))
+            .and_then(|p| p.get(2))
             .map(|m| m.as_str());
         if path.is_none()
             && attrs
