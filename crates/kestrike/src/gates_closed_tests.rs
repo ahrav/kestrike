@@ -19,37 +19,49 @@
 //! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose one parameter is the
 //!    authenticated assignment, and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
 //!    field list that holds a field and no public one, since a type with no field is constructed wherever it is
-//!    named, and no `Default`; the qualification is declared under the lab cfg alone.
+//!    named, and no `Default`; the qualification is declared under the lab cfg alone. The `impl` blocks of the
+//!    two types hold the functions [`METHODS`] lists and no other, none with `mut` in its signature, so no
+//!    method of either type changes a value behind its construction.
 //! 3. Among the Rust sources the rule reads, the lab cfg's name stands only in those [`LAB_SOURCES`] lists by
 //!    path: library files of `crates/kestrike`, and in `crates/kestrike-aws` sources of the owner binary alone. A
 //!    listed file that does not name the cfg, or that is neither, fails the clause. Each source that a manifest
 //!    of the two packages gives a target by a `path` key is a file the rule reads.
 //! 4. No file the rule reads sets the cfg. The two manifests [`DECLARING`] lists hold the name once each, in the
-//!    `check-cfg` list of their `[lints.rust]` table, which declares the name to the compiler and sets nothing. No
-//!    other manifest, no Cargo configuration file, workflow, unit file or build script of the two packages, and no
+//!    `check-cfg` list of their `[lints.rust]` table, which declares the name to the compiler and sets nothing. The
+//!    lane script ([`LANE`]) holds the name once, where it assigns the flags of its lab step. No
+//!    other manifest, no Cargo configuration file, workflow, hook, script, unit file or build script of the two
+//!    packages, and no
 //!    source or test of `crates/sim-host`, which builds simulation workers, holds the name. A manifest of
 //!    the two packages holds no line the rule's line-by-line readers cannot follow: an escaped key or header, a
 //!    string of several lines, or a value left open at its line's end. A build script
 //!    of the two packages, at `build.rs` or wherever its manifest names it, declares no module in a file of its
 //!    own and holds no `include!`, `include_str!` or `include_bytes!`, so the script's one
-//!    file is its whole source, and a Cargo configuration file holds no `include` key, which names another
+//!    file is its whole source, and it spells the name of each cfg it emits: behind each `rustc-cfg=` of its
+//!    text stands an identifier, which the clause then reads by its letters. A Cargo configuration file holds
+//!    no `include` key, which names another
 //!    file to read.
 //! 5. No `unsafe` block, function or implementation names a subject, by its name or as `Self` inside an `impl`
 //!    of it. The scope of an `unsafe` keyword runs from the keyword to the close of its own body, the first
 //!    `{` outside parentheses, brackets and generic argument lists; an `unsafe` of an attribute, of a function
-//!    pointer type or of a declaration with no body opens none.
+//!    pointer type or of a declaration with no body opens none. An `unsafe` block can make a value whose type
+//!    it does not spell, a zeroed or transmuted one, so where no such scope of a source names a subject the
+//!    clause also finds: an `unsafe` keyword in a file that declares a subject; one in a binary source that
+//!    names a subject; and, in every other source, a function whose signature names a subject and whose body
+//!    holds `unsafe`.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
 //! directories, the kernel crate's fuzz package, the Rust files under the tests of `crates/sim-host`, each file
 //! of a `.cargo` directory at the root, in `crates` or in
-//! a crate, each file under `.github`, and each systemd unit file directly in a crate's directory. The list is
+//! a crate, each file under `.github`, under `.githooks` and under `scripts`, and each systemd unit file
+//! directly in a crate's directory. The list is
 //! closed on purpose: the rule is the tree's reading of its own files. It reads no unit file below a crate's
 //! directory and no drop-in of one, no Cargo configuration below the directories named, and nothing outside
 //! the tree, where a host's configuration or a build's environment can set the cfg; the rule holds none of
 //! those setters. The lane script
-//! sets the cfg in the flags of its lab step's two commands; it stands outside the files the rule reads, and a
-//! case of the tools crate holds the script to that one setting.
+//! sets the cfg in the flags of its lab step's two commands: the rule holds the script to one occurrence of
+//! the name, in the assignment of those flags, and a
+//! case of the tools crate holds the step's text, in which the two commands alone take the flags.
 //!
 //! The rule judges names in source text. A construction is a subject's name, or `Self` inside an `impl` of it,
 //! directly followed by `(` or `{`, outside an item header and a return type; a pattern of the same shape counts
@@ -81,9 +93,12 @@
 //! listed constructors; under another name that a macro or a text the rule does not read as an alias gives a
 //! subject, where the declaring file makes the qualification, whose fields have names, or makes a gate through
 //! `Self` in an `impl` of that name; or in an `unsafe` block that
-//! names no subject, such as a `transmute` whose target type is inferred. Clauses 3 and 4 read the cfg's name by
+//! names no subject, in a library file that declares none and in a function whose signature names none, such
+//! as a `transmute` behind a `let` whose type is inferred. A function of a declaring file that stands outside
+//! the `impl` blocks of the qualification and of the verified assignment and writes a field of one passes
+//! clause 2, which lists those blocks' functions alone. Clauses 3 and 4 read the cfg's name by
 //! its letters, so a file that spells it through an escape of its own format passes them, and so does a build
-//! script that assembles the name or takes it from a file it opens when it runs. A source that a target of the
+//! script that assembles the text of a directive or prints one from a file it opens when it runs. A source that a target of the
 //! two packages takes from outside the files the rule reads, through a `#[path]` attribute, is not read
 //! either: it compiles its lab code only where the cfg is set and constructs no gate, whose field is private
 //! to its module. The `compile_fail` doctests on the gate
@@ -186,6 +201,22 @@ const ADMITTED: [Admitted; 7] = [
     ),
 ];
 
+/// The methods of the qualification and of the verified assignment: each type's file and the functions of its
+/// `impl` blocks, named as [`ADMITTED`] names a function. The fields of both types are private, so only a
+/// function of the declaring file changes a value behind its construction, and none of these takes `mut`.
+const METHODS: [(&str, &str, &[&str]); 2] = [
+    (
+        GATE,
+        QUALIFICATION,
+        &[
+            "LabQualification::new",
+            "LabQualification::instance",
+            "LabQualification::volume",
+        ],
+    ),
+    (ASSIGNMENT, VERIFIED, &["AuthenticatedAssignment::fields"]),
+];
+
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text.
 const LAB_SOURCES: [&str; 6] = [
@@ -202,6 +233,30 @@ const DECLARING: [&str; 2] = [
     "crates/kestrike-aws/Cargo.toml",
     "crates/kestrike/Cargo.toml",
 ];
+
+/// The lane script, the one file of the tree that sets the lab cfg, and the text that opens the assignment of
+/// its lab step's flags, where the script holds the cfg's name.
+const LANE: &str = "scripts/rust-lane.sh";
+const LANE_FLAGS: &str = "\n  lab_flags=\"--cfg kestrike_lab ";
+
+/// The text that opens a build script's directive for a cfg, in either spelling of Cargo's prefix.
+const EMITS: &str = "rustc-cfg=";
+
+/// The owner binary's root file.
+const OWNER_MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
+
+/// What a build of the owner binary without the lab cfg compiles: two imports, the refusal's constant and a
+/// `main` that writes the refusal to standard error and returns status 2. The comparison is by tokens, in which
+/// every string literal reads as an empty one; the case of `owner_cli` holds the refusal's text.
+const REFUSING: &str = r#"
+use std::io::Write;
+use std::process::ExitCode;
+const REFUSAL: &str = "";
+fn main() -> ExitCode {
+    let _ = writeln!(std::io::stderr().lock(), "");
+    ExitCode::from(2)
+}
+"#;
 
 /// The file name extensions of systemd unit files.
 const UNITS: [&str; 11] = [
@@ -314,7 +369,8 @@ fn texts(root: &Path, dir: &Path, deep: bool, keep: &dyn Fn(&str) -> bool, found
 /// and each Rust file under `tests`, `examples` and `benches` of [`PACKAGES`]; the manifest, the Cargo
 /// configuration and the targets of the kernel crate's fuzz package; each Rust file under the tests of
 /// `crates/sim-host`; each file of a `.cargo` directory at the
-/// root, in `crates` or in a crate; each file under `.github`; and each unit file directly in a crate's
+/// root, in `crates` or in a crate; each file under `.github`, under `.githooks` and under `scripts`; and each
+/// unit file directly in a crate's
 /// directory. The first call of a test process reads the files, and every call returns that one read.
 ///
 /// # Panics
@@ -362,6 +418,8 @@ fn beside(root: &Path, files: &mut Files) {
     texts(root, &root.join(".cargo"), false, &all, files);
     texts(root, &root.join("crates/.cargo"), false, &all, files);
     texts(root, &root.join(".github"), true, &all, files);
+    texts(root, &root.join(".githooks"), true, &all, files);
+    texts(root, &root.join("scripts"), true, &all, files);
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         let dir = entry.unwrap().path();
         texts(root, &dir.join(".cargo"), false, &all, files);
@@ -860,7 +918,10 @@ fn site_findings(files: &Files) -> Vec<String> {
 /// qualification declared under other `cfg` attributes than the lab cfg alone; and, in a declaring file, a module
 /// outside `#[cfg(test)]`, which could make the type in a default build, an `include!` or a `macro_rules!`,
 /// whose text the rule would not read as the compiler does, and a brace form that names the field `0`, behind
-/// an attribute or not, under another name than a subject's, which constructs a tuple struct through an alias.
+/// an attribute or not, under another name than a subject's, which constructs a tuple struct through an alias;
+/// and a function of an `impl` block of the qualification or of the verified assignment that [`METHODS`] does
+/// not list or whose signature holds `mut`, other than a function that holds a construction, which the sites'
+/// findings name.
 fn declaration_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     for subject in SUBJECTS {
@@ -973,12 +1034,34 @@ fn declaration_findings(files: &Files) -> Vec<String> {
             }
         }
     }
+    for (path, subject, listed) in METHODS {
+        let source = files.get(path).map(String::as_str).unwrap_or_default();
+        let tokens = tokens(source);
+        let sites = constructions(path, source);
+        let constructs = |name: &str| {
+            let holds = |site: &Site| site.holder.as_ref().is_some_and(|held| held.name == name);
+            sites.iter().any(holds)
+        };
+        for function in functions(source, &tokens) {
+            let name = function.qualified();
+            if !name.starts_with(&format!("{subject}::")) || constructs(&name) {
+                continue;
+            }
+            let open = body_of(&tokens, function.start).unwrap_or(tokens.len());
+            let changes = tokens[function.start..open].contains(&"mut");
+            if changes || !listed.contains(&name.as_str()) {
+                found.push(format!(
+                    "clause 2: {path}: {name} is a method of {subject} the rule does not list, or one that takes `mut`"
+                ));
+            }
+        }
+    }
     found
 }
 
 /// Whether `path` names a file that can set a cfg for a build: a file that is no Rust source (a manifest, a Cargo
-/// configuration file, a workflow or a unit file), a build script of [`PACKAGES`], or a source or a test of
-/// `crates/sim-host`.
+/// configuration file, a workflow, a hook, a script or a unit file), a build script of [`PACKAGES`], or a source
+/// or a test of `crates/sim-host`.
 fn sets_cfgs(path: &str) -> bool {
     let script = |package: &&str| path.strip_prefix(package) == Some("/build.rs");
     !path.ends_with(".rs") || PACKAGES.iter().any(script) || path.starts_with("crates/sim-host/")
@@ -1132,10 +1215,11 @@ fn followed(manifest: &str) -> bool {
 }
 
 /// The findings of clause 4 over `files`: a file [`sets_cfgs`] names that holds the lab cfg's name, other than
-/// the one `check-cfg` declaration of each manifest [`DECLARING`] lists; a build script of [`PACKAGES`], at
+/// the one `check-cfg` declaration of each manifest [`DECLARING`] lists and the one assignment of the lab
+/// step's flags in the lane script ([`LANE`]); a build script of [`PACKAGES`], at
 /// `build.rs` or where its manifest names it, that holds the lab cfg's name, declares a module in a file of
-/// its own or holds `include!`, `include_str!` or `include_bytes!`, whose text the rule does not read as the
-/// script's; a manifest of
+/// its own, holds `include!`, `include_str!` or `include_bytes!`, whose text the rule does not read as the
+/// script's, or emits a cfg under a name its text does not spell ([`EMITS`]); a manifest of
 /// [`PACKAGES`] that holds a line the manifest readers do not follow ([`followed`]) or that names a build
 /// script in a form the rule does not read; and a build
 /// script that a manifest of [`PACKAGES`] names outside the files the rule reads.
@@ -1147,6 +1231,12 @@ fn setting_findings(files: &Files) -> Vec<String> {
             if held != 1 || !declares(text) {
                 found.push(format!(
                     "clause 4: {path} holds {LAB} outside its one check-cfg declaration"
+                ));
+            }
+        } else if path == LANE {
+            if held != 1 || !text.contains(LANE_FLAGS) {
+                found.push(format!(
+                    "clause 4: {path} holds {LAB} outside the flags of its lab step"
                 ));
             }
         } else if held > 0 {
@@ -1195,10 +1285,16 @@ fn setting_findings(files: &Files) -> Vec<String> {
             }
         }
         for script in scripts {
-            let tokens = files
-                .get(&script)
-                .map(|source| tokens(source))
-                .unwrap_or_default();
+            let text = files.get(&script).map(String::as_str).unwrap_or_default();
+            for (at, _) in text.match_indices(EMITS) {
+                let name = text[at + EMITS.len()..].split(['"', '=']).next();
+                if !name.is_some_and(is_identifier) {
+                    found.push(format!(
+                        "clause 4: {script} emits a cfg whose name its text does not spell"
+                    ));
+                }
+            }
+            let tokens = tokens(text);
             for (at, pair) in tokens.windows(2).enumerate() {
                 let filed = tokens.get(at + 2) == Some(&";");
                 if pair[0] == "mod" && is_identifier(pair[1]) && filed {
@@ -1221,19 +1317,138 @@ fn setting_findings(files: &Files) -> Vec<String> {
 }
 
 /// The findings of clause 5 over `files`: a Rust source that names a subject inside an `unsafe` block, function
-/// or implementation.
+/// or implementation. Where no `unsafe` scope of a source names a subject, an `unsafe` can still make a value
+/// whose type its block does not spell, so the clause also finds an `unsafe` keyword in a file that declares a
+/// subject and in a binary source that names one, and elsewhere a function whose signature names a subject and
+/// whose body holds `unsafe`.
 fn unsafe_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
+    let reached = members(files)
+        .map(|members| binary_sources(files, &members).0)
+        .unwrap_or_default();
     for (path, source) in holding(files, "unsafe") {
-        if SUBJECTS.iter().any(|subject| source.contains(subject)) {
-            for subject in unsafe_subjects(source) {
+        if !SUBJECTS.iter().any(|subject| source.contains(subject)) {
+            continue;
+        }
+        let inside = unsafe_subjects(source);
+        for subject in &inside {
+            found.push(format!(
+                "clause 5: {path} names {subject} inside an unsafe block"
+            ));
+        }
+        let tokens = tokens(source);
+        if !inside.is_empty() || !tokens.contains(&"unsafe") {
+            continue;
+        }
+        if [GATE, RECONCILE, ASSIGNMENT].contains(&path.as_str()) {
+            found.push(format!(
+                "clause 5: {path} holds `unsafe`, in a file that declares a subject"
+            ));
+        } else if reached.contains(path) {
+            found.push(format!(
+                "clause 5: {path} holds `unsafe`, in a binary source that names a subject"
+            ));
+        } else {
+            found.extend(unsafe_signatures(path, source, &tokens));
+        }
+    }
+    found
+}
+
+/// A finding for each function of `source`, the text of the file `path`, whose signature names a subject, by
+/// its name or as `Self` inside an `impl` of it, and whose body holds an `unsafe` keyword: such a function can
+/// return or take a value that its `unsafe` block made without spelling the type.
+fn unsafe_signatures(path: &str, source: &str, tokens: &[&str]) -> Vec<String> {
+    let impls = implementations(tokens);
+    let mut found = Vec::new();
+    for function in functions(source, tokens) {
+        let Some(open) = body_of(tokens, function.start) else {
+            continue;
+        };
+        let close = closing(tokens, open).min(tokens.len() - 1);
+        if !tokens[open..=close].contains(&"unsafe") {
+            continue;
+        }
+        let signature = &tokens[function.start..open];
+        let own = signature
+            .contains(&"Self")
+            .then(|| implementer(&impls, function.start))
+            .flatten();
+        for subject in SUBJECTS {
+            if signature.contains(&subject) || own == Some(subject) {
                 found.push(format!(
-                    "clause 5: {path} names {subject} inside an unsafe block"
+                    "clause 5: {path}: {} names {subject} in its signature and holds `unsafe`",
+                    function.qualified()
                 ));
             }
         }
     }
     found
+}
+
+/// Whether the predicate of a `cfg` attribute, as tokens, holds only under the lab cfg: the cfg's name alone, or
+/// an `all(...)` with the name among its operands.
+fn lab_only(predicate: &[&str]) -> bool {
+    match predicate {
+        [name] => *name == LAB,
+        ["all", "(", operands @ .., ")"] => {
+            let mut level = 0usize;
+            let ends = |token: &&str| {
+                match *token {
+                    "(" => level += 1,
+                    ")" => level = level.saturating_sub(1),
+                    _ => {}
+                }
+                *token == "," && level == 0
+            };
+            operands.split(ends).any(|operand| operand == [LAB])
+        }
+        _ => false,
+    }
+}
+
+/// The tokens of `source` that a build without the lab cfg compiles: each item or statement under a `cfg`
+/// attribute that holds only under the lab cfg ([`lab_only`]) is left out, from its first attribute to the `;`
+/// that ends it outside every group, or to the close of its first braced group with a `;` directly behind
+/// it. An item or statement that goes on behind that braced group leaves its rest in the tokens.
+fn default_build(source: &str) -> Vec<&str> {
+    let tokens = tokens(source);
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        let mut next = at;
+        let mut lab = false;
+        while tokens.get(next..next + 2) == Some(&["#", "["][..]) {
+            let close = closing(&tokens, next + 1);
+            lab |= matches!(
+                tokens.get(next + 2..close),
+                Some(["cfg", "(", predicate @ .., ")"]) if lab_only(predicate)
+            );
+            next = close + 1;
+        }
+        if !lab {
+            kept.push(tokens[at]);
+            at += 1;
+            continue;
+        }
+        at = match body_of(&tokens, next) {
+            Some(open) => closing(&tokens, open) + 1,
+            None => {
+                let mut end = next;
+                while end < tokens.len() && tokens[end] != ";" {
+                    end = match tokens[end] {
+                        "(" | "[" | "{" => closing(&tokens, end) + 1,
+                        _ => end + 1,
+                    };
+                }
+                end
+            }
+        };
+        if tokens.get(at) == Some(&";") {
+            at += 1;
+        }
+    }
+    kept
 }
 
 /// Each finding of the rule over `files`, each opening with the clause it fails.
@@ -1248,7 +1463,8 @@ fn findings(files: &Files) -> Vec<String> {
 
 /// At the head the rule finds nothing, over a tree that holds a test and a fuzz target of the kernel crate
 /// beside the guard's manifests and `src/` trees. The planted case below fails where the tree lacks a build
-/// script, a Cargo configuration file, the fuzz package's manifest, a workflow, a unit file or a test of the
+/// script, a Cargo configuration file, the fuzz package's manifest, a workflow, a hook, the lane script, a unit
+/// file or a test of the
 /// owner binary's package, since it plants in one of each; the walk's case holds the kinds of file the head
 /// has none of.
 #[test]
@@ -1264,8 +1480,9 @@ fn no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg() {
 }
 
 /// The walk beside the guard's sources reads one file of each kind it names and no other: a root, `crates`,
-/// crate and fuzz-package Cargo configuration, a workflow, a unit file, a build script, a test, an example, a
-/// benchmark, the fuzz package's manifest, a fuzz target and a test of the simulation host, each with its
+/// crate and fuzz-package Cargo configuration, a workflow, a hook, a unit file, a build script, a test, an
+/// example, a benchmark, the fuzz package's manifest, a fuzz target, a test of the simulation host, a script and
+/// a file below the scripts' directory, each with its
 /// text. A walk without one
 /// of its directories lacks that file here.
 #[test]
@@ -1274,6 +1491,7 @@ fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
     let kinds = [
         ".cargo/config.toml",
         ".github/workflows/lane.yml",
+        ".githooks/pre-push",
         "crates/.cargo/config.toml",
         "crates/kestrike-aws/.cargo/config.toml",
         "crates/kestrike-aws/build.rs",
@@ -1285,6 +1503,8 @@ fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
         "crates/kestrike/fuzz/fuzz_targets/frame.rs",
         "crates/kestrike/tests/cli.rs",
         "crates/sim-host/tests/host/main.rs",
+        "scripts/fixtures/held.json",
+        "scripts/lane.sh",
     ];
     let passed = [
         "crates/kestrike-aws/notes.txt",
@@ -1397,7 +1617,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 67] = [
+    let plants: [(&str, &str, &str, &str); 77] = [
         (
             GATE,
             "    #[cfg(test)]\n    pub fn qualified",
@@ -1800,6 +2020,66 @@ fn each_planted_opening_fails_its_own_clause() {
             "publish = false\nmetadata.note = [\n  [0],\n]\nbuild = \"lab.rs\"\n",
             "clause 4: crates/kestrike-aws/Cargo.toml holds a line the rule's manifest readers do not follow",
         ),
+        (
+            "scripts/tool.sh",
+            "",
+            "export RUSTFLAGS=\"--cfg kestrike_lab\"\n",
+            "clause 4: scripts/tool.sh holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            ".githooks/pre-push",
+            "",
+            "export RUSTFLAGS=\"--cfg kestrike_lab\"\n",
+            "clause 4: .githooks/pre-push holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            LANE,
+            "  step check deadline",
+            "  export RUSTFLAGS=\"--cfg kestrike_lab\"\n  step check deadline",
+            "clause 4: scripts/rust-lane.sh holds kestrike_lab outside the flags of its lab step",
+        ),
+        (
+            LANE,
+            "\n  lab_flags=\"--cfg kestrike_lab ",
+            "\n  export RUSTFLAGS=\"--cfg kestrike_lab ",
+            "clause 4: scripts/rust-lane.sh holds kestrike_lab outside the flags of its lab step",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "fn lab() {\n    println!(\"cargo::rustc-cfg={}\", std::env::var(\"KESTRIKE_CFG\").unwrap_or_default());\n}\n",
+            "clause 4: crates/kestrike/build.rs emits a cfg whose name its text does not spell",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate {\n    pub fn opened() -> Self {\n        unsafe { core::mem::zeroed() }\n    }\n",
+            "clause 5: crates/kestrike/src/host/gate.rs holds `unsafe`, in a file that declares a subject",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _gate: kestrike::host::HostGate = unsafe { std::mem::zeroed() };",
+            "clause 5: crates/kestrike-aws/src/bin/kestrike-owner/main.rs holds `unsafe`, in a binary source that names a subject",
+        ),
+        (
+            "crates/kestrike/src/host/mod.rs",
+            "pub use gate::HostGate;",
+            "pub use gate::HostGate;\npub fn opened() -> HostGate {\n    unsafe { core::mem::zeroed() }\n}",
+            "clause 5: crates/kestrike/src/host/mod.rs: opened names HostGate in its signature and holds `unsafe`",
+        ),
+        (
+            GATE,
+            "    /// The instance the verified assignment names.\n",
+            "    pub fn renamed(mut self, instance: String) -> Self {\n        self.instance = instance;\n        self\n    }\n",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::renamed is a method of LabQualification the rule does not list, or one that takes `mut`",
+        ),
+        (
+            ASSIGNMENT,
+            "    pub fn fields(&self) -> &Assignment {\n        &self.0\n",
+            "    pub fn fields(&mut self) -> &mut Assignment {\n        &mut self.0\n",
+            "clause 2: crates/kestrike/src/failover/assignment.rs: AuthenticatedAssignment::fields is a method of AuthenticatedAssignment the rule does not list, or one that takes `mut`",
+        ),
     ];
     let mut files = tree().clone();
     for (path, from, to, finding) in plants {
@@ -2020,6 +2300,78 @@ fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_co
         "//! ```\n",
     );
     assert_eq!(library.matches(resolved).count(), 1, "{library}");
+}
+
+/// The owner binary's default build is its refusal alone. With each item and statement under the lab cfg left
+/// out, the tokens of the binary's root file are those of [`REFUSING`], so a build without the lab cfg compiles
+/// two imports, the refusal's constant and a `main` of two statements, the write of the refusal and the return
+/// of status 2: no module, and no call that opens a file, a device, a table or a store. The package's manifest
+/// holds no binary table, so that file is the binary's root. The controls: a `main` that opens a device ahead
+/// of the refusal, one that writes a file behind it, an early return, and a module outside the lab cfg, under
+/// its negation or under it and the test build as alternatives each change the tokens; an item and a statement
+/// that only a lab build compiles change none.
+#[test]
+fn the_owner_binary_s_default_build_is_its_refusal_alone() {
+    const ENTERS: &str = "fn main() -> ExitCode {\n";
+    const RETURNS: &str = "    ExitCode::from(2)\n";
+    let files = tree();
+    let main = &files[OWNER_MAIN];
+    let refusing = tokens(REFUSING);
+    assert_eq!(default_build(main), refusing, "{OWNER_MAIN}");
+    let manifest = &files["crates/kestrike-aws/Cargo.toml"];
+    let tabled = |line: &str| {
+        line.replace([' ', '\t', '"', '\''], "")
+            .starts_with("[[bin]]")
+    };
+    assert!(!manifest.lines().any(tabled), "{manifest}");
+    let plants = [
+        (
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _device = std::fs::File::open(\"/dev/nvme0n1\");\n",
+            false,
+        ),
+        (
+            RETURNS,
+            "    let _ = std::fs::write(\"owner.pid\", b\"\");\n    ExitCode::from(2)\n",
+            false,
+        ),
+        (
+            ENTERS,
+            "fn main() -> ExitCode {\n    if std::env::args().len() == 1 {\n        return ExitCode::SUCCESS;\n    }\n",
+            false,
+        ),
+        (ENTERS, "mod serve;\n\nfn main() -> ExitCode {\n", false),
+        (
+            ENTERS,
+            "#[cfg(not(kestrike_lab))]\nmod serve;\n\nfn main() -> ExitCode {\n",
+            false,
+        ),
+        (
+            ENTERS,
+            "#[cfg(any(test, kestrike_lab))]\nmod serve;\n\nfn main() -> ExitCode {\n",
+            false,
+        ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nmod serve;\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nconst STATE: [u8; 4] = [0; 4];\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
+        (
+            ENTERS,
+            "fn main() -> ExitCode {\n    #[cfg(all(unix, kestrike_lab))]\n    {\n        return serve::run();\n    }\n",
+            true,
+        ),
+    ];
+    for (from, to, same) in plants {
+        assert!(main.contains(from), "{from}");
+        let planted = main.replacen(from, to, 1);
+        assert_eq!(default_build(&planted) == refusing, same, "{to}");
+    }
 }
 
 /// The owner binary's lab cases verify a stored assignment, since no signer compiles outside this test build. The
@@ -2335,4 +2687,28 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     );
     let cast = "fn shown(gate: &HostGate) -> String { <HostGate as Shown>::shown(gate) }";
     assert_eq!(constructions(RECONCILE, cast), []);
+    let signed = |source: &str| unsafe_signatures(RECONCILE, source, &tokens(source));
+    let returned = "fn forged() -> HostGate { unsafe { core::mem::zeroed() } }";
+    assert_eq!(unsafe_subjects(returned), [""; 0]);
+    assert_eq!(
+        signed(returned),
+        [
+            "clause 5: crates/kestrike/src/failover/reconcile.rs: forged names HostGate in its signature and holds `unsafe`"
+        ]
+    );
+    let own = "impl StandbyGate { fn forged() -> Self { unsafe { core::mem::zeroed() } } }";
+    assert_eq!(unsafe_subjects(own), [""; 0]);
+    assert_eq!(
+        signed(own),
+        [
+            "clause 5: crates/kestrike/src/failover/reconcile.rs: StandbyGate::forged names StandbyGate in its signature and holds `unsafe`"
+        ]
+    );
+    assert_eq!(signed(inferred), [""; 0]);
+    let apart =
+        "fn reads(_: &HostGate) -> u8 { 0 } fn timed() -> i32 { unsafe { libc::getpid() } }";
+    assert_eq!(signed(apart), [""; 0]);
+    let declared =
+        "trait Forges { fn forged() -> HostGate; } fn timed() -> i32 { unsafe { libc::getpid() } }";
+    assert_eq!(signed(declared), [""; 0]);
 }
