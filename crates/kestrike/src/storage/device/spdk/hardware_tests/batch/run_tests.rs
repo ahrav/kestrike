@@ -1,10 +1,12 @@
 //! Batches over the cell's simulated rig: the work line by seed, row, counts and concurrency, the two lines around the counted requests, the one draw behind the zeroing, the ways a run is cut, and the device acts of a run beside the first tenure of the cell's five-phase run.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use super::super::cell::binding::{self, OwnerLock};
+use super::super::cell::device::Sessions;
 use super::super::cell::ops::{Class, Op, Outcome, Request, content};
 use super::super::cell::owner::{Cut, OpenRecord, Opened, OwnerFile, Shape};
 use super::super::cell::pattern::Pattern;
@@ -16,6 +18,7 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::requests::{Batch, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, refused, sent, served};
+use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, Crc32c, DeviceRange, Operation};
@@ -206,8 +209,8 @@ fn the_work_line_follows_the_seed_the_row_and_the_counts_and_no_completion_order
 #[test]
 fn the_fills_are_the_keys_in_order_and_the_hits_are_the_seed_s_draws_of_filled_keys() {
     let batch = batch(Row::Hit, 11, (24, 500), 8);
-    let filled = fills(&batch.pattern, batch.fills);
-    let read = hits(&batch.pattern, batch.fills, batch.hits);
+    let filled = fills(&batch.pattern, batch.fills).unwrap();
+    let read = hits(&batch.pattern, batch.fills, batch.hits).unwrap();
     let mut draws = crate::storage::seeded::SplitMix64::new(11);
     let drawn: Vec<u64> = (0..500).map(|_| draws.below(24)).collect();
     for (rows, op, keys) in [
@@ -1086,4 +1089,268 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     let (ran, out) = ran(&batch(Row::Fill, 7, (24, 0), 8));
     assert_eq!(ran.cut, None, "{out}");
     assert_eq!(ran.lines.len(), 2, "{out}");
+}
+
+/// A reservation that is refused is the cut `memory`, which a stretch returns ahead of its open: the rows of the fills, the rows of the hits, the slots and the flights of a count whose room passes the address space are each refused with nothing allocated, and a count that fits is given room for every row. The allocator's own refusal takes the same arm; no case can make it refuse.
+#[test]
+fn a_count_whose_room_passes_the_address_space_is_the_cut_memory() {
+    let batch = batch(Row::Hit, 7, (24, 8), 8);
+    let memory = Some(Cut::new("memory"));
+    assert_eq!(fills(&batch.pattern, u64::MAX).err(), memory);
+    assert_eq!(hits(&batch.pattern, 24, u64::MAX).err(), memory);
+    assert_eq!(Room::reserved(usize::MAX, 8).err(), memory, "the slots");
+    assert_eq!(Room::reserved(8, usize::MAX).err(), memory, "the flights");
+    let rows = hits(&batch.pattern, 24, 500).unwrap();
+    assert_eq!(rows.len(), 500);
+    let Ok(room) = Room::reserved(500, 8) else {
+        panic!("room for 500 starts");
+    };
+    assert!(room.slots.capacity() >= 500 && room.flights.capacity() >= 8);
+    assert!(room.slots.is_empty() && room.flights.is_empty());
+}
+
+/// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.
+pub(super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
+
+/// Every entry below `dir`, in path order.
+pub(super) fn entries(dir: &Path) -> Vec<Entry> {
+    use std::os::unix::fs::MetadataExt;
+    let (mut found, mut levels) = (Vec::new(), vec![dir.to_owned()]);
+    while let Some(level) = levels.pop() {
+        for entry in std::fs::read_dir(&level).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = meta.is_file().then(|| std::fs::read(&path).unwrap());
+            let below = path.strip_prefix(dir).unwrap().to_owned();
+            found.push((below, meta.ino(), meta.mode() & 0o7777, bytes));
+            if meta.is_dir() {
+                levels.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The names in `dir`, in order.
+fn names(dir: &Path) -> Vec<String> {
+    let listed = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = listed
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Gives `dir` what a cell's state directory holds between two runs: an owner file, which is no canonical one, and a soak store of one record, each with `word` in its bytes.
+pub(super) fn furnished(dir: &Path, word: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(dir.join(state::OWNER), format!("{word}: an owner file\n")).unwrap();
+    let store = dir.join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), format!("{word}\n")).unwrap();
+    for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+}
+
+/// Whether the cell's binding file stands in its start form, where the path a lock holds is its state path and every act goes by name.
+pub(super) fn start_form() -> bool {
+    include_str!("../cell/binding.rs") == include_str!("../cell/binding_start.rs")
+}
+
+/// Two private directories of a case, each furnished as a cell's state directory: `state`, whose owner lock the case takes, and another. [`Swapped::swap`] renames the state directory aside and the other one to its path. The drop puts both back under their own names, where each is removed.
+pub(super) struct Swapped {
+    pub(super) state: Scratch,
+    other: Scratch,
+    aside: PathBuf,
+    before: Vec<Entry>,
+    swapped: Cell<bool>,
+}
+
+impl Swapped {
+    pub(super) fn new() -> Self {
+        let (state, other) = (Scratch::new(), Scratch::new());
+        furnished(state.path(), "the locked cell");
+        furnished(other.path(), "another cell");
+        let aside = PathBuf::from(format!("{}.aside", state.path().display()));
+        let before = entries(other.path());
+        Self {
+            state,
+            other,
+            aside,
+            before,
+            swapped: Cell::new(false),
+        }
+    }
+
+    /// The other directory takes the state directory's path. A case calls it once.
+    pub(super) fn swap(&self) {
+        assert!(!self.swapped.replace(true), "one swap");
+        std::fs::rename(self.state.path(), &self.aside).unwrap();
+        std::fs::rename(self.other.path(), self.state.path()).unwrap();
+    }
+
+    /// Where the directory the lock holds stands now.
+    pub(super) fn held(&self) -> &Path {
+        match self.swapped.get() {
+            true => &self.aside,
+            false => self.state.path(),
+        }
+    }
+
+    /// The other directory's entries as the case made them, and as they stand now.
+    pub(super) fn other(&self) -> (&[Entry], Vec<Entry>) {
+        let stands = match self.swapped.get() {
+            true => self.state.path(),
+            false => self.other.path(),
+        };
+        (&self.before, entries(stands))
+    }
+}
+
+impl Drop for Swapped {
+    fn drop(&mut self) {
+        if self.swapped.get() {
+            let _ = std::fs::rename(self.state.path(), self.other.path());
+            let _ = std::fs::rename(&self.aside, self.state.path());
+        }
+    }
+}
+
+/// A bench over the simulated rig that holds the owner lock of its state directory, as the bench over a bound volume does. It admits the directory and holds its path as the cell's sessions do, and its draw refuses, as the cell's draw does, a state path that leads to another directory than the one the lock holds. It notes the count of the clock's readings at its draw and ahead of the hit stretch, and runs `behind` at the end of a draw that passed.
+struct Locked<'a, 'l> {
+    sim: Sim<'a>,
+    lock: &'l mut OwnerLock,
+    readings: &'l Cell<u32>,
+    noted: Vec<u32>,
+    behind: Option<&'l dyn Fn()>,
+}
+
+impl<'a> Bench<'a> for Locked<'a, '_> {
+    fn admits(&mut self, dir: &Path) -> Result<PathBuf, Cut> {
+        Sessions::new(self.lock).admits(dir)
+    }
+
+    fn held(&mut self) -> Option<PathBuf> {
+        Sessions::new(self.lock).held()
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        if stretch == Stretch::Hit {
+            self.noted.push(self.readings.get());
+        }
+        run.stretch(&mut self.sim, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        binding::state_held(Some(self.lock), self.lock.0.state_dir()).map_err(Cut::new)?;
+        self.noted.push(self.readings.get());
+        if let Some(behind) = self.behind.take() {
+            behind();
+        }
+        Ok(())
+    }
+}
+
+/// Where another directory takes the state directory's path: at no point, at the end of the draw, or at one reading of the run's clock, counted from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    Never,
+    Drawn,
+    Reading(u32),
+}
+
+/// What a run over a locked bench left: the run, the readings its bench noted, the other directory's entries as made and behind the run, the names in the held directory ahead of the run and behind it, and the held directory's owner file.
+struct Moved {
+    ran: Ran,
+    noted: Vec<u32>,
+    other: (Vec<Entry>, Vec<Entry>),
+    held: (Vec<String>, Vec<String>),
+    owner: Option<String>,
+}
+
+/// Runs `batch` over a [`Locked`] bench whose state directory another directory takes the path of at `at`.
+fn moved(batch: &Batch, at: At) -> Moved {
+    let dirs = Swapped::new();
+    let mut lock = OwnerLock::acquire(dirs.state.path()).unwrap();
+    let before = names(dirs.held());
+    let arena = batch.shape.arena(TestPlatform::heap(4096));
+    let readings = Cell::new(0);
+    let swap = || dirs.swap();
+    let mut bench = Locked {
+        sim: Sim::shaped(&arena, &batch.shape),
+        lock: &mut lock,
+        readings: &readings,
+        noted: Vec::new(),
+        behind: (at == At::Drawn).then_some(&swap as &dyn Fn()),
+    };
+    let clock = || {
+        readings.set(readings.get() + 1);
+        if at == At::Reading(readings.get()) {
+            swap();
+        }
+        Some(u64::from(readings.get()))
+    };
+    let mut out = Vec::new();
+    let ran = sent(&mut bench, dirs.state.path(), batch, clock, &mut out);
+    assert!(
+        !bench.sim.attached(),
+        "{at:?}: the run left a driver standing"
+    );
+    let noted = std::mem::take(&mut bench.noted);
+    drop(bench);
+    let (kept, stands) = dirs.other();
+    Moved {
+        ran,
+        noted,
+        other: (kept.to_vec(), stands),
+        held: (before, names(dirs.held())),
+        owner: state::read(dirs.held(), state::OWNER).unwrap(),
+    }
+}
+
+/// Each open and the clean stop act in the directory the bench's owner lock holds. Another private directory, furnished as a cell's, takes the state directory's path at the end of the draw, or at any one reading of the clock from there to the end of the clean stop: ahead of the cold open's retirement of the owner file, among the fills, ahead of the clean stop and at each of its steps, and ahead of the warm open. It keeps every entry and byte, its owner file and its store among them. The run stays in the held directory: it opens cold with no owner file read, the clean stop publishes the owner file and its scope there, the warm open reads that file, and the run ends uncut with the work line of its seed.
+#[test]
+fn a_directory_that_takes_the_state_path_behind_the_draw_keeps_every_entry_and_the_run_stays_in_the_held_one()
+ {
+    if start_form() {
+        return;
+    }
+    let batch = batch(Row::Hit, 7, (6, 8), 2);
+    let work = format!("WORK {}", expected(&batch));
+    let whole = moved(&batch, At::Never);
+    assert_eq!(whole.ran.cut, None);
+    let [drawn, warm] = whole.noted[..] else {
+        panic!("the draw and the hit stretch: {:?}", whole.noted);
+    };
+    assert!(drawn < warm, "the fill stretch reads the clock");
+    let gone = [state::OWNER, crate::soak::STORE_DIR];
+    let mut left: Vec<String> = (whole.held.0.iter())
+        .filter(|name| !gone.contains(&name.as_str()))
+        .cloned()
+        .chain([state::OWNER, state::SCOPE].map(str::to_owned))
+        .collect();
+    left.sort();
+    assert_eq!(whole.held.1, left, "premise: the run's own entries");
+    let points = std::iter::once(At::Drawn).chain((drawn + 1..=warm).map(At::Reading));
+    for at in points {
+        let found = moved(&batch, at);
+        let (before, behind) = &found.other;
+        assert_eq!(behind, before, "{at:?}: the directory at the path");
+        assert_eq!(found.ran.cut, None, "{at:?}");
+        let opens: Vec<_> = (found.ran.opens.iter())
+            .map(|open| (open.open, open.owner_file))
+            .collect();
+        let read = [(Opened::Cold, false), (Opened::Warm, true)];
+        assert_eq!(opens, read, "{at:?}: both opens read the held directory");
+        assert_eq!(found.ran.lines.last(), Some(&work), "{at:?}");
+        assert_eq!(found.held.1, left, "{at:?}: the held directory");
+        let owner = found.owner.as_deref().and_then(OwnerFile::parse);
+        assert!(owner.is_some(), "{at:?}: the clean stop's owner file");
+    }
 }

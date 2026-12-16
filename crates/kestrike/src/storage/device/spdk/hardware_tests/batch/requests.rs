@@ -3,7 +3,7 @@
 //! The fills are the keys from 0 up, one each at version 1 in the class the cell's pattern gives the key for the seed. The hits are keys that `SplitMix64` on the seed draws below the count of fills. [`work`] folds what each request moved in the order of the rows, so the digest is the same for every order in which the requests ended. A hit adds its key, the count of its bytes and their checksum. A fill adds its key and the record length of its class, so a row of fills follows the seed through the class the pattern draws for each key.
 
 use super::super::cell::ops::{Op, Request};
-use super::super::cell::owner::Shape;
+use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::timed;
 use super::sums::Slot;
@@ -34,7 +34,7 @@ impl Row {
 
 /// One batch: the row, the pattern of the seed over the keys `0..fills`, the two counts, the shape of the tenure and the reading of the monotonic clock at which the run's limit passes.
 ///
-/// A batch that a run sends holds `pattern` over `shape.classes`, in their order, and over `fills` keys, and counts one request or more: the pattern gives a request its class and the shape that class's lengths. The run refuses another batch ahead of its first act. Its caller bounds the two counts: the rows of a stretch stand in memory together.
+/// A batch that a run sends holds `pattern` over `shape.classes`, in their order, and over `fills` keys, and counts one request or more: the pattern gives a request its class and the shape that class's lengths. The run refuses another batch ahead of its first act. Its caller bounds the two counts: the rows of a stretch stand in memory together, in room that is reserved ahead of the stretch's open.
 #[derive(Debug, Clone)]
 pub(super) struct Batch {
     pub(super) row: Row,
@@ -68,20 +68,31 @@ fn row(pattern: &Pattern, op: Op, key: u64) -> timed::Row {
     }
 }
 
-/// The fills of the keys `0..count` in key order.
-pub(super) fn fills(pattern: &Pattern, count: u64) -> Vec<timed::Row> {
-    (0..count).map(|key| row(pattern, Op::Fill, key)).collect()
+/// A vector with room for `count` items, or the cut `memory` where the count passes the address space or the allocator refuses the room. The room is reserved once, at the exact count, so a vector that takes `count` items or fewer allocates nothing behind this call. A host that overcommits its memory refuses no room here.
+pub(super) fn room<T>(count: u64) -> Result<Vec<T>, Cut> {
+    let mut room = Vec::new();
+    let count = usize::try_from(count).ok();
+    let reserved = count.and_then(|count| room.try_reserve_exact(count).ok());
+    reserved.map(|()| room).ok_or_else(|| Cut::new("memory"))
 }
 
-/// `count` gets in the order of the draws, each of a key below `filled`.
+/// The fills of the keys `0..count` in key order, in a vector reserved by [`room`].
+pub(super) fn fills(pattern: &Pattern, count: u64) -> Result<Vec<timed::Row>, Cut> {
+    let mut rows = room(count)?;
+    rows.extend((0..count).map(|key| row(pattern, Op::Fill, key)));
+    Ok(rows)
+}
+
+/// `count` gets in the order of the draws, each of a key below `filled`, in a vector reserved by [`room`].
 ///
 /// # Panics
 ///
-/// If `filled` is zero and `count` is not.
-pub(super) fn hits(pattern: &Pattern, filled: u64, count: u64) -> Vec<timed::Row> {
+/// If `filled` is zero and `count` is not, and a vector of `count` rows fits the address space.
+pub(super) fn hits(pattern: &Pattern, filled: u64, count: u64) -> Result<Vec<timed::Row>, Cut> {
+    let mut rows = room(count)?;
     let mut draws = SplitMix64::new(pattern.seed);
-    let drawn = (0..count).map(|_| row(pattern, Op::Get, draws.below(filled)));
-    drawn.collect()
+    rows.extend((0..count).map(|_| row(pattern, Op::Get, draws.below(filled))));
+    Ok(rows)
 }
 
 /// The CRC-32C over `slots` in their order, or `None` where a slot is empty. Each slot adds its key and its bytes as little-endian 64-bit numbers, and a get its checksum behind them as a little-endian 32-bit number.
