@@ -36,7 +36,9 @@ pub enum Start<'t> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Walk {
     /// A package-root walk follows every declaration of a name. It reads a file leniently: a
-    /// carriage return alone ends a line and a leading U+FEFF stays as text.
+    /// carriage return alone ends a line and a leading U+FEFF stays as text. A sibling file
+    /// that a root includes is spliced without one leading U+FEFF and with a lone carriage
+    /// return as written.
     Roots,
     /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
     /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
@@ -177,6 +179,8 @@ pub(crate) enum Input {
 /// and denials above, and faults checking or reading a root or module file, report their path.
 /// A lookup that reads such an including file of a tools package returns `InvalidData` with the
 /// path of an entry the build script refuses, and the other errors of [`spliced`].
+/// A root whose include of a readable sibling file carries an outer attribute, outside every
+/// parenthesis and bracket group, returns `InvalidData` with the root's path.
 pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
     scopes_with(top, test, crate_name, &mut Declared::default())
 }
@@ -224,8 +228,9 @@ pub(super) fn scopes_with(
 /// `InvalidInput`, ahead of any read, for a start at one root beside a
 /// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
 /// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
-/// `InvalidData` with the file's path for a root or a module file that holds a carriage return
-/// with no line feed behind it. Otherwise the errors of [`module_scopes`].
+/// `InvalidData` with the file's path for a root, a sibling file the root includes or a module
+/// file that holds a carriage return with no line feed behind it. Otherwise the errors of
+/// [`module_scopes`].
 pub(super) fn scopes_from(
     top: &Path,
     test: &str,

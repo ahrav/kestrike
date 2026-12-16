@@ -272,7 +272,8 @@ impl Generated {
 ///
 /// `spliced` returns the error of [`list`] for the directory an include stands for.
 /// `spliced` returns `InvalidData` with `path` when an outer attribute immediately precedes an
-/// include of a generated list. A `cfg` or `cfg_attr` on the macro call gates the whole list.
+/// include of a generated list. A `cfg` or `cfg_attr` on the macro call gates the whole list,
+/// and Rust ignores any other attribute on a macro call.
 /// In the declarations, the attribute would apply only to the first module, so `spliced`
 /// refuses every outer attribute.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
