@@ -899,6 +899,26 @@ impl<'a> Solver<'a> {
             let imported = call.is_some_and(|call| {
                 matches!(call.undetermined, Some(Hiding::Import | Hiding::MacroInput))
             });
+            // A block glob can shadow a helper of the module or of an
+            // enclosing block, so a bare use of the helper in the glob's
+            // block fails the scan.
+            let reaches = local.map_or(
+                in_group && !function.local && !function.associated,
+                |local| file == owner && local == id,
+            );
+            if prefix.is_empty()
+                && reaches
+                && !function.method
+                && !call.is_some_and(|call| call.method)
+                && !self.corpus.block_globs(file, site).is_empty()
+            {
+                self.error(
+                    file,
+                    site,
+                    &format!("a block glob import can rebind {last}"),
+                );
+                continue;
+            }
             let matches = if let Some(local) = local
                 && !(imported && !(file == owner && local == id))
             {

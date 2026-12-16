@@ -4686,3 +4686,66 @@ fn binary_roots_and_forwarding_entries_name_one_item() {
         "{report:?}"
     );
 }
+
+/// The scan refuses a bare `send` call inside the block of a glob import,
+/// since the glob can rebind `send` over the module's or an outer block's
+/// function. The scan credits a bare `send` call outside the importing
+/// block or beside a module-scope glob, and a method call `s.send(..)`.
+#[test]
+fn a_block_glob_import_can_rebind_a_helper_call() {
+    let other = ("other.rs", "pub fn send(_: &str) {}");
+    for source in [
+        "mod other { pub fn send(_: &str) {} }\nfn run() { fn send(rule: &str) { Violation { rule }; } { use other::*; send(\"decoy\"); } }",
+        "fn run() { fn send(rule: &str) { Violation { rule }; } { use other::*; send(\"decoy\"); } }",
+        "fn send(rule: &str) { Violation { rule }; }\nfn run() { use other::*; send(\"decoy\"); }",
+        "fn send(rule: &str) { Violation { rule }; }\nfn run() { { use other::*; send(\"decoy\"); } }",
+    ] {
+        assert_ast_refusal(&ast_scan(source), "a block glob import can rebind send");
+    }
+    let lib = "mod other;\nfn run() { fn send(rule: &str) { Violation { rule }; } { use other::*; send(\"decoy\"); } }";
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", lib), other], false).scan(),
+        "a block glob import can rebind send",
+    );
+    for source in [
+        "fn send(rule: &str) { Violation { rule }; }\nfn run() { { use other::*; } send(\"module\"); }",
+        "use other::*;\nfn send(rule: &str) { Violation { rule }; }\nfn run() { send(\"module\"); }",
+        "struct S;\nimpl S { fn send(&self, rule: &'static str) { Violation { rule }; } }\nfn run(s: S) { use other::*; s.send(\"module\"); }",
+    ] {
+        assert_ast_rules(ast_scan(source), &["module"]);
+    }
+}
+
+/// The scan refuses a bare `send` call when `send` may name a block
+/// import. The scan refuses to resolve `RULE_TEXT` to another file's
+/// constant when `wrap!` input contains a `use` that can bind `RULE_TEXT`.
+/// The scan matches `"actual"` to `rule` after `#[cfg(any())]` removes
+/// `extra` from the parameter list.
+#[test]
+fn prefix_free_imports_macro_input_imports_and_removed_parameters_read_as_rust_does() {
+    for source in [
+        "fn outer() { fn send(rule: &str) { Violation { rule }; } { use send; send(\"x\"); } }",
+        "fn outer() { fn send(rule: &str) { Violation { rule }; } { use send as send; send(\"x\"); } }",
+        "fn outer() { fn send(rule: &str) { Violation { rule }; } fn inner() { use send; send(\"x\"); } }",
+    ] {
+        assert_ast_refusal(&ast_scan(source), "send may name a block import");
+    }
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    for source in [
+        "fn run() { wrap! { use other::RULE_TEXT; } Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap! { use other::RULE_TEXT as RULE_TEXT; } Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap!([tag] use other::RULE_TEXT;); Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap!([tag] use other::DEFAULT as RULE_TEXT;); Failure::Violation(0, RULE_TEXT); }",
+    ] {
+        assert_ast_refusal(
+            &ast_fixture(&[("fixture.rs", source), remote], false).scan(),
+            "opaque wrap can declare rule constant RULE_TEXT",
+        );
+    }
+    for source in [
+        "fn send(rule: &str, #[cfg(any())] extra: u8) { Failure::Violation(0, rule); }\npub fn run() { send(\"actual\"); }",
+        "fn send(#[cfg(any())] extra: u8, rule: &str) { Failure::Violation(0, rule); }\npub fn run() { send(\"actual\"); }",
+    ] {
+        assert_ast_rules(ast_scan(source), &["actual"]);
+    }
+}
