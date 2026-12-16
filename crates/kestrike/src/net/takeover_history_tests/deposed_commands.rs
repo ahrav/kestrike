@@ -16,8 +16,8 @@
 //! 2. The reconciler's fresh-host steps name D standby. C's production serving duties are built as the
 //!    `alarm_histories` tenure's are ([`capturing_duties`]), over a store client that records its requests, with a
 //!    view period longer than the window and a capture policy whose time ceiling falls inside it. C turns until its
-//!    journal is open; the open's one view followed the designation. The record's version and the named slot's
-//!    bytes are noted.
+//!    journal is open; the open's one view followed the designation. The record's version, the named slot's bytes
+//!    and the bytes of C's recorded suffix are noted.
 //! 3. D's takeover runs over a device that runs the window before it forwards the preempt ([`Windowed`]), so the
 //!    takeover's compare-and-swap has committed and C still holds the reservation. In the window C (a) takes an
 //!    INVALIDATE of one object and turns until its duties acknowledge it; (b) turns until its capture pass has
@@ -33,12 +33,16 @@
 //!
 //! - The deposed tenure's own capture pass, turned by its duties, sends its Publish at the version its duties hold as
 //!   their read, which D's takeover moved, and the Publish is refused. This rests on the store's exact-version
-//!   condition alone, which the store double decides here. The refusal of a Publish on a stale version as one step
+//!   condition alone, which the store double decides here. The history reads the Publish's expected version, the
+//!   unmoved record and one abandoned pass, and no reply of the store, so the refusal is inferred from those three
+//!   readings. The refusal of a Publish on a stale version as one step
 //!   belongs to the record `store-named-checkpoint-slots`; this history claims the composition around it.
-//! - The units of the slot the store names keep their bytes while that pass writes its rows, read as two images of
-//!   the slot: at step 2 and after D's load. This rests on the possibly named set and on no fence premise.
+//! - The units of the slot the store names keep their bytes while that pass writes its rows, read as three images
+//!   of the slot: at step 2, at the window's end behind C's commands, and after D's load. This rests on the
+//!   possibly named set and on no fence premise.
 //! - D's load from the named slot is the model's recovered set, the named cut less the invalidated object, and the
-//!   held write lands nothing. The end of the held write and the order of C's commands ahead of the fence rest on
+//!   held write lands nothing. Among the units of the checkpoint slots, D's device reads those of the named
+//!   checkpoint alone. The end of the held write and the order of C's commands ahead of the fence rest on
 //!   the fence premise below, which the harness supplies and no test establishes.
 //!
 //! The fence premise is END-foreign: a successor's preempt ends a command that another host's registration
@@ -65,7 +69,9 @@
 //! run then probes the landing of the fill's write. Here the fill's write is still waiting at D's fence and C's next
 //! device round completes it with no byte moved, C's stage holds no row of the invalidated key, and the write has
 //! its terminal before D loads. The pass's start seals the INVALIDATE's removal record into C's suffix, which lands
-//! ahead of the fence and which D replays, so D's miss does not tell that replay from the fenced coverage.
+//! ahead of the fence and which D replays, so D's miss does not tell that replay from the fenced coverage. [`run`]
+//! reads that record on the media ahead of D's attach: C's recorded suffix holds its bytes of step 2 with the block
+//! of the removal record in its first block.
 //!
 //! The sibling runs the procedure with an empty window, under one root, since no draw changes a run whose window
 //! holds no command: D serves all four objects, and C sent no refused write of the shard record. The control runs
@@ -74,7 +80,8 @@
 //! after its successor's fence, succeeded".
 //!
 //! A root draws the invalidated object and the rounds between the window's commands ([`Drawn`]). [`ROOTS`] pins
-//! three, and a failure names its root ([`Rooted`]). The history is written by hand and binds no trace, model digest
+//! three, and a failure names its root ([`Rooted`]). The history's test runs its first pinned root twice and requires
+//! an equal recorded history and equal ownership steps. The history is written by hand and binds no trace, model digest
 //! or registry entry, so it carries no trace-replay credit. Its class is a simulation result under its roots. Test
 //! builds alone construct the host gate (HOST-GATE in `host`), so the duties that turn C's pass run in no deployed
 //! binary.
@@ -82,16 +89,18 @@
 use super::*;
 use crate::failover::identity::Exhid;
 use crate::failover::records::FIRST_SLOT_UNIT;
+use crate::failover::records::Suffix as Recorded;
 use crate::failover::report::Captures;
 use crate::failover::restart::{Driver, Failed};
 use crate::failover::serving::State;
 use crate::failover::takeover::Device;
 use crate::host::duties::capture_tests::policy_bounded;
 use crate::host::duties::{Open, Periods};
+use crate::storage::device::sim::Captured;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{MemLog, Recorder, Request};
 use crate::storage::store::{Key, Write};
-use crate::storage::warm_sim::layout;
+use crate::storage::warm_sim::{block_unit, invalidation_of, layout, suffix_block};
 use crate::storage::{AuthorityRefusal, LineagePreempt, WritableFill};
 
 /// The roots the history is pinned under. Each draws another object, and the last draws the earliest time ceiling
@@ -224,6 +233,49 @@ fn slot_bytes(world: &World, slot: u32) -> Vec<u8> {
         .collect()
 }
 
+/// The units of the checkpoint slots that `device` accepted a read of. A read counts each unit its range touches,
+/// so a reading of one slot's units is no reading of another's.
+fn slot_units_read(device: &SimControl) -> BTreeSet<u32> {
+    let first = FIRST_SLOT_UNIT as u32;
+    let slots = first..first + layout().slots * layout().slot_units;
+    let capture = device.capture();
+    assert!(!capture.overflow, "the capture holds every read");
+    let mut units = BTreeSet::new();
+    for event in &capture.events {
+        let Captured::Submitted {
+            operation: Operation::Read,
+            device,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        let start = (device.start() / IO_UNIT as u64) as u32;
+        let end = (device.end().div_ceil(IO_UNIT as u64)) as u32;
+        units.extend((start..end).filter(|unit| slots.contains(unit)));
+    }
+    units
+}
+
+/// The suffix the shard record holds for `tenure`'s session, read without a store request.
+fn recorded_suffix(world: &World, tenure: Tenure) -> Recorded {
+    let store = world.records.0.borrow();
+    let item = (store.current(&Key::Shard(world.shard))).expect("a stored shard record");
+    let record = ShardRecord::decode(&item.value).expect("a shard record that decodes");
+    let suffixes = record.ancestry.as_slice().iter();
+    let own = suffixes
+        .rev()
+        .find(|suffix| tenure_of(suffix.session) == tenure);
+    *own.expect("the record holds the tenure's suffix")
+}
+
+/// The bytes of the delta blocks of `suffix` on the world's media, in LSN order.
+fn suffix_bytes(world: &World, suffix: &Recorded) -> Vec<u8> {
+    (suffix.start..suffix.end)
+        .flat_map(|lsn| world.unit(block_unit(lsn)))
+        .collect()
+}
+
 /// The writes of `shard`'s record among `sent`, in order: the version each expects and the checkpoint its record
 /// names. Every write of a shard record among them targets `shard` and is an exact-version write.
 fn shard_writes(
@@ -250,6 +302,8 @@ struct Noted {
     version: u64,
     /// The bytes of the named slot's units on the media.
     slot: Vec<u8>,
+    /// The suffix the record holds for C's session, with the bytes of its blocks on the media.
+    suffix: (Recorded, Vec<u8>),
     /// The medium reads C's device had accepted.
     reads: usize,
 }
@@ -323,9 +377,11 @@ impl<'a, 'w> Capturing<'a, 'w> {
             "the open's Confirm and Open each committed"
         );
         self.c.idle_device();
+        let suffix = recorded_suffix(world, self.c.tenure);
         Noted {
             version,
             slot: slot_bytes(world, world.a.named.slot),
+            suffix: (suffix, suffix_bytes(world, &suffix)),
             reads: self.c.control.accepted(Operation::Read),
         }
     }
@@ -521,13 +577,18 @@ struct Ran {
     served: Vec<u8>,
     /// The history's verdict ([`World::judged`]).
     judged: Result<Vec<Preserved>, Verdict>,
+    /// The oracle history and the ownership steps the run recorded, rendered.
+    recorded: (String, String),
 }
 
 /// Runs the procedure with the draws `drawn` and with `window` between D's takeover write and its preempt. It
 /// asserts each step's premises and, for a window that holds C's commands, the readings of step 6 ([`published`],
 /// [`ahead_of_the_fence`]) and that the write guard checked the held fill's write; for every window, that the
-/// store committed the takeover's write alone since step 2, that the record names the seeded checkpoint and that
-/// the named slot's units keep their bytes of step 2.
+/// store committed the takeover's write alone since step 2, that the record names the seeded checkpoint, that
+/// the named slot's units keep their bytes of step 2 at the window's end and after D's load, that C's recorded
+/// suffix holds ahead of D's attach its bytes of step 2, with the block of the INVALIDATE's removal record in its
+/// first block where the window holds C's commands, and that D's device reads no unit of a checkpoint slot but
+/// those of the named checkpoint.
 fn run(drawn: Drawn, window: Window) -> Ran {
     let mut world = World::new(OBJECTS, false);
     let seeded = world.a.named;
@@ -548,6 +609,10 @@ fn run(drawn: Drawn, window: Window) -> Ran {
             if window != Window::Empty {
                 held = Some(capturing.commands(world, drawn));
             }
+            assert!(
+                slot_bytes(world, seeded.slot) == noted.slot,
+                "the named slot's units keep their bytes of step 2 through the window"
+            );
         });
         assert!(
             capturing.c.deposed(),
@@ -567,6 +632,24 @@ fn run(drawn: Drawn, window: Window) -> Ran {
         // The history keeps the fill across the fence, so it ends no fill whose write the device still holds.
         // The fill ends here, behind that write's terminal and ahead of D's tenure.
         drop(held);
+        // C's recorded suffix ahead of D's attach: the bytes of step 2, and behind a window that holds C's commands
+        // the block of its INVALIDATE's removal record in the suffix's first block.
+        let (suffix, mut journal) = noted.suffix.clone();
+        if window != Window::Empty {
+            let seeded_entry = (world.a.entries.iter())
+                .find(|entry| entry.key == object_key(drawn.object))
+                .expect("the seeded entry of the drawn object");
+            let block = suffix_block(
+                suffix.session,
+                suffix.start,
+                &[invalidation_of(seeded_entry)],
+            );
+            journal[..IO_UNIT].copy_from_slice(&block);
+        }
+        assert!(
+            suffix_bytes(world, &suffix) == journal,
+            "C's recorded suffix holds the removal record of its INVALIDATE and no other new byte"
+        );
         let d = tenure_of(taken.session().get());
         let served = serve(world, taken, Source::Named, |world, d, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "D's warm load opens");
@@ -574,6 +657,13 @@ fn run(drawn: Drawn, window: Window) -> Ran {
                 d.restores,
                 Some(seeded),
                 "D's warm source names the seeded checkpoint"
+            );
+            let first = FIRST_SLOT_UNIT as u32 + seeded.slot * layout().slot_units;
+            let named: BTreeSet<u32> = (first..first + seeded.units).collect();
+            assert_eq!(
+                slot_units_read(&d.control),
+                named,
+                "D's checkpoint reads are the units of the named checkpoint"
             );
             d.read_all(world)
         });
@@ -614,7 +704,13 @@ fn run(drawn: Drawn, window: Window) -> Ran {
         "the write guard checked the held fill's write"
     );
     let judged = world.judged();
-    Ran { served, judged }
+    let history = format!("{:?}", world.history(None));
+    let steps = format!("{:?}", world.steps.borrow().list);
+    Ran {
+        served,
+        judged,
+        recorded: (history, steps),
+    }
 }
 
 /// The accounts of a passing run: each tenure's activation number with its retained members and the members it
@@ -628,10 +724,12 @@ fn accounts(judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {
 
 /// The witness of `run-deposedWrites`. Under each pinned root C invalidates one object, runs its own capture pass
 /// and submits a fill between D's takeover write and D's preempt. [`run`] asserts that the pass's Publish was sent
-/// at the version D's takeover moved and committed nothing, that the named slot's units hold after D's load the
-/// bytes they held at step 2, and that the held write had its terminal behind the fence with no byte moved. D
-/// then recovers the named cut less the invalidated object and serves it whole, and the history passes with C's
-/// four members and D's three served.
+/// at the version D's takeover moved and committed nothing, that the named slot's units hold at the window's end
+/// and after D's load the bytes they held at step 2, that C's suffix holds the removal record ahead of D's attach,
+/// and that the held write had its terminal behind the fence with no byte moved. D reads the named checkpoint's
+/// units alone, recovers the named cut less the invalidated object and serves it whole, and the history passes
+/// with C's four members and D's three served. The first pinned root runs twice and records an equal history
+/// and equal ownership steps.
 #[test]
 fn a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads() {
     let draws = ROOTS.map(Drawn::under);
@@ -650,6 +748,13 @@ fn a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_
             "D serves the named cut less the invalidated object"
         );
         assert_eq!(accounts(ran.judged), [(10, 4, 4), (12, 3, 3)]);
+        if root == ROOTS[0] {
+            let again = run(drawn, Window::Fenced);
+            assert!(
+                ran.recorded == again.recorded,
+                "one root replays to an equal history and equal ownership steps"
+            );
+        }
     }
 }
 

@@ -2763,7 +2763,9 @@ no row of the invalidated key, and the write has its terminal before the
 successor loads. The pass's start seals the INVALIDATE's removal record into
 the deposed tenure's suffix, which lands ahead of the fence and which the
 successor replays, so the successor's miss does not tell that replay from the
-fenced coverage. The
+fenced coverage. The history reads the block of that removal record on the
+media ahead of the successor's attach, and the successor's device reads no
+unit of a checkpoint slot but those of the named checkpoint. The
 control clears the script for the held write, which lands behind the fence
 and fails O1, and a sibling with no deposed command in the window passes. The
 history runs under three pinned roots, which draw the invalidated object and
