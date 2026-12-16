@@ -138,14 +138,6 @@ absolute() {
   done
 }
 
-# `scratch_tree` prints a new directory under TMPDIR, or under /tmp where TMPDIR is unset or empty. The tool's
-# word `scratch` first requires that the real user or root owns that directory and each directory on its
-# path, and that none of them gives its group or others write access without the sticky bit.
-scratch_tree() {
-  "${TOOL[@]}" scratch || return
-  mktemp -d
-}
-
 # `patches DIR` prints the SHA-256 of the `sha256sum` listing of DIR/patches/*.patch in byte order of the names,
 # and the digest of an empty listing where the listing of DIR holds no name `patches`. `find` prints the kind of
 # what `patches` resolves to, so `patches` fails where DIR cannot be listed, where `patches` is other than a
@@ -187,7 +179,10 @@ build_inputs() {
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
   local spdk=() rte=() lines patched inputs configured
-  scratch=$(scratch_tree)
+  # `record` runs `measure` in a command substitution, where Bash clears `-e`, so `|| exit` ends `measure` at a
+  # failed scratch step.
+  "${TOOL[@]}" scratch || exit
+  scratch=$(mktemp -d) || exit
   trap 'wait; rm -rf "$scratch"' EXIT
   (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
@@ -304,7 +299,8 @@ record() (
   recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
-  scratch=$(scratch_tree)
+  "${TOOL[@]}" scratch || exit
+  scratch=$(mktemp -d)
   trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
   lineage=$(measure "$prefix/lib" "$includedir" "$scratch")
   [ "$lineage" = "$(grep -v '^Source: ' "$text")" ] \
@@ -366,7 +362,8 @@ build() (
     fi
     variables+=("$variable")
   done
-  tree=$(scratch_tree)
+  "${TOOL[@]}" scratch || exit
+  tree=$(mktemp -d)
   trap 'rm -rf "$tree"' EXIT
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"

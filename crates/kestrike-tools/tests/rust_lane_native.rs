@@ -31,7 +31,8 @@ use regex::Regex;
 use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, directory, top};
 use crate::restart::{bounded, executable, shell_word};
-use crate::rust_lane::{LIMIT, Lane};
+use crate::rust_lane::{LIMIT, Lane, own_path};
+use crate::scratch_support::executable_on;
 
 /// The digest the scratch crate's `native/header-digest.sh` prints for every install.
 const HEADER_DIGEST: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -1100,6 +1101,111 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     let reason = "-DNDEBUG -include rte_config.h -march=stub -mrtm -Inative`, not this install's";
     refused_keeping(reason);
+}
+
+#[test]
+fn record_stops_at_a_failed_scratch_step_of_its_own_and_of_its_measure() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!(
+            "skipped: this user can write the root directory, where a measure with no scratch \
+             directory writes its files"
+        );
+        return;
+    }
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let stand_in = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "[ \"${{1-}}\" = -d ] || exec {real} \"$@\"\n",
+            "if [ -e \"$RECORD_MADE_ITS_DIRECTORY\" ]; then\n",
+            "  [ \"$MEASURE_STEP\" != fails ] || {{ echo 'mktemp: the stand-in makes no second directory' >&2; exit 1; }}\n",
+            "  exec {real} \"$@\"\n",
+            "fi\n",
+            ": > \"$RECORD_MADE_ITS_DIRECTORY\"\n",
+            "made=$({real} \"$@\") || exit\n",
+            "[ \"$MEASURE_STEP\" != refused ] || chmod 0775 \"$TMPDIR\" || exit\n",
+            "echo \"$made\"\n",
+        ),
+        real = shell_word(&executable_on("mktemp", &own_path())),
+    );
+    executable(&lane.bin().join("mktemp"), &stand_in);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let head = record_head(&machine, HEADER_DIGEST);
+    let install = lane.path("install");
+    let script = krate.join("native/install.sh");
+    recorded_inputs(&install);
+    let measure = lineage_of(&lane, &script);
+    let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
+    let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    written(
+        &install.join("share/spdk-sys/build.txt"),
+        format!("{source}{measure}"),
+    );
+    let run = |measure_step: &str, mode: u32| {
+        written(&record, &head);
+        let parent = lane.path(&format!("scratch-{measure_step}"));
+        directory(&parent, mode);
+        let marker = lane.path(&format!("made-{measure_step}"));
+        let mut command = lane.command("bash");
+        command
+            .arg(&script)
+            .arg("record")
+            .arg(&install)
+            .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
+            .env("TMPDIR", &parent)
+            .env("RECORD_MADE_ITS_DIRECTORY", &marker)
+            .env("MEASURE_STEP", measure_step);
+        let step = lane.run(command);
+        assert_eq!(
+            entries(&parent),
+            Vec::<OsString>::new(),
+            "{measure_step}: record left an entry in its scratch parent: {}",
+            step.stderr
+        );
+        (step, parent, marker.exists())
+    };
+    let (step, _, made_its_directory) = run("runs", 0o700);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(made_its_directory, "record started no mktemp -d");
+    assert_eq!(read(&record), format!("{head}{source}{measure}"));
+    for (measure_step, mode, makes_its_directory) in [
+        ("unreached", 0o775, false),
+        ("refused", 0o700, true),
+        ("fails", 0o700, true),
+    ] {
+        let (step, parent, made_its_directory) = run(measure_step, mode);
+        let line = if measure_step == "fails" {
+            "mktemp: the stand-in makes no second directory".to_owned()
+        } else {
+            format!(
+                "native-install: the scratch directory {} is writable by its group or by other \
+                 users and has no sticky bit",
+                parent.display()
+            )
+        };
+        refused(&step, &line);
+        assert_eq!(
+            made_its_directory, makes_its_directory,
+            "{measure_step}: whether record started mktemp -d: {}",
+            step.stderr
+        );
+        for behind in ["hashing the archives", "/digests", "/archives"] {
+            assert!(
+                !step.stderr.contains(behind),
+                "{measure_step}: measure went on to {behind}: {}",
+                step.stderr
+            );
+        }
+        assert_eq!(
+            read(&record),
+            head,
+            "{measure_step}: the refusal changed the record"
+        );
+    }
 }
 
 /// The ten archives hold distinct bytes, so a digest paired with the wrong name fails the case.
