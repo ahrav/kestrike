@@ -1459,7 +1459,8 @@ Prepare the host once, as root unless a step says otherwise:
    replaced by the record's. An install of the same headers under
    another prefix therefore has the record's digest and passes that
    check. An
-   install whose headers differ in anything else has another digest, and
+   install whose headers differ in a byte outside the quoted lead of a
+   path at its prefix has another digest, and
    step 3's archive build then fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent
    or empty, which `/usr/local` is not, so build from the SPDK tree with

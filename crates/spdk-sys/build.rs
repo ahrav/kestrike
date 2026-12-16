@@ -23,9 +23,13 @@
 //! selects the record of the target, the sanitizer and the install's flags,
 //! with the install's include root normalized, and an install no record
 //! names fails the build. The header digest is taken with the install's
-//! prefix replaced by the record's, so an install that holds the record's
-//! headers under another prefix passes this check, and one whose headers
-//! differ in anything else fails the build.
+//! prefix replaced by the record's in each quoted path that opens with it,
+//! so an install that holds the record's headers under another prefix passes
+//! this check, and one whose headers differ in a byte outside the quoted
+//! lead of such a path fails the build. A path that a header holds as a
+//! fixed literal under one of the two prefixes is read the same way, and
+//! "Prerequisite install" of `src/lib.rs` states which installs that refuses
+//! and which it accepts.
 //!
 //! Under an ASan install every shim and probe compiles with address
 //! sanitizer and frame pointers, the `asan` system library the install's

@@ -1296,7 +1296,8 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
     }
 }
 
-/// Installs that differ in anything but their prefix keep different digests and are refused. The
+/// An install that differs from a record's in a byte outside the quoted lead of its prefix keeps
+/// another digest and is refused. The
 /// third install holds the first's headers at a prefix of its own with one further define
 /// changed. Digested with the first's prefix as the record's it has another digest than the
 /// record, the one computed here from its files, and `install.sh record` refuses it, names both
@@ -1356,6 +1357,44 @@ fn a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused()
         format!("records headers with digest {record}, and this install's headers digest {taken};");
     refused(&step, &reason);
     assert_eq!(read(&pair.record), head, "the refusal changed the record");
+}
+
+/// The other outcome of a fixed path under a prefix. Against a record taken at a prefix that
+/// leads a path its headers hold as a fixed literal, an install that holds that path under the
+/// install's own prefix has the record's digest. The first install's `rte_build_config.h` holds
+/// one fixed path under the first's prefix and the second's holds it under the second's, so the
+/// two differ in a fixed path as well as in the line that names the prefix, and their raw bytes
+/// digest otherwise. The replacement reads both lines at the record's prefix: the second's
+/// digest with its prefix replaced by the first's is the first's raw digest, computed here from
+/// the first's files, and `install.sh record` accepts the second against the record taken at the
+/// first and writes the second's lineage. The header check does not tell this install from one
+/// that differs in its prefix alone.
+#[test]
+fn a_fixed_path_that_moved_with_an_install_s_prefix_digests_as_the_record_and_is_accepted() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let (first, second) = (shown(&pair.first), shown(&pair.second));
+    for (install, prefix) in [(&pair.first, &first), (&pair.second, &second)] {
+        let fixed = format!("#define VFIO_CONTAINER_PATH \"{prefix}/vfio/vfio\"\n");
+        let config = install.join("include/rte_build_config.h");
+        written(&config, build_config(prefix, &fixed));
+    }
+    let record = summed(&pair.first, None);
+    assert_eq!(digest(&lane, &pair.krate, None, &pair.first), record);
+    let raw = digest(&lane, &pair.krate, None, &pair.second);
+    assert_eq!(raw, summed(&pair.second, None));
+    assert_ne!(raw, record, "the two installs hold one fixed path");
+    let taken = digest(&lane, &pair.krate, Some([&second, &first]), &pair.second);
+    assert_eq!(
+        taken, record,
+        "the fixed path stayed under the second's prefix"
+    );
+    let head = relocatable_head(&machine(), &format!("{first}/include"), &record);
+    written(&pair.record, &head);
+    let step = recorded(&lane, &pair.krate, &pair.second, None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let build = read(&pair.second.join("share/spdk-sys/build.txt"));
+    assert_eq!(read(&pair.record), format!("{head}{build}"));
 }
 
 /// `install.sh record` takes the digest with the install's prefix replaced by the record's where
