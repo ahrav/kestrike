@@ -14,22 +14,12 @@ use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::admission::KIND;
 
-/// The members of the `RESULT` object, in the order the cell's `check` writes them in its source. The object is built by one `json!` expression, as that command builds its own, so both print their members in one order.
-pub(super) const MEMBERS: [&str; 6] = [
-    "ok",
-    "open",
-    "reason_code",
-    "format_version",
-    "first_hit_ms",
-    "refill_s",
-];
-
 /// The reason of a run whose record states a cut, or an exit other than 0.
-pub(super) const CUT: &str = "judged:cut";
+const CUT: &str = "judged:cut";
 /// The reason of a run whose capture lines were withheld under the 95 percent rule.
-pub(super) const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
+const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
 /// The reason of a run that lacks a line of an arm for another cause.
-pub(super) const LINES: &str = "judged:lines";
+const LINES: &str = "judged:lines";
 
 const USAGE: &str = "\
 judged reads cell-record, the record that the case measure of this module published in the state directory, and
@@ -113,7 +103,7 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, &Value)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `ok` is true where the record states exit 0, no cut and both arms' lines as printed. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `ok` is true where the record states exit 0, no cut and both arms' lines as printed. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;

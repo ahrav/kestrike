@@ -36,7 +36,8 @@ measure on it is no timing of a shipped build.
 The start commit's manifest holds `codegen-units = 1` under `[profile.release]`, so the release test build
 compiles the crate as one codegen unit with no override. The block builds with `-v` and ends unless that
 output holds exactly one compiler line of the library's test target (`--crate-name kestrike` with `--test`)
-and that line names `-C codegen-units=1` once.
+and that line names `-C codegen-units=1` once, and unless it names one executable, the path Cargo prints
+between backticks behind the word `Executable`.
 
 The probe is the ignored case `storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick`
 of the start tree's own cell: it passes only on an executable built at the shipped tick, and it opens no
@@ -46,12 +47,12 @@ with one case passed.
 ## Commands
 
 Run the block in bash from the root of a clean checkout of `head`, as a file, in a fresh shell that reads no
-startup file and holds no Cargo or Rust flag of the caller:
+startup file and takes none of the caller's variables but the ones the command line names:
 
 `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" tree=<a path that names no entry> into=<a directory> bash --noprofile --norc <block-file>`
 
 `tree` is where the block makes the start tree, as a worktree of the checkout, and `into` is the directory
-that receives the copy.
+that receives the copy; both are absolute paths.
 
 ```bash
 (
@@ -62,6 +63,7 @@ tests=crates/kestrike/src/storage/device/spdk/hardware_tests.rs
 probe=storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick
 refused() { echo "start-commit-recipe-io2: $1" >&2; exit 1; }
 test -n "${tree:-}" && test -n "${into:-}" || refused "tree and into are not both set"
+test "${tree#/}" != "$tree" && test "${into#/}" != "$into" || refused "tree and into are not both absolute paths"
 test ! -e "$tree" && test ! -L "$tree" || refused "$tree stands"
 test -d "$into" || refused "$into is no directory"
 for name in $(compgen -e); do
@@ -84,7 +86,8 @@ sed -i 's/^mod gated;$/mod gated;\nmod io2;/' "$tree/$tests"
 # and each file of the module as head holds it, the cell's form as head's start form.
 test "$(git -C "$tree" rev-parse HEAD)" = "$start" || refused "the start tree is at another commit"
 test "$(git -C "$tree" diff --numstat)" = "1	0	$tests" || refused "the tests' file gained another change than the one line"
-git -C "$tree" diff | grep -qx '+mod io2;' || refused "the added line is not the module's"
+changed=$(git -C "$tree" diff)
+grep -qx '+mod io2;' <<<"$changed" || refused "the added line is not the module's"
 listed=$(git ls-tree -r --name-only "$head" -- "$module" | LC_ALL=C sort)
 found=$(git -C "$tree" status --porcelain --untracked-files=all | LC_ALL=C sort)
 expected=$( { echo " M $tests"; echo "$listed" | sed 's/^/?? /'; } | LC_ALL=C sort)
@@ -96,23 +99,28 @@ for path in $listed; do
     refused "$path is not head's blob of $from"
 done
 cd "$tree"
+mkdir -p "$tree/target"
 KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked --release -p kestrike --lib --no-run -v \
-  2> "$tree/target-build.log" || { tail -n 40 "$tree/target-build.log" >&2; refused "the measure build failed"; }
-lines=$(grep -c -- ' --crate-name kestrike .* --test ' "$tree/target-build.log" || true)
-units=$(grep -- ' --crate-name kestrike .* --test ' "$tree/target-build.log" | grep -o -- ' -C codegen-units=[0-9]*' || true)
+  2> "$tree/target/measure-build.log" ||
+  { tail -n 40 "$tree/target/measure-build.log" >&2; refused "the measure build failed"; }
+lines=$(grep -c -- ' --crate-name kestrike .* --test ' "$tree/target/measure-build.log" || true)
+units=$(grep -- ' --crate-name kestrike .* --test ' "$tree/target/measure-build.log" |
+  grep -o -- ' -C codegen-units=[0-9]*' || true)
 test "$lines" = 1 && test "$units" = " -C codegen-units=1" ||
   refused "the library's test target was not compiled once at one codegen unit: $lines line(s),$units"
-measured=$(sed -n 's/^ *Executable unittests src\/lib.rs (\(.*\))$/\1/p' "$tree/target-build.log")
-test -n "$measured" && test -x "$tree/$measured" || refused "the build named no one executable"
-"$tree/$measured" --list --ignored | grep -qx "storage::device::spdk::hardware_tests::io2::measure::measure: test" ||
+measured=$(sed -n 's/^ *Executable `\(.*\)`$/\1/p' "$tree/target/measure-build.log")
+test -n "$measured" && test "$(printf '%s\n' "$measured" | wc -l)" = 1 && test -x "$measured" ||
+  refused "the build named no one executable"
+cases=$("$measured" --list --ignored) || refused "the executable lists no cases"
+grep -qx "storage::device::spdk::hardware_tests::io2::measure::measure: test" <<<"$cases" ||
   refused "the executable holds no measure case of the kind"
-"$tree/$measured" --ignored --exact "$probe" > "$tree/target-probe.log" 2>&1 ||
-  { cat "$tree/target-probe.log" >&2; refused "the probe failed"; }
-grep -q '^test result: ok. 1 passed; 0 failed' "$tree/target-probe.log" || refused "the probe ran no one case"
+"$measured" --ignored --exact "$probe" > "$tree/target/measure-probe.log" 2>&1 ||
+  { cat "$tree/target/measure-probe.log" >&2; refused "the probe failed"; }
+grep -q '^test result: ok. 1 passed; 0 failed' "$tree/target/measure-probe.log" || refused "the probe ran no one case"
 copy=$into/measure-io2-$start-$head
-cp -- "$tree/$measured" "$copy"
+cp -- "$measured" "$copy"
 digest=$(sha256sum < "$copy" | cut -d' ' -f1)
-test "$digest" = "$(sha256sum < "$tree/$measured" | cut -d' ' -f1)" || refused "the copy holds other bytes"
+test "$digest" = "$(sha256sum < "$measured" | cut -d' ' -f1)" || refused "the copy holds other bytes"
 echo "measure-io2-$start-$head sha256 $digest codegen-units=1 $(rustc --version)"
 )
 ```
@@ -131,12 +139,14 @@ echo "measure-io2-$start-$head sha256 $digest codegen-units=1 $(rustc --version)
   fails or does not show one compiler line at one codegen unit, where the probe fails, and where the copy
   holds other bytes than the executable. A block that ends leaves the start tree where it stands, and the
   next run takes a new `tree`; `git worktree remove --force` removes one.
-- The two build logs stand in the start tree under names its `.gitignore` covers (`target*`), so the checks of
-  the tree's status read them as ignored.
+- The build's and the probe's output stand in the start tree's `target` directory, `measure-build.log` and
+  `measure-probe.log`, which the start commit's ignore rules cover with the build's own output.
 - What the block does not hold: it reads the start tree once, ahead of the build, so a change made in it
-  while the build runs is not seen; it authenticates neither Cargo nor the compiler; and it does not sync
-  the copy. The caller runs it in a checkout made for that run that no other process writes. A candidate's
-  executor is built in its own tree with the same build command and the same probe, with no overlay.
+  while the build runs is not seen; it authenticates neither Cargo nor the compiler; it reads no Cargo
+  configuration file outside the tree, in a directory above it or in Cargo's home, which is the operator's
+  to keep empty; and it does not sync the copy. The caller runs it in a checkout made for that run that no
+  other process writes. A candidate's executor is built in its own tree with the same build command and the
+  same probe, with no overlay.
 - The module's cases run over the start tree with the lane's values, in that tree and with the tick's
   variable unset:
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::io2::`.

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::super::cell::inputs::Inputs;
 use super::super::cell::owner::Opened;
 use super::super::cell::record::{Ended, RECORD};
-use super::judged::{CAPTURE_WITHHELD, CUT, LINES, MEMBERS, judged_as, resulted};
+use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{CAPTURE_LINES, Run, inputs, stand_in};
 use super::tenure_tests::FIRST_US;
@@ -122,7 +122,7 @@ fn a_run_with_a_cut_or_an_exit_other_than_0_reads_judged_cut() {
         (&json!(1), &json!("the bind: refused"))
     );
     let cut = json!({
-        "ok": false, "open": null, "reason_code": CUT, "format_version": null,
+        "ok": false, "open": null, "reason_code": "judged:cut", "format_version": null,
         "first_hit_ms": null, "refill_s": null,
     });
     assert_eq!(checked(run.state.path()), (0, Some(cut)));
@@ -136,7 +136,7 @@ fn a_run_with_a_cut_or_an_exit_other_than_0_reads_judged_cut() {
     let result = result.expect("a RESULT line");
     assert_eq!(
         (exit, &result["ok"], &result["reason_code"]),
-        (0, &json!(false), &json!(CUT))
+        (0, &json!(false), &json!("judged:cut"))
     );
     assert_eq!(
         result["open"], "cold",
@@ -164,7 +164,14 @@ fn a_run_whose_capture_lines_the_share_rule_withheld_reads_judged_capture_withhe
     let stated = (&result["ok"], &result["reason_code"], &result["open"]);
     assert_eq!(
         (exit, stated),
-        (0, (&json!(false), &json!(CAPTURE_WITHHELD), &json!("cold")))
+        (
+            0,
+            (
+                &json!(false),
+                &json!("judged:capture-withheld"),
+                &json!("cold")
+            )
+        )
     );
     assert_eq!(
         (&result["first_hit_ms"], &result["refill_s"]),
@@ -193,7 +200,7 @@ fn a_run_that_lacks_an_arm_s_lines_for_another_cause_reads_judged_lines() {
         let stated = (&result["ok"], &result["reason_code"]);
         assert_eq!(
             (exit, stated),
-            (0, (&json!(false), &json!(LINES))),
+            (0, (&json!(false), &json!("judged:lines"))),
             "{word}"
         );
         assert_eq!(result["first_hit_ms"], 60250, "{word}");
@@ -224,6 +231,85 @@ fn the_result_states_the_word_of_the_record_s_second_open_or_null() {
     let result = resulted(&one).unwrap();
     let read = ["open", "reason_code", "format_version"].map(|member| &result[member]);
     assert_eq!((&result["ok"], read), (&json!(true), [&Value::Null; 3]));
+    let mut versioned = record.clone();
+    versioned["opens"][1]["format_version"] = 7.into();
+    assert_eq!(resulted(&versioned).unwrap()["format_version"], 7);
+}
+
+/// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, and so does an exit other than 0 beside the word `share`; the arm "none" withheld with exit 0 reads `judged:lines`, as the capture arm does; and the word `share` beside a withheld arm "none" reads `judged:capture-withheld`.
+#[test]
+fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_line() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let whole = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let withheld = |word: &str| json!({"printed": false, "withheld": word});
+    let reason = |change: &dyn Fn(&mut Value)| {
+        let mut record = whole.clone();
+        change(&mut record);
+        let result = resulted(&record.to_string(), ("made-run-1", 1), "made").unwrap();
+        (result["ok"].clone(), result["reason_code"].clone())
+    };
+    assert_eq!(reason(&|_| {}), (json!(true), json!("Unloadable")));
+    let cut = reason(&|record| record["cut"] = "capture-end".into());
+    assert_eq!(cut, (json!(false), json!("judged:cut")));
+    let exit = reason(&|record| {
+        record["exit"] = 1.into();
+        record["arms"]["capture"] = withheld("share");
+    });
+    assert_eq!(exit, (json!(false), json!("judged:cut")));
+    let none = reason(&|record| record["arms"]["none"] = withheld("lines"));
+    assert_eq!(none, (json!(false), json!("judged:lines")));
+    let both = reason(&|record| {
+        record["arms"]["none"] = withheld("lines");
+        record["arms"]["capture"] = withheld("share");
+    });
+    assert_eq!(both, (json!(false), json!("judged:capture-withheld")));
+}
+
+/// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond.
+#[test]
+fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let whole = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let figures = |first: Value, refill: Value| {
+        let mut record = whole.clone();
+        (record["first_recovered_hit"], record["refill_time"]) = (first, refill);
+        let result = resulted(&record.to_string(), ("made-run-1", 1), "made").unwrap();
+        (result["first_hit_ms"].clone(), result["refill_s"].clone())
+    };
+    assert_eq!(
+        figures(json!(1.005), json!(0.000001)),
+        (json!(1005), json!(0.000001))
+    );
+    assert_eq!(figures(json!(0.000999), json!(60)), (json!(0), json!(60.0)));
+    assert_eq!(
+        figures(Value::Null, Value::Null),
+        (Value::Null, Value::Null)
+    );
+}
+
+/// A standard output that refuses the line ends the case with exit 1.
+#[test]
+fn a_refused_write_of_the_line_ends_with_exit_1() {
+    struct Refusing;
+    impl std::io::Write for Refusing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    assert_eq!(checked(run.state.path()).0, 0, "the control");
+    let var = variables(run.state.path(), "1");
+    assert_eq!(judged_as(&var, "made", &mut Refusing), 1);
 }
 
 /// The case ends with exit 1 and no line where the state directory holds no record, a record of another cycle or run, a record that is no regular file, or a record it cannot read as a run's of this module: no JSON text, or one that lacks a member the case reads.
@@ -279,8 +365,25 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
     let wrong = text.replace("\"printed\":true", "\"printed\":false");
     assert!(
         resulted(&wrong, ("made-run-1", 1), "made").is_err(),
+        "an arm withheld with no word"
+    );
+    let wrong = text.replace("\"withheld\":null", "\"withheld\":\"share\"");
+    assert!(
+        resulted(&wrong, ("made-run-1", 1), "made").is_err(),
         "an arm printed with a word"
     );
+    for (member, value) in [
+        ("exit", json!("0")),
+        ("cut", json!(1)),
+        ("first_recovered_hit", json!("60.25")),
+        ("first_recovered_hit", json!(-1.0)),
+        ("refill_time", json!(4_294_967_297.0)),
+    ] {
+        let mut other = record.clone();
+        other[member] = value.clone();
+        let resulted = resulted(&other.to_string(), ("made-run-1", 1), "made");
+        assert!(resulted.is_err(), "{member} as {value}: {resulted:?}");
+    }
 
     std::fs::write(state.join(RECORD), &text[..text.len() / 2]).unwrap();
     assert_eq!(checked(state), (1, None), "no JSON text");
@@ -318,6 +421,16 @@ fn a_refused_variable_ends_with_exit_2_and_no_line() {
         assert_eq!(checked_under(&given), (2, None), "{variable}: {value:?}");
     }
 }
+
+/// The members of the `RESULT` object, in the order the cell's `check` writes them in its source.
+const MEMBERS: [&str; 6] = [
+    "ok",
+    "open",
+    "reason_code",
+    "format_version",
+    "first_hit_ms",
+    "refill_s",
+];
 
 /// The members of this case's object are the members of the object the cell's `check` builds: the keys of the one `json!` expression that closes that command's judging function, read from this tree's source of it, in their order there.
 #[test]

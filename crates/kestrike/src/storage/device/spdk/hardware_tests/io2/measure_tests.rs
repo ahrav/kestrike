@@ -89,7 +89,7 @@ pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
     }
 }
 
-fn quoted(path: &Path) -> String {
+pub(super) fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
 }
 
