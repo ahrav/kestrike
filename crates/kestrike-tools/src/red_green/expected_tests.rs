@@ -619,10 +619,33 @@ fn the_heading_of_the_timed_failures_is_framing() {
         let found = unframed(output.as_bytes(), &Text::from(TEST));
         assert_eq!(found, Text::from(expected), "{output:?}");
     }
+    let report = |test: &str| {
+        format!(
+            "\nrunning 1 test\ntest {test} ... FAILED (time limit exceeded) <0.005s>\n\n\
+             failures (time limit exceeded):\n\n---- {test} stdout ----\nready\n\n\n\
+             failures (time limit exceeded):\n    {test}\n\n\
+             test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.01s\n\n"
+        )
+    };
+    let read = "\n\0\n\0\n\n\0\n\n\0\nready\n\n\n\0\n\0\n\n\0\n\n";
+    let raw = unframed(report(TEST).as_bytes(), &Text::from(TEST));
+    assert_eq!(raw, Text::from(read), "the report of a timed failure");
+    let child = report(CHILD);
+    let lines: String = child[..child.len() - 1]
+        .split('\n')
+        .map(|line| format!("{QUOTE}{line}\n"))
+        .collect();
+    let quoted = unframed(format!("{}\n", block(&lines)).as_bytes(), &Text::from(TEST));
+    assert_eq!(
+        quoted,
+        Text::from(format!("\0\n{read}\0\n\n")),
+        "the quoted report of a timed failure"
+    );
 }
 
-/// A header whose test ID holds [`NAMED`] bytes gives its block the shapes of that ID, and the quoted
-/// lines of a header with one byte more each become a NUL.
+/// When the header's test ID is [`NAMED`] bytes long, `unframed` preserves the quoted `EXPECT`
+/// line. At `NAMED + 1` bytes, `unframed` replaces each quoted line in the block with a NUL.
 #[test]
 fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
     let lines = format!("| {EXPECT}\n| failures:\n| \n");
