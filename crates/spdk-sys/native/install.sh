@@ -24,7 +24,11 @@
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
 # its isa-l and isa-l-crypto submodules. It applies
-# native/patches/*.patch in name order, configures with the options
+# native/patches/*.patch in name order to the tree's files and leaves each
+# index as the checkout made it: a patch names a file by its path from the
+# SPDK root, and the SPDK index holds no file of a submodule
+# (`dpdk/drivers/net/ena/ena_ethdev.c`). `build` then configures with the
+# options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs. It keeps the effective build inputs (the
@@ -262,7 +266,7 @@ build() (
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
   for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
-    git -C "$tree/spdk" apply --index "$PWD/native/$patch"
+    git -C "$tree/spdk" apply "$PWD/native/$patch"
   done
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)

@@ -25,8 +25,9 @@
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
-//! apply `crates/spdk-sys/native/patches/0001-nvme-skip-pci-uevent-listener.patch`
-//! to the SPDK tree before running:
+//! apply each patch of `crates/spdk-sys/native/patches/` in name order from
+//! the root of the SPDK tree with its `dpdk` submodule checked out
+//! (`git apply PATCH`), before running:
 //!
 //! ```text
 //! ./configure --prefix=/usr/local --without-shared --disable-tests --disable-unit-tests \

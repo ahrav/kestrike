@@ -50,7 +50,7 @@ mod select;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
-     static archives (with the Kestrike native patch applied), headers and pkg-config metadata \
+     static archives (with the Kestrike native patches applied), headers and pkg-config metadata \
      (see crates/spdk-sys/src/lib.rs)";
 const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
 /// SPDK's record of the system libraries its archives call.
