@@ -5003,12 +5003,25 @@
             "storage::volume::write_tests::a_first_submit_on_a_reserved_bit_panics_before_the_driver_call",
             "storage::volume::write_tests::a_first_submit_on_another_incarnation_panics_before_the_driver_call",
             "storage::volume::write_tests::a_full_array_reclaims_around_an_ended_fill_whose_write_is_at_the_device",
+            "storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_terminals",
+            "storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_behind_a_service",
+            "storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_ends",
+            "storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_fails",
+            "storage::volume::write_tests::a_stale_attempt_on_an_extent_reused_under_another_key_is_refused_by_key_and_serves_no_byte",
+            "storage::volume::write_tests::a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_and_serves_no_byte",
+            "storage::volume::write_tests::negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_overlap_judgment",
+            "storage::volume::write_tests::negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment",
+            "storage::volume::write_tests::negative_control_a_landing_without_its_keyed_read_fails_the_refusal_judgment",
+            "storage::volume::write_tests::negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recovery_judgment",
+            "storage::volume::write_tests::negative_control_a_read_that_expects_the_stale_identity_fails_the_refusal_judgment",
             "storage::volume::write_tests::negative_control_a_reclaimed_set_whose_write_the_check_holds_fails_the_set_count",
+            "storage::volume::write_tests::negative_control_a_stale_pair_for_the_ended_fill_s_key_fails_the_snapshot",
             "storage::volume::write_tests::negative_control_a_word_the_install_accepts_fails_the_refusal_check",
             "storage::volume::write_tests::the_first_command_installs_one_right_and_the_next_command_adds_none",
             "storage::volume::write_tests::the_first_command_of_a_second_interval_installs_the_right_again_from_zero",
             "storage::word::tests::a_reserved_bit_fails_every_transition",
-            "storage::word::tests::the_layout_is_pinned"
+            "storage::word::tests::the_layout_is_pinned",
+            "storage::write_right_interval_tests::an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight"
           ]
         }
       },
