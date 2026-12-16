@@ -5566,6 +5566,69 @@ fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_fina
 }
 
 #[test]
+fn the_tenure_takes_a_handed_final_status_from_its_cell_ahead_of_its_driver_s_stop() {
+    use crate::failover::report::Phase;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let mut doubled = Doubled::new();
+    let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(fresh.open, Opened::Cold, "premise: {fresh:?}");
+    let named = certified_to_its_end(&setup);
+    assert_eq!(
+        super::owner::HANDED.take(),
+        None,
+        "premise: no hand-over on this thread yet"
+    );
+    let at_stop = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let stops = Rc::clone(&at_stop);
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_none() {
+            let handed = super::owner::HANDED.get();
+            stops.borrow_mut().push(handed.map(|status| status.phase));
+        }
+    }));
+    let fault = crate::soak::Fault::WriteRefused;
+    super::owner::UNBROUGHT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || crate::soak::FAULT.set(Some(fault))));
+    });
+    let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
+        crate::soak::FAULT.take(),
+        None,
+        "premise: the fallback's one attempt reached the refused clear"
+    );
+    assert_eq!(
+        *at_stop.borrow(),
+        [Some(Phase::Held)],
+        "the driver's one stop finds the held final status taken from the link's cell: {refusing:?}"
+    );
+    assert_eq!(
+        (
+            refusing.open,
+            refusing.code.as_str(),
+            &refusing.stopped,
+            &refusing.ended
+        ),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &Stopped::Clean,
+            &None
+        ),
+        "the result records its final status as published: {refusing:?}"
+    );
+    let handed = super::owner::HANDED.take();
+    let handed = handed.expect("the status the tenure took at the hand-over");
+    assert_eq!(
+        (handed.phase, handed.target.map(|target| target.attempts)),
+        (Phase::Held, Some(named.value().attempts + 1)),
+        "the held final status of the refusing tenure: {handed:?}"
+    );
+}
+
+#[test]
 fn a_clear_the_store_committed_and_answered_as_unknown_or_as_a_regression_is_recorded_as_unknown() {
     for fault in [
         crate::soak::Fault::WriteUnanswered,
