@@ -201,13 +201,15 @@ fn openat(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<
 }
 
 /// `open_at` opens `name` with `O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC` and `flags`. It resolves
-/// relative names from `parent` when supplied and from the working directory otherwise.
+/// relative names from `parent` when supplied and from the working directory otherwise. The open
+/// is a direct `openat` call, as [`open_followed`]'s is, so `O_PATH` reaches the kernel under
+/// every C library.
 ///
 /// # Errors
 ///
 /// `open_at` returns an `InvalidInput` error, ahead of the system call, for `flags` that hold a
 /// bit outside [`ADMITTED`], and the system's error for a failed open.
-pub(super) fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+pub(crate) fn open_at(parent: Option<&File>, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     admitted(flags)?;
     openat(parent, name, libc::O_NOFOLLOW | flags)
 }
