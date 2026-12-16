@@ -20,6 +20,16 @@
 //! `edge`. For a text with `whole` set, `shadows` reads the top-level definitions of the whole
 //! text.
 //!
+//! `shadows` returns an error when `conditional` finds a top-level inner attribute containing the
+//! identifier `cfg`. rustc applies an inner attribute of a module's file to the module, so an
+//! inner `cfg` can remove a module that an `edge` declares.
+//!
+//! `calls` contains the bare macro names invoked by the `edge`.
+//! `shadows` returns an error when `found` holds a definition of one of `calls`: `found` then
+//! holds the definitions read from the texts before and those ahead of the last `edge`.
+//! When `calls` is nonempty, `shadows`
+//! rejects a top-level `use` in the `edge`'s text if `imported` finds a name in `calls` or a glob.
+//!
 //! `macro_use` rejects input containing the identifier `macro_use` or `macro_escape` at any nesting
 //! depth. `macro_escape` is an alias for `macro_use` on modules. On a module,
 //! `#[macro_use]` extends the textual scope of its `macro_rules!` macros past the module's end. The
@@ -27,7 +37,7 @@
 //! the attribute imports that crate's macros for the whole crate.
 //!
 //! `paths` and `listed` return the strings of `path` attributes, with CRLF normalized to LF to
-//! match rustc's input.
+//! match rustc's input. `paths` returns an error for `#![path = ...]`.
 //!
 //! `shadows` and `macro_use` read each text as written, before macro calls and `include!` expand.
 
@@ -95,9 +105,59 @@ fn run<'t>(
     })
 }
 
-fn top_level(entries: &[Entry]) -> Vec<usize> {
+pub(crate) fn top_level(entries: &[Entry]) -> Vec<usize> {
     let top = |at: &usize| entries[*at].group().is_none();
     (0..entries.len()).filter(top).collect()
+}
+
+/// `conditional` returns the line of the first inner attribute at the top level of `text` that
+/// holds the identifier `cfg`. `tops` is the `top_level` of `entries`. An inner attribute of a
+/// module's file stands on the module's declaration, where a `cfg` can leave the module inactive.
+pub(crate) fn conditional(text: &str, entries: &[Entry], tops: &[usize]) -> Option<usize> {
+    let word = |place: usize| spelled(text, &entries[tops[place]]);
+    let held = |place: &usize| {
+        let group = tops[*place];
+        let square = matches!(
+            entries[group].kind(),
+            Kind::Group { bracket, .. } if *bracket == Bracket::Square
+        );
+        let cfg = |entry: &Entry| spelled(text, entry) == "cfg";
+        let inner = square && word(place - 1) == "!" && word(place - 2) == "#";
+        inner && inside(entries, group).iter().any(cfg)
+    };
+    let place = (2..tops.len()).find(held)?;
+    Some(entries[tops[place]].line())
+}
+
+/// `imported` returns the line and the spelling of the first token inside a top-level `use`
+/// declaration of `text` that is one of `names` or the glob `*`. `tops` is the `top_level` of
+/// `entries`. An import binds its name for the whole module, so the declaration counts on either
+/// side of a call, and a glob can bind any name.
+fn imported<'t>(
+    text: &'t str,
+    entries: &[Entry],
+    tops: &[usize],
+    names: &[&str],
+) -> Option<(usize, &'t str)> {
+    let word = |place: usize| {
+        tops.get(place)
+            .map_or("", |at| spelled(text, &entries[*at]))
+    };
+    let declares = |place: &usize| {
+        let entry = &entries[tops[*place]];
+        let keyword = matches!(entry.kind(), Kind::Ident { raw: false });
+        keyword && &text[entry.range()] == "use" && word(place + 1) != "<"
+    };
+    (0..tops.len()).filter(declares).find_map(|place| {
+        let end = (place..tops.len()).find(|end| word(*end) == ";");
+        let end = end.map_or(entries.len(), |end| tops[end]);
+        let bound = |entry: &&Entry| {
+            let spelling = spelled(text, entry);
+            spelling == "*" || names.contains(&spelling)
+        };
+        let entry = entries[tops[place]..end].iter().find(bound)?;
+        Some((entry.line(), spelled(text, entry)))
+    })
 }
 
 pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String> {
@@ -119,6 +179,10 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             wanted.push(run(token, lexed.entries(), 0).collect::<Vec<_>>());
         }
         let tops = top_level(entries);
+        let spellings = wanted.iter().flatten().map(|(_, spelling)| *spelling);
+        let spellings: Vec<&str> = spellings.collect();
+        let calls = spellings.windows(2).filter(|pair| pair[1] == "!");
+        let calls: Vec<&str> = calls.map(|pair| pair[0]).collect();
         let leads = |place: &usize| {
             let found = wanted.iter().enumerate().all(|(by, wanted)| {
                 tops.get(place + by).is_some_and(|at| {
@@ -157,12 +221,38 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
                 }
             }
         }
-        for (at, entry) in entries.iter().enumerate() {
-            let counted = entry.group().is_none() && (*whole || at < last);
-            if counted && word(at) == "macro_rules" && word(at + 1) == "!" {
-                let (name, line) = (word(at + 2), entry.line());
-                found.push(Shadow { name, path, line });
-            }
+        if let Some(line) = conditional(text, entries, &tops) {
+            return Err(format!("{path}: line {line} holds an inner cfg attribute"));
+        }
+        let defined = |at: &usize| {
+            entries[*at].group().is_none() && word(*at) == "macro_rules" && word(at + 1) == "!"
+        };
+        let shadow = |at: usize| Shadow {
+            name: word(at + 2),
+            path,
+            line: entries[at].line(),
+        };
+        let (ahead, behind): (Vec<usize>, Vec<usize>) = (0..entries.len())
+            .filter(defined)
+            .partition(|at| *at < last);
+        found.extend(ahead.into_iter().map(shadow));
+        if let Some(shadow) = found.iter().find(|shadow| calls.contains(&shadow.name)) {
+            let Shadow {
+                name,
+                path: file,
+                line,
+            } = shadow;
+            return Err(format!(
+                "{path}: {named} calls {name}, which line {line} of {file} defines"
+            ));
+        }
+        if !calls.is_empty()
+            && let Some((line, name)) = imported(text, entries, &tops, &calls)
+        {
+            return Err(format!("{path}: line {line} imports {name} beside {named}"));
+        }
+        if *whole {
+            found.extend(behind.into_iter().map(shadow));
         }
     }
     Ok(found)
@@ -195,12 +285,13 @@ fn plain(text: &str, entry: Option<&Entry>) -> Option<String> {
     }
 }
 
-/// `paths` returns the string of each `path = "..."` inside a top-level attribute of `text`.
+/// `paths` returns the string of each `path = "..."` inside a top-level outer attribute of `text`.
 ///
 /// # Errors
 ///
-/// Each `path =` in a top-level attribute requires a string literal whose content is
-/// backslash-free. `paths` reports the line of the first `path` that violates this rule.
+/// `paths` propagates errors from `lexed`. `paths` rejects a `path =` inside a top-level inner
+/// attribute. `paths` rejects a `path =` inside a top-level outer attribute unless its value is a
+/// backslash-free string literal.
 pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
     let tokens = lexed(text)?;
     let entries = tokens.entries();
@@ -214,23 +305,25 @@ pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
         while let Some(group) = outer.and_then(|group| entries[group].group()) {
             outer = Some(group);
         }
-        let attribute = outer.is_some_and(|outer| {
-            let square = matches!(
+        let square = outer.is_some_and(|outer| {
+            matches!(
                 entries[outer].kind(),
                 Kind::Group { bracket, .. } if *bracket == Bracket::Square
-            );
-            let before = |by: usize| {
-                let before = outer
-                    .checked_sub(by)
-                    .filter(|at| entries[*at].group().is_none());
-                before.map_or("", word)
-            };
-            square && (before(1) == "#" || before(1) == "!" && before(2) == "#")
+            )
         });
-        if !attribute {
+        let before = |by: usize| {
+            let before = outer
+                .and_then(|outer| outer.checked_sub(by))
+                .filter(|at| entries[*at].group().is_none());
+            before.map_or("", word)
+        };
+        let line = entry.line();
+        if square && before(1) == "!" && before(2) == "#" {
+            return Err(format!("line {line} holds an inner path attribute"));
+        }
+        if !square || before(1) != "#" {
             continue;
         }
-        let line = entry.line();
         let path = plain(text, entries.get(at + 2))
             .ok_or_else(|| format!("line {line} holds a path attribute with no plain string"))?;
         found.push(path);
