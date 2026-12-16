@@ -159,9 +159,9 @@ fn made_run<'r>(
     }
 }
 
-/// The recorded script read the commit with `git -C <source> rev-parse HEAD`, and each Git stand-in
-/// of a row answers those words. `head_read` gives a stand-in a first command that turns the words
-/// of the tool's read, `show-ref --verify --hash HEAD`, into them.
+/// Each row's Git stand-in expects `git -C <source> rev-parse HEAD` and
+/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` sets `<source>` to
+/// `$2/quint` for both calls and maps `show-ref --verify --hash HEAD` to `rev-parse HEAD`.
 fn head_read(standin: &str) -> String {
     let body = standin
         .strip_prefix("#!/bin/sh\n")
@@ -170,8 +170,10 @@ fn head_read(standin: &str) -> String {
 }
 
 const HEAD_READ: &str = concat!(
-    "[ \"$#\" -ne 6 ] || [ \"$3 $4 $5 $6\" != \"show-ref --verify --hash HEAD\" ] ",
-    "|| set -- \"$1\" \"$2\" rev-parse HEAD",
+    "if [ \"$#\" -eq 6 ] && [ \"$1 $3 $4 $5 $6\" = \"-C show-ref --verify --hash HEAD\" ]; then ",
+    "set -- -C \"$2/quint\" rev-parse HEAD; ",
+    "elif [ \"$#\" -eq 5 ] && [ \"$1 $3 $4 $5\" = \"-C status --porcelain --untracked-files=no\" ]; ",
+    "then set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
 );
 
 fn private_dir(path: &Path) {
@@ -293,10 +295,12 @@ fn ran_within(row: &Value, bound: Duration) -> Ran {
 
 fn masked(ran: &Ran, bytes: &[u8]) -> String {
     let source = paths::resolve(&ran.top.0.join("quint")).unwrap();
+    let top = paths::resolve(&ran.top.0).unwrap();
     let written = String::from_utf8(bytes.to_vec()).expect("the entry writes UTF-8");
     let written = written
         .replace(scratch_text(&ran.scratch), "{scratch}")
-        .replace(source.to_str().unwrap(), "{source}");
+        .replace(source.to_str().unwrap(), "{source}")
+        .replace(top.to_str().unwrap(), "{top}");
     RANDOM
         .replace_all(&written, "kestrike-quint-{random}")
         .into_owned()
@@ -341,7 +345,7 @@ fn line(name: &str) -> &'static str {
         }
         "java-exits-1" => "java -version returned exit status 1",
         "no-git-on-the-path" => {
-            "git -C {source} show-ref --verify --hash HEAD did not start: No such file or directory \
+            "git -C {top} show-ref --verify --hash HEAD did not start: No such file or directory \
              (os error 2)"
         }
         "quint-version-that-is-no-utf-8" => {
@@ -641,7 +645,7 @@ fn a_failed_start_ends_with_exit_1_and_no_record() {
     hold_each(FAILED_STARTS);
     let noted = with_standin("quint", "#!/bin/sh\necho 'a note' >&2\nexit 3\n");
     let git = "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0; /bin/rm \"$0\" ;;\nesac\n";
-    let status = "git -C {source} status --porcelain --untracked-files=no did not start: No such \
+    let status = "git -C {top} status --porcelain --untracked-files=no did not start: No such \
                   file or directory (os error 2)";
     for (row, stderr) in [
         (
@@ -849,10 +853,10 @@ fn refused_with(ran: Ran, refusal: &str) {
 }
 
 fn status_of(top: &Path) -> String {
-    let source = paths::resolve(&top.join("quint")).unwrap();
+    let top = paths::resolve(top).unwrap();
     format!(
         "git -C {} status --porcelain --untracked-files=no",
-        source.display()
+        top.display()
     )
 }
 
@@ -903,10 +907,10 @@ fn a_top_that_the_core_worktree_of_the_repository_above_names_ends_with_exit_1_a
             .trim_end(),
         named
     );
-    let source = paths::resolve(&top.join("quint")).unwrap();
+    let resolved = paths::resolve(&top).unwrap();
     let refusal = format!(
         "git -C {} show-ref --verify --hash HEAD returned exit status 128",
-        source.display()
+        resolved.display()
     );
     refused_with(hosted.ran(row, &top), &refusal);
 }
@@ -938,6 +942,28 @@ fn the_record_reads_the_top_s_repository_under_the_repository_variables_of_anoth
     assert_eq!(texts(record.get("dirty").unwrap()), [""; 0]);
 }
 
+/// Starting in `quint`, Git finds `quint/.git` before `top/.git`.
+#[test]
+fn the_record_reads_the_top_s_repository_beside_one_nested_at_the_model_directory() {
+    let row = row("git-reads-the-source");
+    let hosted = Hosted::new(row);
+    let top = hosted.top.0.clone();
+    let head = hosted.committed();
+    let nested = top.join("quint");
+    hosted.git(&nested, &["init", "--quiet", "--template="]);
+    hosted.git(
+        &nested,
+        &["commit", "--quiet", "--allow-empty", "-m", "nested"],
+    );
+    let inner = hosted.git(&nested, &["rev-parse", "HEAD"]);
+    assert_ne!(inner.trim_end(), head);
+    let ran = hosted.ran(row, &top);
+    assert_eq!(ran.exit, 0, "{}", String::from_utf8_lossy(&ran.stderr));
+    let record = record(&ran);
+    assert_eq!(text(record.get("revision").unwrap()), head);
+    assert_eq!(texts(record.get("dirty").unwrap()), [""; 0]);
+}
+
 const FAILING_GIT: &[&str] = &["a-failing-git"];
 
 /// Git's revision lookup resolves `HEAD` to `refs/tags/HEAD` while HEAD is unborn.
@@ -956,10 +982,10 @@ fn an_unborn_head_ends_with_exit_1_and_no_record_beside_a_tag_named_head() {
             let looked_up = hosted.git(&top, &["rev-parse", "--verify", "HEAD"]);
             assert_eq!(looked_up.trim_end(), head);
         }
-        let source = paths::resolve(&top.join("quint")).unwrap();
+        let resolved = paths::resolve(&top).unwrap();
         let refusal = format!(
             "git -C {} show-ref --verify --hash HEAD returned exit status 128",
-            source.display()
+            resolved.display()
         );
         refused_with(hosted.ran(row, &top), &refusal);
     }

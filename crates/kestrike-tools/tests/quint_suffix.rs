@@ -411,8 +411,8 @@ fn argv_words(path: &Path) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn check_git_args(words: &[String], source: &Path) -> Result<(), String> {
-    let source = source.to_str().unwrap();
+fn check_git_args(words: &[String], top: &Path) -> Result<(), String> {
+    let source = top.to_str().unwrap();
     if words
         != [
             "6",
@@ -581,7 +581,7 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         &base.join("python-started"),
         "the native selection tried to start Python",
     )?;
-    check_git_args(&argv_words(&probes.join("git-argv"))?, &top.join("quint"))?;
+    check_git_args(&argv_words(&probes.join("git-argv"))?, &top)?;
     let stdout = String::from_utf8(child.stdout).map_err(|e| e.to_string())?;
     let stderr = String::from_utf8(child.stderr).map_err(|e| e.to_string())?;
     let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE)

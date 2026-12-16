@@ -43,13 +43,15 @@ impl Drop for Scratch {
 }
 
 const HEAD_READ: &str = concat!(
-    "[ \"$#\" -ne 6 ] || [ \"$3 $4 $5 $6\" != \"show-ref --verify --hash HEAD\" ] ",
-    "|| set -- \"$1\" \"$2\" rev-parse HEAD",
+    "if [ \"$#\" -eq 6 ] && [ \"$1 $3 $4 $5 $6\" = \"-C show-ref --verify --hash HEAD\" ]; then ",
+    "set -- -C \"$2/quint\" rev-parse HEAD; ",
+    "elif [ \"$#\" -eq 5 ] && [ \"$1 $3 $4 $5\" = \"-C status --porcelain --untracked-files=no\" ]; ",
+    "then set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
 );
 
-/// The recorded script read the commit with `git -C <source> rev-parse HEAD`, and each recorded Git
-/// stand-in answers those words. `head_read` gives a stand-in a first command that turns the words
-/// of the tool's read, `show-ref --verify --hash HEAD`, into them.
+/// Each recorded Git stand-in expects `git -C <source> rev-parse HEAD` and
+/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` sets `<source>` to
+/// `$2/quint` for both calls and maps `show-ref --verify --hash HEAD` to `rev-parse HEAD`.
 pub(super) fn head_read(standin: &str) -> String {
     let body = standin
         .strip_prefix("#!/bin/sh\n")

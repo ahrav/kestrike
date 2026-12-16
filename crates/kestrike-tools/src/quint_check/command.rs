@@ -316,7 +316,7 @@ fn run(
         .into_os_string();
     let evidence = [b"Evidence: ", output.as_os_str().as_bytes(), b"\n"].concat();
     written(out, &evidence).map_err(Stop::Output)?;
-    let mut record = heading(setting, err, &quint, &source, top)?;
+    let mut record = heading(setting, err, &quint, top)?;
     let mut results = Vec::new();
     let mut ended = None;
     let mut progress_fault = None;
@@ -506,7 +506,6 @@ fn heading(
     setting: &Setting<'_>,
     err: &mut dyn Write,
     quint: &OsStr,
-    source: &Path,
     top: &Path,
 ) -> Result<Object, Stop> {
     process::refuse_ignored_sigchld().map_err(|sentence| Stop::Failed(Text::from(sentence)))?;
@@ -521,7 +520,8 @@ fn heading(
         tree: &tree,
         ceiling: ceiling.as_deref(),
     });
-    let at = ["-C".as_ref(), source.as_os_str()];
+    // Starting in `quint`, Git finds `quint/.git` before `top/.git`.
+    let at = ["-C".as_ref(), tree.as_os_str()];
     // `show-ref --verify` reads the ref `HEAD` by its exact name and fails for an unborn HEAD.
     let exact = ["show-ref", "--verify", "--hash", "HEAD"].map(OsStr::new);
     let revision = probe(setting, err, git, &[&at[..], &exact].concat(), pinned)?;
