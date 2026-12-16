@@ -273,3 +273,48 @@ fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_ta
         Some(format!("tools omits required controls ['{WORD_CHECK}']"))
     );
 }
+
+/// A tools package below a directory whose name holds a quote, a backslash, a combining mark
+/// and the word `target_arch`: the lane's reader lists a tool's test of the library and a case's
+/// test of `tools` on both lane architectures. The roots it reads declare each module from the
+/// including file's directory, so no part of the checkout's place reaches a path attribute.
+#[test]
+fn a_tools_package_lists_its_tests_on_both_architectures_wherever_its_checkout_stands() {
+    let scratch = Scratch::new("lane-listing-placed");
+    let top = scratch.0.join("a\"b\\c\u{301} target_arch");
+    let include = |file: &str| format!("include!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n");
+    let (tools, cases) = (include("tools.rs"), include("cases.rs"));
+    written(
+        &top,
+        &[
+            ("crates/kestrike-tools/Cargo.toml", "[package]\n"),
+            ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
+            ("crates/kestrike-tools/src/tools/mod.rs", &tools),
+            (
+                "crates/kestrike-tools/src/tools/beta/mod.rs",
+                "#[cfg(test)]\nmod tests;\n",
+            ),
+            (
+                "crates/kestrike-tools/src/tools/beta/tests.rs",
+                "#[test]\nfn holds() {}\n",
+            ),
+            ("crates/kestrike-tools/tests/tools.rs", &cases),
+            ("crates/kestrike-tools/tests/grouped/mod.rs", "mod inner;\n"),
+            (
+                "crates/kestrike-tools/tests/grouped/inner.rs",
+                "#[test]\nfn holds() {}\n",
+            ),
+        ],
+    );
+    for arch in Arch::LANE {
+        for (target, test, module) in [
+            ("kestrike_tools", "tools::beta::tests::holds", "tools::beta"),
+            ("tools", "grouped::inner::holds", "grouped"),
+        ] {
+            let root = libtest_root(&top, "kestrike-tools", target).unwrap();
+            let listing = root.lane().lane_listing(&[test], &[module], &[], arch);
+            let listing = listing.unwrap();
+            assert_eq!(listing, [test], "{target} on {}", arch.name());
+        }
+    }
+}

@@ -265,7 +265,8 @@ fn a_lookup_from_a_target_s_root_resolves_its_modules_under_tests_and_needs_no_s
 
 /// The module `words` holds one test. An id that ends at the separator names no function of it:
 /// it is no test and has no text from any start, where the matcher alone would find the empty
-/// name ahead of the one function's own.
+/// name ahead of the one function's own. A crate that names no one package is still refused for
+/// such an id from one root.
 #[test]
 fn an_id_whose_last_segment_is_empty_names_no_function() {
     use std::ffi::OsStr;
@@ -302,4 +303,13 @@ fn an_id_whose_last_segment_is_empty_names_no_function() {
     assert!(declares_test(&top.0, "words::holds", k).unwrap());
     assert!(!declares_test(&top.0, "words::", k).unwrap());
     assert_eq!(control_text(&top.0, "words::", k).unwrap(), "");
+    let any = OsStr::new("*");
+    for start in [Start::Library, Start::Target("cases")] {
+        let refused = reader.declares_test_from("words::", any, start);
+        let kind = refused.unwrap_err().error().kind();
+        assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{start:?}");
+        let refused = reader.control_text_from("words::", any, start);
+        let kind = refused.unwrap_err().error().kind();
+        assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{start:?}");
+    }
 }

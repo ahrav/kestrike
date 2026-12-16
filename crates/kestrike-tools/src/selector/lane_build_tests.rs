@@ -1016,6 +1016,41 @@ fn a_module_file_that_does_not_decode_fails_the_reader_and_is_no_absent_candidat
     let _ = lane_compiles(root, &scratch.0, "twin::held", "x86_64", false);
 }
 
+/// A tools package below a directory whose name holds a quote, a backslash, a combining mark
+/// and the word `target_arch`: this file's reader resolves a tool's test from the library's root
+/// and a case's test from the root of `tools` on both architectures. The declarations it reads
+/// name each module from the including file's directory, so no part of the checkout's place
+/// reaches a path attribute, where it would need an escape or read as an architecture's cfg.
+#[test]
+fn a_tools_package_reads_on_both_architectures_wherever_its_checkout_stands() {
+    let scratch = Scratch::new("selector-lane-placed");
+    let top = scratch.0.join("a\"b\\c\u{301} target_arch");
+    let include = |file: &str| format!("include!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n");
+    let (tools, cases) = (include("tools.rs"), include("cases.rs"));
+    let package = top.join("crates/kestrike-tools");
+    for (name, text) in [
+        ("src/lib.rs", "pub mod tools;\n"),
+        ("src/tools/mod.rs", tools.as_str()),
+        ("src/tools/beta/mod.rs", "#[cfg(test)]\nmod tests;\n"),
+        ("src/tools/beta/tests.rs", "#[test]\nfn holds() {}\n"),
+        ("tests/tools.rs", cases.as_str()),
+        ("tests/grouped/mod.rs", "mod inner;\n"),
+        ("tests/grouped/inner.rs", "#[test]\nfn holds() {}\n"),
+    ] {
+        let path = package.join(name);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(path, text).expect("the file is written");
+    }
+    let source = package.join("src");
+    let library = crate_root(&source);
+    let tool = "tools::beta::tests::holds";
+    assert_eq!(on_both(&library, &source, tool, false), (true, true));
+    let directory = package.join("tests");
+    let root = read_rust(&directory.join("tools.rs")).expect("the root reads");
+    let case = "grouped::inner::holds";
+    assert_eq!(on_both(&root, &directory, case, false), (true, true));
+}
+
 fn write_all(scratch: &Scratch, files: &[(&str, &str)]) {
     for (name, text) in files {
         let path = scratch.0.join(name);

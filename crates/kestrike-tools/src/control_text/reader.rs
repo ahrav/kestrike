@@ -138,10 +138,10 @@ impl<'a> Reader<'a> {
         crate_name: &OsStr,
         start: Start<'_>,
     ) -> Result<String, PathError> {
+        let scopes = self.rooted(test, crate_name, start)?;
         let Some(name) = leaf(test) else {
             return Ok(String::new());
         };
-        let scopes = self.rooted(test, crate_name, start)?;
         let mut selected = None;
         for package in scopes.chunk_by(|a, b| a.crate_name == b.crate_name) {
             let mut missing = false;
@@ -187,10 +187,10 @@ impl<'a> Reader<'a> {
         crate_name: &OsStr,
         start: Start<'_>,
     ) -> Result<bool, PathError> {
+        let scopes = self.rooted(test, crate_name, start)?;
         let Some(name) = leaf(test) else {
             return Ok(false);
         };
-        let scopes = self.rooted(test, crate_name, start)?;
         Ok(scopes
             .iter()
             .any(|scope| scope.items(name).iter().any(|item| is_test(item, name))))
@@ -220,11 +220,11 @@ fn is_test(item: &str, name: &str) -> bool {
 ///
 /// Propagates the path and error of a failed [module lookup](module_scopes).
 pub fn control_text(top: &Path, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
+    let scopes = module_scopes(top, test, crate_name)?;
     if test.ends_with("::") {
         return Ok(String::new());
     }
     let name = test.rsplit("::").next().unwrap_or(test);
-    let scopes = module_scopes(top, test, crate_name)?;
     let mut selected = None;
     for package in scopes.chunk_by(|a, b| a.crate_name == b.crate_name) {
         let mut missing = false;
@@ -258,11 +258,12 @@ pub fn control_text(top: &Path, test: &str, crate_name: &OsStr) -> Result<String
 ///
 /// Propagates the path and error of a failed [module lookup](module_scopes).
 pub fn declares_test(top: &Path, test: &str, crate_name: &OsStr) -> Result<bool, PathError> {
+    let scopes = module_scopes(top, test, crate_name)?;
     if test.ends_with("::") {
         return Ok(false);
     }
     let name = test.rsplit("::").next().unwrap_or(test);
-    Ok(module_scopes(top, test, crate_name)?.iter().any(|scope| {
+    Ok(scopes.iter().any(|scope| {
         direct_items(&scope.text, name)
             .iter()
             .any(|item| is_test(item, name))

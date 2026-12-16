@@ -676,12 +676,12 @@ impl Catalog<'_> {
 
     /// `resolved_text` returns the text a control of `test` is judged against where `resolved`
     /// places the test. For a `tlc` job that is the runner case's declared outcome, wherever the
-    /// test is placed, as [`Self::control_text`] gives it; a `quint` control and a tag comparison
-    /// control are judged before a placement is asked. For a job that reads Rust source it is
-    /// the function of the test's own target for a test another crate lists, the function of
-    /// the holder's target for a holder's test, and the one definition among all crates for a
-    /// test no rule places. `None` for a test two targets share, for which no one function
-    /// stands.
+    /// test is placed and also where two targets share it, as [`Self::control_text`] gives it; a
+    /// `quint` control and a tag comparison control are judged before a placement is asked. For
+    /// a job that reads Rust source it is the function of the test's own target for a test
+    /// another crate lists, the function of the holder's target for a holder's test, and the one
+    /// definition among all crates for a test no rule places, and `None` for a test two targets
+    /// share, for which no one function stands.
     ///
     /// # Errors
     ///
@@ -692,17 +692,19 @@ impl Catalog<'_> {
         job: &str,
         resolved: Resolved<'_>,
     ) -> Result<Option<Text>, Fault> {
+        if let Some(outcome) = self.runner_text(test, job)? {
+            return Ok(Some(outcome));
+        }
         let (place, holder) = match resolved {
             Resolved::Unplaced => {
-                return self.control_text(test, job, &Text::from("*")).map(Some);
+                return self
+                    .item_text(test, &Text::from("*"), Origin::Roots)
+                    .map(Some);
             }
             Resolved::Holder(place) => (place, true),
             Resolved::Target(place) => (place, false),
             Resolved::Shared(..) => return Ok(None),
         };
-        if let Some(outcome) = self.runner_text(test, job)? {
-            return Ok(Some(outcome));
-        }
         Ok(Some(match self.origin(place, holder)? {
             Some(origin) => self.item_text(test, place.krate, origin)?,
             None => Text::default(),

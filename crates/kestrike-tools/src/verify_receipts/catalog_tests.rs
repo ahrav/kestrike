@@ -831,7 +831,8 @@ const ROOTED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
   "bare": {"required": {"probe": {"tests": ["p::t"]}}, "ignored": {}}}}"#;
 
 /// The sources of [`ROOTED`]. The library and the binary of `duo` each hold a module the other
-/// lacks and a test `bare` with a body of its own. The file `tests/tree_unit.rs` is no target's
+/// lacks and a test `bare` with a body of its own, and the library holds `solo::t`, which no list
+/// of [`ROOTED`] names. The file `tests/tree_unit.rs` is no target's
 /// root, since the manifest roots `tree_unit` in the library, and holds a decoy of the library's
 /// `x::t` with another body. The crate `bare` holds a manifest and no `src` entry.
 const ROOTED_SOURCES: [(&str, &str); 8] = [
@@ -846,7 +847,7 @@ const ROOTED_SOURCES: [(&str, &str); 8] = [
     ),
     (
         "crates/duo/src/lib.rs",
-        "mod shelf {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod x {\n    #[test]\n    fn t() {\n        assert!(tree())\n    }\n}\n\n#[test]\nfn bare() {\n    assert!(library())\n}\n",
+        "mod shelf {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod solo {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod x {\n    #[test]\n    fn t() {\n        assert!(tree())\n    }\n}\n\n#[test]\nfn bare() {\n    assert!(library())\n}\n",
     ),
     (
         "crates/duo/src/main.rs",
@@ -879,8 +880,11 @@ fn rooted(records: &[String]) -> Vec<(String, String)> {
 /// refused for the library, and a bare name both roots declare reads the library's function, so
 /// the binary's text is no violation of it and does not blank it. A target of the library's
 /// sources reads the library, and not a file of its name under `tests`. An integration target of
-/// a crate with no `src` entry is read from its own root, and a crate whose manifest is absent
-/// ends the judgment with the manifest's fault where its target is not its library.
+/// a crate with no `src` entry is read from its own root. An id that ends at a separator names
+/// no function: listed and cited for the library, whose module of that path holds one test, it
+/// is refused as no test function, and that one test's text is no text of its control. A crate
+/// whose manifest is absent ends the judgment with the manifest's fault where its target is not
+/// its library.
 #[test]
 fn a_test_another_crate_lists_is_read_from_the_one_root_of_its_target() {
     let tests = ["m::t", "shelf::t", "bare", "x::t", "p::t"];
@@ -913,6 +917,29 @@ fn a_test_another_crate_lists_is_read_from_the_one_root_of_its_target() {
     ];
     let expected = expected.map(|(code, reason)| (code.to_owned(), reason.to_owned()));
     assert_eq!(found, expected);
+    let ended = ROOTED.replace(
+        r#""bench::t", "bare"]"#,
+        r#""bench::t", "bare", "shelf::"]"#,
+    );
+    assert_ne!(ended, ROOTED);
+    let cited = cites("a", &[], &[control("shelf::", "assert!(library())")]);
+    let found = judged_in(&ROOTED_SOURCES, &json::parse(&ended).unwrap(), &[cited]);
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .filter(|(record, ..)| *record == Value::String(Text::from("a")))
+        .map(|(_, code, reason)| (code.as_str(), reason.as_str()))
+        .collect();
+    let expected = [
+        (
+            "nonexistent-test",
+            "shelf:: is no #[test] fn under its module path in the target duo of the duo sources",
+        ),
+        (
+            "missing-violation",
+            "'assert!(library())' is absent from the attributes and body of shelf::",
+        ),
+    ];
+    assert_eq!(found, expected);
     let unlisted: Vec<(&str, &str)> = ROOTED_SOURCES
         .iter()
         .filter(|(name, _)| *name != "crates/bare/Cargo.toml")
@@ -929,20 +956,21 @@ fn a_test_another_crate_lists_is_read_from_the_one_root_of_its_target() {
 
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
-/// test is a test of the library of `duo` with the control's text, and a lookup in every crate
-/// would admit it. An entry of that name that requires nothing places nothing and is passed over.
+/// test is a test of the library of `duo` with the control's text, no other list names it, and a
+/// lookup in every crate would admit it. An entry of that name that requires nothing places
+/// nothing and is passed over.
 #[test]
 fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
     let starred = ROOTED.replace(
         r#""bare": {"required": {"probe": {"tests": ["p::t"]}}"#,
-        r#""*": {"required": {"*": {"tests": ["shelf::t"]}}"#,
+        r#""*": {"required": {"*": {"tests": ["solo::t"]}}"#,
     );
     assert_ne!(starred, ROOTED);
     let inventory = json::parse(&starred).unwrap();
     let records = [cites(
         "a",
-        &["shelf::t"],
-        &[control("shelf::t", "assert!(library())")],
+        &["solo::t"],
+        &[control("solo::t", "assert!(library())")],
     )];
     let fault = judging(&ROOTED_SOURCES, &inventory, &records).unwrap_err();
     assert_eq!(fault.class(), "ValueError", "{fault}");
@@ -962,9 +990,10 @@ fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
 }
 
 /// A `tlc` control is judged against the declared outcome of its runner's case, whether another
-/// crate's list or a holder places the test, and never against a Rust function: the planted
-/// library holds a function of the case's name whose body the outcome lacks, which a control of
-/// a job that reads Rust source is judged against at the same place.
+/// crate's list or a holder places the test, two targets share it or no rule places it, and
+/// never against a Rust function: the planted library holds a function of the case's name whose
+/// body the outcome lacks, which a control of a job that reads Rust source is judged against at
+/// the same place. A test two targets share has no text for such a job.
 #[test]
 fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_placed() {
     let case = crate::tla_check::cases().into_iter().next().unwrap();
@@ -982,10 +1011,18 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
         target: &krate,
     };
     let outcome = Some(Text::from(case.expected.clone()));
-    for resolved in [Resolved::Target(place), Resolved::Holder(place)] {
+    let placements = [
+        Resolved::Target(place),
+        Resolved::Holder(place),
+        Resolved::Shared(place, place),
+        Resolved::Unplaced,
+    ];
+    for resolved in placements {
         let text = judge.resolved_text(&name, "tlc", resolved).unwrap();
         assert_eq!(text, outcome);
     }
+    let shared = Resolved::Shared(place, place);
+    assert_eq!(judge.resolved_text(&name, "workspace", shared), Ok(None));
     let text = judge.resolved_text(&name, "workspace", Resolved::Target(place));
     let text = text.unwrap().unwrap();
     assert!(text.to_str().unwrap().contains("planted()"), "{text}");
