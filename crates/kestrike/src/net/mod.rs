@@ -312,6 +312,8 @@ mod parked_tests;
 #[cfg(test)]
 mod path_limit_tests;
 #[cfg(test)]
+mod peer_flood_tests;
+#[cfg(test)]
 mod peer_get_reserve_tests;
 #[cfg(test)]
 mod peer_share_tests;
