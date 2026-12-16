@@ -4,10 +4,9 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::super::cell::binding::{self, OwnerLock, spawn_quiet};
+use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::measure::clock_us;
 use super::super::cell::ops::Class;
 use super::super::cell::pattern::Pattern;
@@ -681,22 +680,18 @@ fn an_input_at_a_free_name_of_the_state_directory_passes_both_gates() {
     }
 }
 
-const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
+/// The exit code of the mount case's copy where a bind behind the first is refused.
+const LATER_BIND: i32 = 40;
 
-/// Binds the directory `from` over the directory `over`, or says why the namespace does not.
-fn bound_over(from: &Path, over: &Path) -> Result<(), String> {
-    let mut mount = std::process::Command::new("mount");
-    let ran = mount.arg("--bind").args([from, over]).output();
-    match ran {
-        Ok(ran) if ran.status.success() => Ok(()),
-        Ok(ran) => Err(String::from_utf8_lossy(&ran.stderr).trim().to_owned()),
-        Err(error) => Err(format!("mount does not start: {:?}", error.kind())),
-    }
-}
+/// The exit code of the mount case's copy for the first row that does not hold: this base and the row's place, which counts 2 for each row of the table ahead of it, over the workload file's rows and then the manifest's, and 1 more where the first gate held the row and the second did not. The copy's output is the case's captured one and ends with the copy, so the code carries the row.
+const ROW: i32 = 50;
 
-/// The body of the case below, in its mount namespace. It returns the premise that failed where the namespace refuses its first bind, and fails where a bind behind the first is refused: a namespace that binds one directory binds the others.
-fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
-    let inputs = Inputs::new("ebs");
+/// The rows of the mount case's table.
+const ROWS: i32 = 10;
+
+/// The body of the case below, in a forked copy of the case's child, over the scratch directory of `inputs`. The copy makes the state directory with its kept and free entries and the places of its second mounts, takes a user and mount namespace of its own through the crate's fixture, binds the directories there and holds each row at both gates. It exits with the fixture's code where the namespace refuses the first bind, with [`LATER_BIND`] where a bind behind the first is refused, since a namespace that binds one directory binds the others, with 0 where every row holds, and with [`ROW`] and the place of the first row that does not. The mounts end with the copy, so the case's child removes the scratch directory behind it.
+fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
     let (state, file) = (inputs.state(), inputs.dir().join("workload.json"));
     let (alias, store) = (inputs.dir().join("alias"), inputs.dir().join("store"));
     let elsewhere = inputs.dir().join("elsewhere");
@@ -735,14 +730,26 @@ fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
     assert!(!inputs.dir().join("inputs").exists());
     let route = inputs.dir().join("route");
     std::os::unix::fs::symlink(alias.join("cell-samples"), &route).unwrap();
-    bound_over(&state, &alias)?;
-    bound_over(&state.join("soak-store"), &store).expect("a bind behind the first");
-    bound_over(&state, &view).expect("a further bind of the state directory");
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    if let Err(refused) = mount_code(&state, &alias, c"", libc::MS_BIND) {
+        return refused;
+    }
     // The cover hides the handoff directory in the state directory's own mount alone: under the second mounts the entry at the kept name is the covered directory, which the listing does not read.
-    bound_over(&cover, &release).expect("a bind over a kept directory");
+    let later = [
+        (state.join("soak-store"), &store),
+        (state.clone(), &view),
+        (cover, &release),
+    ];
+    for (from, over) in &later {
+        if mount_code(from, over, c"", libc::MS_BIND).is_err() {
+            return LATER_BIND;
+        }
+    }
 
     let read = given(&inputs.var()).unwrap();
-    let (_lock, held) = locked(&inputs);
+    let (_lock, held) = locked(inputs);
     let rows = [
         (alias.join("cell-record"), true, "a kept name"),
         (
@@ -783,71 +790,56 @@ fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
             "the same file by its own path",
         ),
     ];
+    let mut place = ROW;
     for short in ["WORKLOAD", "WC_MANIFEST"] {
-        for (path, kept, row) in &rows {
+        for (path, kept, _) in &rows {
             let expected = match kept {
                 true => refusal(short),
                 false => Ok(()),
             };
             let fresh = Inputs::new("ebs").with("STATE", &state).with(short, path);
-            assert_eq!(first(&fresh), expected, "{short}: {row}: given");
-            let again = second(&read, &held, short, path);
-            assert_eq!(again, expected, "{short}: {row}: the second gate");
+            if first(&fresh) != expected {
+                return place;
+            }
+            if second(&read, &held, short, path) != expected {
+                return place + 1;
+            }
+            place += 2;
         }
     }
-    for mounted in [&release, &view, &alias, &store] {
-        let unmounted = std::process::Command::new("umount").arg(mounted).status();
-        assert!(unmounted.is_ok_and(|ended| ended.success()), "{mounted:?}");
-    }
-    Ok(())
+    0
 }
 
-/// An input that is reached through a second mount is refused at both gates where the state directory keeps it, though no name of its path as spelled is a kept one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount, spelled out and through a link that names that link there: no entry the directory keeps has the file's device and inode, and the name its route takes in the state directory judges it. The name alone judges a file below the handoff directory as the second mount shows it, where a mount covers that directory in the state directory's own mount and the listing reads the cover. A file at a free name through the second mount passes both gates, and so does a file reached there through a free link that names a directory by its parent, which leads nowhere from the state directory's own path. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or refuses the first bind there; a later bind that is refused fails the case.
+/// An input that is reached through a second mount is refused at both gates where the state directory keeps it, though no name of its path as spelled is a kept one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount, spelled out and through a link that names that link there: no entry the directory keeps has the file's device and inode, and the name its route takes in the state directory judges it. The name alone judges a file below the handoff directory as the second mount shows it, where a mount covers that directory in the state directory's own mount and the listing reads the cover. A file at a free name through the second mount passes both gates, and so does a file reached there through a free link that names a directory by its parent, which leads nowhere from the state directory's own path.
+///
+/// The case takes the crate's road for a case that mounts. Its body runs in a one-case child through the mount fixture's `run_body`, and binds the directories in a forked copy that takes a user and mount namespace of its own. Where the namespace refuses the first bind the case reports `not run` through the fixture, which fails it where the run requires the body; a bind behind the first that is refused fails the case, and so does a row that does not hold. The lane runs the case outside its hold, with the other cases that mount.
 #[test]
 fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it() {
-    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
+    use crate::bind::fixture::{not_run, run_body};
     let id = concat!(
         "storage::device::spdk::hardware_tests::batch::given_tests::",
         "an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it",
     );
-    let passed = format!("passed {id}");
-    if is_child(id) {
-        report(&entered(id));
-        match inputs_through_second_mounts_are_refused() {
-            Ok(()) => report(&passed),
-            Err(premise) => report(&format!("skipped {premise}")),
+    run_body(id, Duration::from_secs(60), || {
+        let inputs = Inputs::new("ebs");
+        let outcome = in_a_copy(|| inputs_through_second_mounts(&inputs));
+        drop(inputs);
+        match outcome {
+            0 => {}
+            NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+            MOUNT_FAILED => {
+                panic!("premise: the first bind fails with an error other than a refusal")
+            }
+            LATER_BIND => panic!("a bind behind the first is refused"),
+            code if (ROW..ROW + 4 * ROWS).contains(&code) => {
+                let place = code - ROW;
+                let (input, row, gate) = (place / (2 * ROWS), place / 2 % ROWS, place % 2 + 1);
+                panic!("input {input}, row {row} of the table, gate {gate}: the row does not hold")
+            }
+            code => panic!("the copy exited {code}"),
         }
-        return;
-    }
-    let skipped = |premise: &str| eprintln!("skipped: inputs through a second mount: {premise}");
-    let mut probe = std::process::Command::new("unshare");
-    probe.args(UNSHARE).arg("true");
-    probe.stdin(Stdio::null()).stdout(Stdio::null());
-    // The probe spawns under the crate's interlock for children, as the namespace child below does.
-    let quiet = spawn_quiet();
-    let probing = probe.stderr(Stdio::piped()).spawn();
-    drop(quiet);
-    match probing.and_then(std::process::Child::wait_with_output) {
-        Ok(probed) if probed.status.success() => {}
-        Ok(probed) => {
-            let said = String::from_utf8_lossy(&probed.stderr);
-            return skipped(&format!("unshare refuses its namespaces: {}", said.trim()));
-        }
-        Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
-    }
-    let child = ExactChild::spawn_under("unshare", &UNSHARE, id, &[]);
-    let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
-    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
-    match &outcome {
-        Outcome::Completed { reports } if reports.contains(&passed) => {}
-        Outcome::Completed { reports } => {
-            let premise = reports
-                .iter()
-                .find_map(|line| line.strip_prefix("skipped "));
-            skipped(premise.unwrap_or_else(|| panic!("{id} in a namespace child: {outcome:?}")));
-        }
-        _ => panic!("{id} in a namespace child: {outcome:?}"),
-    }
+    });
 }
 
 /// The batch holds neither the rate, the durations nor the seed list of the workload file: a file that differs in those alone gives the same shape and the same classes of its keys.
