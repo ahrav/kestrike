@@ -407,6 +407,26 @@ fn macro_callables(tokens: &TokenStream) -> BTreeSet<String> {
     names
 }
 
+fn macro_modules(tokens: &TokenStream, names: &mut BTreeSet<String>) {
+    let mut after_mod = false;
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(ident) => {
+                let word = name(&ident);
+                if after_mod {
+                    names.insert(word.clone());
+                }
+                after_mod = word == "mod";
+            }
+            TokenTree::Group(group) => {
+                macro_modules(&group.stream(), names);
+                after_mod = false;
+            }
+            _ => after_mod = false,
+        }
+    }
+}
+
 /// Each identifier of a token stream, through its groups.
 fn collect_words(tokens: &TokenStream, words: &mut BTreeSet<String>) {
     for token in tokens.clone() {
@@ -763,6 +783,21 @@ impl Index {
             .iter()
             .rev()
             .find_map(|scope| scope.locals.get(name).or_else(|| scope.items.get(name)))
+    }
+
+    /// `glob_over_binding` returns true when the first relevant scope
+    /// outward contains a block glob. A local or item named `name` takes
+    /// precedence over a glob in the same scope.
+    fn glob_over_binding(&self, name: &str) -> bool {
+        for scope in self.scopes.iter().rev() {
+            if scope.locals.contains_key(name) || scope.items.contains_key(name) {
+                return false;
+            }
+            if scope.modules.contains_key("*") {
+                return true;
+            }
+        }
+        false
     }
 
     fn register(&mut self, sig: &Signature, visible: bool, associated: bool) -> usize {
@@ -2325,13 +2360,36 @@ impl Index {
                 Stmt::Macro(node) if self.active(&node.attrs) => {
                     // The expansion can declare or import a function of each
                     // name the input writes after `fn` or inside a `use`.
-                    for word in macro_callables(&node.mac.tokens) {
-                        if block_values.contains(&word) || rule_name(&word) {
+                    let callables = macro_callables(&node.mac.tokens);
+                    for word in &callables {
+                        if block_values.contains(word) || rule_name(word) {
                             continue;
                         }
-                        let outer = self.outer_callable(&word);
-                        let ident = Ident::new(&word, node.mac.path.span());
+                        let outer = self.outer_callable(word);
+                        let ident = Ident::new(word, node.mac.path.span());
                         self.bind(&ident, Binding::Undetermined(outer, Hiding::MacroInput));
+                    }
+                    // A macro expansion can use any rule-named identifier in
+                    // its input as a constant name of the block, and any name
+                    // its input writes after `mod` or inside a `use` as a
+                    // module name of the block.
+                    let mut words = BTreeSet::new();
+                    collect_words(&node.mac.tokens, &mut words);
+                    for word in words {
+                        if rule_name(&word)
+                            && !block_values.contains(&word)
+                            && self.lookup(&word).is_some()
+                        {
+                            self.unavailable(&Ident::new(&word, node.mac.path.span()));
+                        }
+                    }
+                    let mut modules = callables;
+                    macro_modules(&node.mac.tokens, &mut modules);
+                    if let Some(scope) = self.scopes.last_mut() {
+                        for module in modules {
+                            let identity = undetermined_module(&module);
+                            scope.modules.entry(module).or_insert(identity);
+                        }
                     }
                 }
                 Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {

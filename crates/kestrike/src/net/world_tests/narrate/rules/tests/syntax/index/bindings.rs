@@ -305,6 +305,9 @@ impl Index {
                     && parts.len() == 1
                     && let Some(binding) = self.lookup(name)
                 {
+                    if self.glob_over_binding(name) {
+                        return Value::Unknown("a block glob import can rebind the rule");
+                    }
                     return match binding {
                         Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
                         Binding::Callable(..) => Value::Unknown("a callable is not a rule"),

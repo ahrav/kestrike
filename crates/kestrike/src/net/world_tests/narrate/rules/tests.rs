@@ -4751,6 +4751,47 @@ fn a_qualified_read_takes_the_nearest_binding_of_its_first_segment() {
     assert_ast_rules(ast_scan(block), &["cataloged"]);
 }
 
+/// A statement macro can declare a rule-named constant or a module in its
+/// block, and a block glob can shadow an enclosing scope's binding or
+/// import a re-exported `RULE_TEXT`. The scan rejects references that may
+/// resolve through a statement macro or block glob, and the glob block's
+/// own constant takes precedence over the glob import.
+#[test]
+fn block_macros_and_block_globs_stand_over_enclosing_bindings() {
+    let definition =
+        "macro_rules! declare { ($name:ident) => { const $name: &str = \"uncataloged\"; }; }\n";
+    for (source, ending) in [
+        (
+            format!("{definition}pub fn raise() {{ const RULE_TEXT: &str = \"cataloged\"; {{ declare!(RULE_TEXT); Failure::Violation(0, RULE_TEXT); }} }}"),
+            "unsupported named rule source",
+        ),
+        (
+            "pub fn raise() { const RULE_TEXT: &str = \"cataloged\"; { wrap! { const RULE_TEXT: &str = \"uncataloged\"; } Failure::Violation(0, RULE_TEXT); } }".to_owned(),
+            "unsupported named rule source",
+        ),
+        (
+            "mod provider { pub const RULE_TEXT: &str = \"decoy\"; }\npub fn run() { wrap! { mod provider { pub const RULE_TEXT: &str = \"actual\"; } } Failure::Violation(0, provider::RULE_TEXT); }".to_owned(),
+            "no string constant RULE_TEXT",
+        ),
+        (
+            "mod other { pub const RULE_TEXT: &str = \"actual\"; }\npub fn run() { const RULE_TEXT: &str = \"decoy\"; { use other::*; Failure::Violation(0, RULE_TEXT); } }".to_owned(),
+            "a block glob import can rebind the rule",
+        ),
+        (
+            "const RULE_TEXT: &str = \"own\";\nmod third { pub const RULE_TEXT: &str = \"third\"; }\nmod other { pub use super::third::RULE_TEXT; }\npub fn run() { use other::*; Failure::Violation(0, RULE_TEXT); }".to_owned(),
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"own\";\nmod third { pub const RULE_TEXT: &str = \"third\"; }\nmod other { pub use super::third::*; }\npub fn run() { use other::*; Failure::Violation(0, RULE_TEXT); }".to_owned(),
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+    ] {
+        assert_ast_refusal(&ast_scan(&source), ending);
+    }
+    let own = "mod other { pub const RULE_TEXT: &str = \"other\"; }\npub fn run() { { use other::*; const RULE_TEXT: &str = \"own block\"; Failure::Violation(0, RULE_TEXT); } }";
+    assert_ast_rules(ast_scan(own), &["own block"]);
+}
+
 /// A file under `bin/` that no declaration owns is a binary's crate root,
 /// so its `crate::` path names none of the library's items. A forwarding
 /// entry names one function, so a second function it matches fails the

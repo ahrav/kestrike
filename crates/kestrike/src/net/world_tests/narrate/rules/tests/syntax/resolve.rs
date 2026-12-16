@@ -357,6 +357,15 @@ impl Corpus {
         })
     }
 
+    /// Whether a module group holds a module-scope import of the name or a
+    /// glob import, either of which can re-export the name.
+    fn reexports(&self, target: &str, name: &str) -> bool {
+        self.events().any(|(other, at, event)| {
+            matches!(event, Event::PathImport { name: imported, block: None, .. }
+                if (imported == name || imported == "*") && self.group(other, &at.inline) == target)
+        })
+    }
+
     /// The module each glob import of a block that holds the site names,
     /// where the scan reads it as a scanned module.
     fn block_globs(&self, file: usize, site: &Site) -> Vec<Option<String>> {
@@ -740,6 +749,18 @@ impl<'a> Solver<'a> {
         }
         // A block glob of a module outside the scan can bind the name.
         if block_globs.iter().any(Option::is_none) {
+            return self.error(
+                file,
+                sink,
+                &format!("cannot resolve glob-imported rule constant {name}"),
+            );
+        }
+        // A block glob's module can re-export the name through an import.
+        if block_globs
+            .iter()
+            .flatten()
+            .any(|target| self.corpus.reexports(target, name))
+        {
             return self.error(
                 file,
                 sink,
