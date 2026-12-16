@@ -307,10 +307,10 @@ impl Owner for Binder {
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
-        _: Left<'_>,
+        left: Left<'_>,
         _: Ahead<'_>,
     ) -> Result<Recorded, String> {
-        Binder::release_under(self, lock, serial, whole)
+        Binder::release_under(self, lock, serial, whole, left)
     }
 
     fn waits_behind_its_bind(&self) -> bool {
@@ -1757,7 +1757,9 @@ pub(crate) fn owner_by(
             let workload = admitted_workload(&exercise)?;
             let loaded = sha256_of(&workload);
             chosen(var, ordinal, &loaded)?;
-            let (word, _, mut shape) = exercise.kinded(&workload)?;
+            let pair = cpus()?;
+            startable(&pair)?;
+            let (word, _, shape) = exercise.kinded(&workload, Some(pair))?;
             let launch = (exercise.base.launch.as_ref()).ok_or_else(|| Reader::name("LAUNCH"))?;
             let held = entered_state(&exercise.base.state, owner, launch)?;
             exercise.base.state = pinned(&held);
@@ -1768,9 +1770,6 @@ pub(crate) fn owner_by(
             let serial = serial_named(serial, binder.recorded_serial()?)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
-            let pair = cpus()?;
-            startable(&pair)?;
-            shape.cpus = Some(pair);
             Ok((ordinal, shape, (serial, loaded), binder, held))
         });
         match read {
@@ -2181,7 +2180,7 @@ pub(crate) fn start_as<U: Units>(
 /// `worded` returns the workload's kind word and the SHA-256 of the one snapshot the word was read from.
 fn worded(exercise: &Exercise) -> Result<(String, String), String> {
     let workload = admitted_workload(exercise)?;
-    let (word, _, _) = exercise.kinded(&workload)?;
+    let (word, _, _) = exercise.kinded(&workload, None)?;
     Ok((word, sha256_of(&workload)))
 }
 
@@ -2926,7 +2925,7 @@ pub(crate) fn filled<C: Call>(
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
@@ -3227,7 +3226,7 @@ pub(crate) fn checked<C: Call>(
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
