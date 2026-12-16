@@ -1003,7 +1003,8 @@ impl<'ast> Visit<'ast> for Index {
                 );
             }
             if item.content.is_none() {
-                self.file.possible_modules.insert(name(&item.ident));
+                let label = format!("{}{}/", self.inline_name(), name(&item.ident));
+                self.file.possible_modules.insert(label);
                 return;
             }
         }
@@ -2493,7 +2494,10 @@ impl Index {
         // write.
         module |= (forwarded || words.contains("path")) && words.contains("mod");
         if words.contains("mod") {
-            self.file.possible_modules.extend(words.iter().cloned());
+            let inline = self.inline_name();
+            self.file
+                .possible_modules
+                .extend(words.iter().map(|word| format!("{inline}{word}/")));
         }
         // The positional readers above name the marker's place. Beside them
         // the scan reads the marker's words: tokens that hold `Failure` with

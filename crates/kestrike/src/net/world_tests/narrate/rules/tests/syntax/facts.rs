@@ -173,9 +173,10 @@ pub(super) struct File {
     /// the file names. A known-false `mod` declaration of such a path
     /// leaves it a root.
     pub(super) includes: Vec<String>,
-    /// The module names a macro of the file can declare: a pathless `mod`
-    /// of parsed macro input, and each word of opaque tokens that write
-    /// `mod`. A known-false declaration of such a name leaves its file a
-    /// possible live route.
+    /// The module labels a macro of the file can declare, each under the
+    /// inline modules that hold the macro: a pathless `mod` of parsed macro
+    /// input, and each word of opaque tokens that write `mod`. A known-false
+    /// pathless declaration of such a label leaves its file a possible live
+    /// route.
     pub(super) possible_modules: BTreeSet<String>,
 }

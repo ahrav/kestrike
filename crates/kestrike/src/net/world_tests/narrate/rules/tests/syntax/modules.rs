@@ -302,9 +302,13 @@ pub(super) fn map<'a>(
             .iter()
             .filter(|declaration| !declaration.is_inline && (dead_source || !declaration.active))
         {
-            let reachable = possible
-                .get(source)
-                .is_some_and(|names| names.contains(&declaration.external.name));
+            // A dead source holds no live macro, and a pathless macro route
+            // names no `#[path]` target.
+            let reachable = !dead_source
+                && declaration.external.path.is_none()
+                && possible
+                    .get(source)
+                    .is_some_and(|labels| labels.contains(&declaration.label));
             if let Some(target) = inactive_target(&files, source, declaration, mode)
                 && !edges.contains_key(target)
                 && !included.contains(target)

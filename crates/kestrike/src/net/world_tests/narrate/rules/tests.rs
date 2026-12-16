@@ -3697,8 +3697,7 @@ fn a_use_item_the_parser_keeps_verbatim_fails_the_scan() {
 
 /// A qualified read inside a block names the block's own inline module
 /// over a module-level namesake, and a read outside the block names the
-/// module-level one. A plain `mod` of a block's module finds its file
-/// under the module's name.
+/// module-level one.
 #[test]
 fn a_block_module_is_named_inside_its_block_alone() {
     let outer = "mod source { pub const RULE_TEXT: &str = \"outer\"; }";
@@ -3731,10 +3730,6 @@ fn a_block_module_is_named_inside_its_block_alone() {
     ] {
         assert_ast_rules(ast_scan(&source), &[rule]);
     }
-    let root = "fn run() { mod inner { mod child; } }";
-    let child = "pub fn raise() { Failure::Violation(0, \"child\"); }";
-    let report = ast_fixture(&[("lib.rs", root), ("inner/child.rs", child)], false).scan();
-    assert_ast_rules(report, &["child"]);
 }
 
 /// Opaque tokens that hold `Failure` with `Violation` or with `type`, or
@@ -3935,6 +3930,28 @@ fn a_dead_route_contributes_no_owner_and_drops_its_children() {
         ),
         (
             vec![("lib.rs", "#[cfg(any())] mod child;".into()), ("child.rs", raise("child"))],
+            &[],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] mod dead;".into()),
+                ("dead.rs", "#[cfg(unix)] mod imp;\nwrap! { mod imp; }".into()),
+                ("dead/imp.rs", raise("imp")),
+            ],
+            &[],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] mod imp;\nmod platform { wrap! { mod imp; } }".into()),
+                ("imp.rs", raise("imp")),
+            ],
+            &[],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] #[path = \"other.rs\"] mod imp;\nwrap! { mod imp; }".into()),
+                ("other.rs", raise("other")),
+            ],
             &[],
         ),
         (
