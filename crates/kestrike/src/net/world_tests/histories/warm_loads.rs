@@ -1685,12 +1685,6 @@ fn admits_between(world: &mut Mixed<'_, '_, '_>) -> bool {
     fencing.is_some_and(|fencing| fencing.admits(&key(2), BETWEEN))
 }
 
-/// Whether `fencing`'s coverage excludes version 0 of key `n`.
-pub(super) fn excluded(fencing: Option<&Fencing>, n: u8) -> bool {
-    let coverage = fencing.and_then(Fencing::coverage);
-    coverage.is_some_and(|coverage| coverage.excludes(&key(n), CacheVersion(0)))
-}
-
 /// Takes INVALIDATE(key `n`, `[version, version]`) and writes its coverage
 /// page over the family's store; whether that write acknowledged exactly
 /// the entry.
