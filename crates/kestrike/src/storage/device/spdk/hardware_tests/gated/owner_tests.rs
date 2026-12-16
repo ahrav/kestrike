@@ -4904,6 +4904,54 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
     );
     let record = shard_record(&setup);
     assert_eq!((record.owner, record.page_cap), (host, cap));
+
+    // The bar's last arm: the shard record stands as the sizing read it, and a coverage page saturates between
+    // the two reads. The connect is barred with the page check's own code.
+    let page_file = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR).join("page-1-0");
+    let twin = owner_setup();
+    seeded_for(&twin, |_| {}, true);
+    {
+        let (mut client, (shard, ..)) = crate::soak::gated_client(&twin.lock).unwrap();
+        let read = client
+            .read::<crate::failover::records::CoveragePage>(Key::Page(shard, 0))
+            .unwrap();
+        let page = crate::failover::records::CoveragePage {
+            saturated: true,
+            ..read.value().clone()
+        };
+        client.replace(&read, page).unwrap();
+    }
+    let saturated_page = std::fs::read(page_file(&twin)).unwrap();
+    let setup = owner_setup();
+    seeded_for(&setup, |_| {}, true);
+    let ours = page_file(&setup);
+    assert_ne!(std::fs::read(&ours).unwrap(), saturated_page, "premise");
+    let saturations = Rc::new(Cell::new(0_u32));
+    let saturated = Rc::clone(&saturations);
+    super::owner::PREPARED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(&ours, &saturated_page).unwrap();
+            saturated.set(saturated.get() + 1);
+        }));
+    });
+    let (mut rig, drivers) = super::owner_tests::rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
+        saturations.get(),
+        1,
+        "premise: the page saturated between the two reads"
+    );
+    assert_eq!(
+        (drivers.get(), rig.stops, rig.contained),
+        (0, 0, 0),
+        "driver starts, stops and containments over a page the sizing never read: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "sizing-pages", &Stopped::Clean),
+        "{tenured:?}"
+    );
 }
 
 #[test]
