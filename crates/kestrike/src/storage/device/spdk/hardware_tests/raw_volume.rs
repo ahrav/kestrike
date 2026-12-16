@@ -22,6 +22,11 @@
 //!   starts of the span that leave the object inside it, so every read lies in the prefilled span. A write starts at
 //!   the next free 4,096-byte start, counted from the span's start, and at the span's start again once it would
 //!   pass the span's end.
+//! - EXTENT: the prefill writes every byte of the plan's span, the first `volume_gib` GiB of the volume, and the
+//!   measuring volume holds blocks above the span that a run must not write. So a plan whose span is above 95 GiB
+//!   is refused, and so is a span that reaches the volume's last whole block: a span ends one logical block below
+//!   the capacity the device layer validates, or lower. Both refusals stand where the span is fixed, ahead of the
+//!   prefill and of the samples header.
 //! - SPAN: a row's `start_us` is the clock read at the submit of its first command, and its `end_us` the clock read
 //!   behind the pick that returned its last completion. A row the queue cannot take whole waits and keeps its
 //!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
@@ -40,9 +45,13 @@
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` the device's block, the longest command, the
-//! commands of the longest object and, as its last member `plan_sha256`, the SHA-256 of the plan file's bytes as
-//! the case read them, so a reader that prints the plan of the workload again can tell whether the case ran by
-//! it. The parts `open`, `read-1`, `read`, `write-1` and `write` follow, each
+//! commands of the longest object, `plan_sha256`, the SHA-256 of the plan file's bytes as the case read them, so
+//! a reader that prints the plan of the workload again can tell whether the case ran by it, and as its last
+//! member `tape_sha256`, the SHA-256 of the tape file's bytes as the case read them, whole, ahead of the cut at
+//! `steady_s`. A key sets the device offset of its read and no row of the samples file carries the key, so the
+//! plan's digest binds the span and the sizes, and the tape's binds the keys: a reader that builds the tape of the
+//! workload and the header's seed again can tell whether the case read those keys. The parts `open`, `read-1`,
+//! `read`, `write-1` and `write` follow, each
 //! opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
 //! tape's order, a key of the population as a read and a key above it as a write. A rate part holds its depth in
@@ -73,6 +82,9 @@ use crate::storage::{
 
 /// The unit every command starts at, in bytes.
 const UNIT: u64 = 4096;
+/// The greatest span a plan states, in GiB. The prefill writes every byte of the span, and the measuring volume
+/// holds blocks above the span that a run must not write.
+const SPAN_GIB_MAX: u64 = 95;
 /// The length of each arena buffer, the driver's largest command.
 const BUFFER: u32 = 256 << 10;
 /// The fewest commands the case asks the driver to hold, so the prefill, which writes a queue of longest commands
@@ -213,6 +225,8 @@ struct Tape {
     load: Vec<Request>,
     open: Vec<Request>,
     saturation: Vec<Request>,
+    /// The SHA-256 of the whole text the tape was read from, in 64 lowercase hexadecimal digits.
+    sha256: String,
 }
 
 impl Tape {
@@ -284,6 +298,10 @@ impl Tape {
             load,
             open,
             saturation,
+            sha256: Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
         })
     }
 }
@@ -426,7 +444,8 @@ impl Shape {
     ///
     /// In this order: a geometry the device layer refuses (a block that is no power of two from 512 to 4,096
     /// bytes, a capacity or a largest transfer below one [`UNIT`], a queue of no command), a plan that sets
-    /// `raw_flush`, a device that holds fewer bytes than the plan's span, a class whose object is empty or does
+    /// `raw_flush`, a plan whose span is above [`SPAN_GIB_MAX`] GiB, a device that holds fewer bytes than the
+    /// plan's span, a span that covers the device's last whole block, a class whose object is empty or does
     /// not fit the span, a tape whose load or saturation section holds no row, which a rate part draws its keys
     /// from, a tape row of no class, an object of more commands than a row counts, and a queue that holds fewer
     /// commands than `concurrency` objects of the longest class take.
@@ -439,16 +458,30 @@ impl Shape {
                 "the plan sets raw_flush, and the driver holds no flush command".to_owned(),
             );
         }
-        let span = plan.volume_gib.checked_mul(1 << 30);
-        let span = span
-            .filter(|span| *span <= valid.capacity())
-            .ok_or(format!(
-                "the device holds {} bytes, fewer than the plan's {} GiB",
-                valid.capacity(),
+        // The prefill writes every byte of the span, so the span is held here, ahead of the prefill and of the
+        // samples header, below the blocks a run must not write.
+        if plan.volume_gib > SPAN_GIB_MAX {
+            return Err(format!(
+                "the plan's span of {} GiB is above the {SPAN_GIB_MAX} GiB a run may prefill",
                 plan.volume_gib
-            ))?;
-        // The validated transfer is a positive multiple of the unit, as the buffer is.
+            ));
+        }
+        let (span, capacity) = (plan.volume_gib << 30, valid.capacity());
+        if span > capacity {
+            return Err(format!(
+                "the device holds {capacity} bytes, fewer than the plan's {} GiB",
+                plan.volume_gib
+            ));
+        }
+        // The validated transfer is a positive multiple of the unit, as the buffer is, and the validated block is
+        // one unit at most, of a capacity of one unit at least.
         let (sector, transfer) = (valid.block_size(), valid.max_transfer().min(BUFFER));
+        if span > capacity - u64::from(sector) {
+            return Err(format!(
+                "the plan's span of {} GiB covers the last {sector}-byte block of the device's {capacity} bytes",
+                plan.volume_gib
+            ));
+        }
         let sizes = plan.object_bytes.iter().zip(&plan.metadata_bytes);
         let lengths = sizes
             .map(|(body, metadata)| {
@@ -896,8 +929,8 @@ unsafe fn run<D: Disk>(
     out: &mut impl Write,
 ) -> Result<(), String> {
     let header = format!(
-        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{},\"plan_sha256\":\"{}\"}}}}",
-        tape.members, shape.sector, shape.transfer, shape.large_commands, plan.sha256
+        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
+        tape.members, shape.sector, shape.transfer, shape.large_commands, plan.sha256, tape.sha256
     );
     // SAFETY: the caller's promise for this call is the rig's, which is dropped where the call returns, behind
     // the prefill's or a part's last completion.
