@@ -1707,8 +1707,10 @@ impl<'w> Serving<'w> {
             .expect("premise: the pass finishes");
     }
 
-    /// Serves 400 rounds, by which every device command the tenure issued has ended, and asserts that its device
-    /// holds no command and no completion it has not delivered. It runs no close and no quiesce of the volume.
+    /// Serves 400 rounds and asserts that the simulated medium then holds no command of the tenure's and no
+    /// completion it has not delivered. The count is the medium's alone: a reservation command waits in the queue
+    /// of the reservation driver over the medium, which no handle of the harness reads, so the assertion says
+    /// nothing of one. It runs no close and no quiesce of the volume.
     fn run_until_quiet(&mut self) {
         for _ in 0..400 {
             self.step();
@@ -1716,7 +1718,7 @@ impl<'w> Serving<'w> {
         assert_eq!(
             self.control.outstanding(),
             0,
-            "premise: the tenure's device is quiet"
+            "premise: the tenure's medium holds no command and no undelivered completion"
         );
     }
 

@@ -516,10 +516,10 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     unit
 }
 
-/// Runs `kind`'s three arms under `root`'s pick. Its premises are that the faults formed: every arm picked the same
-/// unit, the sibling's write and the late landing each changed that unit, and the lost write moved no byte of it.
-/// It then asserts that at the kill the unit holds in `Landed` the bytes the sibling's write left, and what the arms
-/// of every kind share: a clean load, a completed cut, exact bytes at every hit, the world's judge with every object
+/// Runs `kind`'s three arms under `root`'s pick. Its premises are the fixture's: every arm picked the same unit, and
+/// the lost write moved no byte of it. It then asserts that the sibling's write and the late landing each changed
+/// that unit, that at the kill the unit holds in `Landed` the bytes the sibling's write left, and what the arms of
+/// every kind share: a clean load, a completed cut, exact bytes at every hit, the world's judge with every object
 /// the successor served, and no other, counted as a retained entry served, and a successor that leaves the picked
 /// unit as the kill left it.
 fn arms(kind: Kind, root: u64) -> [Seen; 3] {
@@ -534,12 +534,16 @@ fn arms(kind: Kind, root: u64) -> [Seen; 3] {
         "premise: {kind:?} under root {root}: every arm picks the same unit"
     );
     assert!(
-        completed.killed != completed.before && landed.killed != landed.before,
-        "premise: {kind:?} under root {root}: the sibling's write and the late landing each change unit {unit}"
-    );
-    assert!(
         lost.killed == lost.before,
         "premise: {kind:?} under root {root}: the lost write moves no byte of unit {unit}"
+    );
+    assert!(
+        completed.killed != completed.before,
+        "{kind:?} under root {root}: the sibling's write, which ended written, changes the bytes of unit {unit}"
+    );
+    assert!(
+        landed.killed != landed.before,
+        "{kind:?} under root {root}: the held write's late landing changes the bytes of unit {unit}"
     );
     assert!(
         landed.killed == completed.killed,
@@ -694,10 +698,11 @@ fn payload_arms(root: u64) -> String {
 /// The control under `root`: the payload history's `Landed` arm with the late write's bytes planted on the payload
 /// unit of [`VICTIM`], an object of the named checkpoint, and no damage row. The successor's load opens over the
 /// intact checkpoint and installs the object's entry, its GET of the object answers missing with no byte, and the
-/// history ends in the oracle's rule for a retained entry outside every damage set that was never served. A hit
-/// whose bytes are not its label's fails the control as a judgment, ahead of its premises: the stray landing is the
-/// one place of these histories where bytes of another record lie under an installed entry. Returns the rule the
-/// history's violation names.
+/// history ends in the oracle's rule for a retained entry outside every damage set that was never served. Each
+/// assertion here judges what the successor did behind the plant, and a hit whose bytes are not its label's fails
+/// first: the stray landing is the one place of these histories where bytes of another record lie under an
+/// installed entry. The control's premises are those of the payload history's run. Returns the rule the history's
+/// violation names.
 fn control(root: u64) -> &'static str {
     let seen = run(Kind::Payload, Arm::Strayed, Pick::of(root, Kind::Payload));
     assert!(
@@ -718,11 +723,12 @@ fn control(root: u64) -> &'static str {
             &vec![VICTIM, FILL],
             &Vec::new()
         ),
-        "premise: the successor loads the named checkpoint and its GETs of object {VICTIM} and of the fill miss"
+        "the control under root {root}: the successor's load ends open over the named checkpoint, and its GETs of \
+         object {VICTIM} and of the fill miss while every other object is served"
     );
     assert_eq!(
         seen.report.warm.installed, 4,
-        "premise: the successor installs every entry of the named checkpoint"
+        "the control under root {root}: the successor installs every entry of the named checkpoint"
     );
     violated(seen.judged).1
 }
@@ -751,11 +757,14 @@ fn line(root: u64) -> String {
 ///
 /// # Errors
 ///
-/// A refused root list, a call on a thread whose write guard is armed, as a serving tenure's is, or, where a root's
-/// run panicked, one line for each root in the order of `roots`: a passing root's line as `Ok` returns it, and for a
-/// root whose run panicked the root, `unsuccessful` where the panic's text holds `premise:`, the prefix of each
-/// premise this module states, or `failed` for any other panic, and the panic's
-/// location and text. Every root runs, whatever the roots before it did.
+/// A refused root list; a call on a thread whose write guard is armed, as a serving tenure's is, or holds a record
+/// that its caller has not taken; or, where a root's run panicked, one line for each root in the order of `roots`:
+/// a passing root's line as `Ok` returns it, and for a root whose run panicked the root, its ending, and the panic's
+/// location and text. The ending is `failed` with the write guard's record where the panicking tenure left a record
+/// that is not clean; otherwise `unsuccessful` where the panic's text holds `premise:`, the prefix of each premise
+/// this module states, and `failed` for any other panic. A refusal runs no root and leaves the thread's guard, its
+/// flag and its record, as the caller had it. Every root of an admitted list runs, whatever the roots before it
+/// did.
 fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
     each_root(roots, line)
 }
@@ -785,27 +794,41 @@ fn each_root(roots: &[u64], line: impl Fn(u64) -> String) -> Result<Vec<String>,
             "the held-write histories need one or more distinct roots: {roots:?}"
         ));
     }
-    // Each root's tenures move the thread's whole guard record into their own world, so a call inside a serving
-    // tenure would take that tenure's record with them.
+    // Each root's tenures move the thread's whole guard record into their own world. A call inside a serving tenure
+    // would take that tenure's record with them, and a record that the caller left untaken would be judged in the
+    // first root's world. Both reads leave the flag and the record as they are.
     if write_guard::armed() {
         return Err(
             "the held-write histories run on a thread that serves no tenure: its write guard is armed"
                 .to_string(),
         );
     }
+    let untaken = write_guard::seen();
+    if untaken != Guarded::default() {
+        return Err(format!(
+            "the held-write histories run on a thread whose write guard holds no record: the caller has not taken \
+             {untaken:?}"
+        ));
+    }
     let (mut lines, mut failed) = (Vec::new(), false);
     for &root in roots {
         match crate::sim::unwind::caught(|| line(root)) {
             Ok(line) => lines.push(line),
             Err(panic) => {
-                // A tenure that panicked inside its `serve` call left the write guard armed with its record; the
-                // thread was unarmed at entry.
+                // A tenure that panicked inside its `serve` call left the write guard armed with its record. The
+                // thread was unarmed with an empty record at entry, and a tenure that ends moves its record into
+                // its world, so the record is this root's.
                 write_guard::arm(false);
-                let _ = write_guard::take();
-                // A premise that did not form ends its root unsuccessful; any other panic is a failed judgment.
-                let ending = match panic.contains("premise:") {
-                    true => "unsuccessful",
-                    false => "failed",
+                let record = write_guard::take();
+                // A record that is not clean is a failed judgment whatever the panic's text: no world took it to
+                // judge it. Behind a clean record, a premise that did not form ends its root unsuccessful, and any
+                // other panic is a failed judgment.
+                let ending = if !record.clean() {
+                    format!("failed: the write guard's record is not clean: {record:?}")
+                } else if panic.contains("premise:") {
+                    "unsuccessful".to_string()
+                } else {
+                    "failed".to_string()
                 };
                 lines.push(format!("held-write: root {root}: {ending}: {panic}"));
                 failed = true;
@@ -865,14 +888,37 @@ fn the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots() {
     );
 }
 
-/// A root whose run panics is reported with the panic's text, as unsuccessful where a premise did not form and as
-/// failed otherwise, between the lines of the roots that passed, and the roots behind it still run: the write guard
-/// that a tenure panicking inside its `serve` call leaves armed, with the record of the fill's write it checked, is
-/// cleared. An empty or a repeated root list is refused, and so is a call on a thread whose guard is armed.
+/// C takes the shard over, serves, publishes a fill whose payload write the armed guard checks, and panics with
+/// `text` inside its `serve` call, so the thread keeps the guard armed with the tenure's record. With `overlap` the
+/// warm bootstrap's hold skips the restore of the cut's extents into the allocator, the allocator control's plant:
+/// the fill places over a restored payload unit and the record holds that W1 conflict.
+fn a_tenure_panics_behind_its_fill(overlap: bool, text: &str) {
+    use crate::storage::warm_sim::HOLD_SKIPS_RESTORE;
+    let mut world = World::new(4, false);
+    let (taken, _) = world.takeover(c_host());
+    let taken = taken.expect("C's takeover");
+    HOLD_SKIPS_RESTORE.with(|plant| plant.set(overlap));
+    serve(&mut world, taken, Source::Named, |world, serving, _| {
+        HOLD_SKIPS_RESTORE.with(|plant| plant.set(false));
+        let opened = serving.open_suffix(&world.records);
+        assert!(opened, "C's suffix opens");
+        let published = serving.fill(world, FILL);
+        assert!(published, "the owner publishes the fill");
+        panic!("{text}");
+    });
+}
+
+/// A root whose run panics is reported with the panic's text between the lines of the roots that passed, in the
+/// order of a root list that is not ascending, and the roots behind it still run: the write guard that a tenure
+/// panicking inside its `serve` call leaves armed, with the record of the fill's write it checked, is cleared. Behind
+/// a clean record the root reads unsuccessful where a premise did not form and failed otherwise. A tenure whose
+/// guard recorded an overlap reads failed with that record, though its panic names a premise. The clearing runs at
+/// the unwind and not ahead of the next root: behind a list whose last root panics, the thread is disarmed and the
+/// tenure's record stands in that root's line and not on the thread.
 #[test]
 fn a_root_whose_run_panics_is_reported_as_its_failure_and_the_roots_behind_it_still_run() {
     let ran = Cell::new(0);
-    let failed = each_root(&[1, 2, 3, 4], |root| {
+    let planted = |root: u64| {
         ran.set(ran.get() + 1);
         assert!(!write_guard::armed(), "the guard is clear at root {root}");
         assert_eq!(
@@ -880,50 +926,156 @@ fn a_root_whose_run_panics_is_reported_as_its_failure_and_the_roots_behind_it_st
             Guarded::default(),
             "the guard's record is empty at root {root}"
         );
-        if root == 2 || root == 3 {
-            // A tenure that panics inside its `serve` call, behind a fill whose payload write the armed guard
-            // checked.
-            let mut world = World::new(4, false);
-            let (taken, _) = world.takeover(c_host());
-            let taken = taken.expect("C's takeover");
-            serve(&mut world, taken, Source::Named, |world, serving, _| {
-                let opened = serving.open_suffix(&world.records);
-                assert!(opened, "C's suffix opens");
-                let published = serving.fill(world, FILL);
-                assert!(published, "the owner publishes the fill");
-                let kind = if root == 3 { "premise: " } else { "" };
-                panic!("{kind}planted");
-            });
+        match root {
+            2 => a_tenure_panics_behind_its_fill(false, "planted"),
+            3 => a_tenure_panics_behind_its_fill(false, "premise: planted"),
+            5 => a_tenure_panics_behind_its_fill(true, "premise: planted"),
+            _ => {}
         }
         format!("root {root}")
-    });
+    };
+    let failed = each_root(&[4, 2, 5, 1, 3], planted);
     let failed = failed.expect_err("the planted panics fail the list");
     let lines: Vec<&str> = failed.lines().collect();
     let reported =
         |line: &str, head: &str, tail: &str| line.starts_with(head) && line.ends_with(tail);
+    let unclean = "failed: the write guard's record is not clean: ";
     assert!(
-        lines.len() == 4
-            && lines[0] == "root 1"
+        lines.len() == 5
+            && lines[0] == "root 4"
             && reported(lines[1], "held-write: root 2: failed: ", ": planted")
+            && !lines[1].contains(unclean)
             && reported(
                 lines[2],
-                "held-write: root 3: unsuccessful: ",
+                &format!("held-write: root 5: {unclean}"),
                 ": premise: planted"
             )
-            && lines[3] == "root 4",
+            && lines[2].contains(write_guard::W1)
+            && lines[3] == "root 1"
+            && reported(
+                lines[4],
+                "held-write: root 3: unsuccessful: ",
+                ": premise: planted"
+            ),
         "{failed}"
     );
-    assert_eq!((ran.get(), write_guard::armed()), (4, false));
+    assert_eq!((ran.get(), write_guard::armed()), (5, false));
     assert_eq!(
         write_guard::take(),
         Guarded::default(),
         "the guard's record is empty behind the list"
     );
+    // No root follows the last one to find the guard clear: the unwind itself disarms the thread and takes the
+    // tenure's record into the root's line.
+    let failed = each_root(&[1, 5], planted);
+    let failed = failed.expect_err("the last root's panic fails the list");
+    let lines: Vec<&str> = failed.lines().collect();
+    assert!(
+        lines.len() == 2
+            && lines[0] == "root 1"
+            && reported(
+                lines[1],
+                &format!("held-write: root 5: {unclean}"),
+                ": premise: planted"
+            )
+            && lines[1].contains(write_guard::W1),
+        "{failed}"
+    );
+    assert_eq!(
+        (ran.get(), write_guard::armed()),
+        (7, false),
+        "the unwind of the last root disarms the thread"
+    );
+    assert_eq!(
+        write_guard::seen(),
+        Guarded::default(),
+        "the last root's record stands in its line and not on the thread"
+    );
+}
+
+/// A call on a thread whose guard is armed, with an empty record, is refused, and so is an empty or a repeated root
+/// list: each refusal runs no root, and the armed thread stays armed with its record empty.
+#[test]
+fn a_call_on_an_armed_thread_or_with_a_refused_root_list_runs_no_root() {
+    let ran = Cell::new(false);
+    let marked = |root: u64| {
+        ran.set(true);
+        format!("root {root}")
+    };
     write_guard::arm(true);
-    let refused = each_root(&[1], line);
-    write_guard::arm(false);
-    assert!(refused.is_err(), "a call on an armed thread is refused");
-    assert!(each_root(&[], line).is_err() && each_root(&[4, 4], line).is_err());
+    let refused = each_root(&[1], marked);
+    assert!(
+        write_guard::arm(false),
+        "the refusal leaves the caller's guard armed"
+    );
+    assert!(
+        refused.is_err_and(|refusal| refusal.ends_with("its write guard is armed")) && !ran.get(),
+        "a call on an armed thread is refused and runs no root"
+    );
+    assert_eq!(
+        write_guard::take(),
+        Guarded::default(),
+        "the refusal leaves the caller's record empty"
+    );
+    let lists: [&[u64]; 2] = [&[], &[4, 4]];
+    for roots in lists {
+        let refused = each_root(roots, marked);
+        assert!(
+            refused.is_err_and(|refusal| refusal.contains("one or more distinct roots"))
+                && !ran.get(),
+            "the root list {roots:?} is refused and runs no root"
+        );
+    }
+    let ran_on = each_root(&[1], marked);
+    assert_eq!(
+        (ran_on, ran.get()),
+        (Ok(vec!["root 1".to_string()]), true),
+        "a disarmed thread with an empty record runs its root"
+    );
+}
+
+/// A disarmed thread whose guard holds a record that its caller has not taken is refused, and the refusal runs no
+/// root and leaves the record for the caller's `take`: a root's first tenure would move the record into its own
+/// world, which would judge the caller's conflict as the root's. The record is a real one, left by a tenure that
+/// panicked inside its `serve` call: first the W1 conflict of a fill placed over a restored payload unit, then the
+/// clean record of a fill that overlapped nothing, which counts its checked writes.
+#[test]
+fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
+    for overlap in [true, false] {
+        let panicked =
+            crate::sim::unwind::caught(|| a_tenure_panics_behind_its_fill(overlap, "planted"));
+        assert!(panicked.is_err(), "the tenure panics inside its serve call");
+        assert!(
+            write_guard::arm(false),
+            "the panicking tenure leaves the guard armed"
+        );
+        let left = write_guard::seen();
+        let conflict = left.first.map(|conflict| conflict.rule);
+        assert_eq!(
+            (conflict, left.clean(), left.checked > 0),
+            (overlap.then_some(write_guard::W1), !overlap, true),
+            "the tenure's record holds the fill's checked writes, and W1 where the fill overlapped: {left:?}"
+        );
+        let ran = Cell::new(false);
+        let refused = each_root(&[1], |root| {
+            ran.set(true);
+            format!("root {root}")
+        });
+        assert!(
+            refused.is_err_and(|refusal| refusal.contains("the caller has not taken")),
+            "a call on a thread whose guard holds an untaken record is refused: {left:?}"
+        );
+        assert!(!ran.get(), "the refused call runs no root");
+        assert!(
+            !write_guard::armed(),
+            "the refusal leaves the caller's guard disarmed"
+        );
+        assert_eq!(
+            write_guard::take(),
+            left,
+            "the record is intact at the caller's take"
+        );
+    }
 }
 
 /// The long-run worker case's run names its 19 roots in order, the pinned roots 17, 20 and 21 and then roots 1 to 16,
