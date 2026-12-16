@@ -9,8 +9,8 @@ use super::{
     Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate,
 };
 use crate::failover::evidence::Pair;
-use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
+use crate::failover::fresh::{self, Refusals};
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{EXECUTION, Execution, ShardRecord, VolumeRecord, VolumeState};
@@ -1682,6 +1682,83 @@ fn a_volume_in_custody_is_released_only_behind_a_drain_that_quiesced() {
             (Stopped::Custody(stopped), None),
             "{drain:?}"
         );
+    }
+}
+
+/// A park waits in the role its incarnation's outcome implies, and judges its first role read by that role as
+/// it judges every later one. A fresh acquisition whose bump the store answered with a timeout waits as a fresh
+/// role: where the bump committed, the record names the host for a restart at the park's first read, and the
+/// park leaves with no period passed; where it did not commit, the park stays until its stop. A fresh acquisition
+/// whose bump was acknowledged waits as a restart role, which is the role its first read names, and stays. Behind
+/// a served tenure the park waits as a restart role: a first read that names the host standby or in no role
+/// leaves with no period passed.
+#[test]
+fn a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it() {
+    for commit in [true, false] {
+        let (world, link) = (World::fresh(), Link::default());
+        for _ in 0..5 {
+            world.store.schedule(Arm::Pass);
+        }
+        world.store.schedule(Arm::Timeout { commit });
+        let ran = incarnation(&world, &link, Drive::plain());
+        let ending = ran.ending.expect("a fresh role runs its sequence");
+        let unknown = Cause::Fresh(fresh::Check::Bump(StoreError::Unknown));
+        assert_eq!(ending.open, Opening::Refused(unknown), "{commit}");
+        assert!(
+            matches!(ending.exit, Exit::Retire(target) if target.attempts == 0),
+            "{commit}: {:?}",
+            ending.exit
+        );
+        assert_eq!(shard_now(&world.store).attempts, u32::from(commit));
+        let (left, periods): (_, &[_]) = match commit {
+            true => (Exit::Rerun(Rerun::RoleChanged), &[]),
+            false => (Exit::Stopped, &["park", "park"]),
+        };
+        assert_eq!(ending.left, Some(left), "{commit}");
+        assert_eq!(
+            ran.events,
+            [&["told", "stop"], periods].concat(),
+            "{commit}"
+        );
+    }
+
+    let (world, link) = (World::fresh(), Link::default());
+    let drive = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    assert!(
+        matches!(ending.exit, Exit::Retire(target) if target.attempts == 1),
+        "an acknowledged bump: {:?}",
+        ending.exit
+    );
+    assert_eq!(ending.left, Some(Exit::Stopped));
+    assert_eq!(ran.events, ["told", "stop", "park", "park"]);
+
+    for standby in [false, true] {
+        let (world, link) = (World::warm(false), Link::default());
+        let moved = world.store.clone();
+        let drive = Drive {
+            exit: Some(Exit::Retired),
+            stopping: Box::new(move || {
+                rewrite(&moved, |record| ShardRecord {
+                    owner: c_host(),
+                    standby: standby.then_some(record.owner),
+                    ..record
+                });
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(
+            (ending.exit, ending.left),
+            (Exit::Retired, Some(Exit::Rerun(Rerun::RoleChanged))),
+            "{standby}"
+        );
+        assert_eq!(ran.events, ["told", "turn", "stop", "lane"], "{standby}");
     }
 }
 
