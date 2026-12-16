@@ -1,0 +1,110 @@
+//! One hosted client's dataplane as a unit of the service manager, and the
+//! steps a host exercise runs against it. The first word names the step and
+//! `--state <dir>` addresses the client:
+//!
+//! ```text
+//! kestrike-client serve --state <dir> --mappings <state dir>/mappings \
+//!     --peer <owner IPv4>:<port> <size words>
+//! kestrike-client stop --state <dir> -- systemctl stop <unit>
+//! kestrike-client check --state <dir>
+//! kestrike-client start-fail --state <dir> --mappings <state dir>/mappings \
+//!     --peer <IPv4 with no recorded next hop>:<port> <size words>
+//! ```
+//!
+//! `<dir>` is an existing directory and, like the mappings file, an
+//! absolute path: a unit runs in another working directory than the steps
+//! beside it. The mappings file is the `mappings` entry of the state
+//! directory `kestrike-bind` wrote for the client's ENI, whose lock the
+//! start holds. One `<dir>` serves the starts of one mappings directory:
+//! that lock is what keeps a second start from the records of a unit that
+//! is up.
+//!
+//! The size words, each required, give every field of the dataplane's
+//! configuration:
+//!
+//! ```text
+//! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
+//!                                 packet-header, read-response, receive-write,
+//!                                 maintenance, reservation
+//! --page 2M|1G                    the arena's hugepage size
+//! --node <n>                      the NUMA node the arena binds to
+//! --reserve <buffers>             receive buffers kept from data use
+//! --descriptors <count>           descriptors of the payload pool
+//! --batch <datagrams>             datagrams one transport call carries at most
+//! --port <UDP port>               this host's base UDP port
+//! --hugepage-dir <dir>            the hugepage mount of the environment
+//! --recovery-ms <n>               the deadline of an in-place recovery of the port
+//! --teardown-ms <n>               the deadline of the release's watched steps
+//! --no-iommu allowed|refused      whether this host may run without an IOMMU
+//! ```
+//!
+//! The receive ring's bound is the count of the `packet-receive` pool.
+//!
+//! `serve` takes the lock, removes the state directory's `ready` and `end`
+//! records, reads
+//! the free hugepages of each page size, brings the dataplane up, reads
+//! them again, publishes the `ready` record with each stage's time, prints
+//! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
+//! service manager's socket, sends `READY=1` there. It then waits for
+//! SIGTERM, releases the dataplane in order, reads the free hugepages a
+//! third time, publishes the `end` record and prints its `END` line. It
+//! exits 0 only where it reported ready, the release ran to its end, the
+//! third count equals the first and the second is lower.
+//!
+//! `stop` runs the words behind `--` as the service manager's stop of the
+//! unit, and only where a served start is up: its `ready` record stands and
+//! no `end` record does. It exits 0 only where the words ended at 0 and the
+//! `end` record they left reads a `serve` that ended as above.
+//!
+//! `start-fail` is a start whose peer has no recorded next hop. It exits 0
+//! only where the start failed at the stations stage, behind the started
+//! port, the release ran to its end, the count read where the release began
+//! is lower than the first and the third equals the first.
+//!
+//! `check` reads the host's free hugepages and the `end` record and prints
+//! one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
+//! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`.
+//! `ok` is true only where it read both, the host's count equals the
+//! recorded first count, the record reads a release that ran to its end,
+//! and the start it records met its own rule with the host's count in the
+//! third's place. `reason_code` names the first that fails: `check:count`,
+//! `check:record`, `check:first`, `check:unequal`, `check:release`,
+//! `check:start`. It exits 0 once the line is printed.
+//!
+//! Every step exits 2 for words it refuses, with the usage line, before any
+//! effect. A start, a stop and a check exit 1 where the step could not run
+//! or ended otherwise than its rule for 0 asks, with the reason on the
+//! error stream; for a start that ran, the `END` line and the `end` record
+//! hold the facts, and their `ok` reads `true` only by the rule.
+//!
+//! The records and the lines hold the same pairs, `key=value` with no
+//! space in a value, one to a line in a record and space-separated behind
+//! `READY` or `END` on a line. A count reads `<size>kB:<pages>` for each
+//! page size, joined by commas, `unread` where the host showed none, and,
+//! for a second count, `unasked` where the start was refused ahead of its
+//! first device. The `ready` record holds `format`, `word`, `first`,
+//! `second`, `start_us` and `us.<Stage>` for each stage, in microseconds.
+//! The `end` record holds `format`, `word`, `ready` (whether ready was
+//! reported), `failed` (the stage that refused, `none`, or `unstarted`),
+//! `held` (the release stage that held, or `none`), `first`, `second`,
+//! `third`, `ok` and the stages' times again.
+//!
+//! Asked to contain, by the port behind a stop the device does not prove or
+//! by a watchdog whose deadline passed, the program parks with its memory
+//! held and publishes no `end` record. Under the unit that park ends at the
+//! service manager's stop timeout; a `start-fail`, which runs under no
+//! unit, parks until it is killed.
+//!
+//! The process runs as root on a host with the hugepages its words size
+//! reserved, and `serve` as a unit with unlimited locked memory and a stop
+//! timeout above `--teardown-ms`.
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let notify = std::env::var_os("NOTIFY_SOCKET");
+    ExitCode::from(kestrike::native::run_client(
+        std::env::args_os().skip(1),
+        notify,
+    ))
+}
