@@ -92,6 +92,13 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let waited = fixture().replace(LOAD_ROW, "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0]");
     let waited = read(waited.as_bytes()).expect("a load row started behind its intended send");
     assert_eq!(waited.spans[0].entries[0].start_us, 1);
+    let spaced = fixture()
+        .replace(
+            LOAD_ROW,
+            "[0 , 0,\t40, \"fill\",0,8192,\"acked\",null,0,0 ]",
+        )
+        .replace("\"seed\":", "\"seed\" : ");
+    assert_eq!(read(spaced.as_bytes()), read(fixture().as_bytes()));
 }
 
 const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
@@ -101,8 +108,8 @@ const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 /// `zero_unix_us` that is no whole number, a `compared` beside another outcome than a hit, a GET
 /// in `load`, a fill in `saturation`, a phase out of order or closed before it begins, a row past
 /// its phase's end, a line behind the closing line, a line longer than its bound, a line with a
-/// blank ahead of its value or a carriage return behind it, and a file with no closing line or
-/// no final line feed.
+/// blank ahead of its value or a carriage return behind it, line 1 among them, and a file with
+/// no closing line or no final line feed.
 #[test]
 fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let steady = "is no row of the phase steady in form 2";
@@ -122,6 +129,11 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             "{\"phase\":\"load\",\"end_us\":50}\n",
             "{\"phase\":\"load\",\"end_us\":50}\r\n",
             "line 4: holds white space around its value".to_owned(),
+        ),
+        (
+            "}\n{\"phase\":\"load\",\"begin_us\"",
+            "}\r\n{\"phase\":\"load\",\"begin_us\"",
+            "line 1: holds white space around its value".to_owned(),
         ),
         ("[100,100,160,", "[99,100,160,", format!("line 6: {steady}")),
         (

@@ -11,7 +11,8 @@ use crate::measure::workload::Workload;
 
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
-/// source, length, text or order of times, the last line's line feed, and one line's admission
+/// source, length, text or order of times, one line's first attempt and admission behind those
+/// of the line after it, the last line's line feed, and one line's admission
 /// where both of the header's slots hold a GET; and each point of a line's form has one: a
 /// line of eight members and of six, a stratum of no name, a record past the workload's
 /// classes, and a time that is no whole number or below 0. The command prints
@@ -72,6 +73,17 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     assert_eq!(flying(&crowded[1..], 2, 3), 3, "the GET no longer waits");
     let members = format!("the header's members are not {HEADER_KEYS:?}");
     let other_seed = format!("sample {moved}: names another record than the seeded draw");
+    // A sample tried, admitted and ended just behind the admission of the one behind it, in a
+    // place where the file still holds no more than two GETs in flight.
+    let pushed = |at: usize| {
+        let later = number(at + 1, 2) + 1;
+        let mut lines = lined(at, 1, later);
+        lines[at] = with(&with(&lines[at], 2, later), 3, later + 300);
+        lines
+    };
+    let late = (2..base.len() - 1).find(|at| flying(&pushed(*at)[1..], 2, 3) <= 2);
+    let late = late.expect("a sample whose delay crowds no slot");
+    let behind = format!("sample {late}: is first tried or admitted ahead of the sample before it");
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
     let cases = [
         (
@@ -127,6 +139,7 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             "the header's seed is none of the workload file's seeds",
         ),
         (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
+        (pushed(late), behind.as_str()),
         (
             base[..base.len() - 1].to_vec(),
             "the file holds 3199 samples where its header plans 3200",
@@ -278,8 +291,8 @@ fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
 /// The reader draws with the workload file's weights, the large row follows its
 /// `large_object_bytes`, and the record's table its sizes: under weights of 0, 1, 0 and 0 with
 /// the 15,743-byte object as the large one, every line's record is 1 and the file is taken;
-/// the large row's line holds the figures of `hit-latency-p99`; the record's 3,152 hits of that
-/// size stand at the nearest ranks, p99.9 at rank 3,149 and below the largest; and a line that
+/// the large row's line holds the figures of `hit-latency-p99`; the record's 3,197 hits of that
+/// size stand at the nearest ranks, p99.9 at rank 3,194 and below the largest; and a line that
 /// names a record of weight 0 is refused by the draw.
 #[test]
 fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
@@ -310,7 +323,7 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
     let n = sorted.len();
     let ranked = |a: usize, b: usize| sorted[(n * a).div_ceil(b) - 1];
     let (p99, p999) = (ranked(99, 100), ranked(999, 1000));
-    assert_eq!((n, (n * 999).div_ceil(1000)), (3_152, 3_149));
+    assert_eq!((n, (n * 999).div_ceil(1000)), (3_197, 3_194));
     assert!(p999 < sorted[n - 1], "p99.9 stands below the largest");
     let record = fs::read_to_string(&path).expect("the record stands");
     let table = format!(

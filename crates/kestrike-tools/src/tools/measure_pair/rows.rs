@@ -1,9 +1,17 @@
 //! [`lines`] computes the `MEASURE` lines of one run with the repository's nearest rank, its 95
 //! percent rank interval and its line text.
 //!
-//! `hit-latency-p50`, `-p90` and `-p99` take the latencies of the steady hits,
-//! `hit-latency-large-p99` those of the steady hits whose body is `large_object_bytes`, and
-//! `fill-latency-p99` those of the acknowledged steady fills. A latency row's value stands at the
+//! A latency line stands on the requests its row expects. `hit-latency-p50`, `-p90` and `-p99`
+//! expect the steady GETs of a key of the population, which in the hit gate's form is every
+//! GET, `hit-latency-large-p99` those of them whose body is `large_object_bytes`, and
+//! `fill-latency-p99` the steady GETs of a key outside the population, each with the
+//! fill directly behind it. A request of a hit row ended with another outcome where its GET is
+//! no hit, and one of the fills' row where its GET ended as anything but a miss, a hit among
+//! them, or where its fill is not acknowledged: the miss is the request's planned course. Where more than one in
+//! a thousand of a row's expected requests ended with another outcome, the others times 1,000
+//! above the expected, the row gives a note with both counts and no line; under that bound its
+//! line stands on the latencies of the requests that ended as it expects, the hits' and the
+//! acknowledged fills'. A latency row's value stands at the
 //! nearest rank of its quantile, and its `low` and `high` at the two ranks of
 //! `measure::bounds::ranks`. `hit-throughput` takes the hits of the saturation phase and
 //! `fill-throughput` the acknowledged fills of the load phase: the value is their body bytes over
@@ -13,7 +21,7 @@
 //! note and no line. The hit gate's file, whose GETs all stand in one steady phase, gives the
 //! four hit-latency rows alone.
 
-use super::run::{Form, Run, Stage};
+use super::run::{Form, Request, Run, Stage};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::samples::Outcome;
@@ -38,16 +46,67 @@ struct Figures {
     notes: Vec<String>,
 }
 
+/// What one latency row expects of a run: the count of the requests it expects, the count of
+/// those that ended with another outcome, and the latencies of the ones that ended as it
+/// expects, which its line stands on.
+pub(super) struct Tally {
+    pub(super) expected: u64,
+    pub(super) others: u64,
+    latencies: Vec<u64>,
+}
+
+impl Tally {
+    /// The tally of a row's expected requests, each as its latency where it ended as the row
+    /// expects and `None` where it ended with another outcome.
+    fn of(ended: impl Iterator<Item = Option<u64>>) -> Tally {
+        let mut tally = Tally {
+            expected: 0,
+            others: 0,
+            latencies: Vec::new(),
+        };
+        for latency in ended {
+            tally.expected += 1;
+            match latency {
+                Some(latency) => tally.latencies.push(latency),
+                None => tally.others += 1,
+            }
+        }
+        tally
+    }
+
+    /// Whether more than one in a thousand of the expected requests ended with another outcome.
+    fn over(&self) -> bool {
+        u128::from(self.others) * 1_000 > u128::from(self.expected)
+    }
+}
+
+/// The tallies of the three hit quantiles' rows, of the large object's row and of the fills'
+/// row, in that order. The hit gate's run holds no fill, and its fills' tally expects nothing.
+pub(super) fn tallies(workload: &Workload, run: &Run) -> [Tally; 3] {
+    let gets = run.requests.iter().enumerate();
+    let gets = gets.filter(|(_, get)| get.stage == Stage::Steady && !get.fill);
+    let hit = |get: &Request| (get.outcome == Outcome::Hit).then_some(get.latency_us);
+    let held = || gets.clone().filter(|(_, get)| !get.absent);
+    let large = held().filter(|(_, get)| get.bytes == workload.large_object_bytes());
+    let absent = gets.clone().filter(|(_, get)| get.absent);
+    let filled = |(at, get): (usize, &Request)| {
+        let fill = run.requests.get(at + 1).filter(|fill| fill.fill);
+        let fill = fill.filter(|_| get.outcome == Outcome::Miss);
+        let acked = fill.filter(|fill| fill.outcome == Outcome::Acked);
+        acked.map(|fill| fill.latency_us)
+    };
+    [
+        Tally::of(held().map(|(_, get)| hit(get))),
+        Tally::of(large.map(|(_, get)| hit(get))),
+        Tally::of(absent.map(filled)),
+    ]
+}
+
 /// # Errors
 ///
 /// A latency row that counts more samples than [`COUNT_MAX`].
 pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
-    let steady = |outcome: Outcome| {
-        let steady = run.requests.iter();
-        let steady = steady.filter(|request| request.stage == Stage::Steady);
-        steady.filter(move |request| request.outcome == outcome)
-    };
     let uncounted = run.requests.iter().filter(|request| !request.counts());
     let uncounted = uncounted.count();
     let mut figures = Figures {
@@ -56,18 +115,13 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
             "{uncounted} samples are neither a hit nor an acknowledged fill and count for no measure"
         )],
     };
-    let hits = sorted(p50, steady(Outcome::Hit).map(|hit| hit.latency_us))?;
-    for (name, q) in [(p50, P50), (p90, P90), (p99, P99)] {
-        figures.quantile(name, q, &hits);
-    }
-    let large = steady(Outcome::Hit).filter(|hit| hit.bytes == workload.large_object_bytes());
-    let large = sorted(large_p99, large.map(|hit| hit.latency_us))?;
-    figures.quantile(large_p99, P99, &large);
+    let [hits, large, fills] = tallies(workload, run);
+    figures.row(&[(p50, P50), (p90, P90), (p99, P99)], hits)?;
+    figures.row(&[(large_p99, P99)], large)?;
     let rows: &'static [&'static str] = match run.form {
         Form::Gate { .. } => &ROWS[..4],
         Form::Driven => {
-            let fills = sorted(fill_p99, steady(Outcome::Acked).map(|fill| fill.latency_us))?;
-            figures.quantile(fill_p99, P99, &fills);
+            figures.row(&[(fill_p99, P99)], fills)?;
             figures.throughput(hit_rate, run, Stage::Saturation, Outcome::Hit);
             figures.throughput(fill_rate, run, Stage::Load, Outcome::Acked);
             &ROWS
@@ -90,6 +144,32 @@ fn sorted(name: &str, values: impl Iterator<Item = u64>) -> Result<Vec<u64>, Str
 }
 
 impl Figures {
+    /// The rows `quantiles`, which share the tally `tally`: a note for each where more than one
+    /// in a thousand of the expected requests ended with another outcome, and otherwise each
+    /// row's line or its note over the tally's latencies.
+    ///
+    /// # Errors
+    ///
+    /// A tally that counts more latencies than [`COUNT_MAX`], whether or not the bound leaves
+    /// its rows out.
+    fn row(&mut self, quantiles: &[(&'static str, Quantile)], tally: Tally) -> Result<(), String> {
+        let over = tally.over();
+        let (expected, others) = (tally.expected, tally.others);
+        let name = quantiles.first().map_or("", |(name, _)| name);
+        let sorted = sorted(name, tally.latencies.into_iter())?;
+        for (name, q) in quantiles {
+            if over {
+                self.notes.push(format!(
+                    "{name}: {others} of the {expected} requests the row expects ended with \
+                     another outcome, above one in a thousand"
+                ));
+            } else {
+                self.quantile(name, *q, &sorted);
+            }
+        }
+        Ok(())
+    }
+
     /// `sorted` ascends and holds at most [`COUNT_MAX`] values.
     fn quantile(&mut self, name: &'static str, q: Quantile, sorted: &[u64]) {
         if sorted.is_empty() {

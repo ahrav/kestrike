@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::run::object;
@@ -29,20 +30,34 @@ standard error. The first line of the samples file names its form: an object who
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
 records and rate is the file of the open-loop hit gate's client cell, which gives a line for each
 of the four hit-latency rows. A row with no counting sample, with no rank on one side of its
-interval or over a phase that spans no time gives a note and no line.
+interval or, for a driver's load phase, over a span of no time gives a note and no line. So does
+a latency row where more than one in a thousand of the requests it expects ended with another
+outcome: a hit row expects the steady GETs of a key of the population, every GET in the hit
+gate's file, the large row those of the large object, and the fills' row the steady GETs of a
+key outside the population with their fills; the note names both counts.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
-workload file and the header's seed, where it holds no closing line, and where it ends in a
-failed line, which the refusal names. The hit gate's file is refused where its header differs
+workload file and the header's seed, where a closed loop holds more requests in flight than the
+workload file's concurrency, where the saturation phase spans less than its saturation_s or a
+row of it starts at or behind its begin plus saturation_s, where
+it holds no closing line, and where it ends in a failed line, which the refusal names. Beside a
+driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
+gate's file is refused where its header differs
 from the workload file, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
-the header's, and where more of its GETs stand between admission and end at one instant than its
+the header's, where a line is first tried or admitted ahead of the line before it, and where
+more of its GETs stand between admission and end at one instant than its
 header's slots. Its header names no kind and no workload digest: its lines take their kind, and
 the large row its size, from the workload file given, and the record's workload_sha256 is that
 file's digest, which the samples file does not attest.
+A file of either form in which a latency row counts more than 33,554,432 samples is refused,
+whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
+and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
+most 4,096.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
-lines, with one JSON object of the run's counts, its table by object size and its closed-loop
+lines, with one JSON object of the run's counts, its table by object size, the two counts of
+each latency row and its closed-loop
 rates; an entry at FILE is refused, and where the write or its sync fails the command removes
 the entry it created. The sync covers the record's bytes and not its directory entry, so a host
 crash behind the command's end can leave no entry at FILE.
@@ -206,7 +221,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
-        driven.run()
+        driven.run(workload.population_objects())
     } else if gated.iter().all(|key| holds(key).is_some()) {
         let mut run = gate::read(&bytes, &workload).map_err(refused)?;
         drop(bytes);
@@ -235,20 +250,39 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
 }
 
 /// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
-/// Where `write` fails, the entry this call created is removed, so a record that is not
-/// written whole leaves no entry and the same words can run again.
+/// Where `write` fails, the entry at `path` is removed only where it is still the file this
+/// call created: the open file's device and inode are those of the entry, read with no link
+/// followed. A record that is not written whole then leaves no entry and the same words can
+/// run again. An entry that is another file by then, put there since the creation, stays as
+/// it is, and the error says so. The comparison and the removal are two calls on the path: an
+/// entry put there between the two is removed in the created file's place, and that window
+/// stays.
 ///
 /// # Errors
 ///
 /// The path with the cause: an entry that stands or another failed creation, or a failed
-/// `write`, with the cause of a failed removal behind it.
+/// `write`, with what became of the entry behind it where it stays.
 fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     let created = OpenOptions::new().write(true).create_new(true).open(path);
     let mut file = created.map_err(unwritten)?;
-    write(&mut file).map_err(|error| match fs::remove_file(path) {
-        Ok(()) => unwritten(error),
-        Err(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
+    write(&mut file).map_err(|error| {
+        let identity = |entry: fs::Metadata| (entry.dev(), entry.ino());
+        let made = file.metadata().map(identity);
+        let stands = fs::symlink_metadata(path).map(identity);
+        let kept = match (made, stands) {
+            (Ok(made), Ok(stands)) if made == stands => fs::remove_file(path).err(),
+            (Ok(_), Ok(_)) => {
+                let other = "and the entry at its path is another file, which stays";
+                return format!("{}, {other}", unwritten(error));
+            }
+            (_, Err(gone)) if gone.kind() == io::ErrorKind::NotFound => None,
+            (Err(unread), _) | (_, Err(unread)) => Some(unread),
+        };
+        match kept {
+            None => unwritten(error),
+            Some(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
+        }
     })
 }
 
