@@ -212,9 +212,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
-use crate::failover::reconcile::{
-    Binding, ReconcileError, StandbyGate, bindings_hold, reservable, unused,
-};
+use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -1082,10 +1080,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Phase::Issued => admitted || provider.admits(&receipt.layout).is_err(),
             Phase::Open => admitted,
             Phase::Created(made) => {
-                let attacher = created(held, made).and_then(|volume| {
-                    let host = volume.events.first()?.host;
-                    unused(volume, host).then_some(host)
-                });
+                let attacher = created(held, made).and_then(debtor);
                 let live = attacher
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
