@@ -152,9 +152,15 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         }
         let blank = line.trim_matches([' ', '\t']).is_empty();
         let begins = begins(line);
-        if blank || begins.is_some() {
+        let ends = match begins {
+            Some(Begins::Quote) => !brackets.quoted || row_of(line).is_empty(),
+            Some(Begins::Heading | Begins::Block) => true,
+            None => blank,
+        };
+        if ends {
             brackets = Brackets::default();
         }
+        brackets.quoted |= begins == Some(Begins::Quote);
         let spans = spans(line).map_err(refused)?;
         let linked = prose(line, &spans, &mut brackets).map_err(refused)?;
         veils.extend(
@@ -182,17 +188,23 @@ fn run(bytes: &[u8], mark: u8) -> usize {
     bytes.iter().take_while(|&&byte| byte == mark).count()
 }
 
-/// A block start that ends the paragraph above it on a page: an ATX heading, whose own text ends
-/// with its line, or a list item.
+/// A line that ends the paragraph above it on a page, behind at most three spaces.
 #[derive(Clone, Copy, PartialEq)]
 enum Begins {
+    /// An ATX heading, whose own text ends with its line.
     Heading,
-    Item,
+    /// A thematic break, or a list item that can interrupt a paragraph.
+    Block,
+    /// A quote mark. It ends the paragraph where no line of the paragraph above it opens with
+    /// one, and a line behind it with no quote mark can continue the quote's paragraph.
+    Quote,
 }
 
-/// `begins` returns the block that `line` starts behind at most three spaces: a heading of one
-/// to six `#` ahead of white space or the line's end, or a list item that can interrupt a
-/// paragraph, a bullet or the number 1 ahead of white space and content.
+/// `begins` returns the kind of `line` where it ends the paragraph above it: a quote mark, a
+/// heading of one to six `#` ahead of white space or the line's end, three or more `*`, `-` or
+/// `_` among white space alone, or a list item with content behind a bullet or behind a number of
+/// value 1. A line of `=` under a paragraph ends it as a heading, and continues it where the
+/// paragraph runs on from a quote or a list item without their marks, so it ends none here.
 fn begins(line: &str) -> Option<Begins> {
     let rest = line.trim_start_matches(' ');
     if line.len() - rest.len() > 3 {
@@ -200,16 +212,38 @@ fn begins(line: &str) -> Option<Begins> {
     }
     let bytes = rest.as_bytes();
     let spaced = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
+    if bytes.first() == Some(&b'>') {
+        return Some(Begins::Quote);
+    }
     let hashes = run(bytes, b'#');
     if (1..=6).contains(&hashes) && (spaced(hashes) || hashes == bytes.len()) {
         return Some(Begins::Heading);
     }
+    let inked: Vec<u8> = bytes
+        .iter()
+        .copied()
+        .filter(|byte| !matches!(byte, b' ' | b'\t'))
+        .collect();
+    if inked.len() >= 3 && b"*-_".contains(&inked[0]) && inked.iter().all(|&byte| byte == inked[0])
+    {
+        return Some(Begins::Block);
+    }
+    let digits = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
     let marker = match bytes {
         [b'-' | b'*' | b'+', ..] => 1,
-        [b'1', b'.' | b')', ..] => 2,
+        _ if (1..=9).contains(&digits)
+            && rest[..digits].trim_start_matches('0') == "1"
+            && matches!(bytes.get(digits), Some(b'.' | b')')) =>
+        {
+            digits + 1
+        }
         _ => return None,
     };
-    (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty()).then_some(Begins::Item)
+    (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty())
+        .then_some(Begins::Block)
 }
 
 /// `opens` returns the fence that `line`, a line outside a fenced block, opens, and `None` for a
@@ -325,13 +359,15 @@ fn closer(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
 }
 
 /// `open` counts unmatched, unescaped `[` outside code in the paragraph. The earliest `dead` of
-/// them precede a link, so a `]` matching one of those openers acts as a literal bracket. The
-/// reader ends a paragraph at a blank line, at a fenced block and at a line that [`begins`] a
-/// block. A page ends it at each of these, so the reader counts no fewer openers than a page.
+/// them precede a link, so a `]` matching one of those openers acts as a literal bracket.
+/// `quoted` is set once a line of the paragraph opens with a quote mark. The reader ends a
+/// paragraph at a blank line, at a fenced block and at a line that [`begins`] a block. A page
+/// ends it at each of these, so the reader counts no fewer openers than a page.
 #[derive(Default)]
 struct Brackets {
     open: usize,
     dead: usize,
+    quoted: bool,
 }
 
 /// For a line outside a fenced block, `prose` returns the byte range of each link's destination:

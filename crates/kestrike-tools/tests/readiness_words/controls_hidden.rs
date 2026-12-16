@@ -456,7 +456,8 @@ const ANCHORED: &str = "the-gate-holds";
 /// row reports that the mark stands veiled alone, a `count` row counts 0 places, a cut at the
 /// mark finds no place, and an `out` row reports the mark as present. A field's joined region
 /// keeps the destination veiled behind a character of several bytes, a link's text can open on
-/// the line above its destination, and an escaped parenthesis stays inside its destination.
+/// the line above its destination, in a list item and in a quote's paragraph that runs on through
+/// lines without its mark, and an escaped parenthesis stays inside its destination.
 #[test]
 fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_place_of_a_row() {
     let tree = Tree::new();
@@ -477,6 +478,11 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "item.md",
             "- See [the\n  step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "lazy.md",
+            "> See [the\nstep, which a quote's\n===\nparagraph keeps\n> to its end](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
@@ -597,9 +603,11 @@ fn a_mark_that_holds_a_shown_character_beside_a_link_s_destination_holds_its_pla
 
 /// A `](` whose `]` meets no `[` that opens a link is text a page shows, so a mark in its
 /// parentheses holds: behind a `]` with no `[` ahead of it, behind an escaped `[`, behind a `[`
-/// of the paragraph above a blank line or a fenced block, of a heading above or of the list item
-/// above, and behind the `]` of a `[` that stands ahead of a link. In one line that holds two
-/// such forms and a link, the two shown places count and the link's destination stays veiled.
+/// of the paragraph above a blank line or a fenced block, of a heading above, of the list item
+/// above, of the text above a thematic break or above a quote's first line, or of a quote's
+/// paragraph above a line of its mark alone, and behind the `]` of a `[` that stands ahead of a
+/// link. In one line that holds two such forms and a link, the two shown places count and the
+/// link's destination stays veiled.
 #[test]
 fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
     let tree = Tree::new();
@@ -614,7 +622,10 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
         ("outer.md", "See [[a](#x)](the-gate-holds).\n"),
         ("heading.md", "# See [name\n](the-gate-holds) here.\n"),
         ("bullets.md", "- See [name\n- b](the-gate-holds).\n"),
-        ("numbered.md", "1. See [name\n1. b](the-gate-holds).\n"),
+        ("numbered.md", "1. See [name\n01) b](the-gate-holds).\n"),
+        ("ruled.md", "See [name\n* * *\nb](the-gate-holds).\n"),
+        ("quoted.md", "See [name\n> b](the-gate-holds).\n"),
+        ("parted.md", "> See [name\n>\n> b](the-gate-holds).\n"),
     ] {
         tree.write(name, text.as_bytes());
         assert_eq!(
