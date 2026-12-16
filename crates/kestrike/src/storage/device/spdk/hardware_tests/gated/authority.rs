@@ -11,22 +11,25 @@
 //!   first start met.
 //! - WORDS-BEFORE-LOCK: A word that is unset, not UTF-8 or outside its variable's rule ends the command with 2
 //!   ahead of the owner lock, as does a caller or a state directory that the cell's rule refuses, and a state
-//!   directory the command cannot hold.
+//!   directory the command's hold refuses.
 //! - HELD-DIRECTORY: Behind the cell's rule the command opens the state directory once, following no final link,
-//!   and takes the owner lock, writes and reads back through that descriptor. The opened directory passes the
-//!   rule's owner and mode and the device directory's exclusion again, read from the directory itself. Where
-//!   the path names another directory behind the rule, that directory takes no entry.
+//!   and takes the owner lock, writes and reads back through that descriptor. Ahead of the lock file the
+//!   opened directory passes the rule again, read from the directory itself: its owner and mode, its own path
+//!   outside `/run`, ancestors of that path that no other user can write, and the device directory's exclusion.
+//!   So the directory that takes the lock file and the record is one the rule's checks passed: a directory the
+//!   path comes to name behind the open takes no entry, and one it comes to name between the rule's read and
+//!   the open is the one opened and checked.
 //! - OWN-WRITER: The record reaches the directory through `OwnerLock::persist_local` alone, under the owner lock.
 //! - READ-BACK: The command reports a record laid only where the local source of the same lock, behind the
 //!   writer's return, reads the record it wrote.
 
 use std::path::{Path, PathBuf};
 
-use super::super::cell::binding::{Host, OwnerLock};
+use super::super::cell::binding::{Host, OwnerLock, private_state_dir};
 use super::super::cell::channel::SOCKET;
 use super::super::cell::commands::{Var, own_euid, pinned, ruled, state_held, told};
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
-use super::super::cell::measure::tagged;
+use super::super::cell::measure::{state_rule, tagged};
 use super::super::cell::owner::Overlap;
 use super::super::cell::tools::Printed;
 use super::commands::{demanded, usage};
@@ -184,23 +187,35 @@ pub(crate) fn based(state: PathBuf) -> Base {
 /// the descriptor. [`locked`] takes the owner lock, writes and reads back through it, so each acts in the
 /// directory `held_by` checked, whatever `state` names later. The open checks the directory's owner and mode on
 /// the descriptor and syncs each directory that holds a name of the path, which makes the state directory's own
-/// name durable and writes no entry. `placed` then classifies the opened directory's own place: the open takes
-/// the path as it resolves at that moment, and a link above the last name that was retargeted behind the
-/// rule's read leads it elsewhere.
+/// name durable and writes no entry.
+///
+/// The open takes the path as it resolves at that moment, so a last name that another directory took, or a
+/// link above it that was retargeted, behind the rule's read leads it to a directory the rule never read.
+/// `held_by` therefore applies the rule's remaining checks to the opened directory, by the path the descriptor
+/// itself gives: that path stands outside `/run`, no other user can write one of its ancestors, and `placed`
+/// finds it apart from the cell's device directory.
 ///
 /// # Errors
 ///
-/// The state variable's name with the cause for a path that names no directory or a link, for a directory of
-/// another owner than `owner` or another mode than 0700, and for a sync that fails; for the opened directory,
-/// the state variable's name where its place overlaps the cell's device directory or cannot be read, and
-/// `device-directory view <kind>` as [`stated_by`] gives it.
+/// The state variable's name with the cause: for a path that names no directory or a link, for a directory of
+/// another owner than `owner` or another mode than 0700 and for a sync that fails; and, for the opened
+/// directory, where its own path stands under `/run` or does not resolve, and where another user can write an
+/// ancestor of it. The state variable's name alone where the opened directory's place overlaps the cell's
+/// device directory or cannot be read, and `device-directory view <kind>` as [`stated_by`] gives it.
 pub(crate) fn held_by(
     state: &Path,
     owner: u32,
     placed: Placed<'_>,
 ) -> Result<std::fs::File, String> {
+    let refusal = |why: String| format!("{}: {why}", Reader::name("STATE"));
     let held = state_held(state, owner)?;
-    match placed(&pinned(&held)) {
+    let opened = pinned(&held);
+    state_rule(&opened, owner).map_err(refusal)?;
+    let own =
+        std::fs::canonicalize(&opened).map_err(|error| refusal(format!("{:?}", error.kind())))?;
+    private_state_dir(&own, owner)
+        .map_err(|shared| refusal(format!("{} is writable by another user", shared.display())))?;
+    match placed(&opened) {
         Overlap::Apart => Ok(held),
         Overlap::DeviceUnread(kind) => Err(format!("device-directory view {kind:?}")),
         Overlap::Overlapping | Overlap::StateUnread(_) => Err(Reader::name("STATE")),
@@ -295,7 +310,7 @@ pub(crate) fn locked(
 /// - 2, with the case's inputs and the cell's usage text, for a word the command cannot take; for an overlap
 ///   check that cannot read the cell's device directory or that directory's parent, for a cause other than an
 ///   absent entry; for a caller that is not root, or whose PID namespace does not read as the host's, a lookup
-///   that fails included; and for a state directory the cell's rule refuses or [`held_by`] cannot hold. These
+///   that fails included; and for a state directory the cell's rule refuses or [`held_by`] refuses. These
 ///   checks run ahead of the owner lock and write no entry, beside a standing record as well;
 /// - the status of [`locked`] otherwise, over the directory [`held_by`] opened.
 pub(crate) fn prepared(

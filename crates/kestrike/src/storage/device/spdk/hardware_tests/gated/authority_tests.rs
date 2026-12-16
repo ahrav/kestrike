@@ -634,6 +634,45 @@ fn prepare_locks_and_lays_in_the_directory_it_holds_whatever_its_path_names_behi
     assert_eq!(*asked.borrow(), vec![opened; 4], "the opened directory");
 }
 
+/// The hold reads the rule again from the directory it opened. Here the rule admits a path below a private
+/// directory, which then becomes a link to a directory that another user can write, so the open lands in a
+/// directory the rule never read. The hold refuses it by the opened directory's own path, ahead of the owner
+/// lock, and the directory the link leads to takes no lock file.
+#[test]
+fn the_hold_refuses_a_directory_that_a_retargeted_link_above_the_last_name_leads_to_outside_the_rule()
+ {
+    let cycle = Cycle::new();
+    let room = cycle.state.parent().unwrap();
+    let made = |dir: &Path, mode: u32| {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let (via, shared) = (room.join("via"), room.join("shared"));
+    let path = via.join("state");
+    made(&via, 0o700);
+    made(&path, 0o700);
+    let admitted = ruled_by(&based(path.clone()), own_euid());
+    assert_eq!(admitted, Ok(()), "premise: the rule admits the path");
+    drop(held(&path));
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::remove_dir(&via).unwrap();
+    made(&shared, 0o777);
+    made(&shared.join("state"), 0o700);
+    std::os::unix::fs::symlink(&shared, &via).unwrap();
+    let refused = held_by(&path, own_euid(), &placed).unwrap_err();
+    let writable = std::fs::canonicalize(&shared).unwrap();
+    let named = Reader::name("STATE");
+    assert_eq!(
+        refused,
+        format!(
+            "{named}: {} is writable by another user",
+            writable.display()
+        )
+    );
+    let left = std::fs::read_dir(shared.join("state")).unwrap().count();
+    assert_eq!(left, 0, "the opened directory takes no lock file");
+}
+
 /// An exit of 1 sends the cell to a wipe only with what the wipe waits for. The words for a held owner lock
 /// name the holder and tell the cell to wipe nothing while it holds; each reason of a refused lay that names a
 /// wipe ends with the precondition; and the guide states the precondition for the step `wipe` and again where

@@ -44,10 +44,12 @@ the cache's own owner.
   repository's own writer, under the pair a gated open demands, the gate fixture's own. It reads the record
   back from the same directory, releases the lock, prints one line, `AUTHORITY` and the binding it laid as a
   JSON object, and exits 0. The record is laid where the case exits 0 and its line stands in its output. Where
-  the path's last name becomes a link or another directory behind the rule, the directory it then names takes
-  no entry. The open takes the path as it resolves at that moment: a link above the last name that is
-  retargeted ahead of it leads the open elsewhere, as it does for `start`, and the opened directory then
-  passes the rule's owner and mode and the device directory's exclusion on its own.
+  the path comes to name another directory behind that open, a link at its last name among them, that
+  directory takes no entry. The open takes the path as it resolves at that moment, so a directory that took
+  the last name, or a link above it that was retargeted, between the rule's read and the open leads it to a
+  directory the rule never read. The case therefore checks the opened directory itself ahead of the lock file:
+  its owner and mode, its own path outside `/run`, ancestors of that path that no other user can write, and
+  the device directory's exclusion.
 
   It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
   it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
@@ -77,10 +79,11 @@ the cache's own owner.
   the state path against the cell's device directory (`/var/lib/kestrike-cell`) cannot read that directory or
   `/var/lib` for a cause other than an absent entry, for a caller that is not root or whose PID namespace does
   not read as the host's, a lookup that fails included, and for a state directory the cell's rule refuses or
-  the case cannot hold: a path that names a link or no directory by then, a directory of another owner or
+  the case's hold refuses: a path that names a link or no directory by then, a directory of another owner or
   mode, a failed sync of a directory that holds one of the path's names, and an opened directory whose own
-  place overlaps the device directory. These checks come first, so a word the case cannot take exits 2 beside
-  a standing record as well. Taking the owner lock can create `bind.lock`, which stays.
+  path stands under `/run`, has an ancestor another user can write, or overlaps the device directory. These
+  checks come first, so a word the case cannot take exits 2 beside a standing record as well. Taking the
+  owner lock can create `bind.lock`, which stays.
 
   The case checks the form of its words. An instance or a volume other than the one the mappings file records
   is laid all the same, and the first `start` then refuses the open as `local`. The attachment is compared
