@@ -548,6 +548,49 @@ pub(crate) mod closing {
     }
 
     #[test]
+    fn an_entry_of_the_descriptor_directory_that_names_another_file_gets_no_read_open() {
+        let scratch = Scratch::new("kept-identity-unopened");
+        let log = written(&scratch, "unheld.txt", b"xyz");
+        let directory = planted(&scratch);
+        let queue = watched(directory.as_os_str());
+        let reason = format!(
+            "the entry of its descriptor in {} names another file",
+            directory.display()
+        );
+        assert_eq!(
+            kept_within(&directory, |_| Ok(true), &log, OsStr::new(ABC), 3),
+            refused(&log, &reason)
+        );
+        let mut records = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+        let mut reader = inotify::Reader::new(&queue, &mut records);
+        let mut named = Vec::new();
+        loop {
+            match reader.next() {
+                Ok(record) => named.extend(record.file_name().map(std::ffi::CStr::to_owned)),
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(error) => panic!("the watch's queue reads: {error}"),
+            }
+        }
+        assert_eq!(named, Vec::<std::ffi::CString>::new());
+    }
+
+    #[test]
+    fn a_thread_with_its_own_descriptor_table_keeps_a_regular_file() {
+        let scratch = Scratch::new("kept-unshared");
+        let log = written(&scratch, "unheld.txt", b"abc");
+        let answer = std::thread::spawn(move || {
+            // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
+            // copy of the descriptor table.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+            assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+            kept(&log, OsStr::new(ABC))
+        })
+        .join()
+        .expect("the thread ends");
+        assert_eq!(answer, Ok(String::new()));
+    }
+
+    #[test]
     fn a_filesystem_read_that_fails_on_the_descriptor_directory_is_refused_with_its_error() {
         let scratch = Scratch::new("kept-unprobed");
         let log = written(&scratch, "unheld.txt", b"abc");
