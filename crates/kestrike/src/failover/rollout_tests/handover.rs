@@ -1,5 +1,6 @@
-//! What a successor gate takes from the controller beside the action log: every recorded owner with its mark, each
-//! color's owed members with the host that owes each restart, and a canary short of full evidence.
+//! What a successor gate takes from the controller beside the action log: every recorded owner with its mark, and
+//! the whole record of members, which holds every member, complete or owed, with the host that owes its restart,
+//! and any canary.
 
 use super::complete::{
     DONE, HELD, MOVED, TAKEOVER, apart, gone, membership, owed, read, removal, run, take_over,
@@ -8,7 +9,6 @@ use super::rules::{handoff, logged};
 use super::*;
 use crate::failover::rollout::{Canary, MAX_KEPT};
 
-/// A gate opened anew from `earlier`'s action log, recorded owners and owed members.
 pub(super) fn successor(earlier: &Gate, world: &World) -> Gate {
     let mut gate = Gate::new(bounds());
     let log = earlier.unreleased().copied();
