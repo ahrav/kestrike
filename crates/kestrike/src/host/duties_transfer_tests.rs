@@ -4589,8 +4589,8 @@ struct Succeeded {
     served: Vec<(u8, crate::net::Outcome, Vec<u8>)>,
     exit: Exit,
     /// The checkpoint named by the shard record read that the standby's restart accepted, which its warm load reads
-    /// from; `None` when the owner keeps no such read or its record names no checkpoint.
-    checkpoint: Option<crate::failover::records::NamedCheckpoint>,
+    /// from, with that record's cut; `None` when the owner keeps no such read or its record names no checkpoint.
+    checkpoint: Option<(crate::failover::records::NamedCheckpoint, u64)>,
     /// The simulated device's capture from the successor's restart to `Live`, read at the stage's entry: the layout
     /// the warm load read under, whether the capture overflowed, and the prefix units that its read commands
     /// overlapping the layout's checkpoint-slot area touch, each once, ascending, those outside the area included;
@@ -4649,7 +4649,10 @@ fn succeeded(left: &HeldAtStop, excluding: bool) -> Succeeded {
     let tenure = |mut stage: crate::host::serve::loop_tests::Stage<'_>| {
         let recovery = stage.owner.as_ref().map(|owner| owner.recovery_report());
         let accepted = (stage.owner.as_mut()).and_then(crate::host::serve::named_read);
-        let checkpoint = accepted.and_then(|read| read.value().checkpoint);
+        let checkpoint = accepted.and_then(|read| {
+            let record = read.value();
+            record.checkpoint.map(|named| (named, record.cut))
+        });
         let capture = stage.rounds.control.capture();
         let layout = (stage.owner.as_ref()).and_then(|owner| owner.warm_layout());
         let slot_reads =
@@ -4756,10 +4759,11 @@ fn held_invalidate_cell(
         (true, usize::from(committed), committed),
     )?;
     let own = (left.published).filter(|(named, _)| named.session == left.session);
+    let outgoing = (left.record.checkpoint).map(|named| (named, left.record.cut));
     premise(
         "the record names the checkpoint this tenure's drain published, at the cut the record held on the turn \
          that stopped mutations",
-        (left.record.checkpoint).map(|named| (named, left.record.cut)),
+        outgoing,
         own,
     )?;
     let cut = left.record.cut;
@@ -4777,15 +4781,15 @@ fn held_invalidate_cell(
     )?;
     let warm = after.recovery.warm;
     premise(
-        "the successor stopped at its script's end, its restart accepted a record that names that checkpoint, and \
-         its load reports no failed and no unread unit",
+        "the successor stopped at its script's end, its restart accepted a record that names that checkpoint at \
+         that cut, and its load reports no failed and no unread unit",
         (
             after.exit,
             after.checkpoint,
             warm.failed_units,
             warm.unread_units,
         ),
-        (Exit::Stopped, left.record.checkpoint, 0, 0),
+        (Exit::Stopped, outgoing, 0, 0),
     )?;
     // An attach that began no warm read leaves the reading `None`, which differs from the wanted `Some`, so the
     // premise fails.
