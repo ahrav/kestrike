@@ -244,6 +244,9 @@ pub(crate) struct Gated<'g> {
     /// When `requested` is set, the owner closes request intake, drains pending work, then sets `stop`.
     pub(crate) requested: &'g AtomicBool,
     pub(crate) stop: &'g AtomicBool,
+    /// The unit's live stop: whether a stop of the unit is asked at the call. The tenure's tick copies it into
+    /// `requested`, and a hold of the tenure's watch reads it at its decision, behind that tick.
+    pub(crate) stop_asked: &'g dyn Fn() -> bool,
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
@@ -256,6 +259,15 @@ pub(crate) struct Gated<'g> {
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
     pub(crate) launch: Option<String>,
+}
+
+impl Gated<'_> {
+    /// Whether a stop of the tenure is requested or raised at the call, or the unit's stop is asked.
+    pub(super) fn stopped(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+            || self.stop.load(Ordering::Acquire)
+            || (self.stop_asked)()
+    }
 }
 
 #[derive(Debug)]
@@ -1491,6 +1503,7 @@ where
                 if let Err(why) = serving.turn(&gated, storage, now) {
                     return Some(turned(exit, why));
                 }
+                let stopped = || gated.stopped() || crate::host::serve::ended(owner).is_some();
                 super::instants::turned(|| super::instants::Turn {
                     now_us: now,
                     acts: serving.wire.counts(),
@@ -1498,10 +1511,8 @@ where
                     table_commands: u64::from(owner.report().retained.commands),
                     storage,
                     session: session.1,
-                    stopping: exit.is_some()
-                        || serving.drain.is_some()
-                        || gated.requested.load(Ordering::Acquire)
-                        || gated.stop.load(Ordering::Acquire),
+                    ending: exit.is_some() || serving.drain.is_some(),
+                    stopped: &stopped,
                     dir: &scope.dir,
                     publish: &published,
                 });

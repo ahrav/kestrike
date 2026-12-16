@@ -428,6 +428,7 @@ fn tenure(
         keys: exercise.keys,
         requested: &requested,
         stop: &stop,
+        stop_asked: &Serving::requested,
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
         opened: &opened,
@@ -718,10 +719,12 @@ pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i3
 
 /// `armed` publishes the armed record of the start that just launched, the state directory's last start, where
 /// `crash` names an instant. It is the record's first write: an entry that stands at the record's name stays, and
-/// counts as written only where it reads as the record this start writes.
+/// counts as written only where it reads as the record this start writes. It publishes no record of a stream
+/// outside the domain that [`Given::streams`] holds, the domain [`Armed::read`] reads.
 ///
-/// It exits 0 behind the record and for a start that was given no instant. Where the record is not written it
-/// exits 1 and tells that the owner's unit stays active with its instant, which `stop` or `kill` ends.
+/// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
+/// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or
+/// `kill` ends it.
 pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
     if crash.instant.is_none() {
         return 0;
@@ -733,6 +736,11 @@ pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
         let unstarted = || (ordinal, "the launch left no start record".to_owned());
         let record = record.flatten().ok_or_else(unstarted)?;
         let name = record_name("armed", ordinal);
+        if let Err(why) = crash.streams() {
+            let unwritten =
+                format!("{name} is not written for a stream that no start admits: {why}");
+            return Err((ordinal, unwritten));
+        }
         match state::lodged_first(dir, &name, instants::line(&record).as_bytes()) {
             Ok(()) => Ok(()),
             Err(error) if state::replaced(&error) => match Armed::read(dir, base, ordinal) {
@@ -754,7 +762,7 @@ pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
                 _ => unit_name(base, ordinal),
             };
             told(format_args!(
-                "the owner's unit {unit} stays active with its instant and no armed record: stop or kill ends it"
+                "the armed record of the owner's unit {unit} is not confirmed and this start did not stop the unit: it stays active with its instant until stop or kill ends it"
             ));
             1
         }
