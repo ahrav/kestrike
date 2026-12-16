@@ -106,28 +106,58 @@ fn behind(error: String, cleanup: Result<(), String>) -> String {
     }
 }
 
-pub(super) fn standard_output() -> std::io::Result<impl Write + Send + 'static> {
+pub(super) fn output() -> Result<Threaded<impl Write + Send + 'static>, Unjudged> {
     use std::os::fd::AsFd;
-    let descriptor = std::io::stdout().as_fd().try_clone_to_owned()?;
-    Ok(std::fs::File::from(descriptor))
+    let descriptor = (std::io::stdout().as_fd().try_clone_to_owned())
+        .map_err(|error| Unjudged::Undelivered(format!("standard output: {error}")))?;
+    Ok(Threaded::new(
+        std::fs::File::from(descriptor),
+        SMOKE.patience,
+    ))
 }
 
-pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, Unjudged> {
-    let out = standard_output()
-        .map_err(|error| Unjudged::Undelivered(format!("standard output: {error}")))?;
-    let lock = owner_lock(mappings)?;
-    let host = Host::system();
+pub(super) fn accepted<L: std::borrow::Borrow<OwnerLock>>(
+    host: &Host,
+    locked: impl FnOnce() -> Result<L, String>,
+    open: impl FnOnce(&OwnerLock, Provenance<'_>, Named<'_>, &mut dyn Sink) -> Result<Judged, Unjudged>,
+) -> Result<Judged, Unjudged> {
+    let mut out = output()?;
+    let lock = locked()?;
+    let lock = lock.borrow();
     let Recorded {
         instance,
         boot,
         nvme,
-    } = recorded(&host, &lock)?;
-    let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    } = recorded(host, lock)?;
+    let device = Named::of(&nvme).map_err(|error| format!("mappings: {error:?}"))?;
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
     };
+    open(lock, provenance, device, &mut out)
+}
+
+pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, Unjudged> {
+    let host = Host::system();
+    accepted(
+        &host,
+        || owner_lock(mappings),
+        |lock, provenance, device, out| {
+            opened(&host, lock, provenance, device, allow_no_iommu, out)
+        },
+    )
+}
+
+fn opened(
+    host: &Host,
+    lock: &OwnerLock,
+    provenance: Provenance<'_>,
+    device: Named<'_>,
+    allow_no_iommu: bool,
+    out: &mut dyn Sink,
+) -> Result<Judged, Unjudged> {
+    let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
+    let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
     let arena = arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
     let env = match Environment::initialize(&EnvConfig {
@@ -151,16 +181,7 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
             return Err(torn_behind(format!("registration: {error:?}"), env, arena).into());
         }
     };
-    let mut out = Threaded::new(out, SMOKE.patience);
-    let stepped = step::<Spdk>(
-        &host,
-        &lock,
-        registration,
-        provenance,
-        &nvme,
-        limits,
-        &mut out,
-    )?;
+    let stepped = step::<Spdk>(host, lock, registration, provenance, device, limits, out)?;
     concluded(stepped, |watchdog| env.finish(watchdog), || release(arena))
 }
 
@@ -253,30 +274,33 @@ pub(super) fn step<N: Native>(
     lock: &OwnerLock,
     mut registration: ArenaRegistration<'_>,
     provenance: Provenance<'_>,
-    nvme: &NvmeBinding,
+    device: Named<'_>,
     limits: ReservationLimits,
     out: &mut dyn Sink,
 ) -> Result<Stepped, Unjudged> {
-    let device = if Serving::requested() {
+    let attached = if Serving::requested() {
         Err(STOPPED.to_owned())
     } else {
-        Named::of(nvme).map_err(|error| format!("mappings: {error:?}"))
-    };
-    let attached = device.map(|device| {
         let entry = device.entry();
-        let attached = attach::<N>(host, lock, &mut registration, provenance, entry, limits);
-        (device, attached)
-    });
+        Ok(attach::<N>(
+            host,
+            lock,
+            &mut registration,
+            provenance,
+            entry,
+            limits,
+        ))
+    };
     let (judged, printed) = match &attached {
         Err(unstarted) => (Judged::Refused, Err(Unjudged::Error(unstarted.clone()))),
         Ok(_) if Serving::requested() => (Judged::Refused, Err(STOPPED.into())),
-        Ok((device, attached)) => {
+        Ok(attached) => {
             let attached = attached.as_ref().map(Inspected::acceptance);
-            reported(out, provenance, *device, attached)
+            reported(out, provenance, device, attached)
         }
     };
     let watchdog = match attached {
-        Ok((_, Ok(disk))) => disk
+        Ok(Ok(disk)) => disk
             .stop(registration, SMOKE.patience)
             .map_err(|error| joined(&printed, error)),
         _ => unregistered_behind(registration, &printed),

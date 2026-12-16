@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, STOPPED, Sink, Stepped, Threaded, UNREAD, Unjudged, attach, concluded,
-    exit_status, limits, printed, reported, standard_output, step,
+    CHANGED, Judged, STOPPED, Sink, Stepped, Threaded, UNREAD, Unjudged, accepted, attach,
+    concluded, exit_status, limits, printed, reported, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
+use crate::bind::{DeviceKind, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, Watchdog, registration_tests};
@@ -189,7 +189,7 @@ fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOn
         &setup.lock,
         registration,
         provenance,
-        &nvme,
+        Named::of(&nvme).unwrap(),
         limits().unwrap(),
         out,
     )
@@ -866,7 +866,7 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     &setup.lock,
                     registration,
                     provenance,
-                    mappings.nvme.as_ref().unwrap(),
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                     limits().unwrap(),
                     out,
                 );
@@ -1148,12 +1148,12 @@ fn a_refused_queue_pair_prints_the_record_then_the_device_line_with_its_code() {
 }
 
 #[test]
-fn a_mappings_field_outside_the_device_line_s_rule_ends_the_step_with_status_2_ahead_of_the_attach()
-{
+fn a_mappings_field_outside_the_device_line_s_rule_ends_the_mode_with_status_2_ahead_of_every_native_step()
+ {
     child(
-        "a_mappings_field_outside_the_device_line_s_rule_ends_the_step_with_status_2_ahead_of_the_attach",
+        "a_mappings_field_outside_the_device_line_s_rule_ends_the_mode_with_status_2_ahead_of_every_native_step",
         || {
-            let fields: [(&str, Differ); 4] = [
+            let fields: [(&str, Differ); 5] = [
                 ("nvme.volume", |nvme| {
                     nvme.volume = "vol-1 verdict accepted".to_owned();
                 }),
@@ -1163,32 +1163,50 @@ fn a_mappings_field_outside_the_device_line_s_rule_ends_the_step_with_status_2_a
                 ("nvme.volume", |nvme| {
                     nvme.volume = "vol-0123456789abcdef01".to_owned();
                 }),
+                ("nvme.volume", |nvme| {
+                    nvme.volume = "vol-0123456789ABCDEF0".to_owned();
+                }),
                 ("nvme.serial", |nvme| {
                     nvme.serial = "vol0123456789abcdef01".to_owned();
                 }),
             ];
+            let unprinted =
+                crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-entry", 0o700);
+            let said = std::fs::File::create(unprinted.join("out")).unwrap();
             for (function, (field, change)) in fields.into_iter().enumerate() {
                 let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:18.{function}"));
                 let mut file = setup.lock.mappings().unwrap();
                 change(file.nvme.as_mut().unwrap());
                 file.write(&setup.state.join("mappings")).unwrap();
-                let Recorded {
-                    instance,
-                    boot,
-                    nvme,
-                } = recorded(setup.host(), &setup.lock).unwrap();
-                assert_eq!(Some(&nvme), file.nvme.as_ref(), "{field}: the checked read");
-                let provenance = Provenance {
-                    instance: &instance,
-                    boot: &boot,
-                };
-                let (out, ended) = stepping(&setup, provenance, &nvme);
-                assert!(out.is_empty(), "{field}: the step printed {out:?}");
-                assert!(calls().is_empty(), "{field}: {:?}", calls());
-                assert_eq!(ended.judged, Judged::Refused, "{field}");
-                assert_eq!(ended.log, TORN, "{field}");
+                let read = recorded(setup.host(), &setup.lock).unwrap();
                 assert_eq!(
-                    exit_status(ended.outcome),
+                    Some(&read.nvme),
+                    file.nvme.as_ref(),
+                    "{field}: the checked read"
+                );
+                let mut opened = false;
+                let outcome = on_standard_output(Some(&said), || {
+                    accepted(
+                        setup.host(),
+                        || Ok::<_, String>(&setup.lock),
+                        |_, _, _, _| {
+                            opened = true;
+                            Ok(Judged::Accepted)
+                        },
+                    )
+                });
+                assert!(
+                    !opened,
+                    "{field}: the mode went on to the part that holds its native steps"
+                );
+                assert!(calls().is_empty(), "{field}: {:?}", calls());
+                assert_eq!(
+                    std::fs::read(unprinted.join("out")).unwrap(),
+                    b"",
+                    "{field}: the mode printed a report"
+                );
+                assert_eq!(
+                    exit_status(outcome),
                     (
                         2,
                         Some(format!("kestrike-soak: mappings: Format({field:?})"))
@@ -1196,6 +1214,28 @@ fn a_mappings_field_outside_the_device_line_s_rule_ends_the_step_with_status_2_a
                     "{field}"
                 );
             }
+            std::fs::remove_file(unprinted.join("out")).unwrap();
+            std::fs::remove_dir(&unprinted).unwrap();
+            let setup = recorded_attach(1, Live::Recorded, "0000:5c:18.7");
+            let file = setup.lock.mappings().unwrap();
+            let outcome = accepted(
+                setup.host(),
+                || Ok::<_, String>(&setup.lock),
+                |lock, provenance, device, _| {
+                    assert!(std::ptr::eq(lock, &raw const setup.lock));
+                    assert_eq!(Some(device.entry()), file.nvme.as_ref());
+                    assert_eq!(
+                        (provenance.instance, provenance.boot),
+                        (file.instance.as_str(), file.boot.as_str())
+                    );
+                    Ok(Judged::Accepted)
+                },
+            );
+            assert_eq!(
+                outcome,
+                Ok(Judged::Accepted),
+                "an entry inside the rule reaches the open with the checked read"
+            );
         },
     );
 }
@@ -1275,23 +1315,106 @@ fn on_standard_output<R>(target: Option<&std::fs::File>, body: impl FnOnce() -> 
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+#[derive(Clone, Copy)]
+enum Behind<'f> {
+    Kept,
+    Closed,
+    Moved(&'f std::fs::File),
+}
+
+fn scripted(
+    host: &Host,
+    log: &RefCell<Vec<String>>,
+    lock: &OwnerLock,
+    provenance: Provenance<'_>,
+    device: Named<'_>,
+    out: &mut dyn Sink,
+) -> Result<Judged, Unjudged> {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let registration = registration_tests::registered(&env, &arena);
+    let stepped = step::<Scripted>(
+        host,
+        lock,
+        registration,
+        provenance,
+        device,
+        limits().unwrap(),
+        out,
+    )?;
+    concluded(stepped, finishing(env, log), releasing(arena, log))
+}
+
+fn mode(
+    setup: &crate::bind::authority_tests::Setup,
+    log: &RefCell<Vec<String>>,
+    behind: Behind<'_>,
+) -> Result<Judged, Unjudged> {
+    accepted(
+        setup.host(),
+        || Ok::<_, String>(&setup.lock),
+        |lock, provenance, device, out| {
+            let mut open = || scripted(setup.host(), log, lock, provenance, device, out);
+            match behind {
+                Behind::Kept => open(),
+                Behind::Closed => on_standard_output(None, open),
+                Behind::Moved(target) => on_standard_output(Some(target), open),
+            }
+        },
+    )
+}
+
+fn stopped_and_torn(log: &RefCell<Vec<String>>, case: &str) {
+    assert_eq!(calls().last(), Some(&Call::Detach), "{case}: {:?}", calls());
+    assert_eq!(log.take(), TORN, "{case}");
+}
+
 #[test]
 fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
     child(
         "the_mode_s_standard_output_returns_each_error_of_descriptor_1",
         || {
             use std::io::Write;
-            let patience = Duration::from_secs(20);
+            let base = owner_lock_scratch("closed-output");
+            let state = state_dir(&base, 0o700);
+            let unduplicated = on_standard_output(None, || {
+                super::acceptance::device_acceptance(&state.join("mappings"), false)
+            });
+            let line = "standard output: Bad file descriptor (os error 9)";
+            assert_eq!(
+                unduplicated,
+                undelivered(line),
+                "a descriptor 1 that cannot be duplicated gives the mode the duplication's error"
+            );
+            assert_eq!(
+                exit_status(unduplicated),
+                (3, Some(format!("kestrike-soak: {line}")))
+            );
+            assert_eq!(
+                entries(&state),
+                ["mappings"],
+                "the mode ended ahead of the owner lock"
+            );
+            drop(super::bound::owner_lock(&state.join("mappings")).unwrap());
+            assert_eq!(
+                entries(&state),
+                ["bind.lock", "mappings"],
+                "the state directory admits an owner lock"
+            );
+            std::fs::remove_dir_all(&base).unwrap();
+
+            let log = RefCell::new(Vec::new());
             let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-output", 0o700);
-            let file = std::fs::File::create(dir.join("out")).unwrap();
-            let unwritable = std::fs::File::open(dir.join("out")).unwrap();
+            let create = |name: &str| std::fs::File::create(dir.join(name)).unwrap();
+            let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+            drop(create("unwritable"));
+            let unwritable = std::fs::File::open(dir.join("unwritable")).unwrap();
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1a.0");
             let (handle, refused) = on_standard_output(Some(&unwritable), || {
                 let mut handle = std::io::stdout();
                 let written = handle.write_all(b"record\n").and_then(|()| handle.flush());
-                let mut out = Threaded::new(standard_output().unwrap(), patience);
                 (
                     written.map_err(|error| error.kind()),
-                    printed(&mut out, &"record"),
+                    mode(&setup, &log, Behind::Kept),
                 )
             });
             assert_eq!(
@@ -1299,47 +1422,52 @@ fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
                 Ok(()),
                 "the premise: the standard handle reads a write that a descriptor 1 open for reading alone refuses as written"
             );
-            let line = "standard output: Bad file descriptor (os error 9)";
             assert_eq!(refused, undelivered(line));
+            stopped_and_torn(&log, "read-only");
             assert_eq!(
-                exit_status(refused.map(|()| Judged::Accepted)),
+                exit_status(refused),
                 (3, Some(format!("kestrike-soak: {line}")))
             );
-            let duplicate = on_standard_output(None, || standard_output().map(|_| ()));
-            assert_eq!(
-                duplicate.map_err(|error| error.raw_os_error()),
-                Err(Some(libc::EBADF)),
-                "a descriptor 1 that cannot be duplicated gives the mode the duplication's error"
-            );
+            assert_eq!(read("unwritable"), "");
+
             let full = std::fs::OpenOptions::new()
                 .write(true)
                 .open("/dev/full")
                 .unwrap();
-            let refused = on_standard_output(Some(&full), || {
-                let mut out = Threaded::new(standard_output().unwrap(), patience);
-                printed(&mut out, &"record")
-            });
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1a.1");
+            let refused = on_standard_output(Some(&full), || mode(&setup, &log, Behind::Kept));
             let line = "standard output: No space left on device (os error 28)";
             assert_eq!(refused, undelivered(line));
+            stopped_and_torn(&log, "full");
             assert_eq!(
-                exit_status(refused.map(|()| Judged::Accepted)),
+                exit_status(refused),
                 (3, Some(format!("kestrike-soak: {line}")))
             );
-            let delivered = on_standard_output(Some(&file), || {
-                let duplicate = standard_output().unwrap();
-                // SAFETY: The case reserves descriptor 1, and `on_standard_output` restores it after `body` returns or unwinds.
-                assert_eq!(unsafe { libc::close(1) }, 0);
-                let mut out = Threaded::new(duplicate, patience);
-                printed(&mut out, &"record")
-            });
-            assert_eq!(delivered, Ok(()));
-            assert_eq!(
-                std::fs::read(dir.join("out")).unwrap(),
-                b"record\n",
-                "the duplicate delivers the record once descriptor 1 is closed behind it"
-            );
-            std::fs::remove_file(dir.join("out")).unwrap();
-            std::fs::remove_dir(&dir).unwrap();
+
+            let second = create("second");
+            for (function, case, behind) in [
+                (2, "moved", Behind::Moved(&second)),
+                (3, "closed", Behind::Closed),
+            ] {
+                let bdf = format!("0000:5c:1a.{function}");
+                let setup = recorded_attach(0, Live::Recorded, &bdf);
+                let first = create(case);
+                let delivered = on_standard_output(Some(&first), || mode(&setup, &log, behind));
+                assert_eq!(delivered, Ok(Judged::Accepted), "{case}");
+                stopped_and_torn(&log, case);
+                assert_eq!(exit_status(delivered), (0, None), "{case}");
+                assert_eq!(
+                    read(case),
+                    accepted_ebs(&bdf),
+                    "{case}: the duplicate taken at the mode's start holds one whole report"
+                );
+                assert_eq!(
+                    read("second"),
+                    "",
+                    "{case}: the file placed on descriptor 1 behind the duplicate"
+                );
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
         },
     );
 }
@@ -1503,7 +1631,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 &setup.lock,
                 registration,
                 provenance,
-                mappings.nvme.as_ref().unwrap(),
+                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                 limits().unwrap(),
                 &mut Closed,
             );
@@ -1563,7 +1691,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     &setup.lock,
                     registration,
                     provenance,
-                    mappings.nvme.as_ref().unwrap(),
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                     limits().unwrap(),
                     &mut Shared(out),
                 ));
@@ -1761,7 +1889,7 @@ fn stepping(
         &setup.lock,
         registration,
         provenance,
-        checked,
+        Named::of(checked).unwrap(),
         limits().unwrap(),
         &mut out,
     )
@@ -2650,7 +2778,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 &setup.lock,
                 registration,
                 provenance,
-                mappings.nvme.as_ref().unwrap(),
+                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                 limits().unwrap(),
                 &mut out,
             );
