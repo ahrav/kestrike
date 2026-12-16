@@ -397,10 +397,7 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert_eq!(
         report.failures,
-        [
-            "fixture.rs:3:1: opaque macro_rules can declare rule constant RULE_TEXT",
-            "fixture.rs:5:7: opaque macro definition can declare rule constant RULE_TEXT"
-        ]
+        ["fixture.rs:8:1: a macro's input declares the rule constant"]
     );
     for source in [
         "fn caller() {\n{\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n}\n{\nconst RULE_TEXT: &str = \"inner\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
@@ -410,6 +407,170 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
         let report = scan(&[("fixture.rs", &source)], false);
         assert_eq!(report.rules, [String::from("inner")].into(), "{source}");
         assert!(report.failures.is_empty(), "{source}: {report:?}");
+    }
+}
+
+/// The scanner rejects a rule constant when a nested block, nested function, or inline module
+/// invokes an enclosing macro that can declare the constant.
+#[test]
+fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
+    let scan = |source: &str| {
+        let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
+        ast_fixture(&[("fixture.rs", &source)], false).scan()
+    };
+    for (source, failure) in [
+        (
+            "fn caller() {\ndefine!(hide, R);\nconst R: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, R);\n}\n}",
+            "7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst R: &str = \"inner\";\ndefine!(hide, R);\n{\nhide!();\nFailure::Violation(0, R);\n}\n}",
+            "7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { declare!(rule_text); }; }\nconst rule_text: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, rule_text);\n}\n}",
+            "7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst rule_text: &str = \"inner\";\nmacro_rules! hide { () => { declare!(rule_text); }; }\n{\nhide!();\nFailure::Violation(0, rule_text);\n}\n}",
+            "7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\ndefine!(hide, RULE_TEXT);\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\ndefine!(hide, RULE_TEXT);\nfn inner() {\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\ndefine!(hide, RULE_TEXT);\nmod inner {\nfn run() {\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
+            "8:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nlet rule = \"old\";\n{\nhide!();\nViolation { rule };\n}\n}",
+            "7:13: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nfn inner(rule: &str) {\n{\nhide!();\nViolation { rule };\n}\n}\ninner(\"old\");\n}",
+            "7:13: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nlet send = |rule: &str| {\n{\nhide!();\nViolation { rule };\n}\n};\nsend(\"old\");\n}",
+            "7:13: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const send: fn(&str) = other; }; }\nlet send = |rule: &str| Violation { rule };\n{\nhide!();\nsend(\"old\");\n}\n}",
+            "4:37: send can be reassigned",
+        ),
+    ] {
+        let report = scan(source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(
+            report.failures,
+            [format!("fixture.rs:{failure}")],
+            "{source}"
+        );
+    }
+    let report = scan(
+        "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\ndefine!(hide, RULE_TEXT);\n{\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+    );
+    assert_eq!(report.rules, [String::from("inner")].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+/// The scanner refuses `RULE_TEXT` in an inline module where a macro can declare it, when a
+/// same-named inline module of another block declares it.
+#[test]
+fn twin_inline_modules_keep_a_macro_constant_in_the_ranking() {
+    let twin = "fn second() {\nmod inner {\nconst RULE_TEXT: &str = \"twin\";\n}\n}";
+    for (first, failures) in [
+        (
+            "fn first() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nmod inner {\nconst RULE_TEXT: &str = \"inner\";\nfn run() {\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
+            &[
+                "fixture.rs:2:1: opaque macro_rules can declare rule constant RULE_TEXT",
+                "fixture.rs:4:7: opaque macro definition can declare rule constant RULE_TEXT",
+            ][..],
+        ),
+        (
+            "fn first() {\nmod inner {\nwrap! { const RULE_TEXT: &str = \"hidden\"; }\nfn run() {\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
+            &["fixture.rs:3:15: opaque wrap can declare rule constant RULE_TEXT"][..],
+        ),
+        (
+            "fn first() {\nmod inner {\nwrap!(Kind, const RULE_TEXT: &str = \"hidden\");\nfn run() {\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
+            &["fixture.rs:3:1: opaque wrap can declare rule constant RULE_TEXT"][..],
+        ),
+    ] {
+        let source = format!("{first}\n{twin}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{first}: {report:?}");
+        assert_eq!(report.failures, failures, "{first}");
+    }
+}
+
+/// In either file order, the scanner rejects the `Failure::Violation` rule in `inner.rs` when
+/// `inner` invokes an enclosing block macro that can declare `RULE_TEXT`.
+#[test]
+fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
+    let guarded = "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n#[path = \"inner.rs\"]\nmod inner;\n}";
+    for (child, failure) in [
+        (
+            "const RULE_TEXT: &str = \"inner\";\nfn run() {\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}",
+            "inner.rs:4:1",
+        ),
+        (
+            "fn run() {\nconst RULE_TEXT: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "inner.rs:5:1",
+        ),
+    ] {
+        for files in [
+            [("lib.rs", guarded), ("inner.rs", child)],
+            [("inner.rs", child), ("lib.rs", guarded)],
+        ] {
+            let report = ast_fixture(&files, false).scan();
+            assert!(report.rules.is_empty(), "{child}: {report:?}");
+            assert_eq!(
+                report.failures,
+                [format!(
+                    "{failure}: an enclosing block's macro can declare constants of this module"
+                )],
+                "{child}"
+            );
+        }
+    }
+    let top = "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n}\n#[path = \"inner.rs\"]\nmod inner;";
+    let child =
+        "const RULE_TEXT: &str = \"inner\";\nfn run() {\nFailure::Violation(0, RULE_TEXT);\n}";
+    let report = ast_fixture(&[("lib.rs", top), ("inner.rs", child)], false).scan();
+    assert_eq!(report.rules, [String::from("inner")].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+/// The scanner reports a failure when a block macro can declare a constant named `send` and the
+/// block references `send`. The scanner attributes `send("kept")` outside the block to the
+/// module helper.
+#[test]
+fn a_block_macro_item_named_for_a_module_helper_fails_the_scan() {
+    let send = "fn send(rule: &str) { Failure::Violation(0, rule); }";
+    for block in [
+        "wrap! { const send: u8 = 0; }\nsend(\"hidden call\");",
+        "wrap! { const send: u8 = 0; }\ntake(send);",
+        "wrap! { const send: u8 = 0; }\nfn inner() {\nsend(\"nested call\");\n}",
+    ] {
+        let source = format!("{send}\npub fn run() {{\nsend(\"kept\");\n{{\n{block}\n}}\n}}");
+        for prune in [false, true] {
+            let report = ast_fixture(&[("fixture.rs", &source)], prune).scan();
+            assert_eq!(
+                report.rules,
+                [String::from("kept")].into(),
+                "{block}: {prune}"
+            );
+            assert_eq!(
+                report.failures,
+                ["fixture.rs:4:1: opaque block macro can call helper send"],
+                "{block}"
+            );
+        }
     }
 }
 

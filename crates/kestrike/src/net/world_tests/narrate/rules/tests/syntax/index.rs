@@ -122,6 +122,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             owners: vec![Owner::default()],
             functions: Vec::new(),
             modules: Vec::new(),
+            guarded: Vec::new(),
         },
         owner: 0,
         function: None,
@@ -415,6 +416,10 @@ impl<'ast> Visit<'ast> for Index {
             self.scopes = scopes;
             self.inline.pop();
         } else {
+            if self.macro_defined.iter().any(|names| !names.is_empty()) {
+                let module = format!("{}{}/", self.inline_name(), part.name);
+                self.file.guarded.push(module);
+            }
             self.file.modules.push(modules::Declaration {
                 inline: self.inline.clone(),
                 external: part,
@@ -618,8 +623,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_block(&mut self, block: &'ast Block) {
         self.scopes.push(BTreeMap::new());
-        let mut declared = BTreeSet::new();
-        let mut defined = BTreeSet::new();
+        // Items bind before macros are read, since a block's items are in scope for the whole block.
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) if self.active(&item.attrs) => {
@@ -639,10 +643,19 @@ impl<'ast> Visit<'ast> for Index {
                     self.block_functions.insert(offset, id);
                     self.bind(&item.sig.ident, Binding::Callable(id, Callee::Item));
                 }
+                _ => {}
+            }
+        }
+        let mut declared = BTreeSet::new();
+        let mut defined = BTreeSet::new();
+        let mut invokes = false;
+        for stmt in &block.stmts {
+            match stmt {
                 Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
                     defined.extend(self.macro_constants(&node.mac.tokens));
                 }
                 Stmt::Macro(node) if self.active(&node.attrs) => {
+                    invokes = true;
                     let names = self.macro_constants(&node.mac.tokens);
                     if token_names(&node.mac.tokens)
                         .iter()
@@ -656,16 +669,32 @@ impl<'ast> Visit<'ast> for Index {
                 _ => {}
             }
         }
-        let hidden: Vec<usize> = declared
-            .iter()
-            .chain(&defined)
-            .filter_map(|name| match self.lookup(name) {
-                Some(&Binding::Callable(id, _)) => Some(id),
-                Some(Binding::Rule(..)) | None => None,
-            })
-            .collect();
+        // A statement macro can introduce item names tracked in `macro_defined` from enclosing scopes.
+        if invokes {
+            declared.extend(self.macro_defined.iter().flatten().cloned());
+        }
+        let mut hidden = Vec::new();
+        let mut unbound = BTreeSet::new();
+        for name in declared.iter().chain(&defined) {
+            match self.lookup(name) {
+                Some(&Binding::Callable(id, _)) => hidden.push(id),
+                Some(Binding::Rule(..)) => {}
+                None => {
+                    unbound.insert(name.clone());
+                }
+            }
+        }
         for id in hidden {
             self.mark_reassigned(id);
+        }
+        if !unbound.is_empty() {
+            let event = Event::Opaque {
+                name: "block macro".to_owned(),
+                words: unbound,
+                constants: BTreeSet::new(),
+                sink: false,
+            };
+            self.push(block.brace_token.span.open(), event);
         }
         let unknown = || Binding::item(Value::Unknown(MACRO_CONSTANT));
         if let Some(scope) = self.scopes.last_mut() {

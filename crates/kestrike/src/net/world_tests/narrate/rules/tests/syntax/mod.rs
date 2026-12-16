@@ -141,6 +141,7 @@ struct File {
     owners: Vec<Owner>,
     functions: Vec<Function>,
     modules: Vec<modules::Declaration>,
+    guarded: Vec<String>,
 }
 
 pub(super) fn read() -> Vec<(String, String)> {

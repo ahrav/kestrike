@@ -22,6 +22,7 @@ pub(in super::super) struct Corpus {
     pub(in super::super) modules: BTreeMap<String, String>,
     pruned: Vec<Vec<bool>>,
     module_errors: Vec<String>,
+    guarded: Vec<String>,
 }
 
 impl Corpus {
@@ -37,6 +38,15 @@ impl Corpus {
                 .map(|file| (file.path.as_str(), file.modules.as_slice())),
             &mut module_errors,
         );
+        let guarded = files
+            .iter()
+            .flat_map(|file| {
+                let group = &modules[&file.path];
+                file.guarded
+                    .iter()
+                    .map(move |module| format!("{group}{module}"))
+            })
+            .collect();
         let mut corpus = Self {
             pruned: files
                 .iter()
@@ -45,6 +55,7 @@ impl Corpus {
             files,
             modules,
             module_errors,
+            guarded,
         };
         if prune {
             corpus.prune();
@@ -54,6 +65,11 @@ impl Corpus {
 
     fn group(&self, file: usize, inline: &str) -> String {
         format!("{}{inline}", self.modules[&self.files[file].path])
+    }
+
+    fn guarded(&self, file: usize) -> bool {
+        let group = &self.modules[&self.files[file].path];
+        self.guarded.iter().any(|module| group.starts_with(module))
     }
 
     fn prune(&mut self) {
@@ -190,6 +206,8 @@ impl Corpus {
 
 type Helper = (usize, usize, usize);
 
+const GUARDED: &str = "an enclosing block's macro can declare constants of this module";
+
 struct Solver<'a> {
     corpus: &'a Corpus,
     report: Report,
@@ -242,6 +260,9 @@ impl<'a> Solver<'a> {
     }
 
     fn resolve(&mut self, file: usize, site: &Site, value: &Value) {
+        if self.corpus.guarded(file) {
+            return self.error(file, site, GUARDED);
+        }
         let mut pending = vec![value];
         let mut seen = BTreeSet::new();
         while let Some(value) = pending.pop() {
@@ -299,7 +320,15 @@ impl<'a> Solver<'a> {
         }
         matches.sort_unstable_by_key(|(rank, _)| *rank);
         let here = (0, false);
-        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
+        // Inline modules of one name in different blocks share a group, so a possible
+        // declaration in an inline module of this file and group ties with a twin's constant.
+        let twin = hidden.iter().any(|(other, at, _)| {
+            *other == file
+                && !at.inline.is_empty()
+                && self.corpus.group(*other, &at.inline) == group
+        });
+        let selected_here = !twin
+            && matches.first().is_some_and(|(rank, _)| *rank == here)
             && matches.get(1).is_none_or(|(rank, _)| *rank != here);
         if !selected_here && !hidden.is_empty() {
             for (other, at, macro_name) in hidden {
