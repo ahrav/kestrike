@@ -20,11 +20,7 @@ pub(super) enum Rooting {
     First,
     /// The crate's binary root: the target's one table names `src/main.rs`.
     Binary,
-    /// A `[[test]]` table named `<target>` selects `Tests` when its path is `tests/<target>.rs`,
-    /// either explicitly or by default. For an undeclared target, enabled automatic discovery
-    /// selects `Tests` when `tests/<target>.rs` exists.
     Tests,
-    /// `Elsewhere` stores the path exactly as the target's single manifest table specifies it.
     Elsewhere(String),
     /// `Unbuilt` means the named test target at `tests/<target>.rs` falls outside the set the
     /// manifest builds.
@@ -142,11 +138,22 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
             Fault::new("RuntimeError", words)
         })?
         .map_err(|words| Fault::new("ValueError", text!(spelled(&manifest), ": ", words)))?;
-    let flat = package.join("tests").join(format!("{target}.rs"));
+    let inferred = || -> Result<Rooting, Fault> {
+        let tests = package.join("tests");
+        let flat = ownership::is_file(&tests.join(format!("{target}.rs")))?;
+        let nested = ownership::is_file(&tests.join(target).join("main.rs"))?;
+        Ok(match (flat, nested) {
+            (true, false) => Rooting::Tests,
+            (false, true) => Rooting::Elsewhere(format!("tests/{target}/main.rs")),
+            (true, true) => Rooting::Unread(format!(
+                "leaves {target} to tests/{target}.rs and tests/{target}/main.rs, which both stand"
+            )),
+            (false, false) => Rooting::Unbuilt,
+        })
+    };
     Ok(match declared.tables.as_slice() {
-        [] if declared.automatic && ownership::is_file(&flat)? => Rooting::Tests,
-        [] => Rooting::Unbuilt,
-        [Declaration::Inferred] => Rooting::Tests,
+        [] if !declared.automatic => Rooting::Unbuilt,
+        [] | [Declaration::Inferred] => inferred()?,
         [Declaration::At(path, test)] => rooted_at(path, *test, target),
         [Declaration::Untyped] => Rooting::Unread(format!(
             "gives the target {target} a path that is no string"

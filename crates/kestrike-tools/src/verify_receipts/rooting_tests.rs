@@ -225,3 +225,30 @@ fn a_manifest_that_is_no_package_s_declaration_is_a_fault() {
     let fault = rooting(&scratch.0, "absent", "probe").unwrap_err();
     assert_eq!(fault.class(), "FileNotFoundError");
 }
+
+#[test]
+fn an_inferred_root_is_the_flat_file_where_it_stands_alone() {
+    let pathless = format!("{CLOSED}\n[[test]]\nname = \"probe\"\n");
+    let explicit = format!("{CLOSED}{}", table("test", "\"tests/probe.rs\""));
+    let nested: &[&str] = &["tests/probe/main.rs"];
+    let both: &[&str] = &["tests/probe.rs", "tests/probe/main.rs"];
+    let twice = unread("leaves probe to tests/probe.rs and tests/probe/main.rs, which both stand");
+    let rows = [
+        (OPEN, nested, elsewhere("tests/probe/main.rs")),
+        (pathless.as_str(), nested, elsewhere("tests/probe/main.rs")),
+        (OPEN, both, twice.clone()),
+        (pathless.as_str(), both, twice),
+        (pathless.as_str(), FLAT, Rooting::Tests),
+        (pathless.as_str(), &[][..], Rooting::Unbuilt),
+        (CLOSED, nested, Rooting::Unbuilt),
+        (CLOSED, both, Rooting::Unbuilt),
+        (explicit.as_str(), both, Rooting::Tests),
+    ];
+    for (manifest, files, expected) in rows {
+        assert_eq!(
+            rooted(manifest, files),
+            Ok(expected),
+            "{manifest} {files:?}"
+        );
+    }
+}

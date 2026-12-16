@@ -1213,6 +1213,34 @@ fn a_manifest_the_reader_cannot_read_as_a_package_ends_the_judgment() {
     }
 }
 
+#[test]
+fn a_root_cargo_infers_at_the_nested_file_is_refused_with_that_file_s_path() {
+    let open = "[package]\nname = \"far\"\n";
+    let pathless = "[package]\nname = \"far\"\nautotests = false\n\n[[test]]\nname = \"probe\"\n";
+    let (flat, nested) = (declaring("flat"), declaring("nested"));
+    let elsewhere = unrooted(
+        "probe",
+        "roots probe at tests/probe/main.rs, and a cited test is read from tests/probe.rs alone",
+    );
+    let both = unrooted(
+        "probe",
+        "leaves probe to tests/probe.rs and tests/probe/main.rs, which both stand",
+    );
+    for manifest in [open, pathless] {
+        let files = [
+            ("Cargo.toml", manifest),
+            ("tests/probe/main.rs", nested.as_str()),
+        ];
+        assert_eq!(far("probe", &files, "nested"), elsewhere, "{manifest}");
+        let files = [files[0], files[1], ("tests/probe.rs", flat.as_str())];
+        for call in ["flat", "nested"] {
+            assert_eq!(far("probe", &files, call), both, "{manifest} {call}");
+        }
+        let files = [files[0], files[2]];
+        assert_eq!(far("probe", &files, "flat"), Ok(Vec::new()), "{manifest}");
+    }
+}
+
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
 /// test is a test of the library of `duo` with the control's text, no other list names it, and a
