@@ -63,8 +63,9 @@ use kestrike_tools::judges::digest;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::chaos_run_scenario::NAME;
 
-use super::command::{ENVIRONMENT, TOOLS, judges_named, launcher, named};
+use super::command::{ENVIRONMENT, TOOLS, displaced, judges_named, launcher, named};
 use super::judges::now;
+use super::roots::{CAPTURED, Capture, read};
 use super::support::{
     Document, Outcome, Part, Snapshot, Tree, array, document, items_of, object, snapshot, string,
     text_of, with_exit, with_text,
@@ -673,7 +674,8 @@ struct Sends {
 fn tool(tree: &Tree, row: &Object, places: &Places, stand_ins: &Path, sends: &Sends) -> Ran {
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = beside(tree);
-    let ((out, stdout), (err, stderr)) = (stream(kept, "stdout"), stream(kept, "stderr"));
+    let ((stdout, out), (stderr, err)) =
+        (Capture::made(kept, "stdout"), Capture::made(kept, "stderr"));
     let mut environ = environment(tree, row, places);
     let path = environ.iter_mut().find(|(name, _)| name == "PATH");
     let (_, path) = path.expect("the recorder names a search path");
@@ -702,8 +704,8 @@ fn tool(tree: &Tree, row: &Object, places: &Places, stand_ins: &Path, sends: &Se
     };
     Ran {
         outcome: Outcome {
-            stdout: fs::read(out).expect("standard output reads"),
-            stderr: fs::read(err).expect("standard error reads"),
+            stdout: read(Some(&out)),
+            stderr: read(Some(&err)),
             exit: code.unwrap_or(u8::MAX),
         },
         sent,
@@ -734,7 +736,8 @@ fn words(place: &Path, name: &str) -> Vec<OsString> {
 /// of `sends` to the started process.
 fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
     let kept = beside(tree);
-    let ((out, stdout), (err, stderr)) = (stream(kept, "stdout"), stream(kept, "stderr"));
+    let ((stdout, out), (stderr, err)) =
+        (Capture::made(kept, "stdout"), Capture::made(kept, "stderr"));
     let mut numbers = vec![FILE_SIZE.to_owned()];
     numbers.extend(ignored(row));
     let own = std::env::current_exe().expect("the test executable");
@@ -765,10 +768,14 @@ fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
     }
     let child = started(&mut command, "the row's process");
     let (status, sent) = waited(child, text_of(row, "id"), &sends.stops, sends.limit);
-    let said = fs::read_to_string(out).unwrap_or_default();
+    let text = |capture: &Capture| match capture.read(CAPTURED) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(fault) => fault,
+    };
+    let said = text(&out);
     let mut faults = Vec::new();
     if !status.success() || !said.contains("test result: ok. 1 passed") || !token.taken() {
-        let more = fs::read_to_string(err).unwrap_or_default();
+        let more = text(&err);
         faults.push(format!(
             "start: the row's process ended by {status}: {said}{more}"
         ));
@@ -1375,5 +1382,29 @@ fn an_altered_signal_grace_or_survivor_makes_the_replay_of_a_campaign_that_ignor
     assert_eq!(
         found(&fewer),
         ["signal: the run took 3 of the row's 2 signals"]
+    );
+}
+
+#[test]
+fn the_launcher_s_start_gives_what_its_streams_took_where_another_file_takes_their_names() {
+    let (document, _) = document(FILE);
+    let row = document.rows().next().expect("the file holds a row");
+    let tree = Tree::build(&document, row);
+    let kept = beside(&tree);
+    displaced(&tree, "..");
+    let places = Places {
+        cgroup: kept.join("cgroup"),
+        runtime: kept.join("runtime"),
+    };
+    let sends = Sends {
+        stops: Vec::new(),
+        limit: LIMIT,
+    };
+    let ran = tool(&tree, row, &places, &kept.join("launch"), &sends);
+    assert_eq!((ran.faults, ran.sent), (Vec::new(), 0));
+    let outcome = ran.outcome;
+    assert_eq!(
+        (outcome.stdout, outcome.stderr, outcome.exit),
+        (b"out held\n".to_vec(), b"err held\n".to_vec(), 7)
     );
 }

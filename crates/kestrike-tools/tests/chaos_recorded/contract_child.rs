@@ -309,7 +309,7 @@ fn tool(scratch: &Path, path: &str, args: &[&str]) -> Command {
 }
 
 /// `limited` starts `command` under an address space limit of `space` bytes.
-fn limited(mut command: Command, space: u64) -> Child {
+pub(super) fn limited(mut command: Command, space: u64) -> Child {
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit64` with
     // a stack-local `rlimit64`; on failure, it returns `io::Error::last_os_error()`.
     unsafe {
