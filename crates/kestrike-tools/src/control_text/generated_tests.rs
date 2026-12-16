@@ -498,11 +498,12 @@ fn a_refused_entry_fails_each_lookup_that_reads_its_including_file() {
     assert!(!reader.declares_test("tools", tools).unwrap());
 }
 
-/// Rust applies an outer attribute on an include to every module of the included list, and the
-/// declarations would carry it on the first alone, so the second module's test would read as
-/// built where the attribute excludes it. The read is refused with the including file's path,
+/// A `cfg` on the generated include gates the whole list; the same attribute on the first
+/// module declaration gates only that module.
+/// The splice and the reader each reject an outer attribute on the generated include and report
+/// the including file's path:
 /// for an attribute on one line, for one that spans lines and for one with a doc comment between
-/// it and the include, through the splice and through the reader. An inner attribute, which
+/// it and the include. An inner attribute, which
 /// applies to the whole file, reads on.
 #[test]
 fn an_outer_attribute_on_a_generated_include_is_refused() {

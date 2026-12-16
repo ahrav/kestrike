@@ -270,10 +270,11 @@ impl Generated {
 ///
 /// # Errors
 ///
-/// `spliced` returns the error of [`list`] for the directory an include stands for, and an
-/// `InvalidData` error with `path` for an include that an outer attribute stands directly
-/// before: Rust applies such an attribute to every module of the list, and the declarations
-/// would carry it on the first alone.
+/// `spliced` returns the error of [`list`] for the directory an include stands for.
+/// `spliced` returns `InvalidData` with `path` when an outer attribute immediately precedes an
+/// include of a generated list. A `cfg` or `cfg_attr` on the macro call gates the whole list.
+/// In the declarations, the attribute would apply only to the first module, so `spliced`
+/// refuses every outer attribute.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
     spliced_with(text, path, nested)
 }
@@ -307,8 +308,9 @@ fn spliced_with(
             continue;
         }
         if attributed(&masked[..whole.start()]) {
-            let reason = "an outer attribute on the include of a generated module list applies \
-                          to every module of the list, which the reader cannot restate";
+            let reason = "an outer attribute on the include of a generated module list: a cfg \
+                          or cfg_attr gates the whole expansion and Rust ignores any other \
+                          attribute on a macro call, and the reader can restate neither";
             return Err(refused(path, reason.to_owned()));
         }
         spliced.push_str(&text[kept..whole.start()]);

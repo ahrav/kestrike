@@ -295,11 +295,13 @@ pub(crate) fn placed_root(
 ///
 /// # Errors
 ///
-/// `FileTooLarge` for a root that passes the limit with its includes, and `InvalidData` for an
-/// include of a readable sibling that an outer attribute stands directly before: Rust applies
-/// such an attribute to every item of the file, and the spliced text would carry it on the
-/// first alone. If a strict `walk` finds a lone carriage return in an included file, it returns
-/// `InvalidData` with the sibling's path and the line containing the carriage return.
+/// `FileTooLarge` when the root's text with the accepted siblings in place passes [`LIMIT`]
+/// bytes. `spliced` returns `InvalidData` when an outer attribute immediately precedes an
+/// accepted sibling include. A `cfg` or `cfg_attr` there gates the whole expansion, and Rust
+/// ignores any other attribute on a macro call. In the spliced text, the attribute would apply
+/// only to the first expanded item, so `spliced` refuses every outer attribute. If a strict
+/// `walk` finds a lone carriage return in an included file, it returns `InvalidData` with the
+/// sibling's path and the line containing the carriage return.
 fn spliced(
     text: &str,
     source: &Path,
@@ -333,8 +335,9 @@ fn spliced(
             continue;
         };
         if generated::attributed(&masked[..call.start()]) {
-            let words = "an outer attribute on the include of a sibling file applies to every \
-                         item of the file, which the reader cannot restate";
+            let words = "an outer attribute on the include of a sibling file: a cfg or cfg_attr \
+                         gates the whole expansion and Rust ignores any other attribute on a \
+                         macro call, and the reader can restate neither";
             let error = io::Error::new(io::ErrorKind::InvalidData, words);
             return Err(PathError::new(root, error));
         }
