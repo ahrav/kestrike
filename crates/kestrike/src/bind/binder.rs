@@ -123,7 +123,7 @@ pub enum BindError {
     RecordChanged {
         state_dir: PathBuf,
     },
-    /// A mappings file already records a bound device; release it first.
+    /// A mappings record in the state directory blocks the bind. Call `release` before retrying.
     AlreadyBound,
     /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
     Request,
@@ -730,7 +730,7 @@ impl<K: Kernel> Binder<K> {
     /// detached by it (`Host::unbind_file`); the bind then fails at its
     /// `bind` step and restores the device. A record that
     /// outlives a refusal before any
-    /// driver write blocks every later bind until `release` removes it, so
+    /// driver write blocks every later bind of that boot until `release` removes it, so
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
