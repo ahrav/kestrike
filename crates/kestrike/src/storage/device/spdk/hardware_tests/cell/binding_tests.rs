@@ -10003,10 +10003,39 @@ fn re_pointed_at_a_failed_unlink() {
     drop(locked(&aside));
 }
 
+/// `Reopened` sets its directory to mode 0700 on drop, so the scratch cleanup can list and remove a directory that an unwinding row left at mode 0o000.
+struct Reopened(PathBuf);
+
+impl Drop for Reopened {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, PermissionsExt::from_mode(0o700));
+    }
+}
+
+/// `closed_directories_refuse_lookups` returns whether this process's lookup in a directory of mode 0o000 fails with `PermissionDenied`. A process holding `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` completes the lookup under any UID.
+fn closed_directories_refuse_lookups() -> bool {
+    let scratch = Scratch::new();
+    let closed = scratch.path().join("closed");
+    super::owner_tests::private(&closed);
+    super::owner_tests::put(&closed.join("entry"), b"").unwrap();
+    let _reopened = Reopened(closed.clone());
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+    match std::fs::symlink_metadata(closed.join("entry")) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => true,
+        Err(error) => panic!("the lookup in a directory of mode 0o000: {error}"),
+    }
+}
+
 fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
-    if super::owner_tests::own_uid() == 0 {
+    unread_copy(|_| {});
+}
+
+/// At the unlink, the row's hook sets the handoff directory to mode 0o000, then calls `closed` with its path.
+fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
+    if !closed_directories_refuse_lookups() {
         eprintln!(
-            "not run: the unread copy's row; root searches a directory of mode 0o000, so its lookup of the copy succeeds"
+            "not run: the unread copy's row; this process searches a directory of mode 0o000, so its lookup of the copy succeeds"
         );
         return;
     }
@@ -10014,15 +10043,17 @@ fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
     let record = bound.record();
     let aside = bound.state.with_file_name("aside");
     let handoff = aside.join(HANDOFF);
+    let _reopened = Reopened(handoff.clone());
     let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
     let looked = std::rc::Rc::new(std::cell::Cell::new(None));
-    let (seen, closed) = (looked.clone(), handoff.clone());
+    let (seen, shut) = (looked.clone(), handoff.clone());
     let at_the_unlink = move |step: RecordStep| {
         if step == RecordStep::Unlink {
             moved();
-            std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-            let copy = std::fs::symlink_metadata(mappings_path(&closed));
+            std::fs::set_permissions(&shut, PermissionsExt::from_mode(0o000)).unwrap();
+            let copy = std::fs::symlink_metadata(mappings_path(&shut));
             seen.set(Some(copy.map(drop).map_err(|error| error.kind())));
+            closed(&shut);
         }
     };
     let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
@@ -10059,6 +10090,34 @@ fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
     assert_eq!(at_the_path, names(&[]), "the directory at the path");
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     drop(locked(&aside));
+}
+
+/// If the `unread_copy` callback panics with the handoff directory closed, `unread_copy` reopens the directory during unwinding so fixture cleanup can remove the scratch root.
+#[test]
+fn the_unread_copy_s_row_reopens_its_handoff_directory_when_it_unwinds() {
+    if !closed_directories_refuse_lookups() {
+        eprintln!("not run: this process searches a directory of mode 0o000");
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let closed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let noted = closed.clone();
+    let row = std::panic::AssertUnwindSafe(move || {
+        unread_copy(move |handoff| {
+            *noted.borrow_mut() = Some(handoff.to_owned());
+            panic!("the row unwinds with its handoff directory closed");
+        })
+    });
+    let unwound = std::panic::catch_unwind(row);
+    assert!(unwound.is_err(), "premise: the row unwound");
+    let handoff = closed.take().expect("premise: the row closed its handoff");
+    let root = handoff.parent().and_then(|aside| aside.parent()).unwrap();
+    let left = std::fs::symlink_metadata(root).map(drop);
+    assert_eq!(
+        left.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "the scratch root behind the unwound row"
+    );
 }
 
 fn vacated(at: Handing, marked: bool) {
