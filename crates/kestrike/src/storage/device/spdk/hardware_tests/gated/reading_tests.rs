@@ -812,9 +812,9 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
 
 /// READ-FIRST, the synced act: a reading reads its pieces ahead of its one publish, whose file is synced ahead
 /// of its rename and whose directory is synced behind it. A reader that looks at each of those steps finds no
-/// report up to the rename and the whole one from the directory's sync on. A reading whose file does not sync
-/// leaves no report, and the check then reads `check:reading`; beside an earlier report, that one stands. A
-/// reading whose directory does not sync leaves the new report at its name.
+/// report up to the rename and the whole one from the directory's sync on. A reading whose publish fails, at
+/// its file's sync or at its directory's, leaves no report, an earlier one neither, and the check then reads
+/// `check:reading`: a report stands only where it was synced ahead of the cache's open.
 #[test]
 fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_leaves_none() {
     let scratch = Scratch::new();
@@ -872,10 +872,9 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     assert!(unsynced.is_err());
     assert_eq!(
         standing(&dir),
-        Ok(Some(whole.clone())),
-        "the earlier report stands"
+        Ok(None),
+        "the earlier report does not stand in the failed one's place"
     );
-    std::fs::remove_file(dir.join(READING)).unwrap();
     let (unsynced, _) = scripted(vec![(
         RecordStep::DirectorySync,
         Scripted::Errno(libc::EIO),
@@ -883,9 +882,14 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     assert!(unsynced.is_err(), "the directory's sync failed");
     assert_eq!(
         standing(&dir),
-        Ok(Some(whole)),
-        "the new report stands, unsynced"
+        Ok(None),
+        "a report whose entry did not sync does not stand"
     );
+    let (result, tags) = checked(&dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
+    assert_eq!(tags, ["RESULT", "CLOCK"]);
+    let (whole, _) = scripted(Vec::new());
+    assert_eq!(standing(&dir), Ok(Some(whole.unwrap())));
 }
 
 /// The bytes of `pieces` pieces, each filled with its own byte from `first` on.

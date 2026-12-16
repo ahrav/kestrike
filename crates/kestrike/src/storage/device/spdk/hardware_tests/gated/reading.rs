@@ -8,8 +8,8 @@
 //!   read, the start's owner reads through the driver it attached, ahead of handing that driver to the cache.
 //!   On either road the reading precedes every write of the start and passes through no serving owner. Its
 //!   report is written and synced under a staging name, renamed over the report's name, and the directory is
-//!   synced, each before the cache opens; a failed sync of the directory leaves the new report at its name
-//!   with its entry unsynced.
+//!   synced, each before the cache opens; a reading whose publish fails at any of those steps takes the
+//!   report's name away, so only a report that was synced ahead of the cache's open stands.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
 //!   function, [`observed`], reads the record's pieces through it.
 //! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, that
@@ -646,9 +646,9 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Judged>, Str
 ///
 /// # Errors
 ///
-/// The publish's error. Behind an error ahead of the rename, the report of an earlier reading, or none,
-/// stands. Behind an error of the directory's open or sync, the new report stands at its name with its entry
-/// unsynced.
+/// The publish's error. Behind it the reading removes the report's name, so neither the new report, whose
+/// entry may be unsynced, nor the report of an earlier reading stands, and the check reads no report. An
+/// entry stays at the name only where that removal fails as well.
 pub(crate) fn taken(
     dir: &Path,
     by: &Start,
@@ -674,7 +674,12 @@ pub(crate) fn taken(
         settled,
         observed,
     };
-    state::publish(dir, READING, report.line().as_bytes())?;
+    if let Err(error) = state::publish(dir, READING, report.line().as_bytes()) {
+        // A report passes the check only where it was synced ahead of the cache's open, so behind a publish that
+        // failed none may stand: not the new one, and not an earlier one in its place.
+        let _ = state::remove(dir, READING);
+        return Err(error);
+    }
     Ok(report)
 }
 
@@ -694,7 +699,7 @@ fn told_of(taken: &io::Result<Report>) {
             ));
         }
         Err(error) => told(format_args!(
-            "{READING} did not publish: {:?}; behind a failed sync of the directory it may stand unsynced",
+            "{READING} did not publish: {:?}; the reading removed the report's name, and check reads {UNREAD}",
             error.kind()
         )),
     }

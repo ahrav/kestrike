@@ -262,9 +262,11 @@ road reads. A road that reads behind the gate pass and ahead of the cache's firs
 On either road the reading precedes every write of the second start and passes through no serving owner. The
 first runs ahead of the bind that gives the owner its driver, and the second ahead of the cache's hold of that
 driver. The report is replaced by the cell's own publish of a record: the report is written and synced under a
-staging name, renamed over `cell-reading`, and the directory is synced, each ahead of the cache's open. Behind
-an error ahead of the rename the earlier report, or none, stands. Behind a failed sync of the directory the new
-report stands at its name with its entry unsynced, and `check` judges it.
+staging name, renamed over `cell-reading`, and the directory is synced, each ahead of the cache's open. A
+reading whose publish fails at any of those steps removes `cell-reading`, so neither a new report whose entry
+may be unsynced nor the report of an earlier reading stands, and `check` reads `check:reading`: a report
+passes only where it was synced ahead of the cache's open. An entry stays at the name only where that
+removal fails as well, and `check` then judges it.
 
 `cell-reading` is one line, a JSON object:
 
