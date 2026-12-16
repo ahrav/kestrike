@@ -270,7 +270,9 @@ piece that read whole as neither of those images is no failure. The cache's land
 qualifies, and lets any other write leave arbitrary bytes in its range until a successful completion, so
 such bytes are no evidence of a lost completed write: the reading counts the piece as unjudged, and the
 report's `neither` states how many it found. A piece that read short fails under any write. A qualified
-write keeps the whole rule: old or new, and a third image or a mix fails.
+write keeps its rule: as one unit, old or new, and a third image or a mix fails; where it shares a piece with
+another unresolved write it is no unit, its pieces under no other write are judged one by one, a mix of them
+passes, and a third image at one of them still fails.
 A range so judged is the application's verdict on its bytes and no trial of a
 write unit. The report lists the unresolved writes it compared by the rule that judged each, the whole ones
 apart from those judged by piece. An unresolved write that covers no settled piece settles nothing and is not
