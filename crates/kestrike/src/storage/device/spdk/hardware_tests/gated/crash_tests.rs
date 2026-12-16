@@ -3299,3 +3299,56 @@ fn kill_writes_its_first_byte_behind_the_wait_and_the_release_in_the_order_kill_
         "a writer that refuses the lines is a cut under the boot's own mark"
     );
 }
+
+#[test]
+fn kill_under_the_boot_s_own_mark_exits_0_behind_a_refused_release_and_1_where_no_release_ran() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    taken(dir, 1, FIRST_BOOT, true).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let left = Cell::new(None::<u32>);
+    let run = |trail: &mut dyn FnMut()| {
+        let units = Trailed {
+            units: Signalled(vec![unit.clone()], true),
+            signalled: false,
+            trail,
+        };
+        let (asked, mut out) = (Cell::new(false), Vec::new());
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+            asked.set(true);
+            false
+        };
+        let mut clock = || match left.get() {
+            Some(0) => None,
+            Some(readings) => {
+                left.set(Some(readings - 1));
+                clock_us()
+            }
+            None => clock_us(),
+        };
+        let custody = (Some(FIRST_BOOT), true);
+        let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        let told = tagged(&String::from_utf8(out).unwrap(), "CUSTODY");
+        (exit, asked.get(), told)
+    };
+    let told =
+        json!({"stop_mark": "this boot", "released": false, "next_bind": "the host's next boot"});
+    let ran = run(&mut || ());
+    let unwindowed = run(&mut || left.set(Some(1)));
+    left.set(None);
+    std::fs::remove_file(dir.join(super::super::cell::record::IDENTITY)).unwrap();
+    let unidentified = run(&mut || ());
+    assert_eq!(
+        [ran, unwindowed, unidentified],
+        [
+            (0, true, Some(told.clone())),
+            (1, false, Some(told.clone())),
+            (1, false, Some(told)),
+        ],
+        "each row signals a unit that ends under the boot's own mark: the first with a release that ran and \
+         left the device bound, the second with a clock that gives the release's window no reading, the \
+         third with no identity record"
+    );
+}

@@ -1597,10 +1597,11 @@ pub(crate) fn kill_run<S: Signals>(
 ) -> i32 {
     let _said = super::super::cell::said::Deferred::begin();
     let killed = RefCell::new(Killed::default());
-    let (freed, released) = (Cell::new(false), RefCell::new(Vec::new()));
+    let (freed, released) = (Cell::new(None), RefCell::new(Vec::new()));
     let noting = |serial: &str, limit: u64| {
-        freed.set(release(serial, limit, &mut released.borrow_mut()));
-        freed.get()
+        let answer = release(serial, limit, &mut released.borrow_mut());
+        freed.set(Some(answer));
+        answer
     };
     let mut killing = Killing {
         units,
@@ -1638,7 +1639,7 @@ pub(crate) fn kill_run<S: Signals>(
         true => {
             let line = json!({
                 "stop_mark": "this boot",
-                "released": freed.get(),
+                "released": freed.get() == Some(true),
                 "next_bind": "the host's next boot",
             });
             tagged(&mut lines, "CUSTODY", &line.to_string())
@@ -1649,13 +1650,16 @@ pub(crate) fn kill_run<S: Signals>(
         .and_then(|()| out.write_all(&lines))
         .and_then(|()| out.flush());
     let unsaid = (written.err()).map(|error| format!("standard output: {:?}", error.kind()));
-    let custody = match own {
-        true => [None, None],
-        false => [
-            (!freed.get()).then(|| "the device was not released".to_owned()),
-            mark.map(|mark| format!("a custody mark stands: {mark}")),
-        ],
+    // This boot's mark accounts for a device that `release` left bound.
+    let unfreed = match (own, freed.get()) {
+        (_, Some(true)) | (true, Some(false)) => None,
+        (false, Some(false)) => Some("the device was not released"),
+        (_, None) => Some("the device's release did not run"),
     };
+    let custody = [
+        unfreed.map(str::to_owned),
+        (mark.filter(|_| !own)).map(|mark| format!("a custody mark stands: {mark}")),
+    ];
     let cuts = [
         unstood,
         (killed.units.is_empty()).then(|| "kill found no unit of the cycle to signal".to_owned()),
