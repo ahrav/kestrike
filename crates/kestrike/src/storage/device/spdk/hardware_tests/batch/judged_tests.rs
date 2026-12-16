@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::super::cell::binding::spawn_quiet;
 use super::super::cell::exercise::{Scene, check};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Book, Header, Ledger};
@@ -12,6 +13,7 @@ use super::super::cell::owner::{OpenRecord, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Composition, Event, Opening};
 use super::super::cell::state;
+use super::super::cell::tools::children_awaited;
 use super::given::Given;
 use super::judged::{judging, result, stood};
 use super::record;
@@ -524,26 +526,64 @@ fn no_readable_record_of_the_cycle_exits_1_with_no_line() {
     );
 }
 
-const OWN: &str = include_str!("judged.rs");
+/// Runs the ignored case `judged` in a child of the test executable, by its exact name, over the state directory `state`, with the file `out` as the child's standard output and `limit` as the size limit of the files it writes. The child spawns under the crate's interlock for children. Returns the child's exit status.
+fn judged_in_a_child(state: &Path, out: &Path, limit: Option<u64>) -> std::process::ExitStatus {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let id = "storage::device::spdk::hardware_tests::batch::judged::judged";
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", id, "--nocapture"])
+        .env("KESTRIKE_CELL_RUN", RUN)
+        .env("KESTRIKE_CELL_CYCLE", CYCLE.to_string())
+        .env("KESTRIKE_CELL_STATE", state)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(out).unwrap())
+        .stderr(Stdio::null());
+    if let Some(limit) = limit {
+        let limit = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: the closure runs in the forked child ahead of its exec and makes one call, `setrlimit`, which is async-signal-safe and reads the `limit` the closure owns.
+        unsafe {
+            command.pre_exec(
+                move || match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                },
+            )
+        };
+    }
+    let quiet = spawn_quiet();
+    let child = command.spawn();
+    drop(quiet);
+    child.unwrap().wait().unwrap()
+}
 
-/// The case ignores the signal of a file-size limit ahead of the checker's write, so a standard output at its size limit gives exit 1 and no death by the signal: the case ends the process with the status of `command`, which calls the cell's `limits_as_errors` and, behind its success alone, `judging` on standard output. `judging`, which the harness's cases call, changes no disposition.
+/// A standard output that reaches its size limit behind the case's entry gives exit 1 and no death by the signal. The ignored case runs in a child of the test executable with a file as its standard output. With no limit the child prints the harness's own header and then `RESULT`, and exits 0. With the file's size limit at the place where `RESULT` starts, and one byte past it, the header is written and the checker's line is refused: the child exits 1, ended by no signal, and the file holds no line. The header is the harness's, written ahead of the case's entry, so a limit below it is no part of this case.
 #[test]
-fn the_case_ignores_the_file_size_signal_ahead_of_the_checker_s_write() {
-    let body = |from: &str| {
-        let text = &OWN[OWN.find(from).unwrap_or_else(|| panic!("{from}"))..];
-        let text = &text[..text.find("\n}\n").expect("the body's end")];
-        text.split_whitespace().collect::<String>()
-    };
-    let command = body("\nfn command(");
-    let limited = "{matchlimits_as_errors(){Ok(())=>judging(var,&mutPrinted),Err(reason)=>{";
-    assert!(command.contains(limited), "{command}");
-    assert!(command.ends_with("2}}"), "{command}");
-    let case = body("\nfn judged() {");
-    let ended = "{entered();std::process::exit(command(&|name|std::env::var_os(name)));";
-    assert!(case.ends_with(ended), "{case}");
-    assert!(!body("\npub(super) fn judging(").contains("limits_as_errors"));
-    assert_eq!(OWN.matches("limits_as_errors()").count(), 1);
-    assert_eq!(OWN.matches("judging(var, ").count(), 1, "one call");
+fn a_standard_output_that_reaches_its_size_limit_behind_the_case_s_entry_exits_1() {
+    assert_eq!(children_awaited(), Ok(()));
+    let (scratch, outputs) = (Scratch::new(), Scratch::new());
+    let name = record::name(RUN, CYCLE);
+    let whole = format!("{}\n", written(Row::Hit, Opened::Warm));
+    state::publish(scratch.path(), &name, whole.as_bytes()).unwrap();
+    let out = outputs.path().join("out");
+    let free = judged_in_a_child(scratch.path(), &out, None);
+    let printed = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(free.code(), Some(0), "{free:?}: {printed}");
+    let at = printed
+        .find("\nRESULT ")
+        .expect("the line of a whole record");
+    assert!(at > 0, "the harness's header stands ahead of the line");
+    for past in [0, 1] {
+        let limit = at as u64 + past;
+        let limited = judged_in_a_child(scratch.path(), &out, Some(limit));
+        assert_eq!(limited.code(), Some(1), "{past}: {limited:?}");
+        let left = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(left, printed[..at + past as usize], "{past}: no line");
+    }
 }
 
 /// A missing or refused variable exits 2 with no line.

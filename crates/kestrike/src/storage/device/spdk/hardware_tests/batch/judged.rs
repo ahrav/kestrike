@@ -137,7 +137,7 @@ pub(super) fn judging(var: Var<'_>, out: &mut impl Write) -> i32 {
     }
 }
 
-/// `command` sets the signal of a file-size limit to ignored and then runs the checker on standard output. A standard output that is a file at its size limit then refuses the line with an error, which `judging` returns as status 1; under the signal's default disposition the write would end the process. A disposition that cannot be set returns 2 under the usage text. The change of the process's dispositions stands here, outside `judging`, which the cases of the library's harness call.
+/// `command` sets the signal of a file-size limit to ignored and then runs the checker on standard output. A standard output that is a file and reaches its size limit at the checker's line, behind the case's entry, then refuses the line with an error, which `judging` returns as status 1; under the signal's default disposition that write would end the process. The harness writes its own header ahead of the case's entry, under the disposition the executable was started with, so an output that stands at its limit when the executable starts ends the process by the signal ahead of `command`, as it does for the cell's own commands. A disposition that cannot be set returns 2 under the usage text. The change of the process's dispositions stands here, outside `judging`, which the cases of the library's harness call.
 fn command(var: Var<'_>) -> i32 {
     match limits_as_errors() {
         Ok(()) => judging(var, &mut Printed),
