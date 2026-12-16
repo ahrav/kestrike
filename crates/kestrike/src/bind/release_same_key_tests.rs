@@ -367,27 +367,31 @@ fn an_unreadable_line_of_the_complete_listing_fails_the_network_step_ahead_of_th
 
 /// A route read that lists no device at the ENI's interface index leaves
 /// the ENI's routes in the complete listing untold from another device's,
-/// and fails the `network` step as `NotFound` ahead of every route command.
+/// and fails the `network` step as `NotFound` ahead of every route command:
+/// a read whose link lines are the other devices' alone, and a read that
+/// printed nothing, as a reply lost whole leaves it.
 #[test]
 fn a_route_read_without_the_eni_s_link_line_fails_the_network_step_ahead_of_the_routes() {
-    let seen = released_after("", |outputs| {
-        let others: String = LINK_LINES
-            .lines()
-            .filter(|line| !line.starts_with("6:"))
-            .fold(String::new(), |mut lines, line| {
-                lines.push_str(line);
-                lines.push('\n');
-                lines
-            });
-        outputs.insert(LINKS.into(), Some(others));
-    });
-    assert!(
-        seen.failed_ahead_of_the_routes()
-            && (seen.answer.as_ref()).is_err_and(|error| error.contains("NotFound")),
-        "{:?} behind {:?}",
-        seen.answer,
-        seen.runs
-    );
+    let others: String = LINK_LINES
+        .lines()
+        .filter(|line| !line.starts_with("6:"))
+        .fold(String::new(), |mut lines, line| {
+            lines.push_str(line);
+            lines.push('\n');
+            lines
+        });
+    for links in [others, String::new()] {
+        let seen = released_after("", |outputs| {
+            outputs.insert(LINKS.into(), Some(links.clone()));
+        });
+        assert!(
+            seen.failed_ahead_of_the_routes()
+                && (seen.answer.as_ref()).is_err_and(|error| error.contains("NotFound")),
+            "the link lines {links:?}: {:?} behind {:?}",
+            seen.answer,
+            seen.runs
+        );
+    }
 }
 
 /// A line of the ENI's own listing that the strict read refuses counts as

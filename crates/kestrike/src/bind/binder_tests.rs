@@ -5430,7 +5430,8 @@ const LISTING_ALTNAMED: &str = "\
 /// when another device holds it as its name or an altname. With no holder,
 /// the case the batch resolves by index, the check passes; a device's own
 /// name, a VLAN's lower device and a word another device does not hold
-/// pass as well.
+/// pass as well. A line that opens with no index counts as holding the
+/// word, alone and beside the device's own line.
 #[test]
 fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     assert!(!held_elsewhere(LISTING_NONE, "if2", 2));
@@ -5441,6 +5442,20 @@ fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     assert!(held_elsewhere(LISTING_NONE, "d0.5", 2));
     assert!(held_elsewhere(LISTING_ALTNAMED, "x9", 2));
     assert!(held_elsewhere("garbage\n", "if2", 2));
+    // A line that opens with no index is refused beside the device's own line as well. The words
+    // behind a newline in a link's alias print as such a line, and the altnames of the alias's device
+    // then stand on it: here `d1` holds the alias `x`, a newline and `y`, and the altname `if2`.
+    assert!(held_elsewhere(
+        &format!("{LISTING_NONE}garbage\n"),
+        "if2",
+        2
+    ));
+    let aliased = LISTING_NONE.replace(
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\ny\\    altname if2\n",
+    );
+    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
+    assert!(held_elsewhere(&aliased, "if2", 2));
 }
 
 /// The index word counts only on a listing that leads exactly one line
