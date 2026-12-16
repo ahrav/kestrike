@@ -4,9 +4,10 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use super::super::cell::binding::{self, OwnerLock};
+use super::super::cell::binding::{self, OwnerLock, spawn_quiet};
 use super::super::cell::measure::clock_us;
 use super::super::cell::ops::Class;
 use super::super::cell::pattern::Pattern;
@@ -629,7 +630,7 @@ fn bound_over(from: &Path, over: &Path) -> Result<(), String> {
     }
 }
 
-/// The body of the case below, in its mount namespace. It returns the premise that failed where the namespace binds no directory, and fails where a bind behind the first two is refused.
+/// The body of the case below, in its mount namespace. It returns the premise that failed where the namespace refuses its first bind, and fails where a bind behind the first is refused: a namespace that binds one directory binds the others.
 fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
     let inputs = Inputs::new("ebs");
     let (state, file) = (inputs.state(), inputs.dir().join("workload.json"));
@@ -671,7 +672,7 @@ fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
     let route = inputs.dir().join("route");
     std::os::unix::fs::symlink(alias.join("cell-samples"), &route).unwrap();
     bound_over(&state, &alias)?;
-    bound_over(&state.join("soak-store"), &store)?;
+    bound_over(&state.join("soak-store"), &store).expect("a bind behind the first");
     bound_over(&state, &view).expect("a further bind of the state directory");
     // The cover hides the handoff directory in the state directory's own mount alone: under the second mounts the entry at the kept name is the covered directory, which the listing does not read.
     bound_over(&cover, &release).expect("a bind over a kept directory");
@@ -737,7 +738,7 @@ fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
     Ok(())
 }
 
-/// An input that is reached through a second mount is refused at both gates where the state directory keeps it, though no name of its path as spelled is a kept one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount, spelled out and through a link that names that link there: no entry the directory keeps has the file's device and inode, and the name its route takes in the state directory judges it. The name alone judges a file below the handoff directory as the second mount shows it, where a mount covers that directory in the state directory's own mount and the listing reads the cover. A file at a free name through the second mount passes both gates, and so does a file reached there through a free link that names a directory by its parent, which leads nowhere from the state directory's own path. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or binds no directory there.
+/// An input that is reached through a second mount is refused at both gates where the state directory keeps it, though no name of its path as spelled is a kept one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount, spelled out and through a link that names that link there: no entry the directory keeps has the file's device and inode, and the name its route takes in the state directory judges it. The name alone judges a file below the handoff directory as the second mount shows it, where a mount covers that directory in the state directory's own mount and the listing reads the cover. A file at a free name through the second mount passes both gates, and so does a file reached there through a free link that names a directory by its parent, which leads nowhere from the state directory's own path. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or refuses the first bind there; a later bind that is refused fails the case.
 #[test]
 fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it() {
     use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
@@ -756,7 +757,13 @@ fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_
     }
     let skipped = |premise: &str| eprintln!("skipped: inputs through a second mount: {premise}");
     let mut probe = std::process::Command::new("unshare");
-    match probe.args(UNSHARE).arg("true").output() {
+    probe.args(UNSHARE).arg("true");
+    probe.stdin(Stdio::null()).stdout(Stdio::null());
+    // The probe spawns under the crate's interlock for children, as the namespace child below does.
+    let quiet = spawn_quiet();
+    let probing = probe.stderr(Stdio::piped()).spawn();
+    drop(quiet);
+    match probing.and_then(std::process::Child::wait_with_output) {
         Ok(probed) if probed.status.success() => {}
         Ok(probed) => {
             let said = String::from_utf8_lossy(&probed.stderr);

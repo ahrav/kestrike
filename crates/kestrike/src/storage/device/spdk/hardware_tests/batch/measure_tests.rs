@@ -635,7 +635,10 @@ struct Tenured {
     mark: Option<String>,
 }
 
-/// Runs the frame over a [`Moving`] binder with the mark `held` in the state directory and the mark `other` in the directory that takes its path. The shape holds no slot, so the cell's arena refuses it on every host ahead of any mapping and the frame ends there, behind its custody mark and ahead of its run.
+/// The refusal of a shape whose buffer pools cannot be sized, in the words of the cell's shape.
+const UNSIZED: &str = "concurrency: the buffer pools";
+
+/// Runs the frame over a [`Moving`] binder with the mark `held` in the state directory and the mark `other` in the directory that takes its path. The shape asks more requests in flight than the buffer pools can be sized for, so the shape's own sizing refuses it on every host, ahead of the arena's first mapping, and the frame ends there, behind its custody mark and ahead of its run.
 fn tenured(held: Option<&str>, other: Option<&str>) -> Tenured {
     let dirs = Swapped::new();
     for (dir, mark) in [(dirs.state.path(), held), (dirs.another(), other)] {
@@ -646,7 +649,9 @@ fn tenured(held: Option<&str>, other: Option<&str>) -> Tenured {
     let made = entries(dirs.another());
     let (recorded, _) = Record::sample().standing(Check::Current).unwrap();
     let mut shape = batch(Row::Hit, 7, (24, 64), 8).shape;
-    shape.concurrency = 0;
+    shape.concurrency = u32::MAX;
+    let unsized_pools = Err(UNSIZED.to_owned());
+    assert_eq!(shape.pools().map(drop), unsized_pools, "premise: no sizing");
     let binder = Moving {
         host: Host::system(),
         dirs: &dirs,
@@ -692,12 +697,14 @@ fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path
     }
     exact_child::report(&exact_child::entered(id));
     let unfinished = Err("the environment stayed unfinished".to_owned());
-    if no_iommu_allowed() {
+    let early = std::env::var("KESTRIKE_ALLOW_NO_IOMMU").as_deref() == Ok("1");
+    assert_eq!(no_iommu_allowed(), early, "the mode the parent gave");
+    if early {
         let found = tenured(Some(EARLIER_BOOT), Some(EARLIER_BOOT));
         assert_eq!(found.other.1, found.other.0, "the directory at the path");
         assert_eq!(found.mark, None, "the stale mark and the tenure's own");
         let refused = found.ended.unwrap_err();
-        assert!(refused.why().starts_with("arena "), "{refused:?}");
+        assert_eq!(refused.why(), format!("arena {UNSIZED}"), "{refused:?}");
         assert!(!refused.is_marked() && !found.ran, "{refused:?}");
     } else {
         let found = tenured(Some(BOOT), None);
