@@ -18,6 +18,7 @@ use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::host::duties::tests::rewrite;
+use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
@@ -1290,6 +1291,7 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
         (false, 0, false),
         (true, 1, false),
         (true, 2, true),
+        (true, 2, false),
         (false, 0, true),
     ];
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
@@ -1325,6 +1327,39 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
                     (true, _, 0) => assert_eq!(read, (ShardState::Initial, None), "{case}"),
                     (true, _, _) => assert_eq!(read, (ShardState::Protected, None), "{case}"),
                 }
+            }
+        }
+    }
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for (attempts, confirmed) in [(0, true), (1, true), (0, false), (1, false)] {
+            let case =
+                format!("{reach:?} E = {attempts} confirmed {confirmed} at the last generation");
+            let mut read = records(1, OWNER, None, volume_record());
+            read.record.reach = reach;
+            read.record.attempts = attempts;
+            read.record.generation = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+            read.judgement = VolumeJudgement {
+                health: Some(Health::Lost),
+                others: 1,
+                complete: false,
+                streak: 0,
+                confirmed,
+            };
+            let plan = Scene::new(vec![read]).plan_under(&bounds_with(|_| {}));
+            let replaces = (plan.steps.iter()).any(|step| matches!(step, Step::Replace { .. }));
+            assert!(!replaces, "{case}: {:?}", plan.steps);
+            let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+            let read = (row.state, row.blocker);
+            assert_eq!(row.protected, reach != Reach::Shared, "{case}");
+            match (confirmed, reach, attempts) {
+                (false, _, _) => assert_eq!(read, unconfirmed, "{case}"),
+                (true, Reach::Shared, _) => assert_eq!(read, exhausted, "{case}"),
+                (true, _, 0) => assert_eq!(read, (ShardState::Initial, None), "{case}"),
+                (true, _, _) => assert_eq!(read, (ShardState::Protected, None), "{case}"),
             }
         }
     }
