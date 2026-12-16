@@ -2285,7 +2285,8 @@ fn a_run_and_a_join_end_at_a_repository_whose_index_is_missing_beside_a_commit()
 }
 
 #[test]
-fn a_lane_whose_checkout_is_a_work_tree_inside_its_bare_repository_runs_and_keeps_the_refusal() {
+fn a_lane_whose_checkout_is_a_work_tree_inside_its_bare_repository_ends_at_each_evidence_directory()
+{
     let lane = Lane::new();
     let root = rooted(&lane, true);
     let bare = lane.path("bare");
@@ -2296,48 +2297,66 @@ fn a_lane_whose_checkout_is_a_work_tree_inside_its_bare_repository_runs_and_keep
     directory(&inside.join("verification/quint"), 0o700);
     fs::write(inside.join("verification/quint/expected.json"), DECLARATION)
         .expect("the declaration");
+    let within = fs::canonicalize(&bare).expect("the Git directory resolves");
     let evidence = inside.join("evidence");
     let mut command = quint(&lane, &inside, &["quint", "1"]);
     command.env("EVIDENCE", &evidence);
     let step = lane.run(command);
-    assert_eq!(step.code, Some(0), "{}", shown(&step));
-    assert_eq!(calls(&lane), REACHED);
-    assert_eq!(read(&evidence.join("quint.exit")), "0\n");
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
+             common directory {}\n",
+            evidence.display(),
+            within.display()
+        )
+    );
+    assert!(absent(&evidence));
+    let build = bare.join("refs/heads/build");
+    let add = ["worktree", "add", "--quiet", "--detach"];
+    git(&lane, &bare, &[&add[..], &[utf8(&build)]].concat());
+    let out = build.join("out");
+    earlier(&out);
+    let mut command = quint(&lane, &build, &["quint", "1"]);
+    command.env("EVIDENCE", &out);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
+             common directory {}\n",
+            out.display(),
+            within.display()
+        )
+    );
+    kept(&out, "a work tree under the bare repository's refs/heads");
     let held = bare.join("refs/heads");
     earlier(&held);
     let before = entries(&held);
-    let mut command = quint(&lane, &inside, &["quint", "1"]);
-    command.env("EVIDENCE", &held);
-    let step = lane.run(command);
-    assert_eq!(step.code, Some(1), "{}", shown(&step));
-    assert_eq!(calls(&lane), REACHED);
-    let within = fs::canonicalize(&bare).expect("the Git directory resolves");
-    assert_eq!(
-        step.stderr,
-        format!(
-            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
-             Git directory {}\n",
-            held.display(),
-            within.display()
-        )
-    );
-    assert_eq!(entries(&held), before);
-    let mut command = quint(&lane, &bare, &["quint", "1"]);
-    command.env("EVIDENCE", &held);
-    let step = lane.run(command);
-    assert_eq!(step.code, Some(1), "{}", shown(&step));
-    assert_eq!(calls(&lane), REACHED);
-    assert_eq!(
-        step.stderr,
-        format!(
-            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
-             Git directory {}\n",
-            held.display(),
-            within.display()
-        )
-    );
-    assert_eq!(entries(&held), before);
-    kept(&held, "a lane started in the bare repository");
+    for start in [&inside, &bare] {
+        let mut command = quint(&lane, start, &["quint", "1"]);
+        command.env("EVIDENCE", &held);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{}", shown(&step));
+        assert_eq!(calls(&lane), "", "{}", start.display());
+        assert_eq!(
+            step.stderr,
+            format!(
+                "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands \
+                 in the Git directory {}\n",
+                held.display(),
+                within.display()
+            ),
+            "{}",
+            start.display()
+        );
+        assert_eq!(entries(&held), before, "{}", start.display());
+        kept(&held, "a lane started in or under the bare repository");
+    }
 }
 
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.

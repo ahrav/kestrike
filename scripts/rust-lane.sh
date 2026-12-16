@@ -2260,7 +2260,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked configured above nested refusal= made head
-  local index born here
+  local index born
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2298,10 +2298,6 @@ quint() {
       for name in "${joined[@]}"; do paths+=("$resolved/$name"); done
     fi
     [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
-    # A checkout can be a work tree inside its bare repository. `here` is the lane's physical starting
-    # directory.
-    here=$(pwd -P && printf x) || refusal="the Quint lane's starting directory cannot be read for $EVIDENCE, whose earlier records a Quint $kind removes"
-    here=${here%$'\nx'}
     above=$resolved
     while [ -z "$refusal" ]; do
       # A directory that holds `HEAD` beside `objects` or `commondir` has the shape of a Git directory. Each
@@ -2311,11 +2307,8 @@ quint() {
         && { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
         && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
           || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; then
-        if ! { [[ $here/ == "$above"/?* ]] && { [ -e "$here/.git" ] || [ -L "$here/.git" ]; } \
-          && [[ $resolved/ == "${here%/}"/* ]]; }; then
-          refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
-          break
-        fi
+        refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
+        break
       elif [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
         for word in --git-dir --git-common-dir; do
           if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
@@ -2325,9 +2318,7 @@ quint() {
             break
           fi
           found=${found%$'\nx'}
-          if [[ $resolved/ == "${found%/}"/* ]] \
-            && ! { [[ $here/ == "${found%/}"/?* ]] && { [ -e "$here/.git" ] || [ -L "$here/.git" ]; } \
-              && [[ $resolved/ == "${here%/}"/* ]]; }; then
+          if [[ $resolved/ == "${found%/}"/* ]]; then
             refusal="$lead, and $EVIDENCE stands in the Git directory $found"
             [ "$word" = --git-dir ] || refusal="$lead, and $EVIDENCE stands in the common directory $found"
             break
