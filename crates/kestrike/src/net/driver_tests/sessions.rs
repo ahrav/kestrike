@@ -168,7 +168,7 @@ fn backed_off(ceiling_us: u64, failed: u32, now_us: u64) -> (u64, u32) {
     (next_open_us, next.failed)
 }
 
-/// The decision follows its table over every standing and every signal ([`the_table_holds`]), and its backoff holds its formula at the ends of its range: behind failed opening `k` the next opening waits the opening time doubled `k` times, or the ceiling where that is less or the doubling passes 64 bits, and the next-open time and the count stop at the ends of their types.
+/// The decision follows its table over every standing and every signal ([`the_table_holds`]), its generation stands at its last value, and its backoff holds its formula at the ends of its range: behind failed opening `k` the next opening waits the opening time doubled `k` times, or the ceiling where that is less or the doubling passes 64 bits, and the next-open time and the count stop at the ends of their types.
 #[test]
 fn the_decision_follows_its_table_and_backs_off_without_overflow() {
     the_table_holds();
@@ -202,6 +202,16 @@ fn the_decision_follows_its_table_and_backs_off_without_overflow() {
         late,
         u64::MAX,
         "a next-open time stops at the end of its type"
+    );
+    let last = Record {
+        generation: u64::MAX,
+        ..Record::START
+    };
+    let (activated, _) = decide(&bounds(POLICY), last, Signal::Activated, NOW);
+    assert_eq!(
+        activated.generation,
+        u64::MAX,
+        "the generation stands at its last value"
     );
 }
 
@@ -783,6 +793,40 @@ fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() 
         let again = scene.submit(key(1), asked, &[], 40_000);
         assert_eq!(scene.end(again, 100).outcome, Outcome::Acknowledged);
     });
+}
+
+/// At the session generation's last value a request shows the session policy nothing: the sessions from there on read one generation, so a request of the session before would read as one of the standing session. A READY replaces the session at the last value while a get is in flight, whose replies the link drops. The engine ends the get by its session, and the record stays up with no opening behind it. One generation below the last, the same get is of the generation before and opens nothing either.
+#[test]
+fn a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing() {
+    let stored = payload(30_000, 3);
+    for generation in [u64::MAX - 1, u64::MAX] {
+        scene_built(
+            0x1A57E,
+            slot_zero,
+            &[(key(1), 0, &stored)],
+            0,
+            |mut scene| {
+                scene.open(1);
+                scene.driver.start_generation_at(generation);
+                scene.cut_replies();
+                let id = scene.submit(key(1), Request::Get, &[], 40_000);
+                scene.round();
+                scene.round();
+                let now = scene.now();
+                scene.driver.lose_session(now);
+                let ended = scene.end(id, 100);
+                assert_eq!(ended.outcome, Outcome::Failed, "its session ended the get");
+                assert_eq!(
+                    (
+                        scene.driver.record().standing,
+                        scene.driver.session_generation()
+                    ),
+                    (Standing::Up { silence_us: None }, u64::MAX),
+                    "a get of the session before opened a session from generation {generation}"
+                );
+            },
+        );
+    }
 }
 
 /// An owner drops every frame of a session it does not hold. An owner relaunched in place receives a get's and a put's frames under the session its predecessor held: its session table refuses each, no handler sees one, and it sends nothing. Both requests end inside the silence floor, so no HELLO has left when the owner's counts are read.
