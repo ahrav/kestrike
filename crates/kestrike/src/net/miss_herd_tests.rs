@@ -1475,3 +1475,73 @@ fn an_upload_through_a_device_stall_keeps_its_client() {
     assert_eq!(seen.first, ("Published".to_string(), 702));
     assert_eq!((seen.refused, seen.owner_released), (0, Some(703)));
 }
+
+/// Client 0's GET of the resident object, waiting `wait_us`, while the device completes no command for the
+/// first `stall` turns. Returns the GET's outcome with the turns from its start, and the turns until the
+/// owner held no request record.
+fn stalled_hit(stall: u64, wait_us: u64) -> ((String, u64), Option<u64>) {
+    let mut seen = None;
+    let settings = (OWNER, true);
+    scene_built(
+        storage(8),
+        settings,
+        client_config(0),
+        SOURCES,
+        &PRINCIPALS,
+        None,
+        |mut scene| {
+            let now = scene.turn * 100;
+            let id = scene.clients[0]
+                .get(key(RESIDENT), 0, 1 << 20, now, wait_us)
+                .expect("the GET starts");
+            let (mut end, mut released) = (None, None);
+            for elapsed in 1..=stall + 600 {
+                if elapsed <= stall {
+                    stalled_turn(&mut scene);
+                } else {
+                    turn(&mut scene);
+                }
+                while scene.clients[0].take(id).is_some() {}
+                if end.is_none()
+                    && let Some(outcome) = scene.clients[0].outcome(id)
+                {
+                    end = Some((format!("{outcome:?}"), elapsed));
+                }
+                if released.is_none() && elapsed > 2 && scene.live() == 0 {
+                    released = Some(elapsed);
+                }
+            }
+            let end = end.unwrap_or_else(|| ("undecided".to_string(), stall + 600));
+            seen = Some((end, released));
+        },
+    );
+    seen.expect("the scene ran")
+}
+
+#[test]
+fn outside_herd_hits_through_a_device_stall() {
+    if !printing() {
+        return;
+    }
+    for stall in [0, 300, 3_000, 6_800, 7_000, 10_000] {
+        for wait_us in [5_000_000, 30_000_000] {
+            let (end, released) = stalled_hit(stall, wait_us);
+            println!(
+                "stallhit stall={stall} wait_us={wait_us} | end={end:?} owner_released={released:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hit_through_a_device_stall_past_the_clients_resends_ends_at_the_resends() {
+    let (end, released) = stalled_hit(7_000, 30_000_000);
+    assert_eq!(end, ("Failed(OwnerUnavailable)".to_string(), 6_931));
+    assert_eq!(
+        released,
+        Some(7_001),
+        "the owner's read ends with the device's first completion"
+    );
+    let (end, _) = stalled_hit(6_800, 30_000_000);
+    assert_eq!(end, ("Complete".to_string(), 6_803));
+}
