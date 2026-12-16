@@ -29,7 +29,7 @@ use super::super::cell::tools::{
 use super::admission::{Io2, admitted};
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies, renamed};
 use super::stand::{Volume, tenured};
-use super::tenure::{Captured, Counted, captured, thread_cpu_us};
+use super::tenure::{Captured, Counted, captured, identity, thread_cpu_us};
 use crate::storage::warm_cycle;
 
 /// The name of the capture tenure's samples file in the state directory.
@@ -380,13 +380,6 @@ pub(super) fn colliding_input(
             .then_some(*name)
     };
     given(targets.as_ref(), inputs).iter().find_map(taken)
-}
-
-/// The device and inode numbers of the directory `lock` holds, read through the lock's own descriptor.
-pub(crate) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let held = std::fs::metadata(binding::held_state(lock)).ok()?;
-    Some((held.dev(), held.ino()))
 }
 
 /// The refusal of a run admitted in a state directory that an earlier run of this entry still holds.

@@ -18,8 +18,7 @@ use super::super::cell::measure::{
 };
 use super::super::cell::owner::{Cut, Refused, recover_store};
 use super::super::cell::phases::{Bench, Runner, Stretch as Phase};
-use super::measure::identity;
-use super::tenure::{Arm, Stand, Stretch, held_form, held_path};
+use super::tenure::{Arm, Stand, Stretch, held_form, held_path, identity};
 use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;

@@ -13,9 +13,8 @@ use super::super::cell::owner::{Cpus, Cut, KEPT, Opened, keep_store, recover_sto
 use super::super::cell::phases::{Bench, Plan, Runner, Stretch as Phase, five_phases, gated};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
-use super::measure::identity;
 use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, Volume, tenured};
-use super::tenure::{Stand, admitted, captured, held_form, held_path};
+use super::tenure::{Stand, admitted, captured, held_form, held_path, identity};
 use super::tenure_tests::{
     Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
 };

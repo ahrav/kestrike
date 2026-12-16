@@ -20,12 +20,12 @@ use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, Judging, Metered,
-    TARGETS_BYTES, class_admitted, colliding_input, gate, identity, published_as,
-    published_capture, relayed, reread, resealed, reserved, reserved_input, retired_earlier,
-    saturated, sealed, shed_capture, stale, standing_of, stepped, targets_read,
+    TARGETS_BYTES, class_admitted, colliding_input, gate, published_as, published_capture, relayed,
+    reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture,
+    stale, standing_of, stepped, targets_read,
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
-use super::tenure::{Captured, Counted};
+use super::tenure::{Captured, Counted, identity};
 use super::tenure_tests::{Dir, FIRST_US, Restored, STEP_US, TAPE, clocked, hooked, plan, played};
 use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;

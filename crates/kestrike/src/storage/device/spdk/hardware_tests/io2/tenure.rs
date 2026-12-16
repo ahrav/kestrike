@@ -17,7 +17,6 @@ use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::state::OWNER;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, forward, run};
-use super::measure::identity;
 use super::pass::{Flight, GAP_S, Pass};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -77,6 +76,13 @@ pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
     let named = held_dir(lock, dir)?;
     binding::state_held(Some(lock), &named).map_err(Cut::new)?;
     Ok(held_path(lock))
+}
+
+/// The device and inode numbers of the directory `lock` holds, read through the lock's own descriptor.
+pub(crate) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let held = std::fs::metadata(binding::held_state(lock)).ok()?;
+    Some((held.dev(), held.ino()))
 }
 
 /// The path of [`held_form`] with no admission of a name: the lock's own descriptor of its directory, closed by `.`. A caller that admits the name by another check of the cell, as a bench of the cell does, takes the directory by this.
