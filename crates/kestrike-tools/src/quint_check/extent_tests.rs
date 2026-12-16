@@ -83,8 +83,7 @@ pub(in super::super) fn cases_follow(family: &str, document: &str, count: usize,
     assert_eq!((generated.len(), rows.len()), (count, count));
     for (case, row) in generated.iter().zip(&rows) {
         let row = object(row);
-        let declared = Case::try_from(recorded_fields(get(row, "fields"))).unwrap();
-        assert_eq!(case, &declared);
+        recorded_tests::departs(case.fields(), &recorded_fields(get(row, "fields"))).unwrap();
         let constants = DISPATCH.constants(case).unwrap();
         let settings = case.fields().settings.entries();
         let set = settings.iter().find(|(key, _)| key == "BOUND");

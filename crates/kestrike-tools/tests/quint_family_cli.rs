@@ -209,7 +209,11 @@ fn cargo_for<'a>(record: &'a Object, selected: &str) -> Result<Option<&'a str>, 
         .map(object)
         .find(|row| text(member(row, "id")) == id)
         .ok_or("the selected case has no passing recording")?;
-    let [result] = array(member(object(member(row, "results")), "results")) else {
+    let results = array(member(object(member(row, "results")), "results"));
+    if results.is_empty() && code(member(row, "code")) == 1 {
+        return Ok(None);
+    }
+    let [result] = results else {
         return Err("the passing recording has no single result");
     };
     let words = array(member(object(result), "command"));
@@ -381,6 +385,46 @@ pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(
     Ok(())
 }
 
+/// `short_traces` returns, by its name, each case of `family` that declares another count of states for
+/// its violating trace than its recorded log holds, with the runner's refusal of that log.
+fn short_traces(top: &Path, family: &str, record: &Object) -> BTreeMap<String, String> {
+    let cases = kestrike_tools::quint_check::DISPATCH
+        .cases(&top.join("quint"))
+        .unwrap();
+    let logs = object(member(record, "logs"));
+    let short = |case: &kestrike_tools::quint_check::Case| {
+        let f = case.fields();
+        let declared = f.trace.as_ref().filter(|_| f.family == family)?;
+        let [_, log] = array(logs.get(&f.name)?) else {
+            panic!("a case log has one exit status and text")
+        };
+        let held = text(log).lines().filter(|line| line.starts_with("State "));
+        let held = held.count();
+        let reason = format!(
+            "{}: the violation's trace holds {held} states, not states 1 to {declared} in order",
+            f.name
+        );
+        (held.to_string() != declared.to_string()).then(|| (f.name.clone(), reason))
+    };
+    cases.iter().filter_map(short).collect()
+}
+
+/// A run row of a case of [`short_traces`] holds the runner's refusal `reason`: exit status 1, the
+/// case's run line alone on standard output, the refusal on standard error, no result and the failure
+/// of an incomplete record.
+fn short_trace_refused(row: &Object, name: &str, reason: &str) -> bool {
+    let record = object(member(row, "results"));
+    let mut failure = Object::new();
+    failure.insert("case", Value::String(name.into()));
+    failure.insert("reason", Value::String(reason.into()));
+    code(member(row, "code")) == 1
+        && text(member(row, "stdout")) == format!("Evidence: {{dir}}/out\nRUN  {name}\n")
+        && text(member(row, "stderr")) == format!("quint-check: {reason}\n")
+        && array(member(record, "results")).is_empty()
+        && member(record, "complete") == &Value::Bool(false)
+        && member(record, "failure") == &Value::Object(failure)
+}
+
 fn refusal_matches(row: &Object, refusal: &Refusal<'_>) -> bool {
     let exception = member(row, "python_exception");
     let class_matches = match refusal.python_exception {
@@ -534,6 +578,13 @@ fn check_at(
             "session roster differs"
         );
     }
+    let short = short_traces(top, family, record);
+    let note = record.get("note").map(text);
+    assert_eq!(
+        note.is_some_and(|note| note.contains(FROZEN)),
+        !short.is_empty(),
+        "{family}: a note names the frozen commit where a row holds the runner's refusal of a short trace"
+    );
     let completed = rows.iter().map(|value| {
         let row = object(value);
         let id = text(member(row, "id"));
@@ -543,9 +594,20 @@ fn check_at(
         let results = array(member(object(member(row, "results")), "results"));
         if let Some(name) = id.strip_prefix("run-") {
             assert_eq!(selected, [name]);
-            assert_eq!(code(member(row, "code")), 0);
-            assert_eq!(results.len(), 1);
-            assert_eq!(text(member(object(&results[0]), "case")), name);
+            if let Some(reason) = short.get(name) {
+                assert!(
+                    short_trace_refused(row, name, reason),
+                    "{id}: the row holds another end than the refusal of its short trace"
+                );
+                assert!(
+                    note.is_some_and(|note| note.contains(&format!("`{id}`"))),
+                    "{id}: the note names no such row"
+                );
+            } else {
+                assert_eq!(code(member(row, "code")), 0);
+                assert_eq!(results.len(), 1);
+                assert_eq!(text(member(object(&results[0]), "case")), name);
+            }
         } else {
             assert!(results.is_empty());
             let expected = refusals

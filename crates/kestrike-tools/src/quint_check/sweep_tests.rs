@@ -330,7 +330,7 @@ fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
             .collect();
         assert_eq!(inputs, pairs(get(row, "texts")), "{name}");
     }
-    assert_eq!(departed, recorded_tests::SHORT_REACH_TWINS);
+    assert_eq!(departed, 49);
 }
 
 #[test]

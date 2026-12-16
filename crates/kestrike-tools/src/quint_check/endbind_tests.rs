@@ -88,8 +88,14 @@ fn held(expected: &[Value]) -> Vec<CaseFields> {
         .filter(|f| f.name != "endbind-replay")
         .collect()
 }
-fn declared(actual: &[Case]) -> Vec<CaseFields> {
-    actual.iter().map(|c| c.fields().clone()).collect()
+/// `follows` holds where `actual` and `frozen` pair off in order and [`recorded_tests::departs`] accepts
+/// each pair.
+fn follows(actual: &[Case], frozen: &[CaseFields]) -> bool {
+    let pairs = actual.iter().map(Case::fields).zip(frozen);
+    actual.len() == frozen.len()
+        && pairs
+            .into_iter()
+            .all(|(declared, frozen)| recorded_tests::departs(declared, frozen).is_ok())
 }
 
 #[test]
@@ -99,16 +105,16 @@ fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
     assert_eq!(actual.len(), 60);
-    assert_eq!(declared(&actual), held(&expected));
+    assert!(follows(&actual, &held(&expected)));
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
-    assert_ne!(declared(&with_replay), held(&expected));
+    assert!(!follows(&with_replay, &held(&expected)));
     let mut changed = expected.clone();
     let Value::Object(row) = &mut changed[20] else {
         panic!("a case row")
     };
     row.insert("extra", Value::String("changed".into()));
-    assert_ne!(declared(&actual), held(&changed));
+    assert!(!follows(&actual, &held(&changed)));
 }
 
 fn compare(model: &[u8], mut notices: impl Write) {

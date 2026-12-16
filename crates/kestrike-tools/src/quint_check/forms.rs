@@ -53,6 +53,8 @@ pub fn reach(family: &str, witness: &str) -> Result<Case, Refusal> {
 }
 
 /// Callers provide the full safety-case name; its `-reached` companion shares the recipe and bound.
+/// The companion's witness holds at the turn the recipe's last action reaches, so it declares a violating
+/// trace of the recipe's length plus one states: the initial state and the state after each action.
 pub fn directed(
     family: &str,
     name: &str,
@@ -69,6 +71,7 @@ pub fn directed(
     reached.name.push_str("-reached");
     reached.expected = Expected::Violation;
     reached.invariant = Some("runWitness".into());
+    reached.trace = Some(Integer::from(len + 1));
     reached.extra = format!("  val runWitness = not(turn == {len} and ({outcome}))\n");
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
