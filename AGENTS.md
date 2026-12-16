@@ -69,13 +69,18 @@ block device.
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing a change to a verification ledger or the formal ledger, to
   the `project.yaml` beside a verification ledger or a file under its
-  `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, or to
-  an obligation record, an expected outcome, a model or a runner file that a
-  ledger's entry names, run
+  `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, to the
+  record file of a formal property (`records/properties/<id>.json` beside its
+  ledger), or to an obligation record, an expected outcome, a model or a
+  runner file that a ledger's entry names, run
   `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
   `--ledger` it reads each ledger the list names, one path a line, and none
   while the list is empty; `--ledger <path>`, once for each, names the
   ledgers it reads in the list's place, as for a ledger the list lacks yet.
+  A run that names its ledgers reads those alone and holds the list to no
+  base, and no run reads a ledger that neither the list nor the command
+  names: a change that adds a ledger adds its path to the list in the same
+  change, and the author's run for it is the one with no `--ledger`.
   `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
   ledger hold. The pointer rule refuses, by name, an entry whose link to a
   record of `verification/obligations.json` does not resolve, a held status

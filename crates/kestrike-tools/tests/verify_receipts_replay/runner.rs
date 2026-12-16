@@ -184,7 +184,7 @@ impl Places {
 /// One entry of a planted or written tree: a file's bytes, a symbolic link's target, an empty
 /// directory, or an entry of another type.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Entry {
+pub(super) enum Entry {
     File(Vec<u8>),
     Link(PathBuf),
     Directory,
@@ -192,7 +192,7 @@ enum Entry {
 }
 
 /// The entries under one directory by their path below it. An empty directory's name ends in `/`.
-type Tree = BTreeMap<String, Entry>;
+pub(super) type Tree = BTreeMap<String, Entry>;
 
 /// `linked` returns `Ok(true)` where the last part of `path` is itself a symbolic link and
 /// `Ok(false)` where that part is missing or has another type. It hands on every other error of
@@ -266,7 +266,7 @@ pub(super) fn plant(root: &Path, files: &Object) -> Result<(), String> {
 }
 
 /// `snapshot` reads every entry below `root` but the repository directory `.git` at its top.
-fn snapshot(root: &Path) -> Tree {
+pub(super) fn snapshot(root: &Path) -> Tree {
     fn walk(root: &Path, at: &Path, tree: &mut Tree) {
         let below = |path: &Path| {
             let name = path

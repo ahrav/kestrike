@@ -1,16 +1,30 @@
 //! The pointer rule's readers of the forms by which an entry names its record, of a path below
 //! the checkout's top and of a project file's frozen paths, its comparison of two lists of
-//! items, and the option reader's abbreviations with the option `--ledger` in its table.
+//! items, the option reader's abbreviations with the option `--ledger` in its table, and the
+//! rule's reads of a commit through a stand-in for Git.
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::Path;
 
 use super::arguments::parse;
+use super::contract_tests::{blob_id, crash, stand_in};
+use super::fault::Fault;
+use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
 use super::pointer_items::differing;
-use super::pointer_links::{check, judge, linked};
-use super::pointer_sides::plain;
+use super::pointer_links::{JUDGE_FORM, check, judge, linked, names_catalog, words};
+use super::pointer_sides::{below, plain};
+use super::quint_cases::Runner;
+use super::report::Refusal;
+use super::shared::READ_LIMIT;
+use super::starts::Starts;
 use crate::args::Parsed;
-use crate::json::{self, Object, Value};
+use crate::environ::Environ;
+use crate::json::{self, Object, Text, Value};
+use crate::measurement_frame::test_support::shell_word;
+use crate::measurement_frame::tracked_tree::{commit, git, repository};
+use crate::paths::tests::Scratch;
 
 fn object(text: &str) -> Object {
     match json::parse(text) {
@@ -21,7 +35,8 @@ fn object(text: &str) -> Object {
 
 /// A judge names its ledger, row, job and record in the one form of words, one space apart: a
 /// form without the ledger, a further word, another order, an empty word, a word with a tab or
-/// a control character and a value that is no text name nothing.
+/// a control character, a word the command's reader takes as an option and a value that is no
+/// text name nothing. The form a refusal states is the form the reader takes.
 #[test]
 fn a_judge_is_read_in_its_one_form_alone() {
     let form =
@@ -32,6 +47,12 @@ fn a_judge_is_read_in_its_one_form_alone() {
         Some([named.ledger, named.row, named.job, named.record].join(" "))
     };
     assert_eq!(read(form).as_deref(), Some("a/l.json r quint m"));
+    let stated = JUDGE_FORM
+        .replace("<ledger path>", "a/l.json")
+        .replace("<row id>", "r")
+        .replace("<lane>", "quint")
+        .replace("<record id>", "m");
+    assert_eq!(stated, form);
     for other in [
         "scripts/tool.sh verify-receipts row --row r --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m --mutant",
@@ -39,6 +60,10 @@ fn a_judge_is_read_in_its_one_form_alone() {
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record  m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record ",
         "bash scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger --base --row r --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record -m",
+        "scripts/tool.sh verify-receipts rows --ledger a/l.json --row r --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --rows r --job quint --record m",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\tx --job quint --record m",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m\u0001",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\u00a0x --job quint --record m",
@@ -48,9 +73,23 @@ fn a_judge_is_read_in_its_one_form_alone() {
     assert_eq!(judge(&object(r#"{"judge": 7}"#)), None);
 }
 
+/// A judge text of many spaces is cut into no more words than a judge holds and one, so its
+/// reading costs what a judge's does, and it names nothing.
+#[test]
+fn a_text_of_many_spaces_is_cut_into_a_judge_s_count_of_words() {
+    let spaces = " ".repeat(1 << 16);
+    assert_eq!(words(&spaces).len(), 12);
+    let form = "scripts/tool.sh verify-receipts row --ledger l --row r --job j --record m";
+    assert_eq!(words(form).len(), 11);
+    let long = format!("{form}{spaces}");
+    assert_eq!(words(&long).len(), 12);
+    assert_eq!(judge(&object(&format!(r#"{{"judge": "{long}"}}"#))), None);
+}
+
 /// A check names its job, record and commit in the lane form alone: a commit of 39, 41 or 64
-/// digits or with a digit outside `0` to `9` and `a` to `f`, a missing part and a value that is
-/// no text name nothing.
+/// digits or with a digit outside `0` to `9` and `a` to `f`, a missing part, a job that no
+/// workflow's job name spells, a record id of two words and a value that is no text name
+/// nothing.
 #[test]
 fn a_check_is_read_in_the_lane_form_alone() {
     let read = |text: &str| {
@@ -61,6 +100,8 @@ fn a_check_is_read_in_the_lane_form_alone() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let whole = format!("quint:a-record@{commit}");
     assert_eq!(read(&whole), Some(format!("quint a-record {commit}")));
+    let lane = format!("tag-compare-x86_64:a-record@{commit}");
+    assert!(read(&lane).is_some(), "{lane}");
     for other in [
         &whole[..whole.len() - 1],
         &format!("{whole}0"),
@@ -70,6 +111,9 @@ fn a_check_is_read_in_the_lane_form_alone() {
         &format!("quint@{commit}"),
         &format!(":a-record@{commit}"),
         &format!("quint:@{commit}"),
+        &format!("manual review:a-record@{commit}"),
+        &format!("quint.lane:a-record@{commit}"),
+        &format!("quint:a record@{commit}"),
         "quint:a-record",
     ] {
         assert_eq!(read(other), None, "{other}");
@@ -79,7 +123,7 @@ fn a_check_is_read_in_the_lane_form_alone() {
 }
 
 /// A property links a record where its `intent.ref` opens with the catalog's path, a comma and
-/// the word `record`, and names an id behind them.
+/// the word `record`, and names an id of one word behind them.
 #[test]
 fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
     let linked_by = |named: &str| {
@@ -90,6 +134,8 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
     assert_eq!(linked_by(form).as_deref(), Some("a-record"));
     for other in [
         "verification/obligations.json, record ",
+        "verification/obligations.json, record a record",
+        r"verification/obligations.json, record a\nrecord",
         "verification/obligations.json record a-record",
         "see verification/obligations.json, record a-record",
         "the owner's statement",
@@ -99,18 +145,77 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
     assert_eq!(linked(&object(r#"{"intent": "a text"}"#)), None);
 }
 
-/// A path is taken in its one spelling below the checkout's top.
+/// A text names the catalog where it holds the catalog's path as a path of its own, and not
+/// where that path is a part of another file's path or name.
+#[test]
+fn a_text_names_the_catalog_by_its_whole_path_alone() {
+    for named in [
+        "verification/obligations.json",
+        "verification/obligations.json record a-record",
+        "see verification/obligations.json, record a-record",
+        "the catalog (verification/obligations.json).",
+        "verification/obligations.json.",
+        "verification/obligations.json.md and verification/obligations.json",
+    ] {
+        assert!(names_catalog(&Text::from(named)), "{named}");
+    }
+    for other in [
+        "",
+        "the owner's statement",
+        "verification/obligations.json.md",
+        "verification/obligations.jsonl",
+        "verification/obligations.json/part",
+        "verification/obligations.json-old",
+        "docs/verification/obligations.json",
+        "old-verification/obligations.json",
+        "verification/obligations.jso",
+    ] {
+        assert!(!names_catalog(&Text::from(other)), "{other}");
+    }
+}
+
+/// A path is taken in its one spelling below the checkout's top, and names no entry of the
+/// repository's own directory. A path of a file may hold a space, which no path of one word does.
 #[test]
 fn a_path_below_the_top_has_one_spelling() {
-    for path in ["a", "a/b.json", "a-b/c_d.e", ":a"] {
-        assert!(plain(path), "{path}");
+    for path in ["a", "a/b.json", "a-b/c_d.e", ":a", ".github/a", "a.git/b"] {
+        assert!(plain(path) && below(path), "{path}");
     }
     for path in [
-        "", ".", "..", "/a", "a/", "a//b", "./a", "a/../b", "a b", "a\n", "a\r", "a\u{0}",
-        "a\u{1}", "a\u{7f}", "a\u{a0}b",
+        "",
+        ".",
+        "..",
+        "/a",
+        "a/",
+        "a//b",
+        "./a",
+        "a/../b",
+        "a\n",
+        "a\r",
+        "a\u{0}",
+        "a\u{1}",
+        "a\u{7f}",
+        ".git",
+        ".git/HEAD",
+        "a/.GIT/b",
+        "a/.Git",
     ] {
-        assert!(!plain(path), "{path:?}");
+        assert!(!plain(path) && !below(path), "{path:?}");
     }
+    for path in ["a b", "a\u{a0}b", "a/b c/d"] {
+        assert!(!plain(path) && below(path), "{path:?}");
+    }
+}
+
+/// A refusal shows a path whole up to 256 characters and cut behind them, with the count of the
+/// bytes it leaves out.
+#[test]
+fn a_refusal_shows_a_long_path_cut() {
+    assert_eq!(shown("a/b c"), r#""a/b c""#);
+    assert_eq!(shown(&"a".repeat(256)), format!("{:?}", "a".repeat(256)));
+    let long = format!("{}{}", "a".repeat(256), "b".repeat(1000));
+    let cut = format!("{:?} and 1000 more bytes", "a".repeat(256));
+    assert_eq!(shown(&long), cut);
 }
 
 /// With `--ledger` in the option table, `--l` names two options and is refused, where it named
@@ -237,4 +342,93 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
         let refused = frozen_paths(text).unwrap_err();
         assert!(refused.contains(part), "{text:?}: {refused}");
     }
+}
+
+const LIST: &str = "verification/ledgers.txt";
+const LINE: &str = "verification/e/ledger.json";
+
+/// `dropped` is what the rule says, with no ledger named, of a head whose list is empty where
+/// the list of the commit `base` names one path: each refusal as its code and its reason.
+fn dropped(top: &Path, environ: &Environ, base: &str) -> Result<Vec<String>, Fault> {
+    let quint = Runner::new(Starts::own(top));
+    let pointed = judgment(top, environ, &Value::Null, &quint, &[], Some(base))?;
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    Ok(pointed.refusals.iter().map(said).collect())
+}
+
+/// The rule reads a file of a commit only as the one blob its path names, and a read that fails
+/// is a crash and never an absence, which would pass a line dropped from the base's list. The
+/// stand-in for Git gives the listing of the base's list file a second entry, another file's
+/// blob, an annotated tag of the blob, no size and a size past the read limit, and fails the
+/// listing and the print of the blob.
+#[test]
+fn a_commit_s_file_is_read_as_the_one_blob_its_path_names_or_is_a_crash() {
+    let files: [(&str, &[u8]); 2] = [
+        (LIST, b"verification/e/ledger.json\n"),
+        ("other.txt", b"another file\n"),
+    ];
+    let scratch = repository("pointer-bound", &files);
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    fs::write(top.join(LIST), "").unwrap();
+    let (held, other) = (blob_id(top, &base, LIST), blob_id(top, &base, "other.txt"));
+    let author = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let tagging = ["tag", "-a", "-m", "note", "tagged", held.as_str()];
+    git(top, &[&author[..], &tagging[..]].concat());
+    let tag = String::from_utf8(git(top, &["rev-parse", "tagged"]).stdout).unwrap();
+    let tag = tag.trim();
+    let bin = Scratch::new("pointer-bound-bin");
+    let (log, listed, named, failing) = (
+        bin.0.join("git.log"),
+        bin.0.join("listing"),
+        bin.0.join("named"),
+        bin.0.join("failing"),
+    );
+    let path = format!("rev-parse --verify --quiet --end-of-options {base}:{LIST}");
+    let answers = format!(
+        "*) if /usr/bin/grep -q -x -F -e \"$line\" {failing}; then exit 3; fi\ncase \"$line\" in\n'--literal-pathspecs ls-tree '*) if [ -s {listed} ]; then exec /usr/bin/cat {listed}; fi;;\n{path}) if [ -s {named} ]; then exec /usr/bin/cat {named}; fi;;\nesac;;",
+        failing = shell_word(&failing),
+        listed = shell_word(&listed),
+        path = shell_word(&path),
+        named = shell_word(&named),
+    );
+    let environ = stand_in(&bin.0, &log, &answers);
+    let record = |id: &str, size: &str| format!("100644 blob {id} {size}\t{LIST}\0");
+    let read = |listing: &str, answer: &str, fails: &str| {
+        fs::write(&listed, listing).unwrap();
+        fs::write(&named, answer).unwrap();
+        fs::write(&failing, format!("{fails}\n")).unwrap();
+        dropped(top, &environ, &base)
+    };
+    let unreadable = |reason: &str| format!("Crash: unreadable {LIST} at {base}{reason}");
+
+    let sound = read("", "", "").unwrap();
+    let refused =
+        format!("ledger-list: {LIST}: the base's list names {LINE} and the head's does not");
+    assert_eq!(sound, [refused]);
+    let twice = [record(&held, "27"), record(&held, "27")].concat();
+    let reason = ": the tree lists it twice";
+    assert_eq!(crash(read(&twice, "", "")), unreadable(reason));
+    let reason = ": its path names another object than its listed entry";
+    assert_eq!(
+        crash(read(&record(&other, "13"), "", "")),
+        unreadable(reason)
+    );
+    let reason = ": its listed object is no blob";
+    assert_eq!(crash(read(&record(tag, "27"), tag, "")), unreadable(reason));
+    let reason = ": its entry in the tree lists no size";
+    assert_eq!(
+        crash(read(&record(&held, "BAD"), "", "")),
+        unreadable(reason)
+    );
+    let past = (READ_LIMIT + 1).to_string();
+    let reason = format!(": it holds more than {READ_LIMIT} bytes");
+    assert_eq!(
+        crash(read(&record(&held, &past), "", "")),
+        unreadable(&reason)
+    );
+    let listing = format!("--literal-pathspecs ls-tree -z -l --full-tree {base} -- {LIST}");
+    assert_eq!(crash(read("", "", &listing)), unreadable(""));
+    let printing = format!("cat-file blob {held}");
+    assert_eq!(crash(read("", "", &printing)), unreadable(""));
 }

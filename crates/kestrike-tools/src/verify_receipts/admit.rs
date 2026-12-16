@@ -398,8 +398,11 @@ fn judged(
         notices.push_str(notice);
         notices.push('\n');
     }
-    let pointed =
-        super::pointer::judgment(top, environ, catalog, ledgers, compared.commit.as_deref())?;
+    let base = match compared.extra.get("contract_base") {
+        Some(Value::String(base)) => base.to_str(),
+        _ => None,
+    };
+    let pointed = super::pointer::judgment(top, environ, catalog, &checkout.quint, ledgers, base)?;
     for notice in &pointed.notices {
         notices.push_str(notice);
         notices.push('\n');
