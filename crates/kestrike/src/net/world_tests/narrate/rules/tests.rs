@@ -451,18 +451,18 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
     }
 }
 
-/// Opposing `cfg` predicates can select different items for one name in a block. The scanner
-/// rejects a sink that reads a block constant whose name a `static`, an import or a second
-/// constant of the block also declares, and credits a constant beside items of other names.
 #[test]
-fn a_block_constant_beside_another_declaration_of_its_name_fails_the_scan() {
-    let refusal = "another item of the block declares the rule constant";
+fn a_block_constant_under_a_configuration_attribute_fails_the_scan() {
+    let refusal = "a configuration attribute can remove the rule constant";
     for block in [
+        "#[cfg(unix)] const RULE_TEXT: &str = \"unix\"; #[cfg(not(unix))] const RULE_TEXT: &str = \"other\";",
+        "#[cfg(not(unix))] const RULE_TEXT: &str = \"other\"; #[cfg(unix)] const RULE_TEXT: &str = \"unix\";",
         "#[cfg(unix)] static RULE_TEXT: &str = \"unix\"; #[cfg(not(unix))] const RULE_TEXT: &str = \"other\";",
         "#[cfg(unix)] use remote::RULE_TEXT; #[cfg(not(unix))] const RULE_TEXT: &str = \"other\";",
         "#[cfg(unix)] use remote::HIDDEN as RULE_TEXT; #[cfg(not(unix))] const RULE_TEXT: &str = \"other\";",
         "#[cfg(unix)] unsafe extern \"C\" { static RULE_TEXT: &'static str; } #[cfg(not(unix))] const RULE_TEXT: &str = \"other\";",
-        "#[cfg(unix)] const RULE_TEXT: &str = \"unix\"; #[cfg(not(unix))] const RULE_TEXT: &str = \"other\";",
+        "#[cfg(not(unix))] const RULE_TEXT: &str = \"other\";",
+        "#[cfg_attr(unix, cfg(any()))] const RULE_TEXT: &str = \"other\";",
     ] {
         let source = format!(
             "const RULE_TEXT: &str = \"own\";\nfn caller() {{\n{block}\nFailure::Violation(0, RULE_TEXT);\n}}"
@@ -475,14 +475,27 @@ fn a_block_constant_beside_another_declaration_of_its_name_fails_the_scan() {
             "{block}"
         );
     }
-    let report = ast_scan(
-        "fn caller() {\n#[cfg(unix)] use remote::rule_text; #[cfg(not(unix))] const rule_text: &str = \"other\";\nFailure::Violation(0, rule_text);\n}",
-    );
-    assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(report.failures, [format!("fixture.rs:3:1: {refusal}")]);
+    for (source, place) in [
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"outer text\";\n{\n#[cfg(not(unix))] const RULE_TEXT: &str = \"inner text\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "5:1",
+        ),
+        (
+            "fn caller() {\n#[cfg(unix)] use remote::rule_text; #[cfg(not(unix))] const rule_text: &str = \"other\";\nFailure::Violation(0, rule_text);\n}",
+            "3:1",
+        ),
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(
+            report.failures,
+            [format!("fixture.rs:{place}: {refusal}")],
+            "{source}"
+        );
+    }
     for block in [
         "use remote::OTHER_TEXT; const RULE_TEXT: &str = \"inner\";",
-        "static OTHER_TEXT: &str = \"else\"; const RULE_TEXT: &str = \"inner\";",
+        "#[cfg(unix)] const OTHER_TEXT: &str = \"else\"; const RULE_TEXT: &str = \"inner\";",
     ] {
         let source = format!(
             "const RULE_TEXT: &str = \"own\";\nfn caller() {{\n{block}\nFailure::Violation(0, RULE_TEXT);\n}}"
