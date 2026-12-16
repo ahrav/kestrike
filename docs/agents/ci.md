@@ -4879,7 +4879,15 @@ pull request that cites a mutation report, follow
   repository's Git directory or common directory, or holds a tracked path at
   or under an entry the join removes or its judge writes, and it ends at an
   `EVIDENCE` that is a symbolic link with `failure.txt` replaced through the
-  link. [The Quint guide](../../quint/README.md) states each refusal.
+  link. Until those checks pass, a `rust-lane.sh quint` of each kind keeps
+  `EVIDENCE` as it stands: the lane's start makes the directory only behind
+  them, a start that fails ahead of them writes its line to standard error
+  and to a step summary outside `EVIDENCE`, and that start or one a signal
+  ends there leaves `failure.txt` and `exit.txt` as they stand. Every other
+  lane makes `EVIDENCE` at its start, behind the refusals above, and its
+  `fail` and its signal handler write `failure.txt` and `exit.txt` there
+  from then on.
+  [The Quint guide](../../quint/README.md) states each refusal.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `verify-receipts admit` refuses a record with neither as

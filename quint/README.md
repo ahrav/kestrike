@@ -377,7 +377,13 @@ a CI variable and a number in the host variable.
 A run, a shard and a join each end at an `EVIDENCE` they may not change,
 ahead of every removal and every write under it: the lane prints one line on
 standard error and adds the line to the step summary where the summary
-stands outside `EVIDENCE`. Such an `EVIDENCE` holds a `..` step, is the
+stands outside `EVIDENCE`. The lane's start and its signal handler hold to
+the same boundary. Until these checks pass, the lane keeps `EVIDENCE` as it
+stands: it makes a directory that `EVIDENCE` names only behind them, with
+the path read from the nearest entry that exists. A start that fails ahead
+of them, as at a `Cargo.lock` it cannot read, prints its line the same way,
+and that start or one a signal ends there leaves `failure.txt` and
+`exit.txt` as they stand. Such an `EVIDENCE` holds a `..` step, is the
 checkout's top, or stands in a repository's Git directory: its physical path
 holds a step named `.git`, or stands at or under the Git directory or the
 common directory of a repository, which a linked work tree shares. The lane
