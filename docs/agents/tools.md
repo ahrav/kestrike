@@ -3047,7 +3047,11 @@ directory it copies the install into. The rule:
   own tree. The word follows PREFIX name by name and replaces each link by its text, so a link that
   leads into `/proc`, as `/dev/stdin` does, is refused with the PREFIX that spells `/proc`. At each
   name it opens the entry itself (`O_PATH` with `O_NOFOLLOW`) and reads the file system the entry
-  stands on, so `<mount>/self/cwd/p` is refused at `<mount>` wherever a procfs is mounted:
+  stands on, so `<mount>/self/cwd/p` is refused at `<mount>` wherever a procfs is mounted. The
+  open is one direct `openat` call, `open_at` of `crates/kestrike-tools/src/verify_receipts/register.rs`,
+  so `O_PATH` reaches the kernel under musl as under glibc: the standard library's open clears the
+  bits of `O_ACCMODE` from its custom flags, and musl's `O_ACCMODE` holds the bit of `O_PATH`. The
+  refusal is
   `native-install: PREFIX passes through <path>, a name the kernel resolves for each process on its own; name PREFIX by a path every process of the build resolves alike`.
 - A lookup that fails for another cause than a missing entry is a refusal that carries the error: a
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and

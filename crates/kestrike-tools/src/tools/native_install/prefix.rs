@@ -30,16 +30,16 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CString, OsStr};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::ownership::{SHARED, real_uid};
 use crate::tools::fis_controller::writable_and_searchable;
 use crate::tools::json_field::document::Stop;
 use crate::tools::pre_push_checks::{held_on_procfs, statx};
+use crate::verify_receipts::open_at;
 
 pub const LISTED: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-";
 
@@ -184,12 +184,19 @@ fn private(seen: &Seen, user: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// `O_PATH` with `O_NOFOLLOW` opens `entry` itself, a link at its last name included.
+/// `O_PATH` with `O_NOFOLLOW` opens `entry` itself, a link at its last name included, and needs
+/// search access to the directories above it alone. The open is [`open_at`]'s direct `openat`
+/// call, so `O_PATH` reaches the kernel under every C library: the standard library's open clears
+/// the bits of `O_ACCMODE` from its custom flags, and musl's `O_ACCMODE` holds the bit of
+/// `O_PATH`. `on_procfs` repeats an open that a signal interrupts.
 fn on_procfs(entry: &Path) -> io::Result<bool> {
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(entry);
+    let name = CString::new(entry.as_os_str().as_bytes())?;
+    let opened = loop {
+        match open_at(None, &name, libc::O_PATH) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            opened => break opened,
+        }
+    };
     match opened {
         Ok(opened) => held_on_procfs(&opened),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

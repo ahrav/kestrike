@@ -628,11 +628,17 @@ fn a_prefix_is_refused_where_its_group_or_others_can_write_it_or_its_parent() {
     }
 }
 
+/// `on_procfs` opens the entry itself through `O_PATH`, which needs no read access to it and
+/// follows no link at its last name: a link to a procfs entry and a directory of mode 0000 each
+/// open and stand on the scratch directory's file system.
 #[test]
 fn an_entry_stands_on_procfs_where_the_kernel_mounted_one_there() {
     let scratch = Scratch::new("prefix-procfs");
     let root = &scratch.0;
     symlink("/proc/self", root.join("link")).unwrap();
+    let closed = root.join("closed");
+    fs::create_dir(&closed).unwrap();
+    let _restored = Restricted::new(&closed, 0o000);
     for (entry, on) in [
         (Path::new("/proc"), true),
         (Path::new("/proc/self"), true),
@@ -640,6 +646,7 @@ fn an_entry_stands_on_procfs_where_the_kernel_mounted_one_there() {
         (Path::new("/"), false),
         (root.as_path(), false),
         (&root.join("link"), false),
+        (&closed, false),
         (&root.join("absent"), false),
     ] {
         assert_eq!(on_procfs(entry).ok(), Some(on), "{}", entry.display());
