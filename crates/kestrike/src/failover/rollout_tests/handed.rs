@@ -594,7 +594,8 @@ fn a_logged_row_that_repeats_an_abandoned_handed_canary_leaves_it_abandoned() {
 /// A gate that has rebuilt holds the handed canary verified short of full evidence, or abandoned. A later
 /// rebuild whose log holds the canary's retry is refused as a first one is, with the canary's own row in the log
 /// or without it, and the gate keeps the canary as it stood. The same holds for a row the gate itself abandoned.
-/// A retry of a row that stands unverified still replaces it.
+/// A retry replaces its unverified parent. The gate reports a conflict when a rebuild introduces a retry for a
+/// verified or abandoned parent. A later rebuild accepts the row the gate already holds at the retry identity.
 #[test]
 fn a_later_rebuild_refuses_a_logged_retry_of_a_row_that_stands_verified_or_abandoned() {
     let (mut world, parent, retry) = retried();
@@ -630,4 +631,13 @@ fn a_later_rebuild_refuses_a_logged_retry_of_a_row_that_stands_verified_or_aband
     assert_eq!(abandoned.decisions, [Decision::Accepted]);
     assert_eq!(ended.rebuild([retry], [], [], None, world.now_us), conflict);
     assert_eq!(ended.unreleased().count(), 0);
+    let second = Action { retry: 2, ..retry };
+    let mut held = Gate::new(bounds());
+    held.rebuild([parent, second], [], [], None, world.now_us)
+        .unwrap();
+    let abandoned = tick(&mut held, &mut world, vec![Command::Abandon { id }]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!(held.rebuild([second], [], [], None, world.now_us), Ok(()));
+    let standing: Vec<ExitOperation> = held.unreleased().map(|held| held.id).collect();
+    assert_eq!(standing, [second.id]);
 }
