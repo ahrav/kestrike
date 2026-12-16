@@ -8,17 +8,24 @@
 //! - HOST-GATE: every function here takes its gates as parameters and constructs none.
 //! - STARTING-ORDER: [`begin`] publishes a `Starting` status that carries the caller's run before its first store
 //!   read and before its sequence can reach a device, and runs no sequence where the cell refused that status.
-//! - ONE-EXIT: [`incarnate`] returns one [`Exit`]. An exit that parks holds the process in [`wait`] behind its
-//!   parked status and runs no second recovery; the way the park ended comes back beside the exit.
+//! - ONE-EXIT: [`incarnate`] returns one [`Exit`]. An exit that parks holds the process in [`wait`] and runs no
+//!   second recovery; the way the park ended comes back beside the exit. What a park publishes follows where it
+//!   comes from. Behind a served tenure, one that reached `Live`, it publishes the tenure's ending status as its
+//!   parked status. With no served tenure it publishes nothing behind its `Starting` status, so the agent's
+//!   silence rule reads the host as it reads a process that holds no tenure; the one exception is a request to
+//!   retire that a fresh acquisition or a bring-up short of `Live` ended with, which publishes a parked status
+//!   with the exit's label and no entry.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::new`] and each of the builders `capturing`, `rolling`,
 //!   `requesting` and `linked` whose inputs the caller gave. A refused capture policy ends the tenure before it
 //!   serves.
 //! - STOP-BEFORE-WAIT: the caller's stop takes the custody an incarnation leaves, the transport beside the disk
-//!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. A park
-//!   follows only a stop that returned `Ok`, or an end that left nothing to stop. An incarnation that took no
-//!   custody returns its transport in its result.
+//!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. An
+//!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
+//!   park, since a parked process holds no device. A park follows only a stop that returned `Ok`. An
+//!   incarnation that took no custody and does not park, and a role that waits, return the transport in the
+//!   result with no stop.
 //! - CAUSE-KEPT: a refused open's [`Cause`] is the value the refusing step returned, where the step returns a
 //!   typed value ([`cause`](super::cause) lists them). A role read that failed or unwound, a lane that failed to
 //!   start and a capture policy that was refused carry no value of their own: their cause is the exit, whose
@@ -123,6 +130,8 @@ pub struct Unbegun<'a, D: Disk> {
     pub refusal: Option<RecoveryRefusal>,
     /// What the sequence's fencer released.
     pub device: Release<'a, D>,
+    /// The role the records named for the host, `None` where the incarnation ended ahead of its role read.
+    pub role: Option<Role>,
     /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
     /// refused as unsent, where its hand-over failed on every
     /// try.
@@ -169,6 +178,7 @@ where
             exit,
             refusal: None,
             device: Release::Unconnected,
+            role: None,
             unpublished: None,
         }))
     };
@@ -202,6 +212,7 @@ where
             exit: Exit::Refused(Refusal::SingleReach(check)),
             refusal: None,
             device: Release::Unconnected,
+            role: Some(role),
             unpublished: None,
         }));
     }
@@ -242,6 +253,7 @@ where
                 exit,
                 refusal,
                 device,
+                role: Some(role),
                 unpublished: last.and_then(|status| hand_over(cell, status, tries).err()),
             }))
         }
@@ -266,6 +278,10 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     },
     /// An owner that refused to shut down, with its blockers. The owner holds the transport.
     Owner(Box<(Owner<'s, 'a, 'm, P, D, T>, Blockers)>),
+    /// The transport alone, of an incarnation that took no custody of a disk and whose exit parks. A fencer that
+    /// released no disk says nothing of the device behind the transport its caller built, and a parked process
+    /// holds no device, so the caller's stop takes the transport ahead of the park.
+    Transport(T),
 }
 
 impl<'s, 'a, 'm, P: Platform, D: Disk, T> Held<'s, 'a, 'm, P, D, T> {
@@ -593,7 +609,7 @@ pub struct Ending<S, L, Z, T> {
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
     Custody(Result<(), Z>),
-    /// The incarnation took no custody, so no stop ran and its transport returns.
+    /// The incarnation took no custody and its exit does not park, so no stop ran and its transport returns.
     Nothing(T),
 }
 
@@ -602,8 +618,10 @@ pub enum Stopped<Z, T> {
 pub enum Incarnated<S, L, Z, T> {
     /// The records name this host standby or name it in no role: the incarnation published its `Starting` status,
     /// ran no sequence and touched no device, and returns its store client and its transport. The wait of such a
-    /// role is [`stand_by`](super::recover::stand_by), which the driver does not run: a caller that stands by
-    /// calls it over a fencer and a serving clock of its own, since [`begin`] consumed the incarnation's.
+    /// role is [`stand_by`](super::recover::stand_by), which the driver does not run. The driver consumed the
+    /// incarnation's fencer, its serving clock and the standby's gate, so a caller that meets this variant ends
+    /// with no recovery and no device; the standby arm's change replaces the variant with its branch and carries
+    /// the gate into it.
     Waits {
         role: Role,
         client: Client<S, L>,
@@ -614,7 +632,8 @@ pub enum Incarnated<S, L, Z, T> {
 
 /// Runs one incarnation to its one exit: [`begin`]; for a tenure, [`bring_up`], and [`settle`] where the bring-up
 /// ends short of `Live`; for a `Live` owner, the store lane's start through `lane`, the duties, [`serve`] and the
-/// lane's end; and for an exit that parks, the parked status and the wait, with no second recovery.
+/// lane's end; and for an exit that parks, the wait, with no second recovery, behind the parked status where the
+/// park publishes one (ONE-EXIT states which parks do).
 ///
 /// `now_us` is the owner's turn clock, the one timeline of every phase. `lane` starts the store lane over the
 /// client, so a thread scope stays with the caller; a start that fails drops the client and ends the tenure with
@@ -630,9 +649,16 @@ pub enum Incarnated<S, L, Z, T> {
 /// between the two the turn's exit is the duties', or else the hook's, behind the exit the owner's state names
 /// and ahead of the stop flag, as [`turn`] orders them.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
-/// once on each path that took a custody, ahead of the lane's end and of a park, and on no path that took none.
+/// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
+/// that took none and does not park. A path that parks with no custody of a disk hands the stop its transport
+/// alone ([`Held::Transport`]), which is a custody like every other.
+/// Its `Ok` is the caller's proof for every device of the custody it was handed, the transport beside the disk
+/// side: the driver parks on that word and checks no device itself.
 /// Where it returns an error no park follows, the incarnation issues no later device command, and the result
-/// carries the error; the custody stays as the closure left it. `park` returns once a view period passed, as
+/// carries the error; the custody stays as the closure left it. The stop's error returns behind the lane's end,
+/// which waits for the one store call in flight; the periods' store deadline bounds that call, and the driver
+/// adds no bound of its own. A stop closure that unwinds takes the custody it was handed with it: the driver
+/// cannot return what the closure's frame held. `park` returns once a view period passed, as
 /// [`wait`] takes it, and no later than the agent's staleness bound ([`STALE_US`](super::agent::STALE_US)): the
 /// parked status is published again before each period, so a longer period would let it age out of the host's
 /// reports. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
@@ -692,6 +718,7 @@ where
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
     let mut opened = Some(opened);
+    let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
     let unstopped = 'ended: {
         let sources = Sources {
@@ -718,6 +745,7 @@ where
                     cause,
                     refusal: refused,
                     device,
+                    role,
                     unpublished,
                 } = *ended;
                 refusal = refused;
@@ -727,6 +755,9 @@ where
                     Release::Outstanding(table) => Ok(Held::Table { table, transport }),
                     Release::Unconnected => Err(transport),
                 };
+                // With no served tenure a park publishes nothing, but for a fresh acquisition's request to
+                // retire.
+                let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
                 break 'ended Unstopped {
                     exit,
                     open: Opening::Refused(cause),
@@ -734,7 +765,7 @@ where
                     unpublished,
                     held,
                     store: Kept::Client(client),
-                    last: None,
+                    parks_on: retiring.then_some(starting),
                 };
             }
         };
@@ -775,6 +806,8 @@ where
                     (cell, announce.tries),
                     bounded,
                 );
+                // A bring-up short of `Live` served no tenure: its park publishes for a request to retire alone.
+                let retiring = matches!(settled.exit, Exit::Retire(_));
                 break 'ended Unstopped {
                     exit: settled.exit,
                     open: Opening::Refused(settled.cause),
@@ -782,7 +815,7 @@ where
                     unpublished: settled.unpublished,
                     held: Ok(settled.held),
                     store: Kept::Client(client),
-                    last: None,
+                    parks_on: retiring.then_some(starting),
                 };
             }
         };
@@ -812,7 +845,7 @@ where
                     unpublished: None,
                     held: Ok(Held::torn(torn)),
                     store: unbuilt.map_or(Kept::Lost, Kept::Duties),
-                    last: None,
+                    parks_on: None,
                 };
             }
         };
@@ -830,7 +863,7 @@ where
                 unpublished: None,
                 held: Ok(Held::torn(torn)),
                 store: Kept::Duties(Box::new(duties)),
-                last: None,
+                parks_on: None,
             };
         }
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
@@ -858,7 +891,7 @@ where
             fallback: None,
             unpublished: unpublished.and_then(|last| hand_over(cell, last, tries).err()),
             held: Ok(held),
-            last: duties.ending_status(),
+            parks_on: Some(duties.ending_status().unwrap_or(starting)),
             store: Kept::Duties(Box::new(duties)),
         }
     };
@@ -869,7 +902,7 @@ where
         unpublished,
         held,
         store,
-        last,
+        parks_on,
     } = unstopped;
     if let Some(opened) = opened {
         // A report of a refused open that unwinds is discarded: the caller's stop still follows.
@@ -877,6 +910,9 @@ where
     }
     let stopped = match held {
         Ok(held) => Stopped::Custody(stop(held)),
+        // An end that took no custody of a disk and parks hands its transport alone to the caller's stop, ahead
+        // of the park's status, wait and role reads; where that stop errs, no park follows.
+        Err(transport) if exit.parks() => Stopped::Custody(stop(Held::Transport(transport))),
         Err(transport) => Stopped::Nothing(transport),
     };
     let mut client = match store {
@@ -893,13 +929,15 @@ where
     let mut unpublished = unpublished;
     let left = match client.as_mut() {
         Some(client) if exit.parks() && proven => {
-            let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
-            let status = last.unwrap_or(starting).parked(&exit);
+            let status = parks_on.map(|status| status.parked(&exit));
             let parking = (inputs, cell, status);
             let (left, taken) = parked(gate, parking, client, stopping, park);
-            // The parked status is built on the final status and stands for it: none is left unpublished once
-            // the cell took it, and where the cell took it at no publication it is the status to hand over.
-            unpublished = (!taken).then(|| Box::new(status));
+            // A parked status is built on the final status and stands for it: none is left unpublished once
+            // the cell took it, and where the cell took it at no publication it is the status to hand over. A
+            // park that publishes nothing is no hand-over, and leaves an unpublished status as it is.
+            if let Some(status) = status {
+                unpublished = (!taken).then(|| Box::new(status));
+            }
             Some(left)
         }
         _ => None,
@@ -933,11 +971,14 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The custody for the caller's stop, or the transport where the phases took none.
     held: Result<Held<'s, 'a, 'm, P, D, T>, T>,
     store: Kept<'l, S, L, P>,
-    /// The status of the turn that ended a serving tenure, which a park publishes on.
-    last: Option<Status>,
+    /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
+    /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
+    /// short of `Live`. `None` for every other end with no served tenure, whose park publishes nothing.
+    parks_on: Option<Status>,
 }
 
-/// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status,
+/// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status
+/// where the park has one (ONE-EXIT states which parks do; with `None` it publishes nothing),
 /// to `cell` as the park begins and again before each period, since that status exempts the process from the
 /// agent's silence rule and the agent reads it for no longer than its staleness bound; reads the role the records
 /// name for the host as the park begins; and waits in [`wait`], which keeps the park on the role it began in and
@@ -948,7 +989,7 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
 /// Returns how the park ended and whether the cell took the parked status.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
-    (inputs, cell, status): (&Inputs, &StatusCell, Status),
+    (inputs, cell, status): (&Inputs, &StatusCell, Option<Status>),
     client: &mut Client<S, L>,
     stop: &AtomicBool,
     mut period: impl FnMut(),
@@ -956,10 +997,12 @@ fn parked<S: Store, L: WatermarkLog>(
     let (shard, holder) = (inputs.shard(), inputs.holder());
     // The parked status is published as the park begins and again before each period, taken or not. The agent
     // seals a report's entries from statuses newer than its staleness bound alone, so a status published once
-    // would age out of the host's reports, with its flip request, while the park goes on.
-    let taken = Cell::new(cell.publish(status));
+    // would age out of the host's reports, with its flip request, while the park goes on. A park with no
+    // parked status publishes nothing.
+    let publish = || status.is_some_and(|status| cell.publish(status));
+    let taken = Cell::new(publish());
     let mut period = || {
-        taken.set(cell.publish(status) || taken.get());
+        taken.set(publish() || taken.get());
         period();
     };
     let left = 'left: {
