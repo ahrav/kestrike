@@ -75,9 +75,9 @@ const NAMES: &str = "b66df99518cd2c9320dfc56a0ea16979738b38cf9fc0cd3fd66de4bc67c
 /// `shard_1_lists_its_cases` held the listing of the shard the new case joins, and
 /// `the_runner_s_cases_stand_with_their_outcomes`, the one row of the word `outcomes`, held every
 /// case with its outcome. Each other name stood once for each of `judge`, `pins` and `derive`, over
-/// evidence recorded for that set, which the tool refuses on the registry's present cases before it
-/// reaches the row's own subject: a shard's evidence on the cases its recorded command names, and a
-/// whole run's on the result it lacks for the new case.
+/// evidence recorded for that set, on which the tool's output under the registry's present cases is
+/// no longer the recorded one: a shard's evidence names the cases of its recorded command, and a
+/// whole run's holds no result for the new case.
 const MOVED: [&str; 25] = [
     "shard_1_lists_its_cases",
     "the_runner_s_cases_stand_with_their_outcomes",

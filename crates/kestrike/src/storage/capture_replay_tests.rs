@@ -3,7 +3,8 @@
 //! Each trace under `capture_replay_fixtures` is one directed run of `quint/capture.qnt`: the recipes of the
 //! model's three runs and the schedule of its cursor mutant, each as the unchanged model takes it, 43 steps
 //! together. The replay drives a heap storage of the model's shape, three slots over four payload units with the
-//! one-unit reserve, through every recorded step and compares the storage with the trace's state after each one.
+//! one-unit reserve, through each recorded step ahead of a `crash` and compares the storage with the trace's state
+//! after each one; from the `crash` on it compares what the crash kept.
 //!
 //! # The driver
 //!
@@ -865,9 +866,9 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
 
 /// A trace of another model text, a trace whose state count differs from its steps and a trace off its
 /// declared recipe are refused before or at the step; a recipe entry that names a slot or a unit outside the
-/// model's names no step. A recipe entry that names its recorded action with another slot or unit of the
-/// model's reaches the driver, which refuses it by the reading it fails: the release's
-/// returned-slot check and the unit map's guard at `bind`.
+/// model's names no step. Two recipe entries of `reuse` that name their recorded action with another slot or unit
+/// of the model's reach the driver, which refuses each by the reading it fails: `release(1)` at entry 4 by the
+/// release's returned-slot check, and `bind(1,1)` at entry 5 by the unit map's guard at `bind`.
 #[test]
 fn a_capture_trace_of_another_model_text_state_count_or_recipe_is_refused() {
     let stale = altered(fixture("reuse"), |trace| {

@@ -2283,8 +2283,9 @@ changes (among them an insertion step changed in a retiring, an emitted, a
 saved, a checkpoint and an admitted entry, a slot that the live and the
 retiring set both name, and a slot, a free unit and a key outside the
 model's),
-a recipe entry that names its recorded action with another slot or unit fails
-at the driver's reading that refuses it (the release's returned-slot check and
+two recipe entries of `reuse` that name their recorded action with another
+slot or unit each fail at the driver's reading that refuses it (`release(1)`
+at entry 4 by the release's returned-slot check and `bind(1,1)` at entry 5 by
 the unit map's guard at `bind`), a recipe entry that names a slot or a unit
 outside the model's is refused as `recipe`, a trace of another model text is
 refused as
