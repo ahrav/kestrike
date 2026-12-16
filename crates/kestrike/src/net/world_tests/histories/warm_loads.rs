@@ -421,6 +421,10 @@ pub(super) struct Warm {
     /// last read: the probe of the successor's load under the coverage the
     /// successor then loads under, at that load's end.
     probe_kept: Option<Vec<u8>>,
+    /// The published keys resident in the probe that `relaunch_offered` ran
+    /// under a coverage that holds no entry, at that probe's end, once it
+    /// ended `Open`.
+    uncovered_kept: Option<Vec<u8>>,
     /// Key 2's portable deadline in nanoseconds since the Unix epoch, read
     /// from the entry the capture pass staged.
     deadline_ns: Option<u64>,
@@ -529,6 +533,7 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
         waiting: None,
         probed: None,
         probe_kept: None,
+        uncovered_kept: None,
         deadline_ns: None,
         captured_2: None,
         burst: Vec::new(),
@@ -1877,6 +1882,14 @@ fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     )
 }
 
+/// Whether key 2's captured entry carries a portable deadline more than a
+/// second past the latest bound of the physical reading each load of the
+/// run takes.
+fn deadline_ahead(world: &mut Mixed<'_, '_, '_>) -> bool {
+    let deadline = warm_state(world).deadline_ns;
+    deadline.is_some_and(|deadline| deadline > LOAD_LATEST_NS + SECOND_NS)
+}
+
 /// Relaunches the owner warm behind a probe of the same record at the same
 /// tick under a coverage that holds no entry. A probe that ends other
 /// than `Open` ends the run Unsuccessful under `UNCOVERED_OPEN`.
@@ -1905,9 +1918,9 @@ fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return premised(world, false, UNCOVERED_OPEN);
     };
     mark(world, UNCOVERED_OPEN);
-    let deadline = warm_state(world).deadline_ns;
-    let ahead = deadline.is_some_and(|deadline| deadline > LOAD_LATEST_NS + SECOND_NS);
-    if premised(world, ahead && kept.contains(&2), KEY_2_LIVE) == 0 {
+    let live = deadline_ahead(world) && kept.contains(&2);
+    warm_state(world).uncovered_kept = Some(kept);
+    if premised(world, live, KEY_2_LIVE) == 0 {
         return 0;
     }
     let open = relaunched_fenced(world, now, (&record, layout, session));

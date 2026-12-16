@@ -17,6 +17,10 @@ thread_local! {
     static DRAWN: Cell<u64> = const { Cell::new(u64::MAX) };
     static PUBLISH_REACHED: Cell<bool> = const { Cell::new(false) };
     static REPLACED: Cell<bool> = const { Cell::new(false) };
+    /// What `relaunch_landed` read behind the history's relaunch: whether the saved deadline of key 2 stood more
+    /// than a second past the latest bound of the loads' physical reading, and whether the probe under no coverage
+    /// kept key 2, `None` where that probe did not end `Open`.
+    static LANDED: Cell<Option<(bool, Option<bool>)>> = const { Cell::new(None) };
 }
 
 fn run(
@@ -72,6 +76,7 @@ fn ended_planted(
     PLANTED.with(|planted| planted.set(false));
     PUBLISH_REACHED.with(|reached| reached.set(false));
     REPLACED.with(|replaced| replaced.set(false));
+    LANDED.with(|landed| landed.set(None));
     let built = history(name, script, witnesses, JUDGED, expect);
     let built = control(warm(relaunching(built, relaunches)), premise);
     ended(Box::leak(Box::new(built)), root)
@@ -268,6 +273,20 @@ fn close_resumed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         waited
     });
     close_first(world, now)
+}
+
+/// Runs the history's relaunch behind the landed removal and reads the two
+/// halves of `KEY_2_LIVE` apart, for the case to hold each by itself:
+/// whether the saved deadline of key 2 stands more than a second past the
+/// latest bound of the loads' physical reading, and whether the probe
+/// under no coverage kept key 2.
+fn relaunch_landed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let ran = relaunch_offered(world, now);
+    let ahead = deadline_ahead(world);
+    let kept = warm_state(world).uncovered_kept.as_ref();
+    let kept_2 = kept.map(|kept| kept.contains(&2));
+    LANDED.with(|landed| landed.set(Some((ahead, kept_2))));
+    ran
 }
 
 /// Relaunches the successor under a coverage that holds no entry, as a
@@ -577,9 +596,13 @@ static DEADLINE_AT_BOUND: [Step; 15] = replaced(
 );
 
 static REMOVAL_LANDED: [Step; 15] = replaced(
-    WL7_OMITTED,
-    "stop-proven",
-    step("close-resumed", stop_ready, close_resumed),
+    replaced(
+        WL7_OMITTED,
+        "stop-proven",
+        step("close-resumed", stop_ready, close_resumed),
+    ),
+    "relaunch-offered",
+    step("relaunch-landed", relaunchable, relaunch_landed),
 );
 
 static SUCCESSOR_UNCOVERED: [Step; 15] = replaced(
@@ -642,7 +665,10 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// and no further, ends under `KEY_2_LIVE`. A `wl7` tenure whose device
 /// resumes ahead of an ordinary close lands the removal record's block:
 /// the probe under no coverage
-/// ends `Open` without key 2, and the run ends under `KEY_2_LIVE`. A `wl7`
+/// ends `Open` without key 2, and the run ends under `KEY_2_LIVE`; the
+/// case holds the two halves of that mark apart for the row, the saved
+/// deadline past the bound and key 2 absent from the probe, so the ending
+/// is the probe's and not the deadline's. A `wl7`
 /// successor that loads under no coverage restores key 2, and the
 /// judgment, handed the probe of that load without key 2, fails the
 /// restore row of the successor's slot by the covered-restore rule. A
@@ -775,6 +801,14 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
             }
             if !matches!(terminal, Terminal::Complete { outcome, .. } if outcome == class) {
                 departed.push(format!("{name} at {root} ended {terminal:?}"));
+            }
+            let landed = LANDED.with(Cell::get);
+            let halves = (name == "removal-landed").then_some((true, Some(false)));
+            if landed != halves {
+                departed.push(format!(
+                    "{name} at {root}: whether the saved deadline stood past the bound and whether the probe \
+                     under no coverage kept key 2 read {landed:?}, declared {halves:?}"
+                ));
             }
         }
     }
