@@ -836,6 +836,30 @@ fn the_wrapper_states_the_rise_of_the_driver_s_count_behind_its_first_reading() 
 }
 
 #[test]
+fn the_rise_of_the_driver_s_count_saturates_the_tenure_s_total_and_a_fall_of_it_adds_none() {
+    // The wrapper's first reading of this driver's count is 6, and each reading is one above the script's.
+    let mut bench = Bench::of(TIMEOUT_US, 5);
+    bench.script.borrow_mut().read = u64::MAX - 2;
+    assert_eq!(
+        (bench.pick(1), bench.stated().reports),
+        (vec![], u64::MAX - 7),
+        "a rise from 6 to the largest count but one"
+    );
+    bench.script.borrow_mut().read = 10;
+    assert_eq!(
+        (bench.pick(1), bench.stated().reports),
+        (vec![], u64::MAX - 7),
+        "a reading below the last one adds none"
+    );
+    bench.script.borrow_mut().read = 100;
+    assert_eq!(
+        (bench.pick(1), bench.stated().reports),
+        (vec![], u64::MAX),
+        "a rise of 90 past the largest total ends no pick and leaves the total at its bound"
+    );
+}
+
+#[test]
 fn the_wrapper_hands_the_sink_what_a_pick_that_unwinds_pushed_and_counts_it_once() {
     let mut bench = Bench::new();
     for raw in 1..=2 {
@@ -1304,8 +1328,9 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
         let (first, (sent, filled_key, answers, record)) =
             tenure(&cycle, (&mut rig, &mut kept), start, &delay, |kill| {
                 let sent = fill(exercise, &given);
-                let limit_us = clock_us().unwrap() + 20_000_000;
-                let owed = super::crash::answer((dir, base, 1), (&mut clock_us, limit_us)).unwrap();
+                // The record that stands at the fill's return is the one its own wait took: no ask is made here.
+                let owed =
+                    (Record::read(dir, base, 1).unwrap()).expect("the record the fill's wait took");
                 let (key, version) = largest_filled(exercise, acts);
                 let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
                 let mut call = commands::remote(exercise, acts, &opening).unwrap();
@@ -1533,6 +1558,11 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
     let refusing = Cell::new(false);
     let refused = || {
         reads.set(reads.get() + 1);
+        // Only a watch of late reads the window, and a closure of its turn may read the tenure's instant.
+        assert!(
+            instants::given_late(),
+            "the reading takes no borrow of the watch"
+        );
         refusing.get()
     };
     let published = RefCell::new(Vec::new());
