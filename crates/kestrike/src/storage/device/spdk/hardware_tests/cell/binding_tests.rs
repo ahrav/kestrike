@@ -13596,8 +13596,11 @@ fn the_pairs_reader_holds_its_checkout_and_its_target_and_starts_the_launcher_un
             (Some(0), taken.clone(), 1),
             "a launcher that builds under a umask of {mask}: {output}"
         );
-        let made = std::fs::metadata(&built).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(made, mode, "the build's directory under a umask of {mask}");
+        let bits = |dir: &std::path::Path| std::fs::metadata(dir).unwrap().permissions().mode();
+        let inherited = bits(built.parent().unwrap()) & 0o2000;
+        let made = bits(&built) & 0o7777;
+        let stated = "the build's directory under a umask of";
+        assert_eq!(made, mode | inherited, "{stated} {mask}");
         assert!(
             output.ends_with(copying),
             "the copy runs under the caller's umask of {mask}: {output}"
