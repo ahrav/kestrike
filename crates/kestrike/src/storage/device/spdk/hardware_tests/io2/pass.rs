@@ -10,7 +10,8 @@ use crate::storage::checkpoint::{self, Checkpoint, PossiblyNamed, StagedCheckpoi
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
 use crate::storage::{
-    CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, Storage, UnitDone, UnitRefused,
+    CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, MetadataOutcome, Storage,
+    UnitDone, UnitRefused,
 };
 
 /// The seconds between the two capture spans that the pace of the unit writes allows for. A working value.
@@ -88,6 +89,10 @@ pub(crate) struct Pass<'s> {
     encode_us: Option<u64>,
     intact: bool,
     ended_early: Option<Cut>,
+    /// A step over another volume than the pass's cut the pass short of its end: each later step over the pass's own volume takes the way of [`cut_short`](Self::cut_short).
+    cut: bool,
+    /// The reading of the start that started the pass.
+    started_us: Option<u64>,
     span: Option<Span>,
 }
 
@@ -98,6 +103,14 @@ pub(crate) fn pace_us(outlast_us: u64, units: u32) -> u64 {
 
 fn nanos(now_us: u64) -> u64 {
     now_us.saturating_mul(1_000)
+}
+
+/// Whether `volume` admits no unit command again: it is lost or closed, its readiness stopped its metadata work, or its metadata's outcome is no longer `Open`. Each of the four holds for the rest of the volume's attach, so a unit command it refuses for one of them is refused at every later step.
+fn shut<D: Disk>(volume: &RigVolume<'_, '_, D>) -> bool {
+    volume.is_lost()
+        || volume.is_closed()
+        || volume.readiness().stops_metadata()
+        || volume.metadata_outcome() != MetadataOutcome::Open
 }
 
 impl<'s> Pass<'s> {
@@ -141,14 +154,19 @@ impl<'s> Pass<'s> {
             encode_us: None,
             intact: false,
             ended_early: None,
+            cut: false,
+            started_us: None,
             span: None,
         })
     }
 
-    /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A pass that has started is not started again. A span that stands open counts nothing ahead of this reading: an idle pass is not in flight, so the start moves the span's last read up to `now_us`.
+    /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A pass that has started is not started again, and an idle pass that a step over another volume cut is not started. A span counts nothing ahead of this reading, since an idle pass is not in flight: the start moves the last read of a span that stands open up to `now_us`, and the pass keeps the reading for each span opened behind it.
     pub(crate) fn start(&mut self, now_us: u64) -> Result<(), Cut> {
         if !matches!(self.reached, Stage::Idle) {
             return Err(Cut::new("capture-start: the pass has started"));
+        }
+        if self.cut {
+            return Err(Cut::new("capture-start: the pass was cut"));
         }
         self.policy.changed_bytes(u64::MAX);
         let free = self.possible.free_slot().is_some();
@@ -159,6 +177,7 @@ impl<'s> Pass<'s> {
                 if let Some(span) = self.span.as_mut() {
                     span.read_us = span.read_us.max(now_us);
                 }
+                self.started_us = Some(now_us);
                 self.counter = started.counter;
                 self.reached = Stage::Walking(checkpoint::Cut::new());
                 Ok(())
@@ -231,10 +250,11 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Opens a capture span at `begin_us`: each later step, and the span's close, adds the time since the read before it to the word it reads. A step reads ahead of its own transition, so the time up to a step counts under the word the pass held until that step.
+    /// Opens a capture span at `begin_us`: each later step, and the span's close, adds the time since the read before it to the word it reads. A step reads ahead of its own transition, so the time up to a step counts under the word the pass held until that step. Behind the pass's start the span's first read stands at the later of `begin_us` and the start's reading, so a span opened with a reading ahead of the start's counts nothing ahead of the start.
     pub(crate) fn open(&mut self, begin_us: u64) {
+        let read_us = (self.started_us).map_or(begin_us, |started_us| begin_us.max(started_us));
         self.span = Some(Span {
-            read_us: begin_us,
+            read_us,
             flight: Flight::default(),
         });
     }
@@ -261,19 +281,24 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Reads the pass's word for the open span at the reading `now_us`, then makes at most one transition of the pass over `volume`. `volume` is the one the pass was made over: a step over a volume that does not serve the pass's storage, or that holds another shard or session, ends the pass early ahead of the read and of every transition, so no unit is staged on that volume or taken from it and the pass's turn stays where it stood.
+    /// Reads the pass's word for the open span at the reading `now_us`, then makes at most one transition of the pass over `volume`. `volume` is the one the pass was made over: a step over a volume that does not serve the pass's storage, or that holds another shard or session, reads nothing, stages nothing on that volume and takes nothing from it. It leaves an ended pass as it ended. A pass short of its end it cuts, by that step's words: the pass's turn stays where it stood, and the pass still owes its owner's steps, since only steps over its own volume end it, by the way of [`cut_short`](Self::cut_short).
     pub(crate) fn step<D: Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>, now_us: u64) {
         let own = volume.serves(self.storage)
             && (volume.tenure().shard(), volume.session()) == self.tenure;
         if !own {
-            let other = Cut::new("capture-step: a volume other than the pass's");
-            self.ended_early.get_or_insert(other);
+            if !matches!(self.reached, Stage::Ended) {
+                let other = Cut::new("capture-step: a volume other than the pass's");
+                self.ended_early.get_or_insert(other);
+                self.cut = true;
+            }
             return;
         }
         if self.span.is_some() {
             self.read(now_us);
         }
-        self.reached = match std::mem::replace(&mut self.reached, Stage::Ended) {
+        let reached = std::mem::replace(&mut self.reached, Stage::Ended);
+        self.reached = match reached {
+            reached if self.cut => self.cut_short(volume, reached),
             Stage::Idle => Stage::Idle,
             Stage::Walking(cut) => self.walk(cut),
             Stage::Saving(cut) => self.save(cut),
@@ -283,6 +308,25 @@ impl<'s> Pass<'s> {
             Stage::Finishing(staged) => self.finish(staged),
             Stage::Ended => Stage::Ended,
         };
+    }
+
+    /// One step, over the pass's own volume, of a pass that a step over another volume cut. A unit command that is outstanding is waited out, since the stage is abandoned only with no command of it in the device; every other stage goes to the pass's end at once. The cut pass stages no write and no read-back and takes no proof, and an idle one stays idle.
+    fn cut_short<D: Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>, reached: Stage) -> Stage {
+        match reached {
+            Stage::Idle => Stage::Idle,
+            Stage::Walking(_) | Stage::Saving(_) | Stage::Encoding(_) => Stage::Finishing(None),
+            Stage::Unit(mut staged, unit @ (Unit::Written(_) | Unit::Reading(_))) => {
+                match volume.take_unit_for(&mut staged) {
+                    None => Stage::Unit(staged, unit),
+                    Some(_) => Stage::Finishing(Some(staged)),
+                }
+            }
+            Stage::Unit(staged, Unit::Write(_) | Unit::Read(_)) | Stage::Proving(staged) => {
+                Stage::Finishing(Some(staged))
+            }
+            Stage::Finishing(staged) => self.finish(staged),
+            Stage::Ended => Stage::Ended,
+        }
     }
 
     fn early(&mut self, why: String, staged: Option<StagedCheckpoint>) -> Stage {
@@ -344,7 +388,7 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Stages or adopts one unit command: a write the pass paces, then its read-back. A busy journal cell, an unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a later step. Every other refusal, a failed command and a unit that reads back unequal end the pass early, at a unit with no command outstanding.
+    /// Stages or adopts one unit command: a write the pass paces, then its read-back. A busy journal cell, an unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a later step. At a write or a read-back, where no command is outstanding, a volume that admits no unit command again ([`shut`]) ends the pass early, ahead of the write's pace. Every other refusal, a failed command and a unit that reads back unequal end the pass early, at a unit with no command outstanding.
     fn unit<D: Disk>(
         &mut self,
         volume: &mut RigVolume<'_, '_, D>,
@@ -356,6 +400,12 @@ impl<'s> Pass<'s> {
             use UnitRefused::{Buffer, Busy, Unadmitted};
             matches!(refused, Busy | Buffer | Unadmitted)
         };
+        if let Unit::Write(at) | Unit::Read(at) = unit
+            && shut(volume)
+        {
+            let why = format!("capture-unit {at}: the volume admits no unit command");
+            return self.early(why, Some(staged));
+        }
         let next = match unit {
             Unit::Write(_) if self.paced && now_us < self.due_us => Ok(unit),
             Unit::Write(at) => {

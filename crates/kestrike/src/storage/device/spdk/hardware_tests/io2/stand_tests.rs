@@ -1,0 +1,444 @@
+//! The stand over a bound volume with no device behind it: the directory it admits, the directory its steps act in when another takes its path, and its refusal behind an unproven stop.
+
+use std::collections::VecDeque;
+use std::path::Path;
+
+use super::super::cell::binding::{
+    self, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound,
+};
+use super::super::cell::measure::{
+    Left, Reads, Steps, Stopped, Tenures, Untenured, closed, custody_begun,
+};
+use super::super::cell::owner::{Cpus, Cut, KEPT, Opened, keep_store, recover_store};
+use super::super::cell::phases::{Bench, Plan, Runner, Stretch as Phase, five_phases, gated};
+use super::super::cell::sim::Sim;
+use super::super::cell::tape::Tape;
+use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, Volume, tenured};
+use super::tenure::{Stand, admitted, captured, held_form, held_path, identity};
+use super::tenure_tests::{
+    Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
+};
+use crate::native::Environment;
+use crate::storage::BufferArena;
+use crate::storage::owner_fixture::TestPlatform;
+
+/// A stand of `plan` over `lock`, a detached environment and a heap arena, with no driver started; `unstopped` is the state an earlier stretch left.
+fn volume<'a, 'l>(
+    lock: &'l mut OwnerLock,
+    (env, arena): (&'a Environment, &'a BufferArena<TestPlatform>),
+    plan: &Plan,
+    unstopped: bool,
+) -> Volume<'a, 'l> {
+    Volume {
+        lock,
+        env,
+        arena,
+        serial: String::new(),
+        run: plan.run.clone(),
+        cycle: 1,
+        bytes: plan.shape.bytes,
+        depth: plan.shape.values().table_depth,
+        unstopped,
+        io: None,
+        started: Vec::new(),
+        drawn: VecDeque::new(),
+    }
+}
+
+/// The stand states its owner lock, so the tenure admits the directory that lock holds in the held form: a path through the lock's descriptor, closed by `.`, that leads to that directory. Every other directory is refused by the cell's words; a capture tenure given another directory is cut there, ahead of its zeroing.
+#[test]
+fn the_stand_admits_the_directory_its_owner_lock_holds_and_no_other() {
+    use std::os::unix::fs::MetadataExt;
+    let (plan, dir, other) = (plan(), Dir::new(), Dir::new());
+    let tape = Tape::parse(TAPE).unwrap();
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let stated = volume.lock().map(std::ptr::from_ref);
+    assert_eq!(stated, Some(std::ptr::from_ref::<OwnerLock>(volume.lock)));
+    let held = admitted(&volume, dir.path()).unwrap();
+    assert_eq!(Ok(&held), held_form(volume.lock, dir.path()).as_ref());
+    let descriptor = binding::held_state(volume.lock);
+    let spelled = format!("{}/.", descriptor.display());
+    assert_eq!(held.to_str(), Some(spelled.as_str()));
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.is_dir(), meta.dev(), meta.ino())
+    };
+    assert_eq!(identity(&held), identity(dir.path()));
+    let elsewhere = Cut::new("state-directory: the owner lock holds another");
+    assert_eq!(admitted(&volume, other.path()), Err(elsewhere.clone()));
+    let capture = captured(&mut volume, other.path(), &plan, &tape, || Some(FIRST_US));
+    assert_eq!(capture.cut, Some(elsewhere));
+    assert!(capture.open.is_none() && volume.started.is_empty());
+}
+
+/// The capture tenure over the lock the stand states acts in the directory that lock holds. Another private directory that takes the state directory's path behind the admission keeps every entry and byte, whether it takes the path ahead of the zeroing's admission of the store, ahead of its retirement of the owner file, ahead of its driver and its removal of the store, or at the end of the draw, ahead of the open. The held directory is the one zeroed.
+#[test]
+fn a_directory_that_takes_the_path_behind_the_stand_s_admission_keeps_its_entries() {
+    let another = "the state directory's path names another directory than the locked one";
+    let zeroings = [1, 2, 3].map(Swap::Reading);
+    for at in zeroings.into_iter().chain([Swap::Drawn]) {
+        let (plan, dir) = (plan(), Dir::new());
+        furnished(dir.path(), "the locked cell");
+        let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = Environment::detached();
+        let volume = volume(&mut lock, (&env, &arena), &plan, false);
+        let found = swapped(&dir, volume.lock().unwrap(), at, false);
+        let (before, behind) = &found.other;
+        assert_eq!(behind, before, "{at:?}: the directory at the path");
+        let (before, behind) = &found.held;
+        assert_eq!(behind, &zeroed(before), "{at:?}: the held directory");
+        let (cut, opened) = match at {
+            Swap::Drawn => (None, true),
+            Swap::Reading(_) | Swap::Ahead => (Some(Cut::new(another)), false),
+        };
+        assert_eq!(found.ran.cut, cut, "{at:?}");
+        let open = found.ran.open.as_ref();
+        assert_eq!(open.is_some(), opened, "{at:?}");
+        assert!(open.is_none_or(|open| !open.owner_file), "{at:?}");
+    }
+}
+
+/// The owner lock of the state directory `state`, asked again for up to ten seconds while it reads as held by another. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
+fn acquired(state: &Path) -> std::io::Result<OwnerLock> {
+    let asked = std::time::Instant::now();
+    loop {
+        match OwnerLock::acquire(state) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            taken => return taken,
+        }
+    }
+}
+
+/// The steps of a kind whose `bound` takes the owner lock of the state directory it is handed by its name, as the cell's bind does, with an environment that no finish ends; a tenure asks its steps for nothing else.
+struct Locking;
+
+impl Reads for Locking {
+    fn host(&self) -> &Host {
+        unreachable!("a tenure reads no host")
+    }
+
+    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
+        unreachable!("a tenure reads no record")
+    }
+
+    fn resolved(&self, _: &str) -> Result<Resolved, String> {
+        unreachable!("a tenure resolves no serial")
+    }
+}
+
+impl Steps for Locking {
+    fn attached(&self, _: &str) -> Result<(), String> {
+        unreachable!("a tenure attaches no kind")
+    }
+
+    fn state_dir(&self) -> &Path {
+        unreachable!("a tenure is handed its state directory")
+    }
+
+    fn bind(&self, _: &str, _: &Manifest, _: bool) -> Result<Option<Recorded>, Unbound> {
+        unreachable!("a tenure binds nothing")
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        _: &Recorded,
+        _: &str,
+        _: Option<Cpus>,
+    ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
+        let lock = acquired(state);
+        let lock = lock.map_err(|error| Untenured::refused(format!("lock {:?}", error.kind())))?;
+        let env = Environment::detached();
+        env.registered();
+        Ok((lock, env))
+    }
+
+    fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+        unreachable!("a tenure releases nothing")
+    }
+}
+
+/// The tenure runs only in the directory the run was admitted in. With the admitted directory parked and another private directory at its name, which holds a kept store of its own, the lock the tenure's bind takes by that name holds the other directory, and the tenure is refused directly behind the bind: no stop mark is lodged, no store recovered, `run` is not called, no lock goes into custody, and that directory keeps every entry and byte. A run whose admitted directory was not read is refused the same way.
+#[test]
+fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitted_one() {
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    let (plan, dir, other, park) = (plan(), Dir::new(), Dir::new(), Dir::new());
+    let admitted = identity(&OwnerLock::acquire(dir.path()).unwrap());
+    furnished(other.path(), "another cell");
+    assert_eq!(keep_store(other.path()), Ok(()));
+    drop(OwnerLock::acquire(other.path()).unwrap());
+    let moved = park.path().join("held");
+    let pair = Restored::of(dir.path(), other.path(), &moved);
+    pair.swap();
+    let before = entries(dir.path());
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let of = Tenures {
+        state: dir.path(),
+        admitted: admitted.unwrap(),
+        binding: &binding,
+        shape: &plan.shape,
+        scope: (plan.run.as_str(), 1),
+        limit_us: u64::MAX,
+        boot: BOOT,
+        binder: &Locking,
+    };
+    let (mut io, mut custody, mut ran) = (None, None, 0);
+    let mut refused = |admitted: Option<(u64, u64)>| {
+        let ended = tenured(&of, &mut io, &mut custody, admitted, |_| ran += 1, |_| None);
+        ended.err().map(|refused| refused.why().to_owned())
+    };
+    let (elsewhere, unread) = (refused(admitted), refused(None));
+    let at_path = entries(dir.path());
+    drop(pair);
+    assert!(
+        admitted.is_some(),
+        "premise: the admitted directory was read"
+    );
+    assert_eq!(elsewhere.as_deref(), Some(ELSEWHERE));
+    assert_eq!(unread.as_deref(), Some(ELSEWHERE));
+    assert!(ran == 0 && custody.is_none() && io.is_none());
+    assert_eq!(at_path, before, "the directory at the name");
+}
+
+/// The steps of the tenure's setup and end that take a directory act in the one the stand's owner lock holds, given the directory the stand admits. Behind a swap the store's recovery puts the held directory's kept store back at its name, the stop mark is lodged there, taken off there behind a clean end and left there behind an unproven one, and the directory at the path, which holds a kept store of its own, keeps every entry and byte.
+#[test]
+fn the_setup_s_recovery_and_stop_mark_act_in_the_held_directory_when_another_takes_its_path() {
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    let (plan, dir, other, park) = (plan(), Dir::new(), Dir::new(), Dir::new());
+    for (dir, word) in [(&dir, "the locked cell"), (&other, "another cell")] {
+        furnished(dir.path(), word);
+        assert_eq!(keep_store(dir.path()), Ok(()));
+    }
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let held = admitted(&volume, dir.path()).unwrap();
+    let moved = park.path().join("held");
+    let pair = Restored::of(dir.path(), other.path(), &moved);
+    pair.swap();
+    let before = entries(dir.path());
+    let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    let kept = count(&moved);
+
+    let recovered = recover_store(&held);
+    let store = moved.join(crate::soak::STORE_DIR);
+    let put_back = std::fs::read_to_string(store.join("watermark"));
+    let aside = moved.join(KEPT).exists();
+    let settled = count(&moved);
+    let begun = custody_begun(&held, BOOT, true).map_err(|refused| refused.why().to_owned());
+    let marked = count(&moved);
+    let clean = closed(&held, BOOT, true, (None, Ok(((), Stopped::Clean))));
+    let unmarked = count(&moved);
+    let unproven = Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let left = closed(&held, BOOT, true, (None, Ok(((), unproven))));
+    let left_marked = count(&moved);
+    let at_path = entries(dir.path());
+    drop(pair);
+
+    assert_eq!(recovered, Ok(()));
+    assert_eq!(put_back.ok().as_deref(), Some("the locked cell\n"));
+    assert!(!aside, "the kept store left its kept name");
+    assert_eq!(settled + 1, kept, "the keep marker went with the recovery");
+    assert_eq!(begun, Ok(()));
+    assert_eq!(
+        marked,
+        settled + 1,
+        "the stop mark is lodged in the held directory"
+    );
+    assert!(matches!(clean, Ok(((), Stopped::Clean))));
+    assert_eq!(unmarked, settled, "a clean end takes the stop mark off");
+    assert!(matches!(left, Ok(((), Stopped::Unproven(_)))));
+    assert_eq!(
+        left_marked,
+        settled + 1,
+        "an unproven end leaves the stop mark"
+    );
+    assert_eq!(at_path, before, "the directory at the path");
+}
+
+/// The stand refuses a name that leads to another directory than the one its owner lock holds, though the name's text is the one the lock resolved: behind a rename of the locked directory, with another private directory put at its name, the stand admits nothing and a capture tenure is cut there, ahead of its zeroing, with no entry made in the other directory.
+#[test]
+fn the_stand_refuses_its_directory_s_name_once_it_leads_to_another_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let (plan, dir) = (plan(), Dir::new());
+    let tape = Tape::parse(TAPE).unwrap();
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    // The held directory is parked at a name of a directory this case made, which no other entry can hold.
+    let park = Dir::new();
+    let moved = park.path().join("held");
+    std::fs::rename(dir.path(), &moved).unwrap();
+    std::fs::create_dir(dir.path()).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let refused = admitted(&volume, dir.path());
+    let capture = match &refused {
+        Err(_) => Some(captured(&mut volume, dir.path(), &plan, &tape, || {
+            Some(FIRST_US)
+        })),
+        Ok(_) => None,
+    };
+    let entries = std::fs::read_dir(dir.path()).unwrap().count();
+    std::fs::remove_dir_all(dir.path()).unwrap();
+    std::fs::rename(&moved, dir.path()).unwrap();
+    let another =
+        Cut::new("the state directory's path names another directory than the locked one");
+    assert_eq!(refused, Err(another.clone()));
+    let capture = capture.unwrap();
+    assert_eq!(capture.cut, Some(another));
+    assert!(capture.open.is_none() && volume.started.is_empty());
+    assert_eq!(entries, 0, "nothing is made in the other directory");
+}
+
+/// A simulated bench that runs `behind` once, at the end of its first draw.
+struct Swapping<'a, 'l> {
+    sim: Sim<'a>,
+    behind: Option<&'l dyn Fn()>,
+}
+
+impl<'a> Bench<'a> for Swapping<'a, '_> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Phase,
+    ) -> Result<(), Cut> {
+        Bench::over(&mut self.sim, run, stretch)
+    }
+
+    fn draw(&mut self, opens: usize) -> Result<(), Cut> {
+        Bench::draw(&mut self.sim, opens)?;
+        if let Some(behind) = self.behind.take() {
+            behind();
+        }
+        Ok(())
+    }
+}
+
+/// The bench of the five phases over a bound volume admits the state directory's name only where it leads to the directory the volume's owner lock holds. With that directory parked and another private directory at its name ahead of the admission, the bench refuses the name by the cell's words for it, where it took the cell's admission of the name before; with the directory back at its name the bench admits it and gives the held path.
+#[test]
+fn the_held_bench_admits_no_name_that_leads_to_another_directory_than_the_locked_one() {
+    let (plan, dir, other, park) = (plan(), Dir::new(), Dir::new(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let held = held_path(&lock);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let moved = park.path().join("held");
+    let swapped = {
+        let pair = Restored::of(dir.path(), other.path(), &moved);
+        pair.swap();
+        volume.benched(|bench| bench.admits(dir.path()))
+    };
+    assert_eq!(swapped, Err(Cut::new(ELSEWHERE_NAMED)));
+    let back = volume.benched(|bench| bench.admits(dir.path()));
+    assert_eq!(back, Ok(held));
+}
+
+/// The five phases over a held bench act in the directory the bench's owner lock holds. With the state directory parked and another private directory, furnished as a cell's, at its name from the end of the first draw on, the opens, the owner file's retirements and its writes at the clean stops go to the held directory: the five phases run uncut, their first open is cold with no owner file, and the directory at the name keeps every entry and byte. Over the same bench with no held form, which admits the name, the first open reads that directory's owner file and retires it.
+#[test]
+fn the_five_phases_over_a_held_bench_act_in_the_held_directory_when_another_takes_its_name() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let phases = |held: bool| {
+        let (dir, other, park) = (Dir::new(), Dir::new(), Dir::new());
+        furnished(dir.path(), "the locked cell");
+        furnished(other.path(), "another cell");
+        let lock = OwnerLock::acquire(dir.path()).unwrap();
+        let before = entries(other.path());
+        let moved = park.path().join("held");
+        let pair = Restored::of(dir.path(), other.path(), &moved);
+        let swap = || pair.swap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let bench = Swapping {
+            sim: Sim::shaped(&arena, &plan.shape),
+            behind: Some(&swap),
+        };
+        let mut now = FIRST_US;
+        let clock = || {
+            now += STEP_US;
+            Some(now)
+        };
+        let ran = match held {
+            true => {
+                let mut bench = Held {
+                    bench,
+                    dir: held_path(&lock),
+                    held: identity(&lock),
+                };
+                five_phases(&mut bench, dir.path(), &plan, &tape, clock)
+            }
+            false => {
+                let mut bench = bench;
+                five_phases(&mut bench, dir.path(), &plan, &tape, clock)
+            }
+        };
+        assert!(moved.exists(), "premise: the swap ran");
+        let unchanged = entries(dir.path()) == before;
+        drop(pair);
+        let first = ran.opens.first().map(|open| (open.open, open.owner_file));
+        (ran.cut, first, unchanged)
+    };
+    let (cut, first, unchanged) = phases(true);
+    assert_eq!(cut, None);
+    assert_eq!(first, Some((Opened::Cold, false)));
+    assert!(unchanged, "the directory at the name");
+    let (_, first, unchanged) = phases(false);
+    assert_eq!(first.map(|(_, owner_file)| owner_file), Some(true));
+    assert!(!unchanged, "a bench that admits the name acts at the name");
+}
+
+/// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
+#[test]
+fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let figures = serde_json::json!({"reads": 7});
+    let seen = volume.benched(|held| {
+        let bench = &mut held.bench;
+        let seen = (bench.unstopped, bench.io.clone());
+        (bench.unstopped, bench.io) = (true, Some(figures.clone()));
+        seen
+    });
+    assert_eq!(
+        seen,
+        (false, None),
+        "the bench starts from the stand's state"
+    );
+    assert!(volume.unstopped);
+    assert_eq!(volume.io, Some(figures));
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    assert_eq!(volume.draw(), Err(unproven));
+}
+
+/// A stand that an unproven driver stop left refuses its draw and every stretch of the capture tenure, and hands the cell's bench the same state, so the five phases start no driver over the arena either; the state stands behind both.
+#[test]
+fn a_stand_behind_an_unproven_stop_starts_no_driver_in_either_arm() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, true);
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    assert_eq!(volume.draw(), Err(unproven.clone()));
+    let capture = captured(&mut volume, dir.path(), &plan, &tape, || Some(FIRST_US));
+    assert_eq!(capture.cut.as_ref(), Some(&unproven));
+    assert!(capture.open.is_none() && !capture.stands());
+    let none =
+        volume.benched(|bench| gated(bench, dir.path(), &plan, &tape, || Some(FIRST_US), None));
+    assert_eq!(none.cut.as_ref(), Some(&unproven));
+    assert!(none.opens.is_empty() && volume.unstopped);
+    assert!(volume.started.is_empty() && volume.drawn.is_empty());
+}
