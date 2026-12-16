@@ -1099,7 +1099,7 @@ fn the_reader_takes_a_successor_s_peer_variables_under_either_arm_and_the_gated_
         );
         let no_crash = super::instants::Given::default();
         assert_eq!(
-            super::commands::carried(&exercise, &"00".repeat(32), &no_crash),
+            super::commands::carried(&exercise, &"00".repeat(32), &no_crash, None),
             Err(GATED_SUCCESSOR.to_owned()),
             "{word}: the refusal stands ahead of the workload's read"
         );
@@ -1125,7 +1125,7 @@ fn the_reader_takes_a_successor_s_peer_variables_under_either_arm_and_the_gated_
                 );
             }
             assert_eq!(
-                super::commands::carried(&one, &"00".repeat(32), &no_crash),
+                super::commands::carried(&one, &"00".repeat(32), &no_crash, None),
                 Err(GATED_SUCCESSOR.to_owned()),
                 "{word}: {half}"
             );
@@ -1467,6 +1467,38 @@ fn holding(
         },
     );
     (publish, entered, release)
+}
+
+#[test]
+fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    use super::super::cell::commands::end_published;
+    use super::super::cell::exercise::{Ended, end_status};
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(pending);
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = super::commands::Readying::start(
+        std::fs::File::open(&dir),
+        (&base, 2, &digest),
+        publish,
+        Arc::clone(&stop),
+    );
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    writer.withdraw();
+    let (sent, result) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let reported = writer.reported();
+        assert!(reported.is_err(), "the ready writer is held");
+        let exit = end_published(&base, 2, Ended::Failed);
+        let status = end_status(&base.state, 2, &base);
+        sent.send((exit, status)).unwrap();
+    });
+    let observed = result.recv_timeout(Duration::from_secs(10));
+    drop(release);
+    owner.join().unwrap();
+    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
 }
 
 #[test]
@@ -1878,7 +1910,7 @@ pub(super) mod custody {
             Err("the watched binder answers its release with no node to read".to_owned())
         }
 
-        fn parts_by_read(&self) -> bool {
+        fn waits_behind_its_bind(&self) -> bool {
             false
         }
     }
@@ -1890,14 +1922,23 @@ pub(super) mod custody {
         pub(in super::super) vars: HashMap<String, String>,
     }
 
+    /// `root` creates a directory for one `Cycle` under the state directory of these cases.
+    pub(super) fn root() -> PathBuf {
+        let owner = std::fs::metadata("/proc/self").unwrap().uid();
+        let states = std::env::var_os("HOME")
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join(".tmp/kestrike-gated-commands-tests");
+        crate::bind::prepare_state_dir(&states, owner).unwrap();
+        crate::scratch::own_dir(&states, "cycle", 0o700)
+    }
+
     impl Cycle {
         pub(in super::super) fn new() -> Self {
-            let owner = std::fs::metadata("/proc/self").unwrap().uid();
-            let states = std::env::var_os("HOME")
-                .map_or_else(std::env::temp_dir, PathBuf::from)
-                .join(".tmp/kestrike-gated-commands-tests");
-            crate::bind::prepare_state_dir(&states, owner).unwrap();
-            let root = crate::scratch::own_dir(&states, "cycle", 0o700);
+            Self::rooted(root())
+        }
+
+        /// `rooted` expects an empty directory. The returned `Cycle` removes `root` on drop.
+        pub(super) fn rooted(root: PathBuf) -> Self {
             let state = root.join("state");
             std::fs::create_dir(&state).unwrap();
             std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2021,7 +2062,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
         assert_eq!(body.matches(text).count(), 1, "{text}");
         body.find(text).unwrap()
     };
-    let waited = at("Readying::finished");
+    let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
 }
@@ -2322,6 +2363,10 @@ impl super::super::cell::units::Units for Lingering {
         self.stopped.push(unit.to_owned());
         Ok(super::super::cell::units::Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl super::super::cell::units::Runner for Lingering {
@@ -2489,7 +2534,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         let digest =
             super::super::cell::tools::sha256_of(&std::fs::read(&exercise.workload).unwrap());
         let crash = super::instants::Given::default();
-        let carried = super::commands::carried(&exercise, &digest, &crash);
+        let carried = super::commands::carried(&exercise, &digest, &crash, None);
         match exit {
             7 => assert!(carried.is_ok(), "{row}: {carried:?}"),
             _ => {
@@ -2497,12 +2542,96 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
                 assert!(refused.starts_with("the sizing: "), "{row}: {refused}");
             }
         }
-        let changed = super::commands::carried(&exercise, &"00".repeat(32), &crash).unwrap_err();
+        let changed =
+            super::commands::carried(&exercise, &"00".repeat(32), &crash, None).unwrap_err();
         assert_eq!(
             changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
             "{row}: a workload of another digest than the command's first read"
         );
     }
+}
+
+/// The gated owner's sizing check and storage build use the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, which triggers `SIGSYS`.
+#[test]
+fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given",
+    );
+    const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_CYCLES";
+    if crate::exact_child::is_child(CASE) {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` remains valid for the duration of `setrlimit`.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+        assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
+        let off: libc::c_ulong = 0;
+        // SAFETY: `prctl` takes each operand after the option as a `c_ulong` value, and `PR_SET_DUMPABLE` sets this process's dumpable attribute.
+        let cleared = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, off, off, off, off) };
+        assert_eq!(cleared, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `prctl` takes each operand after the option as a `c_ulong` value, and `PR_GET_DUMPABLE` returns this process's dumpable attribute.
+        let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, off, off, off, off) };
+        assert_eq!(dumpable, 0, "the kernel dumps no core of this child");
+        let root = std::env::var_os(HELD).expect("the parent's directory");
+        let cycle = custody::Cycle::rooted(root.into());
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let workload = std::fs::read(&exercise.workload).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&workload);
+        let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+        let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+        let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
+        let filter = super::owner_tests::affinity_filter(libc::SECCOMP_RET_KILL_PROCESS);
+        let planned = std::thread::spawn(move || {
+            crate::seccomp::install(&filter, 0);
+            let crash = super::instants::Given::default();
+            let pattern = super::commands::carried(&exercise, &digest, &crash, cpus).unwrap();
+            let (_, shape) = exercise.shaped(&workload, cpus).unwrap();
+            let layout = sizing::sized(&shape, pattern, &BOUNDS).unwrap().layout;
+            let built = sizing::storage(&shape, pattern, &layout);
+            (shape.cpus, built.map(|storage| storage.recovery.cpus))
+        });
+        let planned = planned.join().unwrap();
+        assert_eq!(planned, (Some(pair), Ok(pair.recovery())));
+        return;
+    }
+    assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
+    let ended = |env: &[(&str, &str)]| {
+        let root = custody::root();
+        let env = [&[(HELD, root.to_str().unwrap())], env].concat();
+        let started = crate::exact_child::ExactChild::spawn(CASE, &env);
+        let started = started.map_err(|error| format!("the child's start: {error}"));
+        let limit = Duration::from_secs(60);
+        let ended =
+            started.and_then(
+                |child| match child.finish(std::time::Instant::now() + limit) {
+                    crate::exact_child::Outcome::Completed { .. } => Ok(None),
+                    crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
+                    crate::exact_child::Outcome::Failed { status, stderr, .. } => {
+                        Err(format!("{status:?}: {stderr:?}"))
+                    }
+                    unfinished => Err(format!("{unfinished:?}")),
+                },
+            );
+        let left = root.try_exists().map_err(|error| error.kind());
+        if left == Ok(true) {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        (ended, left)
+    };
+    let paired = ended(&[]);
+    let passed = (Ok(None), Ok(false));
+    assert_eq!(paired, passed, "the sizing and storage on a pair");
+    let unpaired = ended(&[(UNPAIRED, "1")]);
+    let read = (Ok(Some(libc::SIGSYS)), Ok(true));
+    assert_eq!(
+        unpaired, read,
+        "the fixture's read, and the ended child's cycle"
+    );
+    let served = "let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {";
+    assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
 }
 
 #[test]
@@ -2794,7 +2923,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     );
     let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
-    let carried = |crash: &Given| super::commands::carried(&exercise, &digest, crash);
+    let carried = |crash: &Given| super::commands::carried(&exercise, &digest, crash, None);
     let (plain, streamed) = (
         carried(&Given::default()).unwrap(),
         carried(&given).unwrap(),
@@ -2884,7 +3013,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, served) = source.split_once("pub(crate) fn served(").unwrap();
     let (served, _) = served.split_once("\n}\n").unwrap();
     let steps = [
-        "carried(exercise, loaded.1, crash)",
+        "carried(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
@@ -2917,7 +3046,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, ahead) = source.split_once("pub(super) fn ahead_of_launch(").unwrap();
     let (ahead, _) = ahead.split_once("\n}\n").unwrap();
     let steps = [
-        "carried(exercise, workload_sha256, crash)?;",
+        "carried(exercise, workload_sha256, crash, None)?;",
         "instants::same_stream(&exercise.base.state, &exercise.base, crash)",
     ];
     let places = steps.map(|step| ahead.find(step).unwrap_or_else(|| panic!("{step}")));
