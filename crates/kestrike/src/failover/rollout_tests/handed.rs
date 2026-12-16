@@ -476,6 +476,9 @@ fn a_rebuild_holds_the_rows_of_the_restored_release_to_the_record_s_target() {
     assert!(!gate.rebuilt());
     assert_eq!(gate.unreleased().count(), 0);
     assert_eq!(gate.members(), Some(handed));
+    let mut seeded = super::gate();
+    let unmatched = Some(record(OTHER, Some(row)));
+    assert_eq!(seeded.rebuild([], [], [], unmatched, world.now_us), refused);
 }
 
 const RESTART_REFUSED: (State, Option<Reason>) = (State::Halted, Some(Reason::RestartRefused));
@@ -491,7 +494,7 @@ fn canary_alone(action: Action, abandoned: bool) -> Members {
 
 #[test]
 fn a_tick_reads_a_blocker_and_a_takeover_against_the_canary_its_grading_completes() {
-    for (blocked, expected) in [(true, RESTART_REFUSED), (false, TAKEOVER)] {
+    for (blocked, expected) in [(false, TAKEOVER), (true, RESTART_REFUSED)] {
         let (earlier, mut world, canary) = canary_on_basic();
         let handed = canary_alone(canary, false);
         let mut gate = Gate::new(bounds());
