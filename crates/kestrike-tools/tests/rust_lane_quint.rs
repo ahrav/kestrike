@@ -2168,6 +2168,35 @@ fn a_run_ends_at_a_git_directory_whose_head_is_a_dangling_link() {
 }
 
 #[test]
+fn a_run_ends_at_a_directory_shaped_as_a_git_directory_whose_objects_is_a_dangling_link() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let shaped = root.join("shaped");
+    written(&shaped.join("HEAD"), "ref: refs/heads/main\n");
+    symlink("missing", shaped.join("objects")).expect("objects is linked");
+    let held = shaped.join("refs/heads");
+    earlier(&held);
+    let before = entries(&held);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &held);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    let inside = fs::canonicalize(&shaped).expect("the directory resolves");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
+             Git directory {}\n",
+            held.display(),
+            inside.display()
+        )
+    );
+    assert_eq!(entries(&held), before);
+    kept(&held, "a dangling objects");
+}
+
+#[test]
 fn a_run_ends_at_a_git_read_of_the_chain_that_fails_or_names_no_directory() {
     let directory_line = |word: &str, root: &Path, held: &Path| {
         format!(

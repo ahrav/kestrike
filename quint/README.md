@@ -391,10 +391,11 @@ whose own checkout is a work tree inside its bare repository runs with an
 `EVIDENCE` inside that checkout. The lane
 asks Git for both directories, with
 `git rev-parse --path-format=absolute --git-dir` and `--git-common-dir`, at
-`EVIDENCE` and at each directory above it that holds an entry `.git`, or
-holds `HEAD` beside `objects` or `commondir` as a Git directory does,
+`EVIDENCE` and at each directory above it that holds an entry `.git`,
 resolves each answer and ends where Git gives none or gives an answer that is
-no absolute path. `--path-format=absolute` is a word of Git 2.31 and later,
+no absolute path. It ends by the entries alone at a directory with no `.git`
+that holds `HEAD` beside `objects` or `commondir` as a Git directory does,
+a symbolic link with no target counted. `--path-format=absolute` is a word of Git 2.31 and later,
 and the judge's read of an unborn HEAD uses `git show-ref --exists`, a word
 of Git 2.43 and later: run the lane with Git 2.43 or later. Under
 `.git/refs/heads` each record's name is a branch's loose ref and `quint` the

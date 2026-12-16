@@ -2304,13 +2304,18 @@ quint() {
     here=${here%$'\nx'}
     above=$resolved
     while [ -z "$refusal" ]; do
-      # Git finds a repository from a directory that holds `.git` and from a Git directory, which holds `HEAD`
-      # beside `objects` or `commondir`. A linked work tree shares the common directory of its repository. Each
-      # name counts even if it is a dangling symlink.
-      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ] \
-        || { { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
-          && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
-            || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; }; then
+      # A directory that holds `HEAD` beside `objects` or `commondir` has the shape of a Git directory. Each
+      # name counts even if it is a dangling symlink. At a directory that holds `.git`, Git names the Git
+      # directory and the common directory, which a linked work tree shares.
+      if [ ! -e "${above:-/}/.git" ] && [ ! -L "${above:-/}/.git" ] \
+        && { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
+        && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
+          || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; then
+        if ! { [[ $here/ == "$above"/* ]] && [[ $resolved/ == "${here%/}"/* ]]; }; then
+          refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
+          break
+        fi
+      elif [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
         for word in --git-dir --git-common-dir; do
           if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
             || [[ $found != /*$'\nx' ]] \
@@ -2328,12 +2333,6 @@ quint() {
         done
         if [ -n "$refusal" ]; then
           break
-        fi
-        # A `.git` entry marks a work-tree root for the index and tracked-entry checks.
-        if [ ! -e "${above:-/}/.git" ] && [ ! -L "${above:-/}/.git" ]; then
-          [ -n "$above" ] || break
-          above=${above%/*}
-          continue
         fi
         # Git reads a missing index file as an empty index and then lists no entry of the checked-out commit.
         if ! index=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute --git-path index && printf x) \
