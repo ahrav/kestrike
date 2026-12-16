@@ -9,8 +9,9 @@
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread only behind a published record of its turn.
-//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses. It submits no command,
-//!   completes none and changes no slot.
+//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, and a watch that keeps
+//!   the counts of a `late` tenure also reads the read gate of the owner's serving authority once a turn. It
+//!   submits no command, completes none and changes no slot.
 //! - EARLIER-ARMS-NOTHING: a start behind an earlier accepted open of its cycle arms no hold; its owner states the
 //!   reuse of the earlier start's recorded ranges.
 
@@ -107,8 +108,8 @@ impl From<Instant> for String {
     }
 }
 
-/// What a gated command is given of its cycle's crash: the instant, the stream's rounds and pace, and the
-/// driver's I/O timeout where the variable of [`late::TIMEOUT`] sets one.
+/// What a gated command is given of its cycle's crash: the instant, the stream's rounds and pace, and, for a
+/// `start` and its owner, the driver's I/O timeout where the variable of [`late::TIMEOUT`] sets one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
@@ -129,13 +130,14 @@ impl Default for Given {
 }
 
 impl Given {
-    /// `read` takes the instant, the stream's two variables and the timeout. An unset or empty variable takes its
-    /// default: no instant, `DEFAULT_ROUNDS`, `DEFAULT_PACE_MS` and no timeout.
+    /// `read` takes the instant and the stream's two variables, which every gated command of a cycle reads. An
+    /// unset or empty variable takes its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. It reads
+    /// no timeout: a `start` and its owner take theirs through [`Given::launching`].
     ///
     /// # Errors
     ///
     /// `read` returns the variable's name for an instant of another word than the four, for text that is no whole
-    /// number and for 0 rounds, and [`late::timeout`]'s refusal of the timeout.
+    /// number and for 0 rounds.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
@@ -154,8 +156,31 @@ impl Given {
             instant,
             rounds,
             pace_ms,
-            timeout_us: late::timeout(var)?,
+            timeout_us: None,
         })
+    }
+
+    /// `launching` is what a `start` and its owner are given: what [`Given::read`] takes, with the timeout of
+    /// [`late::TIMEOUT`], held to [`Given::launched`]'s rule. No other command reads the timeout.
+    ///
+    /// # Errors
+    ///
+    /// `launching` returns [`Given::read`]'s refusal, [`late::timeout`]'s and [`Given::launched`]'s.
+    pub(crate) fn launching(var: Var<'_>) -> Result<Self, String> {
+        let given = Self::read(var)?;
+        Self {
+            timeout_us: late::timeout(var)?,
+            ..given
+        }
+        .launched()
+    }
+
+    /// The refusal of a tenure that was given `late` and no timeout: it names the timeout's variable.
+    pub(crate) fn untimed() -> String {
+        format!(
+            "{}: the instant late counts against this timeout",
+            late::TIMEOUT
+        )
     }
 
     /// `launched` holds what a `start` and its owner are given to the one rule between the instant and the
@@ -164,13 +189,10 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// `launched` names the timeout's variable where the instant is `late` and no timeout is given.
+    /// `launched` returns [`Given::untimed`] where the instant is `late` and no timeout is given.
     pub(crate) fn launched(self) -> Result<Self, String> {
         match (self.instant, self.timeout_us) {
-            (Some(Instant::Late), None) => Err(format!(
-                "{}: the instant late counts against this timeout",
-                late::TIMEOUT
-            )),
+            (Some(Instant::Late), None) => Err(Self::untimed()),
             _ => Ok(self),
         }
     }
@@ -541,7 +563,9 @@ struct Earlier {
 }
 
 /// The watch of one gated tenure. It counts the acts the wire took and the owner acknowledged, answers a
-/// command's ask with the owner's record, and beside a held instant holds the owner at that instant.
+/// command's ask with the owner's record, and beside a held instant holds the owner at that instant. Where it
+/// keeps the counts of a tenure that was given `late`, it also reads the serving window once a turn and states
+/// the counts and the window in each record.
 pub(crate) struct Watch {
     base: Base,
     ordinal: u64,

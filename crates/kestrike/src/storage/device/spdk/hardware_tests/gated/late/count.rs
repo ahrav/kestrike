@@ -7,10 +7,13 @@
 //!   unchanged and in their order, inside the pick that took it from the driver.
 //! - TERMINAL-COUNTED: [`Timed`] counts a command at its terminal alone, and only where the terminal's reading of
 //!   the clock lies more than the timeout behind the reading of its submit.
+//! - TIMING-APART: a clock or a reader of the driver's count that unwinds changes no call of the driver: the
+//!   wrapper takes it as an unreadable clock or an unread count, and the call returns as the driver left it.
 //! - ONE-TIMEOUT: the timeout stands in [`Counts`] alone, so the wrapper that counts against it and the record
 //!   that states it read one value.
 
 use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -20,19 +23,25 @@ use super::super::super::cell::commands::Var;
 use crate::storage::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk,
     DmaRange, Fenced, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
-    SingleReach, SubmitRefusal,
+    SingleReach, SubmitRefusal, contain,
 };
 
 /// The variable of the driver's I/O timeout, in microseconds: the one the driver's fault cases read.
 pub(crate) const TIMEOUT: &str = "KESTRIKE_FIS_TIMEOUT_US";
 
-/// `timeout` reads [`TIMEOUT`]. An unset or empty variable gives no timeout, and the gated owner then runs the
-/// cell's own rig.
+/// The largest I/O timeout [`timeout`] admits, in microseconds: the cell's standing one. The driver takes any
+/// positive value and its tick conversion checks no range, so a larger value could start the driver with
+/// another timeout than the record states.
+pub(crate) const CEILING_US: u64 = 30_000_000;
+
+/// `timeout` reads [`TIMEOUT`] for a `start` and its owner. An unset or empty variable gives no timeout: a
+/// gated owner that was not given `late` then runs the cell's own rig, and one that was given `late` is refused
+/// by its launch.
 ///
 /// # Errors
 ///
-/// `timeout` names the variable for text that is no whole number of microseconds and for a value below the floor
-/// of the driver's fault cases.
+/// `timeout` names the variable for text that is no whole number of microseconds, for a value below the floor
+/// of the driver's fault cases and for one above [`CEILING_US`].
 pub(crate) fn timeout(var: Var<'_>) -> Result<Option<u64>, String> {
     let Some(value) = var(TIMEOUT).filter(|value| !value.is_empty()) else {
         return Ok(None);
@@ -48,12 +57,23 @@ pub(crate) fn timeout(var: Var<'_>) -> Result<Option<u64>, String> {
             "{TIMEOUT}: {micros} lies below the floor of {MIN_FIS_TIMEOUT_US} microseconds"
         ));
     }
+    if micros > CEILING_US {
+        return Err(format!(
+            "{TIMEOUT}: {micros} lies above the cell's standing timeout of {CEILING_US} microseconds"
+        ));
+    }
     Ok(Some(micros))
 }
 
 /// The late terminals of one tenure, which the tenure's [`Timed`] raises and the owner's watch states: the
 /// timeout they are counted against, the writes, the reads and the commands of other kinds that ended later than
-/// it, and the driver's own count of timeout reports as the wrapper last read it.
+/// it, and the rise of the driver's own count of timeout reports since the wrapper took the driver.
+///
+/// The three late counts and `reports` measure different events. A late count times one command on the boot
+/// clock, from the wrapper's reading behind the driver's acceptance to its reading behind the pick that handed
+/// the terminal out, and counts only a command that reached a terminal. `reports` counts the driver's timeout
+/// callbacks on every queue, the admin queue's included, for commands still outstanding at one of its polls. A
+/// late terminal therefore implies no report, and a report no late terminal.
 #[derive(Debug)]
 pub(crate) struct Counts {
     timeout_us: u64,
@@ -87,11 +107,6 @@ enum Kind {
 /// A clock in microseconds, on which [`Timed`] reads a command's submit and its terminal.
 pub(crate) type Micros = Rc<dyn Fn() -> Option<u64>>;
 
-/// The boot clock in microseconds, the clock of the owner's turns: a tenure's [`Timed`] reads its commands on it.
-pub(crate) fn boot_micros() -> Micros {
-    Rc::new(|| crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME).map(|ticks| ticks / 1_000))
-}
-
 /// The I/O timeout of a gated tenure that takes one from [`TIMEOUT`]: the microseconds alone, or the counts its
 /// owner keeps where its start was given `late`, which hold the timeout they are counted against.
 pub(crate) enum Timeout {
@@ -112,12 +127,16 @@ impl Timeout {
 /// `Timed` is a [`Disk`] that hands each call to the driver it holds and keeps, for each command the driver
 /// accepted, the kind and the clock's reading behind the submit. At a command's terminal it raises the count of
 /// the command's kind where the clock reads more than the timeout of its [`Counts`] behind that reading. A
-/// command whose submit or terminal finds the clock unreadable is counted in none.
+/// command whose submit or terminal finds the clock unreadable is counted in none, and a clock that unwinds
+/// reads as an unreadable one.
 pub(crate) struct Timed<D> {
     disk: D,
     clock: Micros,
     /// Reads the driver's own count of timeout reports.
     reports: fn(&mut D) -> u64,
+    /// The driver's count at the wrapper's last reading of it that returned, and `None` until one does. The
+    /// first is taken as the wrapper takes the driver, so the reports of the driver's start count in no tenure.
+    seen: Option<u64>,
     counts: Rc<Counts>,
     /// The commands the driver accepted and has not handed a terminal for.
     issued: Vec<(CommandToken, Kind, u64)>,
@@ -125,16 +144,27 @@ pub(crate) struct Timed<D> {
 }
 
 impl<D: Disk> Timed<D> {
-    pub(crate) fn over(
-        disk: D,
+    /// The wrapper of `disk` that counts on `clock` into `counts`. It reads the driver's own count of timeout
+    /// reports through `reports`, once here and once behind each pick, and adds each rise to `counts`. Where the
+    /// reading here unwinds, the next one that returns stands in its place and adds none.
+    ///
+    /// # Safety
+    ///
+    /// `reports` only reads the driver's count. It submits, picks, services, admits and stops nothing, and it
+    /// neither moves nor replaces the driver, also where it unwinds. The wrapper calls it while commands are
+    /// outstanding, and its [`Disk`] guarantees rest on the driver's queue standing as the driver left it.
+    pub(crate) unsafe fn over(
+        mut disk: D,
         clock: Micros,
         reports: fn(&mut D) -> u64,
         counts: Rc<Counts>,
     ) -> Self {
+        let seen = contain(|| reports(&mut disk)).ok();
         Self {
             disk,
             clock,
             reports,
+            seen,
             counts,
             issued: Vec::new(),
             picked: Vec::new(),
@@ -145,14 +175,19 @@ impl<D: Disk> Timed<D> {
         self.disk
     }
 
+    /// One reading of the clock. A clock that unwinds reads as an unreadable one, so the wrapper's timing ends
+    /// no call of the driver.
+    fn now(&self) -> Option<u64> {
+        contain(|| (self.clock)()).unwrap_or(None)
+    }
+
     /// `accepted` keeps the submit time of a command the driver accepted. A token names one outstanding command,
-    /// so an entry that still stands under `token` is replaced.
+    /// and each terminal the wrapper hands out takes its entry, so none stands under `token` here.
     fn accepted(&mut self, token: CommandToken, kind: Kind, submitted: &Result<(), SubmitRefusal>) {
         if submitted.is_err() {
             return;
         }
-        self.issued.retain(|(held, ..)| *held != token);
-        if let Some(now_us) = (self.clock)() {
+        if let Some(now_us) = self.now() {
             self.issued.push((token, kind, now_us));
         }
     }
@@ -173,11 +208,28 @@ impl<D: Disk> Timed<D> {
             count.set(count.get() + 1);
         }
     }
+
+    /// `sampled` adds the rise of the driver's own count of timeout reports since the wrapper's last reading
+    /// of it that returned. A reader that unwinds adds none and leaves that reading as it stands, and the first
+    /// reading that returns adds none: it is what the later ones rise over.
+    fn sampled(&mut self) {
+        let (reports, disk) = (self.reports, &mut self.disk);
+        let Ok(read) = contain(|| reports(disk)) else {
+            return;
+        };
+        if let Some(seen) = self.seen {
+            let reports = &self.counts.reports;
+            reports.set(reports.get() + read.saturating_sub(seen));
+        }
+        self.seen = Some(read);
+    }
 }
 
 // SAFETY: `Timed<D>` passes each unsafe submission's arguments unchanged to `D`, so the caller's `Disk` obligations
 // cover the inner call. It hands the caller's sink every completion the driver handed it, unchanged, inside the
-// same pick, a pick that unwinds included, and it holds none between two picks.
+// same pick, a pick that unwinds included, and it holds none between two picks. Its clock is handed no driver, and
+// the caller of `Timed::over` vouched that the reader of the driver's count leaves the driver's queue and stop
+// state as they stand, so neither changes what the driver was handed or hands out.
 unsafe impl<D: Disk> Disk for Timed<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -234,13 +286,16 @@ unsafe impl<D: Disk> Disk for Timed<D> {
     /// The driver picks into the wrapper's own vector under the sink's room, and the sink takes each completion
     /// the driver handed out ahead of any reading of the clock. Where the driver's pick unwinds, the sink takes
     /// what the driver pushed ahead of the unwind, the commands are counted, and the unwind goes on. The clock
-    /// is read once for a pick that handed out a completion.
+    /// is read once for a pick that handed out a completion, and the driver's count behind a pick that returned.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let room = sink.remaining();
         let mut picked = std::mem::take(&mut self.picked);
-        picked.clear();
+        debug_assert!(
+            picked.is_empty(),
+            "no completion stands in the wrapper between two picks"
+        );
         picked.reserve(room);
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
             self.disk
                 .pick_completions(&mut CompletionSink::new(&mut picked, room));
         }));
@@ -248,15 +303,15 @@ unsafe impl<D: Disk> Disk for Timed<D> {
             let pushed = sink.push(*completion);
             debug_assert!(pushed.is_ok(), "the sink holds room for each pick");
         }
-        let now_us = (!picked.is_empty()).then(|| (self.clock)()).flatten();
+        let now_us = (!picked.is_empty()).then(|| self.now()).flatten();
         for completion in picked.drain(..) {
             self.ended(completion.token, now_us);
         }
         self.picked = picked;
         if let Err(payload) = unwound {
-            std::panic::resume_unwind(payload);
+            resume_unwind(payload);
         }
-        self.counts.reports.set((self.reports)(&mut self.disk));
+        self.sampled();
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
@@ -281,8 +336,9 @@ unsafe impl<D: Disk> Disk for Timed<D> {
 }
 
 /// What the record of a tenure that was given `late` states of its late terminals: the timeout they are counted
-/// against, the writes, the reads and the commands of other kinds that ended later than it, the driver's own
-/// count of timeout reports, and whether the serving window closed since the start.
+/// against, the writes, the reads and the commands of other kinds that ended later than it, the rise of the
+/// driver's own count of timeout reports over the tenure, and whether the serving window closed since the start.
+/// [`Counts`] states how the late counts and `reports` differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Late {

@@ -258,7 +258,7 @@ pub(crate) fn owner_under(
     kind: Kind<'_>,
     records: &Records<'_>,
 ) -> i32 {
-    let crash = match Given::read(var).and_then(Given::launched) {
+    let crash = match Given::launching(var) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
@@ -269,7 +269,8 @@ pub(crate) fn owner_under(
 
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
 /// instant and the driver's I/O timeout, and the state directory's open records state whether an earlier start of
-/// the cycle stands. Beside `late` the watch keeps the counts of the tenure's late terminals.
+/// the cycle stands. Beside `late` the watch keeps the counts of the tenure's late terminals, and `late` with no
+/// timeout exits 2 here as it does at the owner's entry, so no tenure that was given `late` runs uncounted.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -281,11 +282,14 @@ pub(crate) fn served(
         Err(why) => return usage(&why),
     };
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
+    let timeout = match (crash.instant, crash.timeout_us) {
+        (Some(Instant::Late), Some(micros)) => {
+            Some(Timeout::Counted(Rc::new(Counts::against(micros))))
+        }
+        (Some(Instant::Late), None) => return usage(&Given::untimed()),
+        (_, micros) => micros.map(Timeout::Plain),
+    };
     let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
-    let timeout = (crash.timeout_us).map(|micros| match crash.instant {
-        Some(Instant::Late) => Timeout::Counted(Rc::new(Counts::against(micros))),
-        _ => Timeout::Plain(micros),
-    });
     let watch = match (watch, &timeout) {
         (Ok(watch), Some(Timeout::Counted(counts))) => {
             watch.keeping(Keeping::of(Rc::clone(counts)))
@@ -697,8 +701,8 @@ fn start_command(var: Var<'_>) -> i32 {
 }
 
 /// `start_under` launches the owner of a cycle whose crash `var` names. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable, where the instant is `late` and no timeout is given, and where the sizing
-/// refuses the pattern with the tenure's refills. Its binder
+/// [`Given::launching`] refuses a variable, the timeout's among them, where the instant is `late` and no timeout
+/// is given, and where the sizing refuses the pattern with the tenure's refills. Its binder
 /// hands the owner's unit what `var` names. Behind a launch that returned 0 it publishes `cell-armed.<ordinal>` for a
 /// start that was given an instant, and exits 1 where that record is not written.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
@@ -707,7 +711,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
-    let crash = match Given::read(var).and_then(Given::launched) {
+    let crash = match Given::launching(var) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };

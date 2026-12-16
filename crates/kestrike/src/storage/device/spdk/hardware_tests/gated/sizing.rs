@@ -38,8 +38,9 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
-    /// `refilling` adds a stream's `refills` to the tenure's fills, so the layout and the storage hold them as
-    /// they hold the pattern's own. `None` where the count passes `u64`.
+    /// `refilling` adds the tenure's `refills` to its fills, a stream's or one round of `reuse` behind `late`,
+    /// so the layout and the storage hold them as they hold the pattern's own. `None` where the count passes
+    /// `u64`.
     pub(crate) fn refilling(self, refills: u64) -> Option<Self> {
         let fills = self.fills.checked_add(refills)?;
         Some(Self { fills, ..self })

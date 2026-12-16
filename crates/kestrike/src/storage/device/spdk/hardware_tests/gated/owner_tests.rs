@@ -67,6 +67,11 @@ impl Doubled {
             issues: Cell::new(0),
         }
     }
+
+    /// The registry the adapter's reservation doubles share, for a case that withholds their completions.
+    pub(super) fn registry(&self) -> Control {
+        Rc::clone(&self.registry)
+    }
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Doubled {

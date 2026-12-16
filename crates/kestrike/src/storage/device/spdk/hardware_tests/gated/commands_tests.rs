@@ -2100,7 +2100,47 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         !cycle.state.join("cell-unstopped").exists(),
         "no custody mark stands"
     );
+    // The owner refuses a timeout below the floor, one above the ceiling, text that is no whole number and
+    // `late` with no timeout ahead of every custody step. The same start with a timeout at the floor reaches
+    // them, so each refusal is the timeout's.
     cycle.started(3);
+    let (instant, timeout) = ("KESTRIKE_CELL_INSTANT", super::late::TIMEOUT);
+    for given in [
+        &[(timeout, "199999")][..],
+        &[(timeout, "30000001")],
+        &[(timeout, "soon")],
+        &[(instant, "late")],
+    ] {
+        let named = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        cycle.vars.extend(given.iter().map(named));
+        let log = custody::Log::default();
+        let records = cycle.records(&cycle.host.0);
+        let refused =
+            super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&log), &records);
+        assert_eq!(
+            (refused, log.borrow().len()),
+            (2, 0),
+            "{given:?}: refused ahead of every custody step"
+        );
+        for (name, _) in given {
+            cycle.vars.remove(*name);
+        }
+    }
+    cycle.vars.insert(timeout.to_owned(), "200000".to_owned());
+    let timed_log = custody::Log::default();
+    let records = cycle.records(&cycle.host.0);
+    let timed =
+        super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&timed_log), &records);
+    let reached: Vec<String> = (timed_log.borrow().iter())
+        .map(|(step, _, _)| step.clone())
+        .collect();
+    assert_eq!(
+        (timed, reached),
+        (1, steps.iter().map(|step| (*step).to_owned()).collect()),
+        "with a timeout at the floor the owner reaches its custody steps"
+    );
+    cycle.vars.remove(timeout);
+    cycle.started(4);
     let keys = super::super::cell::inputs::Reader::name("KEYS");
     cycle.vars.remove(&keys);
     let unsized_log = custody::Log::default();
@@ -2114,7 +2154,7 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         unsized_log.borrow()
     );
     for kind in ["open", "end", "took"] {
-        let name = super::super::cell::exercise::record_name(kind, 3);
+        let name = super::super::cell::exercise::record_name(kind, 4);
         assert!(!cycle.state.join(&name).exists(), "{name}");
     }
 }
@@ -2504,36 +2544,97 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
 #[test]
 fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2_ahead_of_its_launch()
  {
+    use super::instants::{Armed, Instant};
     let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    // One start over a cycle that can launch: its exit, the units it made and the launches it ran, what its
+    // binder handed the unit, and the instant of the armed record behind it.
     let started = |given: &[(&str, &str)]| {
         let mut cycle = custody::Cycle::new();
+        let manifest = format!(
+            "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+             module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+            "aa".repeat(32),
+            "bb".repeat(32)
+        );
+        let wc = cycle.root.join("wc");
+        std::fs::write(&wc, manifest).unwrap();
+        std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let named = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
         cycle.vars.extend(given.iter().map(named));
-        let (var, launched) = (cycle.var(), Cell::new(0));
-        let started = super::commands::start_under(
-            &var,
-            (super::super::cell::commands::own_euid(), (0, &host)),
-            |_| -> Lingering { panic!("a refused timeout makes no units") },
-            |_, _, _, _, _, _| {
+        let (var, base) = (cycle.var(), cycle.base());
+        let (made, launched) = (Cell::new(0), Cell::new(0));
+        let handed = RefCell::new(Vec::new());
+        let units = |_: &super::super::cell::inputs::Base| {
+            made.set(made.get() + 1);
+            Lingering {
+                ran: Vec::new(),
+                stopped: Vec::new(),
+                unit: String::new(),
+            }
+        };
+        let caller = (super::super::cell::commands::own_euid(), (0, &host));
+        let exit =
+            super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
                 launched.set(launched.get() + 1);
-                7
-            },
-        );
-        (started, launched.get())
+                *handed.borrow_mut() = binder.passed();
+                let boot = crate::bind::mappings_tests::sample(None).boot;
+                let clocks = (1_000_000, None, None);
+                let start =
+                    super::super::cell::exercise::start_record(&base, 1, &boot, clocks, true);
+                let name = super::super::cell::exercise::record_name("start", 1);
+                state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
+                0
+            });
+        let armed = Armed::read(&cycle.state, &base, 1).unwrap();
+        let armed = armed.map(|armed| armed.instant);
+        (
+            exit,
+            launched.get(),
+            handed.into_inner(),
+            (made.get(), armed),
+        )
     };
     let (instant, timeout) = ("KESTRIKE_CELL_INSTANT", super::late::TIMEOUT);
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    // The controls: each refused row below differs from one of them in the timeout's variable alone.
+    let (exit, launches, handed, (units, armed)) =
+        started(&[(instant, "late"), (timeout, "200000")]);
     assert_eq!(
-        started(&[(timeout, "199999")]),
-        (2, 0),
-        "one microsecond below the floor of the driver's fault cases"
+        (exit, launches, armed),
+        (0, 1, Some(Instant::Late)),
+        "late with a timeout at the floor launches, and the armed record states the word"
     );
-    assert_eq!(started(&[(instant, "late"), (timeout, "199999")]), (2, 0));
-    assert_eq!(started(&[(timeout, "soon")]), (2, 0), "no whole number");
     assert_eq!(
-        started(&[(instant, "late")]),
-        (2, 0),
-        "late counts against a timeout, and none is given"
+        handed,
+        [pair(instant, "late"), pair(timeout, "200000")],
+        "the binder hands the unit the word and the timeout"
     );
+    let (exit, launches, handed, (_, armed)) = started(&[(timeout, "200000")]);
+    assert_eq!(
+        (exit, launches, armed),
+        (0, 1, None),
+        "a timeout with no instant launches"
+    );
+    assert_eq!(handed, [pair(timeout, "200000")]);
+    assert!(units > 0, "a start that launches makes its units");
+    for refused in [
+        &[(timeout, "199999")][..],
+        &[(instant, "late"), (timeout, "199999")],
+        &[(timeout, "soon")],
+        &[(timeout, "30000001")],
+        &[(instant, "late")],
+    ] {
+        let (exit, launches, _, made) = started(refused);
+        assert_eq!(
+            (exit, launches, made),
+            (2, 0, (0, None)),
+            "{refused:?}: refused ahead of the units, the launch and the armed record"
+        );
+    }
 }
 
 #[test]
