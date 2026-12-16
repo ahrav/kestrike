@@ -56,7 +56,12 @@ const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c1102611
 const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
 /// The SHA-256 of [`TAPE_TEXT`], as `sha256sum` prints it for a file of those bytes.
 const TAPE_SHA256: &str = "c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f";
+/// The SHA-256 of [`PLAN_TEXT`] with a `steady_s` of 3, as `sha256sum` prints it for a file of those bytes.
+const LONGER_PLAN_SHA256: &str = "bcab410d88174097379bb17f80ad35c99b85eb23f83dbe03211be6b468860cf5";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The refusal of a plan whose bytes are not its figures written again.
+const UNWRITTEN: &str =
+    "the plan's bytes are not the lines measure-raw-pair plan writes for its figures";
 const GIB: u64 = 1 << 30;
 /// The bytes of the cases' volume: the fixture plan's span of 1 GiB and one 4,096-byte unit above it, the least a
 /// device holds above a span the shape takes.
@@ -78,10 +83,21 @@ fn row(offset_us: u64, key: u64, class: usize) -> Request {
     }
 }
 
+/// The samples header of a run of the fixture's tape header and commit on the scripted volume's 512-byte blocks,
+/// byte for byte, with the members a case varies: the transfer, the commands of the longest object and the two
+/// digests, the plan's ahead of the tape's, which ends the `facts`.
+fn header(transfer: u32, large: usize, plan_sha256: &str, tape_sha256: &str) -> String {
+    format!(
+        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
+    )
+}
+
 /// The plan's eight lines read into its figures, and a plan with a line missing, misnamed, doubled or added, a
 /// value that is no number or metadata sizes of another count is refused. The concurrency is 1 to 1,024 and each
 /// duration 1 to 86,400 seconds, the workload form's ranges: a value at either end is read, and the next value
-/// outside is refused by its name.
+/// outside is refused by its name. A plan is read only in the bytes `measure-raw-pair plan` writes for its
+/// figures, which the header's digest is taken of: a number with a sign or a leading zero, a carriage return
+/// ahead of one line feed or of each, and a last line without its line feed are refused.
 #[test]
 fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
     let read = plan();
@@ -105,7 +121,8 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
     for (at, name) in PLAN.iter().enumerate() {
         let mut short = lines.clone();
         short.remove(at);
-        assert!(Plan::read(&short.join("\n")).is_err(), "without {name}");
+        let short = short.join("\n") + "\n";
+        assert!(Plan::read(&short).is_err(), "without {name}");
     }
     for (from, to) in [
         ("volume_gib 1", "volume 1"),
@@ -123,6 +140,20 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
         assert!(PLAN_TEXT.contains(from), "{from}");
         let changed = PLAN_TEXT.replace(from, to);
         assert!(Plan::read(&changed).is_err(), "{to:?}");
+    }
+    for (from, to) in [
+        ("concurrency 2", "concurrency +2"),
+        ("concurrency 2", "concurrency 02"),
+        ("object_bytes 8192 ", "object_bytes +8192 "),
+        ("metadata_bytes 48 48 48 0", "metadata_bytes 48 048 48 0"),
+        ("metadata_bytes 48 48 48 0", "metadata_bytes 48 48 48 00"),
+        ("volume_gib 1\n", "volume_gib 1\r\n"),
+        ("raw_flush false\n", "raw_flush false"),
+        ("\n", "\r\n"),
+    ] {
+        assert!(PLAN_TEXT.contains(from), "{from}");
+        let changed = PLAN_TEXT.replace(from, to);
+        assert_eq!(Plan::read(&changed).unwrap_err(), UNWRITTEN, "{to:?}");
     }
     let ranged = |name: &str, value: u64| {
         let line = PLAN_TEXT.lines().find(|line| line.starts_with(name));
@@ -160,8 +191,13 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
 
 /// The tape's three sections read in the tape's order with the header's members kept as written, and the open
 /// section holds the rows below the steady span alone, at most the rows a part holds. A line is read only as the
-/// tape's writer writes it: a tape that differs from the fixture in one header member, one section opening or
-/// one field of one row is refused, by the sentence of the line that differs.
+/// tape's writer writes it and ends with one line feed: a header member, a section opening or a row field that
+/// is written otherwise or breaks its section's rule is refused, by the sentence of the line. The reader holds
+/// the tape to its form and not to a workload: a tape of another seed, key or class that is written as the
+/// writer writes it reads, and the tool's comparison with the tape of the workload, which the header's
+/// `tape_sha256` serves, is what tells it apart. The open section's opening line fixes the rows it keeps, so a
+/// section of more rows inside the steady span than a part holds is refused at that line with none of its rows
+/// read, and a section whose rows have no memory is refused by that name.
 #[test]
 fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form() {
     let read = tape();
@@ -214,6 +250,62 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         Tape::read(&trailed, 1_000_000, 8).unwrap_err(),
         "a line stands behind the tape's last section"
     );
+    assert_eq!(
+        Tape::read(&format!("{TAPE_TEXT}\n"), 1_000_000, 8).unwrap_err(),
+        "a line stands behind the tape's last section",
+        "an empty line behind the last line feed"
+    );
+    assert_eq!(
+        Tape::read(TAPE_TEXT.trim_end(), 1_000_000, 8).unwrap_err(),
+        "the tape does not end with a line feed"
+    );
+    // The opening line of the open section fixes the rows it keeps, so the refusal stands there: the texts end
+    // with that line, and a section inside the limit is refused by its first missing row.
+    let (ahead, _) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let opening = |rows: u64, rate: u64| {
+        format!("{ahead}{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}\n")
+    };
+    let over = |rows: usize| {
+        format!("the tape's open section holds more than {rows} rows inside steady_s")
+    };
+    let first = "row 0 of the tape's section open does not read";
+    assert_eq!(
+        Tape::read(&opening(9, 8), 2_000_000, 8).unwrap_err(),
+        over(8)
+    );
+    assert_eq!(
+        Tape::read(&opening(9, 8), 1_000_000, 8).unwrap_err(),
+        first,
+        "eight of the nine rows lie inside one second"
+    );
+    assert_eq!(
+        Tape::read(&opening(u64::MAX, u64::MAX), u64::MAX, 8).unwrap_err(),
+        over(8),
+        "the greatest count, rate and span"
+    );
+    // `Tape::of` hands the reader the 2^25 rows a part holds: a section of one row more inside the plan's second
+    // is refused, and one of exactly as many is taken up to its first missing row.
+    let most = PART_ROWS_MAX as u64;
+    assert_eq!(
+        Tape::of(&opening(most + 1, most + 1), &plan()).unwrap_err(),
+        over(PART_ROWS_MAX)
+    );
+    assert_eq!(Tape::of(&opening(most, most), &plan()).unwrap_err(), first);
+    assert_eq!(
+        Tape::of(&opening(most + 1, most), &plan()).unwrap_err(),
+        first,
+        "a row beyond the plan's second is not kept"
+    );
+    let unheld = TAPE_TEXT.replacen("\"rows\":4}", "\"rows\":18446744073709551615}", 1);
+    assert_eq!(
+        Tape::read(&unheld, 1_000_000, 8).unwrap_err(),
+        "no memory for the 18446744073709551615 rows of the tape's section load"
+    );
+    // A kind is 1 to 32 lowercase letters, digits and hyphens.
+    let kind = format!("io2-{}", "a".repeat(28));
+    let named = TAPE_TEXT.replacen("\"kind\":\"io2\"", &format!("\"kind\":\"{kind}\""), 1);
+    let named = Tape::read(&named, 1_000_000, 8).unwrap();
+    assert_eq!(named.members, MEMBERS.replacen("io2", &kind, 1));
     let header = "line 1 of the tape is no header of form 1";
     let unopened = |name: &str| format!("the tape's section {name} does not open");
     let unread =
@@ -235,6 +327,22 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         ("\"seed\":1,", "\"seed\":-1,", header.to_owned()),
         ("\"kind\":\"io2\"", "\"kind\":\"IO2\"", header.to_owned()),
         ("\"kind\":\"io2\"", "\"kind\":\"\"", header.to_owned()),
+        (
+            "\"kind\":\"io2\"",
+            "\"kind\":\"io2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            header.to_owned(),
+        ),
+        ("3903759\"}\n", "3903759\"}\r\n", header.to_owned()),
+        (
+            "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n",
+            "{\"section\":\"open\",\"rows\":8,\"rate\":8}\r\n",
+            unopened("open"),
+        ),
+        (
+            "[null,\"fill\",1,1,1]\n",
+            "[null,\"fill\",1,1,1]\r\n",
+            unread("load", 1),
+        ),
         (
             "\"kind\":\"io2\"",
             "\"kind\":\"io\\\"2\"",
@@ -884,7 +992,7 @@ fn rigged<'d, 'a>(
     unsafe { Rig::new(disk, arena, shape, reserved(rows).unwrap()) }.unwrap()
 }
 
-/// Runs the fixture's tape by `plan` over the scripted driver, with a storage of `rows` rows.
+/// Runs the fixture's tape, as `plan` cuts it, by `plan` over the scripted driver, with a storage of `rows` rows.
 fn ran(
     scripted: (&mut ScriptedDisk, &BufferArena<TestPlatform>),
     plan: &Plan,
@@ -892,7 +1000,8 @@ fn ran(
     clock: &impl Fn() -> u64,
     out: &mut impl std::io::Write,
 ) -> Result<(), String> {
-    ran_tape(scripted, (plan, &tape()), rows, clock, out)
+    let tape = Tape::of(TAPE_TEXT, plan).unwrap();
+    ran_tape(scripted, (plan, &tape), rows, clock, out)
 }
 
 /// Runs `tape` by `plan` over the scripted driver, with a storage of `rows` rows.
@@ -917,11 +1026,11 @@ fn ran_tape(
 fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
     let (arena, mut disk) = scripted("parts", max_transfer);
     let mut out = Vec::new();
-    // A steady span of another length than the rate parts' second: the tape is read for its own span.
-    let longer = Plan {
-        steady_s: 3,
-        ..plan()
-    };
+    // A plan of three steady seconds beside its one second of each rate part, read from its own text: the tape
+    // holds one second of open rows, all inside the plan's three, and a rate part lasts `saturation_s`, not
+    // `steady_s`.
+    let longer = Plan::read(&PLAN_TEXT.replace("steady_s 1", "steady_s 3")).unwrap();
+    assert_eq!((longer.steady_s, longer.saturation_s), (3, 1));
     let rows = part_rows(tape().open.len(), longer.saturation_s, 8);
     ran((&mut disk, &arena), &longer, rows, &stepped(), &mut out).unwrap();
     (String::from_utf8(out).unwrap(), submitted())
@@ -987,10 +1096,8 @@ fn parts(text: &str) -> Vec<Part> {
 fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_driver() {
     for (transfer, large) in [(256u32 << 10, 1usize), (128 << 10, 2)] {
         let (text, submits) = scripted_run(transfer);
-        let header = format!(
-            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
-        );
-        assert_eq!(text.lines().next(), Some(header.as_str()));
+        let stated = header(transfer, large, LONGER_PLAN_SHA256, TAPE_SHA256);
+        assert_eq!(text.lines().next(), Some(stated.as_str()));
         let blocks = transfer / 512;
         let prefill = (GIB / u64::from(transfer)) as usize;
         for (at, submit) in submits[..prefill].iter().enumerate() {
@@ -1566,11 +1673,11 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The header's `facts` end with the SHA-256 of the plan's text as the case read it. Two plans that give the
-/// same block, transfer and commands of the longest object, the fixture's and one whose first class holds 8,000
-/// bytes, give two headers, which differ in that digest alone; each digest is the one `sha256sum` prints for a
-/// file of the plan's bytes. A plan of the same figures in other bytes, here without its last line feed, has
-/// another digest.
+/// The header's `facts` hold, ahead of the tape's digest that ends them, the SHA-256 of the plan's text as the
+/// case read it. Two plans that give the same block, transfer and commands of the longest object, the fixture's
+/// and one whose first class holds 8,000 bytes, give two headers, which differ in that digest alone; each digest
+/// is the one `sha256sum` prints for a file of the plan's bytes. A plan of the same figures in other bytes, here
+/// without its last line feed, is refused: its digest is one the tool's reader prints for no workload.
 #[test]
 fn the_header_states_the_digest_of_the_plan_the_case_read() {
     let other_sha256 = "b90e100db5a38e8b44ed941b009b62272f4d876dc8969c9cfd93b03590bdf2c4";
@@ -1580,22 +1687,16 @@ fn the_header_states_the_digest_of_the_plan_the_case_read() {
         (plan().sha256.as_str(), other.sha256.as_str()),
         (PLAN_SHA256, other_sha256)
     );
-    let unended = Plan::read(PLAN_TEXT.trim_end()).unwrap();
-    assert_eq!(unended.object_bytes, plan().object_bytes);
-    assert_ne!(unended.sha256, PLAN_SHA256);
+    assert_eq!(Plan::read(PLAN_TEXT.trim_end()).unwrap_err(), UNWRITTEN);
     let (arena, mut disk) = scripted("digest", 256 << 10);
-    let header = |plan: &Plan| {
+    let written = |plan: &Plan| {
         let mut out = Vec::new();
         ran((&mut disk, &arena), plan, 300_000, &stepped(), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         text.lines().next().unwrap().to_owned()
     };
-    let headers = [&plan(), &other].map(header);
-    let stated = |digest: &str| {
-        format!(
-            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{digest}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
-        )
-    };
+    let headers = [&plan(), &other].map(written);
+    let stated = |digest: &str| header(256 << 10, 1, digest, TAPE_SHA256);
     assert_eq!(headers, [stated(PLAN_SHA256), stated(other_sha256)]);
 }
 
@@ -1632,11 +1733,7 @@ fn the_header_states_the_digest_of_the_tape_the_case_read() {
         [(false, 1_987_352, 31), (false, 906_296, 31)],
         "the range key 2 draws, and the range key 1 draws"
     );
-    let stated = |digest: &str| {
-        format!(
-            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{digest}\"}}}}"
-        )
-    };
+    let stated = |digest: &str| header(256 << 10, 1, PLAN_SHA256, digest);
     let split: Vec<(&str, &str)> = texts
         .iter()
         .map(|text| text.split_once('\n').unwrap())
@@ -1742,10 +1839,8 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     let mode = std::fs::metadata(&samples).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let text = std::fs::read_to_string(&samples).unwrap();
-    let header = format!(
-        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
-    );
-    assert_eq!(text.lines().next(), Some(header.as_str()));
+    let stated = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(text.lines().next(), Some(stated.as_str()));
     let written = parts(&text);
     let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
     assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
@@ -1755,6 +1850,51 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
         written[4].end_us
     )));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An open row's offset is `floor(index * 1,000,000 / rate)`, the row's place multiplied before the division:
+/// at three rows a second the offsets are 0, 333,333, 666,666, 1,000,000, 1,333,333 and 1,666,666 microseconds,
+/// where a period cut to 333,333 microseconds would put the fourth row at 999,999. The rows below one second are
+/// the first three, and a row behind the cut is still read as the row of its place.
+#[test]
+fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
+    let (ahead, behind) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let thirds = format!(
+        "{ahead}{{\"section\":\"open\",\"rows\":6,\"rate\":3}}
+[0,\"get\",2,1,1]
+[333333,\"get\",4,3,1]
+[666666,\"get\",2,1,1]
+[1000000,\"get\",5,0,1]
+[1333333,\"get\",3,0,1]
+[1666666,\"get\",3,0,1]
+{{\"section\":\"saturation\"{behind}"
+    );
+    let offsets = |steady_us: u64| {
+        let read = Tape::read(&thirds, steady_us, 8).unwrap();
+        assert_eq!((read.load.len(), read.saturation.len()), (4, 4));
+        read.open
+            .iter()
+            .map(|row| row.offset_us)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        offsets(2_000_000),
+        [0, 333_333, 666_666, 1_000_000, 1_333_333, 1_666_666]
+    );
+    assert_eq!(offsets(1_000_000), [0, 333_333, 666_666]);
+    assert_eq!(offsets(1_000_001), [0, 333_333, 666_666, 1_000_000]);
+    let cut = thirds.replacen("[1000000,", "[999999,", 1);
+    assert_eq!(
+        Tape::read(&cut, 1_000_000, 8).unwrap_err(),
+        "row 3 of the tape's section open does not read",
+        "the first row behind the cut"
+    );
+    let late = thirds.replacen("[1666666,", "[1666665,", 1);
+    assert_eq!(
+        Tape::read(&late, 1_000_000, 8).unwrap_err(),
+        "row 5 of the tape's section open does not read"
+    );
 }
 
 /// SPAN: a part ends the case once a minute has passed with a command outstanding and no completion. The clock

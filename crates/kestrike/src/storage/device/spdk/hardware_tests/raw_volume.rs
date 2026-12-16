@@ -138,12 +138,16 @@ struct Plan {
 }
 
 impl Plan {
+    /// Reads a plan only where writing its figures again, as `measure-raw-pair plan` writes them, gives the text's
+    /// bytes: each line ended by one line feed, each number without a sign or a leading zero.
+    ///
     /// # Errors
     ///
     /// The first line that carries another name than its place's or a value of another form, a plan of another
     /// count of lines, a plan whose sizes name no class, more than 255 classes or another count of metadata
-    /// sizes, a concurrency outside 1 to [`CONCURRENCY_MAX`], and a `steady_s` or a `saturation_s` outside 1 to
-    /// [`DURATION_MAX_S`].
+    /// sizes, a concurrency outside 1 to [`CONCURRENCY_MAX`], a `steady_s` or a `saturation_s` outside 1 to
+    /// [`DURATION_MAX_S`], and a text of other bytes than the plan's lines written again, as one with a carriage
+    /// return, without its last line feed or with a number written `+2` or `02`.
     fn read(text: &str) -> Result<Self, String> {
         let lines: Vec<&str> = text.lines().collect();
         let value = |at: usize| {
@@ -178,10 +182,7 @@ impl Plan {
                 "false" => false,
                 _ => return Err("the plan's raw_flush is neither true nor false".to_owned()),
             },
-            sha256: Sha256::digest(text.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            sha256: sha256(text),
         };
         let classes = plan.object_bytes.len();
         if lines.len() != PLAN.len()
@@ -204,6 +205,31 @@ impl Plan {
                     "the plan's {name} is outside 1 to {DURATION_MAX_S}"
                 ));
             }
+        }
+        let spaced = |values: &[u64]| {
+            let written: Vec<String> = values.iter().map(u64::to_string).collect();
+            written.join(" ")
+        };
+        let figures = [
+            spaced(&plan.object_bytes),
+            spaced(&plan.metadata_bytes),
+            plan.population_objects.to_string(),
+            plan.volume_gib.to_string(),
+            plan.concurrency.to_string(),
+            plan.steady_s.to_string(),
+            plan.saturation_s.to_string(),
+            plan.raw_flush.to_string(),
+        ];
+        let lines = PLAN.iter().zip(&figures);
+        let written: String = lines
+            .map(|(name, figure)| format!("{name} {figure}\n"))
+            .collect();
+        // The header's digest is of these bytes, and the tool's reader holds it to the plan it prints.
+        if written != text {
+            return Err(
+                "the plan's bytes are not the lines measure-raw-pair plan writes for its figures"
+                    .to_owned(),
+            );
         }
         Ok(plan)
     }
@@ -242,16 +268,21 @@ impl Tape {
     }
 
     /// Reads a tape of form 1 and keeps, of its open section, the rows whose offset lies below `steady_us`. A line
-    /// is read only where writing its values again, as the tape's writer writes them, gives the line's bytes.
+    /// is read only where writing its values again, as the tape's writer writes them, gives the line's bytes, and
+    /// each line ends with one line feed.
     ///
     /// # Errors
     ///
-    /// A first line that is no header of form 1; a section that does not open in the tape's order with its count
-    /// of rows and, for `open`, its positive rate; a saturation section of another count of rows than the load
-    /// section's; a row that is missing or is not the row of its place, as [`request`] reads it; an open section
-    /// that holds more than `rows_max` rows below `steady_us`; and a line behind the last section's rows.
+    /// A text that does not end with a line feed; a first line that is no header of form 1; a section that does
+    /// not open in the tape's order with its count of rows and, for `open`, its positive rate; a saturation
+    /// section of another count of rows than the load section's; an open section whose opening puts more than
+    /// `rows_max` rows below `steady_us`, refused at that line, ahead of the section's rows; a section whose kept
+    /// rows have no memory; a row that is missing or is not the row of its place, as [`request`] reads it; and a
+    /// line behind the last section's rows.
     fn read(text: &str, steady_us: u64, rows_max: usize) -> Result<Self, String> {
-        let mut lines = text.lines();
+        let ended = text.strip_suffix('\n');
+        let ended = ended.ok_or("the tape does not end with a line feed")?;
+        let mut lines = ended.split('\n');
         let members = lines.next().and_then(identity);
         let members = members.ok_or("line 1 of the tape is no header of form 1")?;
         let mut sections = [Vec::new(), Vec::new(), Vec::new()];
@@ -270,6 +301,25 @@ impl Tape {
                     "the tape's section saturation holds {count} rows, and its load section {population}"
                 ));
             }
+            // The rows the section keeps: all of them outside `open`, and of `open` the rows whose offset,
+            // `floor(index * 1,000,000 / rate)`, lies below `steady_us`: its first
+            // `ceil(steady_us * rate / 1,000,000)` rows. The opening line fixes the count, so a section of more
+            // rows than a part holds is refused here, with none of its rows read or stored.
+            let inside = (u128::from(steady_us) * u128::from(rate)).div_ceil(1_000_000);
+            let kept = match name {
+                "open" => u128::from(count).min(inside),
+                _ => u128::from(count),
+            };
+            if name == "open" && kept > rows_max as u128 {
+                return Err(format!(
+                    "the tape's open section holds more than {rows_max} rows inside steady_s"
+                ));
+            }
+            let room = usize::try_from(kept).ok();
+            let room = room.and_then(|kept| rows.try_reserve_exact(kept).ok());
+            room.ok_or_else(|| {
+                format!("no memory for the {kept} rows of the tape's section {name}")
+            })?;
             for index in 0..count {
                 let place = (name, index, rate, population);
                 let row = lines
@@ -278,13 +328,7 @@ impl Tape {
                 let row = row.ok_or_else(|| {
                     format!("row {index} of the tape's section {name} does not read")
                 })?;
-                let kept = name != "open" || row.offset_us < steady_us;
-                if kept && name == "open" && rows.len() == rows_max {
-                    return Err(format!(
-                        "the tape's open section holds more than {rows_max} rows inside steady_s"
-                    ));
-                }
-                if kept {
+                if u128::from(index) < kept {
                     rows.push(row);
                 }
             }
@@ -298,12 +342,15 @@ impl Tape {
             load,
             open,
             saturation,
-            sha256: Sha256::digest(text.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            sha256: sha256(text),
         })
     }
+}
+
+/// The SHA-256 of `text`'s bytes, in 64 lowercase hexadecimal digits.
+fn sha256(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Whether `text` is `digits` lowercase hexadecimal digits.
