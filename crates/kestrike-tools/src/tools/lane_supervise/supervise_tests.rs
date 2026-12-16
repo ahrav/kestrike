@@ -1090,7 +1090,7 @@ const DIES: Duration = Duration::from_secs(5);
 
 /// `overtaken` tests an interrupt recorded after the child runs `trap <trap> TERM` but before
 /// `held_start` returns. A pause sets [`RELEASED`] once `release` has passed since the record;
-/// with `None`, `overtaken` sets it after `supervised` returns.
+/// with `None`, `overtaken` sets it after it reads the child's state.
 fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
     let scratch = Scratch::new("lane-supervise");
     let path = |name: &str| scratch.0.join(name);
@@ -1146,8 +1146,9 @@ fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
         ..requested(Duration::from_secs(600), "600", &command)
     };
     let code = supervised(&request, &kernel, &interrupt);
-    RELEASED.store(true, Ordering::SeqCst);
     let child: u32 = child.get().expect("the child reported");
+    // The test executable's fork handler requests SIGKILL as the child's parent-death signal.
+    // Holding the start keeps the forking thread alive while `overtaken` polls the child's state.
     let behind = Instant::now();
     let state = loop {
         let state = process::held(child).expect("the child's state reads");
@@ -1160,6 +1161,7 @@ fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
         let ended = process::pidfd(child).and_then(|child| process::killed_through(&child));
         ended.expect("the running child gets its KILL");
     }
+    RELEASED.store(true, Ordering::SeqCst);
     let stated = std::fs::read_to_string(&end).expect("the end file reads");
     let (sends, lines) = (sends.into_inner(), lines.into_inner());
     (code, sends, lines, state, trapped.exists(), stated)
