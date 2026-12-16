@@ -31,7 +31,8 @@
 //!   behind the pick that returned its last completion. A row the queue cannot take whole waits and keeps its
 //!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
 //!   and the rows' storage. A part ends the case when a minute passes with a command outstanding and no
-//!   completion.
+//!   completion, and when a row ends more than 2^32 - 1 microseconds behind its start, the longest span its
+//!   stamp holds, at the pick that returned its last completion.
 //! - ROWS: a part holds at most 2^25 rows, the count the tool's reader takes of one part. The rows' storage is one
 //!   allocation of 16 bytes a row, at most 512 MiB, reserved and touched before the attach: room for the open
 //!   section's rows inside `steady_s`, for 300,000 rows a second of `saturation_s` up to the 2^25, and for one
@@ -655,15 +656,21 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// # Safety
     ///
-    /// `shape` holds the block, the transfer and the lengths [`Shape::of`] gives for the geometry of `disk`, so
-    /// each command is a multiple of the device's block. No command is outstanding on `disk` at the call, and no
-    /// other code submits through `disk` until every command of the rig ended, by a picked completion or a
-    /// proven stop: the rig's tokens would repeat another's. When `disk` can access `arena`'s memory outside the
-    /// program, as a controller's DMA can, the caller also aborts the process on an unwind out of any method of
-    /// the rig, and drops the rig only once a method returned with no command outstanding, as
-    /// [`prefill`](Self::prefill), [`open`](Self::open) and [`closed`](Self::closed) return and
-    /// [`start`](Self::start) does not. A dropped rig hands its buffers back to the arena, where a command still
-    /// outstanding would read or write memory the buffer's next taker holds.
+    /// `shape` is the value [`Shape::of`] gives for the geometry of `disk`, whole: its block, its transfer, its
+    /// lengths and its span, or a span of fewer whole [`UNIT`]s that still takes every class. So each range the
+    /// rig cuts, a class's and a chunk of the prefill's span, is a multiple of the device's block inside the
+    /// device. No command is outstanding on `disk` at the call, and no other code submits through `disk` until
+    /// every command of the rig ended, by a picked completion or a proven stop: the rig's tokens would repeat
+    /// another's. When `disk` may read or write a command's memory behind the submit call, as a controller's DMA
+    /// does and as a simulated device does that runs a command at a later step, the caller keeps that memory
+    /// the command's until its completion is picked or a stop is proven. It drops the rig only once a method
+    /// returned with no command outstanding, as [`prefill`](Self::prefill), [`open`](Self::open) and
+    /// [`closed`](Self::closed) return and [`start`](Self::start) does not, and it aborts the process on an
+    /// unwind out of any method of the rig, before any buffer of `arena` is acquired and before the arena is
+    /// released. A dropped rig hands its buffers back to the arena, and an unwind drops the rig with its
+    /// commands outstanding, in the frame that holds it and ahead of the caller's abort: until that abort no
+    /// code may acquire a buffer, since a command still outstanding would read or write memory the buffer's next
+    /// taker holds.
     unsafe fn new(
         disk: &'d mut D,
         arena: &'a BufferArena<TestPlatform>,
@@ -712,13 +719,28 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         self.rows.len() >= self.limit
     }
 
-    /// Submits the commands of the range of `len` bytes at `start` together and opens its row. The clock is read
-    /// at the first submit. The caller found [`room`](Self::room) for the range and the rows' storage not
-    /// [`full`](Self::full).
+    /// Empties the rows' storage for a part's rows or for the prefill's next queue.
     ///
     /// # Panics
     ///
-    /// When a command is outside the driver's form or the driver refuses a command it has a free entry for.
+    /// When a command is outstanding: its completion names a row of the storage.
+    fn renew(&mut self) {
+        assert!(
+            self.live == 0,
+            "a part begins while a command of an earlier row is outstanding"
+        );
+        self.rows.clear();
+    }
+
+    /// Submits the commands of the range of `len` bytes at `start` together and opens its row. The clock is read
+    /// at the first submit. The caller found the rows' storage not [`full`](Self::full).
+    ///
+    /// # Panics
+    ///
+    /// Ahead of the clock's read and of the first command: when `len` is no positive multiple of the device's
+    /// block, when the range takes more commands than the 255 a row counts, and when the queue has no
+    /// [`room`](Self::room) for it. Behind them: when a command is outside the driver's form or the driver
+    /// refuses a command it has a free entry for.
     fn submit(
         &mut self,
         write: bool,
@@ -727,13 +749,24 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         len: u32,
         clock: &impl Fn() -> u64,
     ) {
-        let transfer = self.shape.transfer;
+        let (transfer, sector) = (self.shape.transfer, self.shape.sector);
+        assert!(
+            len > 0 && len.is_multiple_of(sector),
+            "a range of {len} bytes is no positive multiple of the device's {sector}-byte block"
+        );
+        let Ok(left) = u8::try_from(len.div_ceil(transfer)) else {
+            panic!("a range of {len} bytes takes more commands than the 255 a row counts")
+        };
+        assert!(
+            self.room(len),
+            "the queue has no free entry for each command of a range of {len} bytes"
+        );
         let (row, slots) = (self.rows.len() as u64, self.buffers.len() as u64);
         let start_us = clock();
         for at in (0..len).step_by(transfer as usize) {
             let bytes = (len - at).min(transfer);
             let Some(slot) = self.free.pop() else {
-                unreachable!("the caller counted a free entry for each command")
+                unreachable!("the queue had room for each command of the range")
             };
             let range = DeviceRange::new(start + u64::from(at), bytes);
             let memory = self.buffers[slot as usize].range(bytes);
@@ -743,13 +776,14 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             let token = CommandToken::from_raw(row * slots + u64::from(slot));
             // SAFETY: `slot` left the free list above and returns to it only once this command's completion is
             // picked, so its buffer is this command's alone until then and no reference to the buffer's bytes
-            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block: a class's
-            // length is one by the shape `Rig::new`'s caller vouched for, and the block divides the unit every
-            // chunk is cut at. The token names the row and the slot, which no other outstanding command of the
-            // rig holds, and by `Rig::new`'s contract the driver holds no command of other code. The buffer
-            // stays mapped and unread until the completion is picked: the rig holds it, and where the device
-            // can reach the arena, `Rig::new`'s caller aborts the process on an unwind out of this method and
-            // drops the rig only with no command outstanding.
+            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block: `len` is one
+            // by the check at this method's top, and every chunk is cut at the transfer, a multiple of the unit
+            // the block divides, by the shape `Rig::new`'s caller vouched for. The token names the row and the
+            // slot, which no other outstanding command of the rig holds, and by `Rig::new`'s contract the driver
+            // holds no command of other code. The buffer stays mapped and unread until the completion is picked:
+            // the rig holds it, and where the driver may reach the memory behind this call, `Rig::new`'s caller
+            // drops the rig only with no command outstanding and aborts the process on an unwind out of this
+            // method, before any buffer of the arena is acquired again.
             let taken = unsafe {
                 match write {
                     true => self.disk.submit_write(token, range, memory),
@@ -768,7 +802,7 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         self.rows.push(Stamp {
             start_us,
             span_us: 0,
-            left: len.div_ceil(transfer) as u8,
+            left,
             class: class as u8,
             write,
             failed: false,
@@ -843,7 +877,7 @@ impl<D: Disk> Rig<'_, '_, D> {
         let (span, transfer) = (self.shape.span, u64::from(self.shape.transfer));
         let mut at = 0;
         while at < span {
-            self.rows.clear();
+            self.renew();
             while at < span && !self.full() && self.room((span - at).min(transfer) as u32) {
                 let len = (span - at).min(transfer) as u32;
                 self.submit(true, 0, at, len, clock);
@@ -866,13 +900,13 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// # Panics
     ///
     /// When the rows' storage holds fewer rows than `rows`, before the part's begin: a row without room in the
-    /// storage would never start.
+    /// storage would never start. And as [`renew`](Self::renew).
     fn open(&mut self, population: u64, rows: &[Request], clock: &impl Fn() -> u64) -> (u64, u64) {
         assert!(
             rows.len() <= self.limit,
             "the rows' storage holds fewer rows than the open section"
         );
-        self.rows.clear();
+        self.renew();
         let begin_us = clock();
         let mut next = 0;
         while next < rows.len() || self.live > 0 {
@@ -893,6 +927,10 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// Returns the part's begin and end, with the rows in `self.rows` in the order they started. A part that
     /// fills the rows' storage starts no further object and returns once its last object ended, with the storage
     /// [`full`](Self::full).
+    ///
+    /// # Panics
+    ///
+    /// As [`renew`](Self::renew).
     fn closed(
         &mut self,
         section: &[Request],
@@ -901,7 +939,7 @@ impl<D: Disk> Rig<'_, '_, D> {
         duration_us: u64,
         clock: &impl Fn() -> u64,
     ) -> (u64, u64) {
-        self.rows.clear();
+        self.renew();
         let begin_us = clock();
         loop {
             let now_us = clock();
@@ -958,14 +996,17 @@ fn part(
 ///
 /// # Errors
 ///
-/// What [`Rig::new`] and the prefill refuse, a rate part that filled the storage of its rows, and a failed write
-/// to `out`.
+/// What [`Rig::new`] refuses, a rows' storage that holds fewer rows than the tape's open section, ahead of the
+/// prefill's first write, what the prefill refuses, a rate part that filled the storage of its rows, and a failed
+/// write to `out`.
 ///
 /// # Safety
 ///
 /// As for [`Rig::new`], whose rig lives inside this call: `shape` is [`Shape::of`] the plan, the tape and the
-/// geometry of `disk`, no command is outstanding on `disk`, and when `disk` can access `arena`'s memory outside
-/// the program, as a controller's DMA can, the caller aborts the process on an unwind out of this call.
+/// geometry of `disk`, no command is outstanding on `disk`, and when `disk` may read or write a command's memory
+/// behind the submit call, as a controller's DMA does, the caller aborts the process on an unwind out of this
+/// call, before any buffer of `arena` is acquired and before the arena is released. The unwind drops the rig on
+/// its way, which hands the buffers of the commands outstanding back to the arena ahead of that abort.
 unsafe fn run<D: Disk>(
     disk: &mut D,
     arena: &BufferArena<TestPlatform>,
@@ -979,8 +1020,8 @@ unsafe fn run<D: Disk>(
         "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
         tape.members, shape.sector, shape.transfer, shape.large_commands, plan.sha256, tape.sha256
     );
-    // SAFETY: the caller's promise for this call is the rig's, which is dropped where the call returns, behind
-    // the prefill's or a part's last completion.
+    // SAFETY: the caller's promise for this call is the rig's. The rig is dropped where the call returns, behind
+    // the prefill's or a part's last completion, and on an unwind, ahead of the abort the caller promised.
     let mut rig = unsafe { Rig::new(disk, arena, shape, rows) }?;
     if tape.open.len() > rig.limit {
         return Err(format!(
@@ -1125,8 +1166,9 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 ///
 /// # Safety
 ///
-/// No command is outstanding on `disk`, and when `disk` can access `arena`'s memory outside the program, as a
-/// controller's DMA can, the caller aborts the process on an unwind out of this call.
+/// No command is outstanding on `disk`, and when `disk` may read or write a command's memory behind the submit
+/// call, as a controller's DMA does, the caller aborts the process on an unwind out of this call, before any
+/// buffer of `arena` is acquired and before the arena is released, as for [`run`].
 unsafe fn timed<D: Disk>(
     disk: &mut D,
     arena: &BufferArena<TestPlatform>,

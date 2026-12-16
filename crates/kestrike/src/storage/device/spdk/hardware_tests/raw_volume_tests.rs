@@ -893,8 +893,8 @@ fn the_rows_storage_holds_the_open_rows_and_a_rate_part_s_reserve_up_to_a_part_s
     assert_eq!((storage.len(), storage.capacity()), (0, 24));
     let (arena, mut disk) = scripted("unstored", 256 << 10);
     let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    // SAFETY: the shape is of this driver's geometry, and the scripted driver, which reads and writes no buffer
-    // behind the submit call, holds no command: the cases below submit none.
+    // SAFETY: the shape is of this driver's geometry, and the scripted driver holds no command and reaches no
+    // command's memory behind its submit call: the cases below submit none.
     let unstored = unsafe { Rig::new(&mut disk, &arena, shape, Vec::new()) };
     assert_eq!(
         unstored.err().as_deref(),
@@ -987,8 +987,9 @@ fn rigged<'d, 'a>(
         "a rig starts on a driver with no command outstanding"
     );
     // SAFETY: the shape is of this driver's geometry, and the driver holds no command, as asserted here and again
-    // where another rig or run starts on it. It is the scripted driver, which reads and writes no buffer behind
-    // the submit call, so nothing reaches the arena's memory outside the program.
+    // where another rig or run starts on it. It is the scripted driver, which reaches no command's memory behind
+    // its submit call, so a rig dropped or unwound with a command outstanding hands back no memory a command
+    // still uses, and the cases need no abort.
     unsafe { Rig::new(disk, arena, shape, reserved(rows).unwrap()) }.unwrap()
 }
 
@@ -1257,6 +1258,7 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
 fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last_command() {
     let (arena, mut disk) = scripted("waits", 128 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
+    // A shorter span of 236 whole units inside the device, which takes every class of the plan.
     rig.shape.span = 4 * 241_664;
     // The first pick returns one command, the first row's first, and the next pick the seven others.
     SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
@@ -1777,8 +1779,8 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     let attempt = |disk: &mut ScriptedDisk, plan: &Plan| {
         let rows = reserved(part_rows(8, plan.saturation_s, 8)).unwrap();
         assert!(idle());
-        // SAFETY: the scripted driver holds no command, as asserted, and reads and writes no buffer behind the
-        // submit call, so nothing reaches the arena's memory outside the program.
+        // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
+        // submit call, so the call needs no abort on an unwind.
         let ended = unsafe {
             timed(
                 disk,
@@ -1850,6 +1852,80 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
         written[4].end_us
     )));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The rig submits a range only in its form, and judges it ahead of the clock's read and of the first command, so
+/// a range outside it opens no row and leaves no command outstanding: a length of no byte, a length that is no
+/// multiple of the device's block, here 512 bytes on a shape of 4,096-byte blocks, a range of 256 commands, one
+/// more than a row counts, and a range of nine commands on a queue with eight free entries.
+#[test]
+fn a_range_outside_the_rig_s_form_is_refused_ahead_of_its_first_command() {
+    let (arena, mut disk) = scripted("formed", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let refused = |rig: &mut Rig<'_, '_, ScriptedDisk>, len: u32| {
+        let base = submitted().len();
+        let clock = || -> u64 { panic!("the clock is read for a range outside the form") };
+        let submit = std::panic::AssertUnwindSafe(|| rig.submit(false, 0, 0, len, &clock));
+        let ended = std::panic::catch_unwind(submit).unwrap_err();
+        assert_eq!(submitted().len(), base, "a range of {len} bytes");
+        assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (0, 0, 8));
+        *ended.downcast::<String>().unwrap()
+    };
+    assert_eq!(
+        refused(&mut rig, 0),
+        "a range of 0 bytes is no positive multiple of the device's 512-byte block"
+    );
+    rig.shape.sector = 4096;
+    assert_eq!(
+        refused(&mut rig, 512),
+        "a range of 512 bytes is no positive multiple of the device's 4096-byte block"
+    );
+    assert_eq!(
+        refused(&mut rig, 4096 + 512),
+        "a range of 4608 bytes is no positive multiple of the device's 4096-byte block"
+    );
+    rig.shape.transfer = 4096;
+    assert_eq!(
+        refused(&mut rig, 256 * 4096),
+        "a range of 1048576 bytes takes more commands than the 255 a row counts"
+    );
+    assert_eq!(
+        refused(&mut rig, 9 * 4096),
+        "the queue has no free entry for each command of a range of 36864 bytes"
+    );
+    // A range in the form is taken: eight commands of one block each, on the eight free entries.
+    let clock = stepped();
+    rig.submit(false, 0, 0, 8 * 4096, &clock);
+    assert_eq!((rig.rows[0].left, rig.live, rig.free.len()), (8, 1, 0));
+    while rig.live > 0 {
+        rig.poll(clock(), &clock);
+    }
+    assert!(idle());
+}
+
+/// A part begins on a rig with no command outstanding: the rows' storage is emptied for the part's rows, and a
+/// completion of an earlier row would name a row the storage no longer holds, or the row that took its place.
+/// A read is started and the open part is entered with its command outstanding.
+#[test]
+#[should_panic(expected = "a part begins while a command of an earlier row is outstanding")]
+fn a_part_that_begins_with_a_command_outstanding_ends_the_case() {
+    let (arena, mut disk) = scripted("begun", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let clock = stepped();
+    assert!(rig.start(row(0, 0, 0), false, &clock));
+    rig.open(4, &[], &clock);
+}
+
+/// A refusal of the driver behind an accepted command of the same row ends the case there: the submit does not
+/// return with that command's queue entry held and no row to count it. A read of the large object is two
+/// commands, and the driver takes the first and refuses the second for lack of memory.
+#[test]
+#[should_panic(expected = "the driver refused a command it had a free entry for")]
+fn a_refused_command_behind_an_accepted_one_of_its_row_ends_the_case() {
+    let (arena, mut disk) = scripted("refused", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.extend([0, -libc::ENOMEM]));
+    rig.start(row(0, 0, 2), false, &stepped());
 }
 
 /// An open row's offset is `floor(index * 1,000,000 / rate)`, the row's place multiplied before the division:
