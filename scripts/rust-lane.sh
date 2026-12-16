@@ -169,7 +169,7 @@ TLC_MEASURED_SECONDS=6300
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
 # The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
-# procfs in namespaces of its own, and the four behind it mount a tmpfs, a sysfs or a bind in a user namespace of
+# procfs in namespaces of its own, and the six behind it mount a tmpfs, a sysfs or a bind in a user namespace of
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
@@ -181,6 +181,8 @@ MOUNT_CASE=(
   bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx
   bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
+  bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
+  soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
 )
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
