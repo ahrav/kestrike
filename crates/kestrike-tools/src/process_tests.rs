@@ -7307,6 +7307,10 @@ fn a_hooked_start_refuses_a_sigchld_action_that_reaps_children() {
 
     const NAME: &str = "a_hooked_start_refuses_a_sigchld_action_that_reaps_children";
     const FLAGGED: &str = "KESTRIKE_HOOKED_START_NOCLDWAIT_ROLE";
+    static FORKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    extern "C" fn counted() {
+        FORKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let scratch = crate::paths::tests::Scratch::new("hooked-nocldwait");
     let environ = vec![(OsString::from("PATH"), scratch.0.clone().into_os_string())];
     let started = || {
@@ -7328,15 +7332,18 @@ fn a_hooked_start_refuses_a_sigchld_action_that_reaps_children() {
         let set = crate::restart::sigchld_set(libc::SIG_DFL, libc::SA_NOCLDWAIT);
         let set = set.map_err(|error| error.raw_os_error());
         assert_eq!(set, Ok((libc::SIG_DFL, true)), "the role sets SA_NOCLDWAIT");
+        // SAFETY: `counted` adds to an atomic alone, which is async-signal-safe, and lives for
+        // the whole process.
+        let registered = unsafe { libc::pthread_atfork(Some(counted), None, None) };
+        assert_eq!(registered, 0, "the role counts its forks");
         let (refused, settings) = started();
         let refused = refused.expect_err("the start is refused");
         assert_eq!(refused.kind(), std::io::ErrorKind::Other);
         assert_eq!(refused.to_string(), super::SIGCHLD_NOCLDWAIT);
         assert_eq!(settings, 1, "the refusal stands behind the settings");
-        let left = super::answered(libc::P_ALL, 0, libc::WNOHANG);
         assert_eq!(
-            left.map_err(|error| error.raw_os_error()),
-            Ok(super::Held::Gone),
+            FORKS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
             "the refused start forked a child"
         );
         return;

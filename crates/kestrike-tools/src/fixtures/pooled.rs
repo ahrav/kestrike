@@ -57,10 +57,11 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
     Ok(())
 }
 
-/// `write_pooled` runs one pooled writer and returns its exit code: 0 for a published batch,
-/// the code `write::options` gives a refused option list, 128 plus the signal's number for a
-/// run that a recorded signal ended ahead of publication, and 1 for every other failure. A
-/// report that cannot be written to standard error turns the code into 120.
+/// `write_pooled` runs one pooled writer and returns its exit code: 0 for a published batch and
+/// the code `write::options` gives a refused option list. A failure of the install loop of
+/// [`publish`] exits 1. Every other failure exits with 128 plus the number of a signal the
+/// handlers have recorded by then, and 1 where they recorded none. A report that cannot be
+/// written to standard error turns the code into 120.
 ///
 /// On Linux, where the jobs have a limit, `write_pooled` installs the handlers of
 /// `process::install_handlers` for the whole process and leaves them installed at its return,
@@ -173,8 +174,9 @@ fn generate(
     build: impl FnOnce() -> Result<Vec<Trace>, String>,
     validate: Validate,
 ) -> Result<(), Fault> {
-    let (out, traces, staged) = staged(pool, top, options, build, validate)?;
-    publish(pool.output, &out, &traces, staged, &super::quint::recorded)
+    let recorded = &super::quint::recorded;
+    let (out, traces, staged) = staged(pool, top, options, build, validate, recorded)?;
+    publish(pool.output, &out, &traces, staged, recorded)
 }
 
 /// On success, `staged` returns the output directory with the traces and their staged files,
@@ -185,6 +187,7 @@ fn staged(
     options: &PooledOptions,
     build: impl FnOnce() -> Result<Vec<Trace>, String>,
     validate: Validate,
+    recorded: &(dyn Fn() -> Option<i32> + Sync),
 ) -> Result<(PathBuf, Vec<Trace>, Vec<Staged>), String> {
     let out = output(pool.output, Path::new(&options.paths.output))?;
     if matches!(pool.output, OutputPolicy::EmptyResolved) {
@@ -229,6 +232,7 @@ fn staged(
         text,
         digest: crate::python::hexdigest(&bytes),
         validate,
+        recorded,
     };
     DirBuilder::new()
         .recursive(true)
@@ -353,6 +357,9 @@ struct Job<'a> {
     text: &'a str,
     digest: String,
     validate: Validate,
+    /// The read of the writer's signal record. `one` calls it at its entry and again ahead of the
+    /// job's start, so a signal recorded while the job prepares its directory starts no Quint.
+    recorded: &'a (dyn Fn() -> Option<i32> + Sync),
 }
 
 struct Staged {
@@ -370,9 +377,11 @@ impl Drop for Staged {
 
 impl Job<'_> {
     fn one(&self, trace: &Trace) -> Result<Staged, String> {
-        if let Some(signal) = super::quint::recorded() {
-            return Err(format!("{}: the writer took signal {signal}", trace.name()));
-        }
+        let unsignalled = || match (self.recorded)() {
+            Some(signal) => Err(format!("{}: the writer took signal {signal}", trace.name())),
+            None => Ok(()),
+        };
+        unsignalled()?;
         let model = self.pool.model;
         let directory = self.out.join(trace.name());
         DirBuilder::new()
@@ -386,6 +395,7 @@ impl Job<'_> {
         };
         let raw = Path::new("quint.itf.json");
         let argv = write::arguments_with_frame(model, trace, raw, main, init);
+        unsignalled()?;
         super::quint::run_with_limit(self.quint, &argv, &directory, Stdio::null, self.limit)
             .map_err(|error| format!("{}: {error}", trace.name()))?;
         let (mut data, format, mode) = read_trace(&directory.join(raw))

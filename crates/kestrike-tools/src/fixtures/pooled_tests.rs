@@ -1170,6 +1170,55 @@ fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
     }
 }
 
+/// The leader has ended on its own and waits unreaped while its member runs, and the kernel
+/// refuses the process descriptor of the stop. The refused stop made no wait, so `stopped` reads
+/// the leader through a read that leaves it unreaped, ends the group by the leader's id and
+/// reaps the leader with its own status.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
+    use super::super::quint::stopped;
+    use crate::process::{self, Held};
+
+    let scratch = Scratch::new("pool-refused-ended");
+    let quint = scratch.0.join("quint");
+    let token = format!("refused-ended-{}", std::process::id());
+    let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
+    super::super::tests::script(&quint, &grouped(&token, rest));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    fs::write(scratch.0.join("go"), "").expect("the case releases the leader");
+    let begun = std::time::Instant::now();
+    while process::held(child.id()).ok() == Some(Held::Running)
+        && begun.elapsed() < Duration::from_secs(10)
+    {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let ended = process::held(child.id()).ok();
+    let mut refuse = |_: u32| Err(io::Error::from_raw_os_error(libc::EPERM));
+    let outcome = stopped(&mut child, &mut refuse);
+    let left = child.try_wait();
+    let _ = child.kill();
+    let _ = child.wait();
+    let pinned = pinned.expect("the member is pinned while the leader runs");
+    assert_eq!(
+        ended,
+        Some(Held::Ended(0)),
+        "the leader ended ahead of the stop"
+    );
+    assert!(
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the refused stop: {outcome:?}",
+        pinned.pid
+    );
+    let error = outcome.expect_err("the refused stop is the result");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    let status = left
+        .expect("the handle reads")
+        .expect("the refused stop left the leader unreaped");
+    assert!(status.success(), "{status}");
+}
+
 /// `piped` is a pipe whose ends close at an `execve`: its read end and its write end.
 #[cfg(target_os = "linux")]
 fn piped() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
@@ -1617,6 +1666,57 @@ fn a_signal_recorded_during_the_distinct_states_check_publishes_nothing() {
         reads.get(),
         0,
         "the check stands ahead of the record's read"
+    );
+}
+
+/// The writer's signal is recorded while a job prepares its directory: the case's record
+/// returns `None` at the job's first read and the signal at its second, which the job makes
+/// ahead of its start. The job fails with the signal behind its prepared directory, and the
+/// stand-in leaves no line in `ran`.
+#[test]
+fn a_signal_recorded_while_a_job_prepares_starts_no_quint() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let scratch = Scratch::new("pool-prepare-signal");
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let quint = scratch.0.join("stand-in");
+    standing(&quint, "stand-in");
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let reads = AtomicU32::new(0);
+    let recorded = || (reads.fetch_add(1, Ordering::SeqCst) > 0).then_some(libc::SIGTERM);
+    let job = Job {
+        pool: &pool,
+        out: &out,
+        quint: quint.as_os_str(),
+        limit: Some(Duration::from_secs(60)),
+        text: "module standbys {}\n",
+        digest: String::new(),
+        validate: accept,
+        recorded: &recorded,
+    };
+    let trace = Trace::new("first".into(), 0, None, 0, |_, _| String::new(), Vec::new());
+    let failed = job
+        .one(&trace)
+        .map(|_| ())
+        .expect_err("the signal stops the job");
+    assert_eq!(failed, "first: the writer took signal 15");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "one read stands ahead of the start"
+    );
+    assert!(
+        out.join("first/case.qnt").is_file(),
+        "the job prepared its directory ahead of the second read"
+    );
+    assert!(
+        !scratch.0.join("ran").exists(),
+        "the job started Quint behind the recorded signal"
     );
 }
 

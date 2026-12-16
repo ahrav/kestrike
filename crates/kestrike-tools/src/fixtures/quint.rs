@@ -522,10 +522,20 @@ pub(super) fn led(
 /// bound.
 ///
 /// A stop that fails can have sent no signal, as where the kernel refuses the process
-/// descriptor. `stopped` then reads the handle once. While that read finds the leader running,
-/// the calling thread is its only waiter, so its id names the leader and the group it leads:
-/// `stopped` sends SIGKILL to that group by the id and to the leader through the handle, and
-/// reaps the leader for up to [`REAP_LIMIT`]. The stop's error stays the result.
+/// descriptor. `stopped` then reads the leader once and, where that read finds it unreaped,
+/// sends SIGKILL to its group by its id and to the leader through the handle, and reaps the
+/// leader for up to [`REAP_LIMIT`]. The calling thread is the leader's only waiter, so the id
+/// of an unreaped leader names it and the group it leads. The read depends on what the stop
+/// did:
+///
+/// - `open` failed with an error other than `EMFILE`, `ENFILE` and `ENOMEM`. The stop then made
+///   no wait and sent no signal, so the leader is as the caller held it, and `stopped` reads it
+///   through `process::held`, which leaves it unreaped: a leader that runs and one that has
+///   ended both have their group ended.
+/// - Every other failure can stand behind a wait of the stop, so `stopped` reads the handle,
+///   whose answer is the leader's own: a leader that runs has its group ended.
+///
+/// The stop's error stays the result.
 ///
 /// # Errors
 ///
@@ -535,15 +545,34 @@ pub(super) fn stopped(
     child: &mut std::process::Child,
     open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
 ) -> io::Result<Option<ExitStatus>> {
-    use crate::process::{self, GroupStopped};
-    match process::stop_opened(child, &job_stop(), open) {
+    use crate::process::{self, GroupStopped, Held};
+    let mut untouched = false;
+    let mut opened = |pid: u32| {
+        let opened = open(pid);
+        untouched = opened.as_ref().is_err_and(|error| {
+            !matches!(
+                error.raw_os_error(),
+                Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM)
+            )
+        });
+        opened
+    };
+    match process::stop_opened(child, &job_stop(), &mut opened) {
         Ok(GroupStopped::Reaped(status)) => Ok(Some(status)),
         Ok(GroupStopped::Running) => child.try_wait(),
         Ok(GroupStopped::ReapedElsewhere) => {
             Err(io::Error::other("another waiter reaped the job's leader"))
         }
         Err(error) => {
-            if matches!(child.try_wait(), Ok(None)) {
+            let unreaped = if untouched {
+                matches!(
+                    process::held(child.id()),
+                    Ok(Held::Running | Held::Ended(_))
+                )
+            } else {
+                matches!(child.try_wait(), Ok(None))
+            };
+            if unreaped {
                 let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
                 // SAFETY: `killpg` takes two integers and touches no memory of the caller.
                 unsafe { libc::killpg(group, libc::SIGKILL) };
