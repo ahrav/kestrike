@@ -2299,7 +2299,7 @@ quint() {
     fi
     [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
     # A checkout can be a work tree inside its bare repository. `here` is the lane's physical starting
-    # directory. When `here` lies within `found`, the Git-directory check exempts `EVIDENCE` at or below `here`.
+    # directory.
     here=$(pwd -P && printf x) || refusal="the Quint lane's starting directory cannot be read for $EVIDENCE, whose earlier records a Quint $kind removes"
     here=${here%$'\nx'}
     above=$resolved
@@ -2311,7 +2311,8 @@ quint() {
         && { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
         && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
           || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; then
-        if ! { [[ $here/ == "$above"/* ]] && [[ $resolved/ == "${here%/}"/* ]]; }; then
+        if ! { [[ $here/ == "$above"/?* ]] && { [ -e "$here/.git" ] || [ -L "$here/.git" ]; } \
+          && [[ $resolved/ == "${here%/}"/* ]]; }; then
           refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
           break
         fi
@@ -2325,7 +2326,8 @@ quint() {
           fi
           found=${found%$'\nx'}
           if [[ $resolved/ == "${found%/}"/* ]] \
-            && ! { [[ $here/ == "${found%/}"/* ]] && [[ $resolved/ == "${here%/}"/* ]]; }; then
+            && ! { [[ $here/ == "${found%/}"/?* ]] && { [ -e "$here/.git" ] || [ -L "$here/.git" ]; } \
+              && [[ $resolved/ == "${here%/}"/* ]]; }; then
             refusal="$lead, and $EVIDENCE stands in the Git directory $found"
             [ "$word" = --git-dir ] || refusal="$lead, and $EVIDENCE stands in the common directory $found"
             break

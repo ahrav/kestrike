@@ -2322,6 +2322,22 @@ fn a_lane_whose_checkout_is_a_work_tree_inside_its_bare_repository_runs_and_keep
         )
     );
     assert_eq!(entries(&held), before);
+    let mut command = quint(&lane, &bare, &["quint", "1"]);
+    command.env("EVIDENCE", &held);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
+             Git directory {}\n",
+            held.display(),
+            within.display()
+        )
+    );
+    assert_eq!(entries(&held), before);
+    kept(&held, "a lane started in the bare repository");
 }
 
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
