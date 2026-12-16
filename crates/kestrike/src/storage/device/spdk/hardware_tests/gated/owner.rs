@@ -735,6 +735,8 @@ where
     tenured
 }
 
+/// No tenure calls this: [`incarnate`] holds the rule that a turn's exit is the duties' ahead of the caller's. It
+/// stands for the case that names it, in a test file this change leaves as it is.
 pub(super) fn turned(exit: Option<Exit>, why: String) -> Exit {
     exit.unwrap_or(Exit::Fault(why))
 }
@@ -1259,9 +1261,12 @@ where
         down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    if turns.read().is_none() {
+    let Some(started) = turns.read() else {
         return Err(Ending::clean("clock"));
-    }
+    };
+    // The reading above dates the recovery's start. The first reading an incarnation asks for is that start, and
+    // it takes this one, so no reading of the turn clock falls between the validated one and the sequence.
+    let entry = Cell::new(Some(started));
     let stop = |disk: Relayed<W::Inner>| {
         let capped = inside.borrow_mut().unwrap(disk.into_capped());
         rig.borrow_mut().stop_driver(capped)
@@ -1290,8 +1295,8 @@ where
         transport: owner_end,
         receive: &receive,
     };
-    let link = crate::host::link::Link::default();
-    let (mut discarded, mut recovery) = (std::io::sink(), Vec::new());
+    let link = Rc::new(crate::host::link::Link::default());
+    let (mut discarded, mut recovery) = (std::io::sink(), std::io::sink());
     let mut budget = EngineBudget::new(planner.budget);
     let mut refusals = Refusals::default();
     let unbound = |_: crate::failover::records::Host| None::<InstanceId>;
@@ -1303,8 +1308,9 @@ where
         binding: gated.local.binding.clone(),
         key: gated.local.key,
     };
-    // The serving loop reads `halt`: each serving turn copies `gated.stop` into it, and a refused open and the
-    // driver's return set it, so an exit that parks ends its park before the first role read.
+    // The serving loop reads `halt`: each serving turn copies `gated.stop` into it, and a refused open and
+    // `release`, the caller's stop of the custody, set it, so an exit that parks ends its park before the first
+    // role read.
     let halt = AtomicBool::new(false);
     let incarnation = Composition {
         announce: Announce {
@@ -1349,9 +1355,12 @@ where
         sink: &mut discarded,
         patience_us: gated.patience_us,
     };
-    // The tests' hooks at the points inside the incarnation, and what the tenure reads of two of them.
-    let (short, handed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
-    let (ended_short, handed_over) = (Rc::clone(&short), Rc::clone(&handed));
+    // The tests' hooks at the points inside the incarnation, and what the tenure reads of two of them. Like the
+    // agent's caller, the gated owner takes a handed final status from its link's cell, at the hand-over: only a
+    // take that returns the status counts as published, and that status goes to `HANDED` there.
+    let (short, handed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (ended_short, handed_over, cell) =
+        (Rc::clone(&short), Rc::clone(&handed), Rc::clone(&link));
     let planted = move |point| match point {
         Point::Unbrought => {
             ended_short.set(true);
@@ -1361,21 +1370,34 @@ where
                 }
             });
         }
-        Point::Handed => handed_over.set(true),
+        Point::Handed => {
+            let taken = cell.status.take();
+            if taken.is_some() {
+                HANDED.set(taken);
+            }
+            handed_over.set(Some(taken));
+        }
         Point::LaneEnds => LANE_ENDS.with(|ends| {
             if let Some(ends) = ends.borrow_mut().as_mut() {
                 ends();
             }
         }),
     };
-    incarnation::AT.with(|at| *at.borrow_mut() = Some(Box::new(planted)));
+    // The thread's hook comes back when the tenure returns or unwinds.
+    let _replanted =
+        Replanted(incarnation::AT.with(|at| at.borrow_mut().replace(Box::new(planted))));
     let wires = Rc::clone(&net);
     let (live, dutied) = (Cell::new(false), Cell::new(true));
     let withdrawn = Cell::new(false);
     // A stop request withdraws a bring-up between its attach and its end. Once the lane started, a clock read
-    // with no serving turn behind the last one is the teardown's, which the link's kill lets drain; the reading
-    // the duties are built at stands for a turn until the accepted open is told.
+    // with no serving turn behind the last one is the teardown's, which the link's kill lets drain. `dutied`
+    // starts set, which covers the one reading the duties are built at behind the lane's start; telling the
+    // accepted open sets it again for the serving loop's first reading, and each serving turn sets it for the
+    // reading behind it.
     let now = || {
+        if let Some(started) = entry.take() {
+            return started;
+        }
         if live.get() {
             if !dutied.replace(false) {
                 let mut net = wires.borrow_mut();
@@ -1411,7 +1433,8 @@ where
     let serving: RefCell<Option<Result<Serving<'_, '_>, String>>> = RefCell::new(None);
     let release = |held: Held<'_, '_, '_, TestPlatform, Relayed<W::Inner>, _>| {
         halt.store(true, Ordering::Release);
-        let serving = serving.borrow();
+        // The operations' wire and server end here, with the driver's stop and ahead of the store lane's end.
+        let serving = serving.borrow_mut().take();
         let serving = serving.as_ref().and_then(|serving| serving.as_ref().ok());
         let read = serving.is_some_and(Serving::reads_the_close);
         let closed = read
@@ -1553,7 +1576,6 @@ where
         }
         (incarnated, write)
     });
-    incarnation::AT.with(|at| drop(at.borrow_mut().take()));
     let incarnation::Ending {
         exit,
         open: outcome,
@@ -1575,19 +1597,19 @@ where
         return Err(clocked(refused(
             (&exit, cause, class),
             (barred.borrow_mut().take(), released),
-            (
-                fallback,
-                unpublished,
-                handed.get().then(|| link.status.take()),
-            ),
+            (fallback, unpublished, handed.get()),
         )));
     }
     let Some((open, fresh, session)) = accepted.get() else {
         return Err(clocked(Ending::behind(exit_code(&exit), released)));
     };
     let (code, installed, observed) = (open_code(open, fresh), installed.get(), observed.get());
+    // Behind an accepted open the duties hold the store lane, so a client that did not come back means the lane's
+    // end unwound: no read answers whether the record names the tenure, and the tenure is no clean one.
+    let lane_unwound = client.is_none();
     let named_at_end = match (&write, client) {
-        (Write::Done(Ok(())), _) | (_, None) => Ok(false),
+        (_, None) => Err(LANE_UNWOUND.to_owned()),
+        (Write::Done(Ok(())), _) => Ok(false),
         (_, Some(mut client)) => (client.read::<ShardRecord>(Key::Shard(shard)))
             .map_err(|error| format!("first publish read {}", store_code(&error)))
             .map(|read| {
@@ -1616,26 +1638,45 @@ where
             ..Ending::behind(code, released)
         }));
     }
-    let detail = |exit: &Exit| match exit {
-        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
-        exit => format!("Exit::{exit:?}"),
-    };
-    let ended = match (&exit, turns.failed()) {
-        (Exit::Stopped, true) => Some("clock".to_owned()),
-        (exit, true) => Some(format!("clock, {}", detail(exit))),
-        (Exit::Stopped, false) => None,
-        (exit, false) => Some(detail(exit)),
-    };
     Ok(Tenured {
         open,
         code,
         reason: None,
-        ended,
+        ended: ended_of(&exit, turns.failed(), lane_unwound),
         stopped: self::stopped(released),
         installed,
         record: Recorded::Unresolved,
         start_unsettled: false,
     })
+}
+
+/// What an accepted tenure records of a store lane whose end unwound.
+const LANE_UNWOUND: &str = "the store lane's end unwound";
+
+/// How an accepted tenure's end reads: `None` for a stop request with a readable clock and a store lane that
+/// ended, and otherwise the clock's failure and the exit's detail, then the lane's end where it unwound. A tenure
+/// whose lane's end unwound never reads as a clean one.
+fn ended_of(exit: &Exit, clock_failed: bool, lane_unwound: bool) -> Option<String> {
+    let detail = |exit: &Exit| match exit {
+        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
+        exit => format!("Exit::{exit:?}"),
+    };
+    let ended = match (exit, clock_failed) {
+        (Exit::Stopped, true) => Some("clock".to_owned()),
+        (exit, true) => Some(format!("clock, {}", detail(exit))),
+        (Exit::Stopped, false) => None,
+        (exit, false) => Some(detail(exit)),
+    };
+    joined(ended, lane_unwound.then(|| LANE_UNWOUND.to_owned()))
+}
+
+/// Puts back the hook the thread held for the points inside an incarnation, when a tenure returns or unwinds.
+struct Replanted(Option<incarnation::Planted>);
+
+impl Drop for Replanted {
+    fn drop(&mut self) {
+        incarnation::AT.with(|at| *at.borrow_mut() = self.0.take());
+    }
 }
 
 enum Write {
