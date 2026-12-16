@@ -1724,7 +1724,7 @@ fn owned(state: &Path, entry: &Path) -> bool {
     })
 }
 
-/// `collides` reports a collision if `owned` accepts the path [`located`] returns or any entry `walked` visits, including entries of symlink targets. `owned` compares each of those paths by its spelling with `state`, the state directory's resolved path, so a path that reaches the state directory through another mount of it passes. A later open of `path` resolves its components again and can reach an entry that replaced a directory `walked` visited.
+/// `collides` reports a collision if `owned` accepts the path [`located`] returns or any entry `walked` visits, including entries of symlink targets. `owned` compares each of those paths by its spelling with `state`, the state directory's resolved path. A path that reaches the state directory through another mount of it passes when each of those paths is spelled outside `state`. A later open of `path` resolves its components again and can reach an entry that replaced a directory `walked` visited.
 pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     let mut crossed = false;
     let entry = |holder: &Path, level: &Path| match level.file_name() {
