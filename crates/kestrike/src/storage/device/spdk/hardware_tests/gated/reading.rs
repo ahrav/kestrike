@@ -345,6 +345,7 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
 pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), String> {
     let mut lines = record.split_inclusive(|byte| *byte == b'\n');
     let header = (lines.next())
+        .filter(|line| line.len() <= LINE_LIMIT)
         .and_then(|line| std::str::from_utf8(line).ok())
         .and_then(Header::parse)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;

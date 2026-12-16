@@ -10,8 +10,10 @@
 //!   holds no attach judges by. A read that starts in the root area has its line appended ahead of it, and a
 //!   write the inner driver refused has one behind the refusal.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
-//!   the inner driver, hands on no write's completion and reports the device lost, so the cache sees no write
-//!   taken and no write completed that the record lacks. The read and the inner refusal whose own line did not
+//!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
+//!   write taken and no write completed that the record lacks. The latch is no part of the inner driver's loss
+//!   word, which the wrapper hands on as it is: a holder of the word meets the latch at its next submit. The
+//!   read and the inner refusal whose own line did not
 //!   sync pass on without it. A line that unwinds latches as one that fails, and so does a line due on a record
 //!   whose name no longer holds its file, alone and at the length its lines left.
 //! - PASS-THROUGH: With no latch, every call reaches the inner driver unchanged, and each completion is handed on

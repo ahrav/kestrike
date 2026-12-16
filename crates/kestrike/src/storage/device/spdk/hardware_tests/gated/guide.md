@@ -36,7 +36,8 @@ the cache's own owner.
   cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
   owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
   file that does not exclude that holder; beside an owner that records, it removes the record that owner
-  still writes. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
+  still writes; and beside a `start` at its bind step, which holds neither, it removes the records that start
+  reads and the report it writes. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
   directory stands on the host's system disk.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
@@ -182,8 +183,9 @@ A reader takes the record by these rules.
   it: the device may hold the write's bytes or not.
 - A `completed` line whose `ok` is false states a write the device failed or cut short. It says nothing of
   which of the write's bytes the device holds.
-- A `read` line states a submission, not that the device took the read. The read of the first unit that each
-  attach of the driver makes ahead of the cache has no line.
+- A `read` line states a submission, not that the device took the read. The gated attach starts the driver
+  under the medium gate and makes no read of its own ahead of the cache, so each read of the cache's that
+  starts in the root area has a line.
 - A whole line that is no object of the table refuses the record. So does a `completed` line whose `status`
   is none of the two forms, or whose `ok` is not what that status states for its write's `len`: the wrapper
   writes no such line, and a reader that took one by its `ok` would open or settle pieces against the
@@ -193,7 +195,8 @@ A line that cannot be appended and synced latches the record, which may then end
 So does a line due on a record whose name no longer holds its file, alone and at the length its lines left: the
 wrapper reads the name once ahead of each append, so a record moved, unlinked or resized behind a line takes no
 further line. The wrapper then refuses every later command ahead of the device, hands the cache no write's
-completion and reports the device lost, and the tenure does not count as served: the owner ends 1. The read and
+completion and answers the driver's loss query as lost (the driver's loss word, which other threads read, is
+the inner driver's own and does not carry the latch), and the tenure does not count as served: the owner ends 1. The read and
 the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
 open waits on, as the activation write's, the owner's table keeps that command, and the driver ends contained
 with an unproven stop.

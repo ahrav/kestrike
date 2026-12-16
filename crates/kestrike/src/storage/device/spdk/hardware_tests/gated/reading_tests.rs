@@ -1226,6 +1226,11 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
     }
 }
 
+/// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
+/// range's start, the completed write's bytes, the later write's and the image the medium holds, and the first
+/// piece that fails, by its write and its place, or none.
+type Landed<'r> = (&'r str, u64, [&'r [u8]; 3], Option<(u64, u64)>);
+
 /// The rule that judges a write with no recorded terminal is the profile's of the attach that passed it on, and
 /// no length of a buffer. A write of 16,384 bytes that starts half its length off a multiple of it is not
 /// qualified: it is judged piece by piece, so its first half as the write's beside its second half as it
@@ -1245,7 +1250,7 @@ fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qu
     let (off, on) = (73_728, 65_536);
     let (c, d) = (pieces_of(0x30, 3), pieces_of(0x40, 3));
     let third = [&d[..PIECE], &c[PIECE..]].concat();
-    let rows: [(&str, u64, [&[u8]; 3], Option<(u64, u64)>); 3] = [
+    let rows: [Landed<'_>; 3] = [
         (
             "16,384 bytes at byte 73,728, the first half landed",
             off,
