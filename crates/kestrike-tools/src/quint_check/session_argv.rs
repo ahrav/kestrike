@@ -22,7 +22,7 @@ pub(super) fn command(
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
     Ok(match f.command {
-        Command::Typecheck => forms::typecheck_argv(quint, "session.qnt"),
+        Command::Typecheck => forms::typecheck_argv(quint, super::session::MODEL),
         Command::Replay => forms::replay_argv(REPLAY_TEST),
         Command::Simulate => {
             let invariant = f
