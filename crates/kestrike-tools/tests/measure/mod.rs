@@ -1124,8 +1124,9 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
     if let Some(line) = above::conditional(text, entries, &above::top_level(entries)) {
         return Err(format!("{file}: line {line} holds an inner cfg attribute"));
     }
+    let admitted: Vec<&str> = MACROS.into_iter().chain(["cfg"]).collect();
     let (bound, uses, parameters) =
-        names::bound(text, entries).map_err(|fault| format!("{file}: {fault}"))?;
+        names::bound(text, entries, &admitted).map_err(|fault| format!("{file}: {fault}"))?;
     if text.matches(ACCESSORS).count() > usize::from(file == "mod.rs") {
         return Err("the accessors macro stands once, in mod.rs".to_owned());
     }
@@ -1584,6 +1585,151 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         let text = format!("{clean}{ungated}");
         assert!(scanned(&text, TAPE).is_err(), "{ungated}");
     }
+}
+
+type Row = (String, Result<(), String>);
+
+fn differing(rows: Vec<Row>) -> Vec<Row> {
+    let scanned = |(text, wanted): Row| {
+        assert!(rust_tokens::read(&text).is_ok(), "{text} lexes");
+        let above = modules_above(TAPE, "pub mod measure;", "", "");
+        let given = scan(&text, TAPE, &[], &above);
+        (given != wanted).then_some((text, given))
+    };
+    rows.into_iter().filter_map(scanned).collect()
+}
+
+#[test]
+fn a_use_that_binds_a_called_macro_name_by_an_alias_or_from_outside_std_is_refused() {
+    let alias =
+        |line: usize, name: &str| Err(format!("tape.rs: line {line} binds {name} as an alias"));
+    let outside = |line: usize, name: &str| {
+        Err(format!(
+            "tape.rs: line {line} imports {name} from outside std"
+        ))
+    };
+    let mut rows: Vec<Row> = [
+        (
+            "const _: u8 = { use crate::measure as vec; vec!() };",
+            alias(1, "vec"),
+        ),
+        (
+            "use crate::measure as cfg;\nlet tested = cfg!(test);",
+            alias(1, "cfg"),
+        ),
+        (
+            "use crate::measure as r#vec;\nlet rows = r#vec!();",
+            alias(1, "vec"),
+        ),
+        (
+            "use {\n    std::io,\n    crate::measure as format,\n};",
+            alias(3, "format"),
+        ),
+        ("use std::{io, format as vec};", alias(1, "vec")),
+        ("use crate::measure::{self as write};", alias(1, "write")),
+        (
+            "fn f() {\n    if true {\n        use super::reader as matches;\n    }\n}",
+            alias(3, "matches"),
+        ),
+        ("use crate::measure::format;", outside(1, "format")),
+        ("use self::{reader, write};", outside(1, "write")),
+        ("use crate::measure::vec::{self};", outside(1, "vec")),
+        (
+            "fn f() {\n    use super::{reader, tape::{quoted, panic}};\n}",
+            outside(2, "panic"),
+        ),
+        ("use {std::io, ::kestrike_tools::vec};", outside(1, "vec")),
+        ("use ::{std::vec};", outside(1, "vec")),
+        ("use std::vec;\nlet rows = vec![1];", Ok(())),
+        ("use std::{fmt::write, vec::{self, Vec}};", Ok(())),
+        ("use super::format::Line;", Ok(())),
+        (
+            "fn f() { use std::io::{self as stream, Write as _}; }",
+            Ok(()),
+        ),
+        ("use crate::measure as sealed;", Ok(())),
+    ]
+    .map(|(text, wanted)| (text.to_owned(), wanted))
+    .into();
+    for name in MACROS.into_iter().chain(["cfg"]) {
+        let aliased = format!("fn f() {{ use crate::measure as {name}; }}");
+        rows.push((aliased, alias(1, name)));
+        rows.push((format!("use super::{name};"), outside(1, name)));
+    }
+    assert_eq!(differing(rows), []);
+}
+
+#[test]
+fn a_top_level_item_under_a_cfg_attribute_binds_no_name_of_the_sealed_file() {
+    let names = |line: usize, name: &str| Err(format!("tape.rs: line {line} names {name}"));
+    let rows = [
+        (
+            "#[cfg(test)] enum regex { regex }\nuse regex::regex as vec;\nlet _ = vec!(\"a\");",
+            names(2, "regex"),
+        ),
+        (
+            "#[cfg(test)]\nenum regex { regex }\nuse regex::regex;",
+            names(3, "regex"),
+        ),
+        (
+            "#[cfg(test)]\nenum sha2 {}\nlet d = sha2::Sha256::digest(bytes);",
+            names(3, "sha2"),
+        ),
+        (
+            "#[cfg(test)]\n/// The stand-in.\n#[derive(Debug)]\npub(crate) struct sha2;\nlet d = sha2::Sha256::digest(bytes);",
+            names(5, "sha2"),
+        ),
+        (
+            "#[derive(Debug)]\n#[r#cfg(test)]\nunsafe trait libc {}\nlet flag = libc::O_NONBLOCK;",
+            names(4, "libc"),
+        ),
+        (
+            "#[cfg(test)]\ntype toml = u8;\nlet t = toml::Value::Integer(1);",
+            names(3, "toml"),
+        ),
+        (
+            "#[cfg_attr(test, cfg(test))]\nenum regex { regex }\nuse regex::regex;",
+            names(3, "regex"),
+        ),
+        (
+            "#[cfg(test)]\nuse std::io as sha2;\nlet d = sha2::Sha256::digest(bytes);",
+            names(3, "sha2"),
+        ),
+        (
+            "#[cfg(test)]\npub use std::{fmt, io as libc};\nlet flag = libc::O_NONBLOCK;",
+            names(3, "libc"),
+        ),
+        (
+            "#[cfg(test)]\nuse std::io as regex;\nlet rows = regex::vec!(\"a\");",
+            names(3, "regex"),
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"tape_tests.rs\"]\nmod tests;\nlet t = tests::helper();",
+            names(4, "tests"),
+        ),
+        (
+            "enum E { V }\n#[cfg(test)]\nenum F { W }\nuse E::V;\nlet e = E::V;",
+            Ok(()),
+        ),
+        (
+            "#[cfg(test)]\nconst N: u8 = 0;\nenum E { V }\nuse E::V;\nlet e = E::V;",
+            Ok(()),
+        ),
+        (
+            "#[cfg(test)]\nfn f() {}\nuse std::io as stream;\nlet out = stream::stdout();",
+            Ok(()),
+        ),
+        (
+            "#[derive(Debug)]\n/// The kind.\npub(crate) enum E { V }\nlet e = E::V;",
+            Ok(()),
+        ),
+        (
+            "#[cfg(test)]\nenum E { V }\nenum F { W }\nlet f = F::W;",
+            Ok(()),
+        ),
+    ]
+    .map(|(text, wanted)| (text.to_owned(), wanted));
+    assert_eq!(differing(rows.into()), []);
 }
 
 #[test]
