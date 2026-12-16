@@ -2701,8 +2701,10 @@ fn started<R: HoldSource + HoldRecords>(
 }
 
 /// An end that carries no held status reads the turn clock at its start alone: the reading that dates a held
-/// status is taken for a held end, and for no other. A fresh acquisition whose connect refuses ends with a
-/// request to retire and one reading; a restart whose connect refuses ends held and takes the second.
+/// status is taken for an end that hands one over, and for no other. A fresh acquisition whose connect refuses
+/// ends with a request to retire and one reading. A restart whose connect refuses ends held ahead of its bump,
+/// with no status to hand over, and takes one reading too: a clock that fails at a second one has nothing to
+/// date there.
 #[test]
 fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
     let world = World::fresh();
@@ -2721,7 +2723,7 @@ fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
         SpdkAttachError::Connect,
     );
     assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
-    assert_eq!((held.reads, held.connects), (2, 1));
+    assert_eq!((held.reads, held.connects), (1, 1));
 }
 
 /// A role read that unwinds, in the store or in its watermark log, ends the incarnation through its one exit,

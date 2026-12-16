@@ -12,7 +12,9 @@
 //!   its outcome implies ([`Parking`]), and runs no second recovery; the way the park ended comes back beside the
 //!   exit. What a park publishes follows where it
 //!   comes from. Behind a served tenure, one that reached `Live`, it publishes the tenure's ending status as its
-//!   parked status. With no served tenure it publishes nothing behind its `Starting` status, so the agent's
+//!   parked status; duties that hold no status link have no ending status, and a park behind them publishes the
+//!   `Starting` status as parked, with the exit's label and no entry. With no served tenure it publishes
+//!   nothing behind its `Starting` status, so the agent's
 //!   silence rule reads the host as it reads a process that holds no tenure; the one exception is a request to
 //!   retire that a fresh acquisition or a bring-up short of `Live` ended with, which publishes a parked status
 //!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
@@ -194,7 +196,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// for the agent's take, which ends on that bound only as the clock's readings advance. A restart that
 /// [`recover`] ends held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent,
 /// hands its [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
-/// reading unwinds. An end that carries no held status reads the clock no further.
+/// reading unwinds. An end that carries no held status, a held one among them, reads the clock no further.
 ///
 /// The role read's records select the sequence as [`recover`] states; `execution` is the execution a record of
 /// single reach is judged against. The fencer is the reserving one ([`Fencer::new`]), which states the limits
@@ -295,12 +297,15 @@ where
                 cause,
                 bumped,
             } = *ended;
-            // The reading that dates a held status is taken for a held end alone, inside an unwind boundary of
-            // its own: what the fencer released stays with this end whatever the clock does, and every other end
-            // reads no clock here.
-            let last = matches!(exit, Exit::Held { .. })
-                .then(|| contain(&mut now_us).unwrap_or(started))
-                .and_then(|at| held_status((&holder, shard, announce.run), &exit, recovery, at));
+            // The reading that dates a held status is taken for an end that hands one over alone, inside an
+            // unwind boundary of its own: what the fencer released stays with this end whatever the clock does.
+            // Whether an end hands a status over does not turn on the reading, which dates the recovery part
+            // alone, so that is decided at the start's time first: a held end with no status to hand over, and
+            // every other end, read no clock here.
+            let key = (&holder, shard, announce.run);
+            let last = held_status(key, &exit, recovery, started)
+                .map(|_| contain(&mut now_us).unwrap_or(started))
+                .and_then(|at| held_status(key, &exit, recovery, at));
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
@@ -732,7 +737,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// between the two the turn's exit is the duties', or else the hook's, behind the exit the owner's state names
 /// and ahead of the stop flag, as [`turn`] orders them. A turn the hook ended, by its exit or by the state it
 /// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
-/// carries that turn's entry. A serving turn reads the stop request once, behind the hook: a turn that reads it
+/// carries that turn's entry; duties with no status link publish none, and a park behind them carries the
+/// exit's label and no entry. A serving turn reads the stop request once, behind the hook: a turn that reads it
 /// set publishes its ending status too and ends the tenure [`Exit::Stopped`], so a status the held cell refused
 /// on that turn comes back unpublished, and a request set behind that read ends the tenure one turn later.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
