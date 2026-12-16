@@ -6,6 +6,7 @@
 
 pub const NAME: &str = "hardware-lane";
 
+#[cfg(target_os = "linux")]
 const USAGE: &str = "usage: hardware-lane [-h] {run,judge,sweep,platform} ...\n";
 
 /// `run` ignores SIGXFSZ, so a write of the observer log past the soft file size limit fails as a
