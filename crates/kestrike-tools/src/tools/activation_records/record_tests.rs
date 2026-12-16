@@ -30,6 +30,11 @@ fn the_fixture_records_read_in_their_form() {
     let marked = full.marked.expect("the marked step's member stands");
     assert_eq!((marked.step, marked.signed_by.len()), (9, 0));
     assert_eq!(marked.handed_to, ["escalation_owner", "approver"]);
+    // Every signer is kept, in the record's order: a third name is read as the first two are.
+    let names = r#""signed_by": ["ada", "grace", "relay-agent", "ada"]"#;
+    let signed = read(&changed(r#""signed_by": []"#, names)).expect("the signed record reads");
+    let signers = signed.marked.expect("the member stands").signed_by;
+    assert_eq!(signers, ["ada", "grace", "relay-agent", "ada"]);
     let partial = read(PARTIAL).expect("the partial record reads");
     let results: Vec<&str> = partial
         .steps

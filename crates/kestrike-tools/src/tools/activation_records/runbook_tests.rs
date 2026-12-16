@@ -138,12 +138,18 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         ("### Step 3: Every", "> ~~~\n### Step 3: Every", "it holds three backticks or tildes in a row"),
         ("### Step 3: Every", "[//]: # \"`relay-agent`\"\n\n### Step 3: Every", "it holds a link reference definition"),
         ("`{approver}` rechecks", "<span title=\"`relay-agent`\"></span>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
+        ("`{approver}` rechecks", "<?page `relay-agent`?>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
+        ("`{approver}` rechecks", "<!ELEMENT `relay-agent`>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
+        ("`{approver}` rechecks", "</span>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
         ("`{approver}` rechecks", "![`relay-agent`](seal.png) `{approver}` rechecks", "it holds an image"),
         ("`{approver}` rechecks", "\\`relay-agent` and `{approver}` rechecks", "it holds a backslash ahead of a backtick"),
         ("`{escalation_owner}` decides", "`{escalation_owner}` [decides](#step-9-decide \"`relay-agent` and `build-agent`\")", "step 9: it holds \"](\", which writes a link"),
         ("`{approver}` rechecks", "`ada``grace` rechecks", "step 9: it holds \"``\", which writes"),
         ("`{approver}` rechecks", "{`approver`} rechecks", "step 9: it holds \"{`\", which writes"),
+        ("`{approver}` rechecks", "`approver`} rechecks", "step 9: it holds \"`}\", which writes"),
+        ("`{escalation_owner}` decides", "`{escalation_owner}` [decides][ship]", "step 9: it holds \"][\", which writes a link"),
         ("; `{approver}` rechecks", ";\n#later `{approver}` rechecks", "it holds a line that opens with `#` and is no heading"),
+        ("; `{approver}` rechecks", ";\n####### `{approver}` rechecks", "it holds a line that opens with `#` and is no heading"),
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED\r", "it holds a carriage return with no line feed behind it"),
         ("- **Evidence:** the signed record.", "- an observer, `relay-agent`, watches\n- **Evidence:** the signed record.", "step 9: a line behind its first opens at the margin"),
         ("### Step 3: Every", "### Step 4: Every", "is no `### Step N: Title`"),
@@ -200,8 +206,16 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_name_is_a_person()
         names(&crowd(257)),
         Err("it holds more than 256 backticked names".to_owned())
     );
-    let steps = (10..=257).map(|step| format!("\n### Step {step}: More\n"));
-    let long = format!("{FIXTURE}{}", steps.collect::<String>());
+    // The 256th step is taken: each step behind the fixture's nine holds its Effect item.
+    let steps = |last: usize| {
+        (10..=last)
+            .map(|step| format!("\n### Step {step}: More\n\n- **Effect:** READ-ONLY\n"))
+            .collect::<String>()
+    };
+    let most = format!("{FIXTURE}{}", steps(256));
+    let taken = read(&most).map(|runbook| (runbook.steps.len(), runbook.marked));
+    assert_eq!(taken, Ok((256, 9)));
+    let long = format!("{FIXTURE}{}", steps(257));
     assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
     assert!(names("`` decides").is_err());
     let persons = changed("`{escalation_owner}` decides", "`ada` decides")

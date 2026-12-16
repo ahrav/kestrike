@@ -178,7 +178,7 @@ const BOTH: &[Edit] = &[HANDED, (SIGNED, Some(r#"["grace", "ada"]"#))];
 const ALL_CLOSED: &str = "partial: closed 1, 2, 3, 4, 5, 6, 7, 8; in part none; open none\n";
 
 #[rustfmt::skip]
-const TABLE: [Row; 21] = [
+const TABLE: [Row; 27] = [
     STRICT,
     Row { name: "the full record under --partial", args: &["--partial"], out: ALL_CLOSED, ..STRICT },
     refusal("an agent as the signer", &[(SIGNED, Some(r#"["relay-agent"]"#))], &[
@@ -191,6 +191,9 @@ const TABLE: [Row; 21] = [
     ]),
     Row { runbook: &PERSONS, ..refusal("one signer", &[HANDED, (SIGNED, Some(r#"["grace"]"#))], &[
         "step 9 is signed by [grace], and two different persons sign it or none does",
+    ]) },
+    Row { runbook: &PERSONS, ..refusal("one person's name twice", &[HANDED, (SIGNED, Some(r#"["ada", "ada"]"#))], &[
+        "step 9 is signed by [ada, ada], and two different persons sign it or none does",
     ]) },
     Row { runbook: &PERSONS, ..refusal("signers a letter's case or a blank from a person", &[HANDED, (SIGNED, Some(r#"["Ada", "grace "]"#))], &[
         "step 9: the signer `Ada` is no person",
@@ -227,8 +230,24 @@ const TABLE: [Row; 21] = [
     refusal("a step ahead with no evidence", &[(&["steps", "5", "evidence"], Some("[]"))], &[
         "step 6 reads `holds` and has no evidence entry",
     ]),
+    refusal("a blocked step ahead with no evidence", &[(&["steps", "4", "evidence"], Some("[]"))], &[
+        "step 5 reads `blocked` and has no evidence entry",
+    ]),
     refusal("an entry of an unknown kind", &[(&["steps", "2", "evidence", "0", "record"], Some(r#""notes.txt""#))], &[
         "step 3 holds evidence entry 1, neither a counted exercise run nor a ruled decision",
+    ]),
+    refusal("a step ahead that stands twice, in the place of the next", &[(&["steps", "7", "step"], Some("7"))], &[
+        "step 7 stands 2 times in `steps`",
+        "step 8 is absent, and the strict check takes each step ahead of step 9 closed",
+    ]),
+    refusal("a title that differs from the runbook's", &[(&["steps", "5", "title"], Some(r#""Registrant rooms""#))], &[
+        "step 6 is titled `Registrant rooms`, and the runbook titles it `Registrant room`",
+    ]),
+    refusal("a revision that differs from the runbook's", &[(&["runbook", "revision"], Some("3"))], &[
+        "the record's runbook has the revision `3`, and the runbook that marks step 9 has `4`",
+    ]),
+    refusal("a result that holds beside a precondition that reads false", &[(&["steps", "2", "precondition", "holds"], Some("false"))], &[
+        "step 3 reads `holds` beside a precondition that reads false",
     ]),
     Row { record: PARTIAL, ..refusal("a partial record under the strict check", &[], &[
         "step 2 reads `part`, and the strict check takes each step ahead of step 9 closed",
@@ -277,8 +296,9 @@ fn each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_sign
 
 /// The planted signature: the full record at the runbook of two persons, signed by one of them
 /// and by an agent. The tool passes the two persons' signatures and refuses the agent's by its
-/// name, under the strict check and under `--partial`, and it refuses the record whose marked
-/// step's member stands under another key.
+/// name, under the strict check and under `--partial`, wherever the name stands among the
+/// signers and on the partial record as well, and it refuses the record whose marked step's
+/// member stands under another key.
 #[test]
 fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
     let mut scratch = Scratch::new("activation-records-agent");
@@ -286,11 +306,33 @@ fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
     let signed = passed(scratch.checked(&persons, &edited(FULL, BOTH), &[]));
     assert_eq!(signed, "two-person\n");
     let planted = edited(FULL, &[HANDED, (SIGNED, Some(r#"["ada", "relay-agent"]"#))]);
+    let line =
+        "step 9: the signer `relay-agent` is no person the step's Action item names outside braces";
     for args in [&[][..], &["--partial"]] {
         let refusal = refused(scratch.checked(&persons, &planted, args));
-        let line = "step 9: the signer `relay-agent` is no person the step's Action item names outside braces";
         assert_eq!(refusal, format!("activation-records: {line}\n"));
     }
+    // The agent's name at the other places among the signers: ahead of the person, where the
+    // same one line refuses it, and third behind both persons, where a second line counts the
+    // signers. Every signer the record holds is read.
+    let ahead = edited(FULL, &[HANDED, (SIGNED, Some(r#"["relay-agent", "ada"]"#))]);
+    let third = [HANDED, (SIGNED, Some(r#"["ada", "grace", "relay-agent"]"#))];
+    let third = edited(FULL, &third);
+    let counted = "step 9 is signed by [ada, grace, relay-agent], and two different persons sign it or none does";
+    for args in [&[][..], &["--partial"]] {
+        let refusal = refused(scratch.checked(&persons, &ahead, args));
+        assert_eq!(refusal, format!("activation-records: {line}\n"));
+        let refusal = refused(scratch.checked(&persons, &third, args));
+        let lines = format!("activation-records: {line}\nactivation-records: {counted}\n");
+        assert_eq!(refusal, lines);
+    }
+    // The agent's name on a record whose steps ahead are not all closed, as the partial record
+    // is: `--partial` refuses it by the agent's name and by the steps that are not closed.
+    let early = [HANDED, (SIGNED, Some(r#"["ada", "relay-agent"]"#))];
+    let refusal = refused(scratch.checked(&persons, &edited(PARTIAL, &early), &["--partial"]));
+    let open = "step 9 is signed while steps ahead of it are not closed: 2, 3, 4, 5, 6, 7, 8";
+    let lines = format!("activation-records: {line}\nactivation-records: {open}\n");
+    assert_eq!(refusal, lines);
     // The same signatures under a key the form does not name are no marked step's member, and
     // a record without that member is refused under both checks.
     assert_eq!(planted.matches("\"step11\"").count(), 1);
@@ -313,8 +355,20 @@ fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
     assert_eq!(refusal.lines().count(), 1);
 }
 
+/// `without` is the record `text` without the member at `index` of its `steps`.
+fn without(text: &str, index: usize) -> String {
+    let mut record = json::parse(text).expect("the record is JSON");
+    let Value::Array(steps) = child(&mut record, "steps") else {
+        panic!("the record's `steps` is a list");
+    };
+    drop(steps.remove(index));
+    json::dump(&record)
+}
+
 /// The planted gap: the full record without its member of step 7. The strict check refuses it by
-/// that step, and `--partial` lists the step as open.
+/// that step, and `--partial` lists the step as open. The gap at each other step ahead, the
+/// first and the last among them, ends the same way, and a record that holds no step is refused
+/// by each step ahead.
 #[test]
 fn a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_check() {
     let mut scratch = Scratch::new("activation-records-absent");
@@ -325,17 +379,54 @@ fn a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_ch
     let partial = passed(scratch.checked(RUNBOOK, &planted, &["--partial"]));
     let listed = "partial: closed 1, 2, 3, 4, 5, 6, 8; in part none; open 7\n";
     assert_eq!(partial, listed);
+    for (index, number) in (1..=8u64).enumerate() {
+        let planted = without(FULL, index);
+        let refusal = refused(scratch.checked(RUNBOOK, &planted, &[]));
+        let line = format!(
+            "step {number} is absent, and the strict check takes each step ahead of step 9 closed"
+        );
+        assert_eq!(refusal, format!("activation-records: {line}\n"));
+        let closed: Vec<String> = (1..=8u64)
+            .filter(|step| *step != number)
+            .map(|step| step.to_string())
+            .collect();
+        let partial = passed(scratch.checked(RUNBOOK, &planted, &["--partial"]));
+        let listed = format!(
+            "partial: closed {}; in part none; open {number}\n",
+            closed.join(", ")
+        );
+        assert_eq!(partial, listed);
+    }
+    // A record that holds no step is refused by each step ahead, and `--partial` lists each as
+    // open.
+    let none = edited(FULL, &[(&["steps"], Some("[]"))]);
+    let refusal = refused(scratch.checked(RUNBOOK, &none, &[]));
+    let lines = (1..=8).map(|number| {
+        format!(
+            "activation-records: step {number} is absent, and the strict check takes each step \
+             ahead of step 9 closed\n"
+        )
+    });
+    assert_eq!(refusal, lines.collect::<String>());
+    let partial = passed(scratch.checked(RUNBOOK, &none, &["--partial"]));
+    let listed = "partial: closed none; in part none; open 1, 2, 3, 4, 5, 6, 7, 8\n";
+    assert_eq!(partial, listed);
 }
 
-/// Where no `--commit` names a commit the tool reads the runbook of `HEAD`. A commit, a record
-/// and a command line that give no reading each end with status 2 and print no pass, the help
-/// goes to standard output, and a pass that cannot be written ends with status 120.
+/// Where no `--commit` names a commit the tool reads the runbook of `HEAD`, wherever in the work
+/// tree it starts. A commit, a record and a command line that give no reading each end with
+/// status 2 and print no pass, the help goes to standard output, and a pass that cannot be
+/// written ends with status 120.
 #[test]
 fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let scratch = Scratch::new("activation-records-unread");
     let bare = scratch.repo.git(&["rev-parse", "HEAD"]);
     let bytes = scratch.repo.commit(&[(PATH, &b"\xff"[..])]);
     let large = scratch.repo.commit(&[(PATH, " ".repeat((1 << 22) + 1))]);
+    // A runbook of exactly the most bytes the tool takes: the fixture, its last line padded
+    // with blanks.
+    let brim = format!("{RUNBOOK}{}", " ".repeat((1 << 22) - RUNBOOK.len()));
+    let brim = scratch.repo.commit(&[(PATH, brim)]);
     // A symbolic link at the runbook's path whose target text is the runbook's own: the entry
     // is no regular file, though Git would hand its bytes over as a blob.
     scratch.repo.commit(&[(PATH, RUNBOOK)]);
@@ -395,7 +486,15 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     for record in [&record, &whole] {
         assert_eq!(passed(check(&["--record", record])), "handed over\n");
     }
+    // Started in a directory below the work tree's top, the tool reads the runbook by its path
+    // from the tree's top.
+    let mut below = tool(&["check", "--record", &record]);
+    below.current_dir(scratch.repo.repo.join("docs/runbooks"));
+    let below = passed(finished(spawn_with_input(&mut below, "")));
+    assert_eq!(below, "handed over\n");
     let ended = passed(check(&["--record", &record, "--commit", &returns]));
+    assert_eq!(ended, "handed over\n");
+    let ended = passed(check(&["--record", &record, "--commit", &brim]));
     assert_eq!(ended, "handed over\n");
     #[rustfmt::skip]
     let unread = [
@@ -563,7 +662,8 @@ fn record_of(text: &str, signers: &[&str]) -> String {
 /// The checkout's runbook holds the word in its header row and in one Effect item. The reader
 /// marks the step of that Effect item, which this case finds by the lines themselves, and reads
 /// role slots alone in its Action item, so a full record of the runbook is handed over unsigned
-/// and refused under every signer.
+/// and refused under every signer. Its steps ahead are those the lines themselves count: the
+/// full record without its first or its last of them is refused by that step.
 #[test]
 fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer() {
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
@@ -636,7 +736,8 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_sig
     assert_eq!(runbook.slots, slots);
 
     let mut scratch = Scratch::new("activation-records-checkout");
-    let unsigned = scratch.checked(&text, &record_of(&text, &[]), &[]);
+    let full = record_of(&text, &[]);
+    let unsigned = scratch.checked(&text, &full, &[]);
     assert_eq!(
         (unsigned.code, unsigned.stdout.as_str()),
         (Some(0), "handed over\n"),
@@ -650,5 +751,15 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_sig
             let line = format!("the signer `{signer}` is no person the step's Action item names");
             assert!(refusal.contains(&line), "{refusal}");
         }
+    }
+    // The steps ahead are the runbook's own, counted above from its lines: the full record
+    // without its first step, and the one without its last step ahead of the marked step, is
+    // refused by that step under the strict check.
+    for number in [1, ahead - 1] {
+        let refusal = refused(scratch.checked(&text, &without(&full, number - 1), &[]));
+        let line = format!(
+            "step {number} is absent, and the strict check takes each step ahead of step {ahead} closed"
+        );
+        assert_eq!(refusal, format!("activation-records: {line}\n"));
     }
 }

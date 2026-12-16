@@ -54,7 +54,8 @@ fn partial(closed: &[u64], part: &[u64], open: &[u64]) -> Pass {
 /// At the fixture runbook, whose Action item names role slots alone, every signer is refused by
 /// its name. Where the Action item names two persons, those two pass together in either order,
 /// and a name near a person's is refused: one that differs by a letter's case or a blank at
-/// either end, a part of the name, and the name in braces.
+/// either end, a part of the name, and the name in braces. An agent's name is refused by that
+/// name at each place among the signers.
 #[test]
 fn a_signer_passes_only_as_one_of_two_persons_the_action_names_outside_braces() {
     let slots: [&[&str]; 3] = [
@@ -112,6 +113,24 @@ fn a_signer_passes_only_as_one_of_two_persons_the_action_names_outside_braces() 
             format!("step 9 is signed by [{by}], and two different persons sign it or none does")
         );
     }
+    // An agent's name at each place among the signers is refused by that name: ahead of a
+    // person, behind one, and third behind both persons, where a second line counts the signers.
+    let agent =
+        "step 9: the signer `relay-agent` is no person the step's Action item names outside braces";
+    let three = "step 9 is signed by [ada, grace, relay-agent], and two different persons sign it or none does";
+    let placed: [(&[&str], String); 3] = [
+        (&["relay-agent", "ada"], agent.to_owned()),
+        (&["ada", "relay-agent"], agent.to_owned()),
+        (
+            &["ada", "grace", "relay-agent"],
+            format!("{agent}\n{three}"),
+        ),
+    ];
+    for (signers, lines) in placed {
+        for mode in MODES {
+            assert_eq!(signed(&none, signers, mode), Err(lines.clone()));
+        }
+    }
     // An Action item that names a role slot beside two persons: the record is handed to the
     // slot alone and signed by the two persons alone.
     let mixed = persons().replace("`grace` rechecks", "`{approver}`, here `grace`, rechecks");
@@ -141,9 +160,11 @@ fn a_signer_passes_only_as_one_of_two_persons_the_action_names_outside_braces() 
         );
     }
     // Past eight signers that are no persons, one line counts the rest, and one counts them all.
-    let many: Vec<String> = (0..11).map(|index| format!("agent-{index}")).collect();
+    let agents = |count: usize| -> Vec<String> {
+        (0..count).map(|index| format!("agent-{index}")).collect()
+    };
     let crowd = judged(RUNBOOK, Mode::Partial, |record| {
-        marked(record).signed_by = many
+        marked(record).signed_by = agents(11)
     });
     let crowd = crowd.expect_err("no agent signs");
     let lines: Vec<&str> = crowd.lines().collect();
@@ -154,6 +175,30 @@ fn a_signer_passes_only_as_one_of_two_persons_the_action_names_outside_braces() 
             "step 9: 3 more signers are no persons the step's Action item names outside braces",
             "step 9 is signed by 11 names, and two different persons sign it or none does",
         ]
+    );
+    // Eight such signers are each named, and the line on their count lists them; of nine the
+    // ninth is counted, and the line on their count gives the count.
+    let crowd = |count: usize| {
+        let sign = |record: &mut Record| marked(record).signed_by = agents(count);
+        judged(RUNBOOK, Mode::Strict, sign).expect_err("no agent signs")
+    };
+    let (eight, nine) = (crowd(8), crowd(9));
+    let lines: Vec<&str> = eight.lines().collect();
+    let listed = format!(
+        "step 9 is signed by [{}], and two different persons sign it or none does",
+        agents(8).join(", ")
+    );
+    assert_eq!((lines.len(), lines[8]), (9, listed.as_str()), "{eight}");
+    let lines: Vec<&str> = nine.lines().collect();
+    assert_eq!(lines.len(), 10, "{nine}");
+    assert_eq!(
+        lines[7],
+        "step 9: the signer `agent-7` is no person the step's Action item names outside braces"
+    );
+    assert!(lines[8].starts_with("step 9: 1 more signer"), "{nine}");
+    assert_eq!(
+        lines[9],
+        "step 9 is signed by 9 names, and two different persons sign it or none does"
     );
     let slots =
         |record: &mut Record| marked(record).handed_to = named(&["{approver}", "escalation_owner"]);
@@ -186,10 +231,25 @@ fn the_marked_step_is_signed_by_no_one_while_a_step_ahead_is_not_closed() {
     let one = early(Mode::Partial, &["ada"]).expect_err("one signer, and early");
     let single = "step 9 is signed by [ada], and two different persons sign it or none does";
     assert_eq!(one, format!("{single}\n{line}"));
+    // An agent's name beside steps that are not closed is refused by that name as well.
+    let agent = early(Mode::Partial, &["ada", "relay-agent"]).expect_err("an agent, and early");
+    let by_name =
+        "step 9: the signer `relay-agent` is no person the step's Action item names outside braces";
+    assert_eq!(agent, format!("{by_name}\n{line}"));
     assert_eq!(
         early(Mode::Partial, &[]),
         Ok(partial(&[1, 4, 5, 6, 7], &[2], &[3, 8]))
     );
+    // The steps that are not closed are listed in the runbook's order, an open one ahead of one
+    // in part where it stands ahead of it.
+    let mixed = judged(&persons(), Mode::Partial, |record| {
+        marked(record).handed_to.clear();
+        marked(record).signed_by = named(&["ada", "grace"]);
+        record.steps[2].result = "open".into();
+        record.steps[4].result = "part".into();
+    });
+    let ordered = "step 9 is signed while steps ahead of it are not closed: 3, 5";
+    assert_eq!(mixed, Err(ordered.to_owned()));
     // Each kind of step that is not closed refuses the signature by itself.
     type Change = fn(&mut Record);
     let kinds: [(Change, &str); 3] = [
@@ -217,6 +277,35 @@ fn each_step_ahead_of_the_marked_step_stands_once_closed_with_evidence_under_the
     assert_eq!(
         part,
         "step 2 reads `part`, and the strict check takes each step ahead of step 9 closed"
+    );
+    // Each step ahead absent in turn, the first and the last among them: the strict check
+    // refuses the record by that step alone, and `--partial` lists it as the one open step.
+    for number in 1..=8u64 {
+        let gap = |record: &mut Record| record.steps.retain(|member| member.step != number);
+        let line = format!(
+            "step {number} is absent, and the strict check takes each step ahead of step 9 closed"
+        );
+        assert_eq!(judged(RUNBOOK, Mode::Strict, gap), Err(line));
+        let closed: Vec<u64> = (1..=8).filter(|step| *step != number).collect();
+        assert_eq!(
+            judged(RUNBOOK, Mode::Partial, gap),
+            Ok(partial(&closed, &[], &[number]))
+        );
+    }
+    // A record that holds no step is refused by each step ahead, and `--partial` lists each
+    // as open.
+    let none = judged(RUNBOOK, Mode::Strict, |record| record.steps.clear());
+    let absent = |number: u64| {
+        format!(
+            "step {number} is absent, and the strict check takes each step ahead of step 9 closed"
+        )
+    };
+    let lines: Vec<String> = (1..=8).map(absent).collect();
+    assert_eq!(none, Err(lines.join("\n")));
+    let all: Vec<u64> = (1..=8).collect();
+    assert_eq!(
+        judged(RUNBOOK, Mode::Partial, |record| record.steps.clear()),
+        Ok(partial(&[], &[], &all))
     );
     for mode in MODES {
         let signed = refused(mode, |record| record.steps[0].signed = true);
