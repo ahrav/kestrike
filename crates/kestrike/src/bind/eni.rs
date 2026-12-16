@@ -2782,6 +2782,31 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   refuses the replace, so the release fails at its `network` step on
 ///   every run.
 ///
+/// What the read needs of the host and of the deployment, and cannot hold
+/// for them:
+///
+/// - The binder needs iproute2 5.5 or newer as the host's `ip`. From that
+///   release a link listing prints each device's alternative names; under
+///   an older one a device that holds the word `if<index>` as an
+///   alternative name goes unseen.
+/// - The deployment keeps the ENI's name off every other device's name and
+///   alternative names from the bind to the release. The read finds such a
+///   device only by the link lines it is given, and the next two limits
+///   bound what those lines show.
+/// - A link's alias that holds a newline, or a backslash ahead of the word
+///   `altname`, can hide the device that holds the word `if<index>`: `ip`
+///   prints an alias as it stands.
+/// - A link listing the kernel interrupted is read as whole. `ip` prints
+///   such a listing with a warning on its standard error and ends with
+///   success, and a device it left out goes unseen.
+/// - A recorded route is one a capture wrote. A record another hand wrote,
+///   with a `table` word or a type of service in another spelling than `ip`
+///   lists, is outside what the read compares.
+/// - A names file of the host that gives one value the spelling of another
+///   value's number makes equal words pass for equal values: the read
+///   compares a protocol, a scope, a realm and a type of service as `ip`
+///   prints them.
+///
 /// Where the ENI's routes read as another device's, a recorded route is
 /// left alone or appended where a replace was due; where another device's
 /// read as the ENI's, it is replaced where an append or no command was due.
