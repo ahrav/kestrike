@@ -1214,7 +1214,36 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     assert!(Tenure::INITIAL < own.tenure);
     let above_a_neighbours_drop: Edit<'_> = &|report| {
         report.evidence.drops[0].tenure = Tenure::INITIAL;
-        listed(report);
+        report.shards[4].recoveries[0].sweep = Some((0, 1));
+        report.evidence.retention[4].sweeps[0] = Some((0, 1));
+    };
+
+    let restarts = passing(&Config::six(1));
+    let rebooted = &restarts.shards[0];
+    let first = rebooted.recoveries[0];
+    assert_eq!(
+        (first.sweep, &rebooted.unserved[..]),
+        (Some((8, 8)), &[][..])
+    );
+    assert_eq!(restarts.evidence.drops, []);
+    assert!(Tenure::INITIAL < first.tenure);
+    let planted = Dropped {
+        shard: rebooted.placement.shard,
+        tenure: Tenure::INITIAL,
+        ..dropped
+    };
+    let unlisted = Tenure {
+        a: first.tenure.a + 1,
+        ..first.tenure
+    };
+    assert!((rebooted.recoveries.iter()).all(|r| r.tenure != unlisted));
+    let beside_a_planted_drop: Edit<'_> = &|report| {
+        report.evidence.drops.push(planted);
+        report.shards[0].unserved.push((first.tenure, 2));
+    };
+    let stray_beside_a_planted_drop: Edit<'_> = &|report| {
+        report.evidence.drops.push(planted);
+        report.shards[0].unserved.push((unlisted, 2));
     };
 
     let cleared = super::fallback_tests::committed_drop();
@@ -1237,16 +1266,16 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             .unserved
             .push((warm.tenure, 2))
     };
-    let at_a_drop: Edit<'_> = &|report| {
-        let shard = &mut report.shards[hosts::FAULTED];
-        shard.recoveries[1].tenure = recorded.tenure;
-        shard.unserved.push((recorded.tenure, 2));
-    };
     let unbacked_exit = |shard: u32| (unbacked(shard).0, exited.clone());
     let resized_behind = |report: &mut Report, sweep: (u32, u32)| {
         report.shards[hosts::FAULTED].recoveries[1].sweep = Some(sweep);
         report.evidence.retention[hosts::FAULTED].sweeps[1] = Some(sweep);
     };
+    let at_a_drop: Edit<'_> = &|report| {
+        resized_behind(report, (0, 1));
+        report.shards[hosts::FAULTED].recoveries[1].tenure = recorded.tenure;
+    };
+    let over_served: Edit<'_> = &|report| resized_behind(report, (1, 2));
     let warm_above_a_drop: Edit<'_> = &|report| {
         resized_behind(report, (1, 1));
         report.shards[hosts::FAULTED]
@@ -1256,7 +1285,7 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     let served_cold: Edit<'_> = &|report| resized_behind(report, (0, 1));
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 21] = [
+    let arms: [Arm<'_>; 24] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1342,16 +1371,28 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             unbacked(2),
         ),
         (
-            "an unserved object listed in a shard with a recorded drop, whose cold sweep counts outside its eligible set",
+            "an unserved object listed under a tenure above a recorded drop whose sweep asked no object",
             &cold,
             beside_a_drop,
-            (Verdict::Pass, Verdict::Pass),
+            unbacked(4),
         ),
         (
-            "an unserved object listed beside a full sweep of a tenure above another shard's recorded drop",
+            "a sweep that asked no object and served one, at a tenure above another shard's recorded drop",
             &cold,
             above_a_neighbours_drop,
             unbacked(5),
+        ),
+        (
+            "an unserved object listed under a restart's boot tenure beside its full sweep, above a recorded drop of its shard",
+            &restarts,
+            beside_a_planted_drop,
+            unbacked(1),
+        ),
+        (
+            "an unserved object listed under a tenure that holds no recovery, in a shard with a recorded drop",
+            &restarts,
+            stray_beside_a_planted_drop,
+            unbacked(1),
         ),
         (
             "an unserved object listed under the warm boot tenure ahead of a recorded drop, beside its full sweep",
@@ -1360,9 +1401,15 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             unbacked_exit(4),
         ),
         (
-            "the recovery behind a recorded drop refiled under the drop's tenure, with an unserved object listed there",
+            "the recovery behind a recorded drop refiled under the drop's tenure, with no object asked and one served",
             &cleared,
             at_a_drop,
+            unbacked_exit(4),
+        ),
+        (
+            "a sweep above a recorded drop that asked one object and served two",
+            &cleared,
+            over_served,
             unbacked_exit(4),
         ),
         (

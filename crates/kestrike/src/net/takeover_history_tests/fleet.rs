@@ -2302,13 +2302,15 @@ fn judge(
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
             let missed = missed.count() as u64;
-            (recovered.sweep)
-                .is_none_or(|(asked, served)| u64::from(served) + missed == u64::from(asked))
+            (recovered.sweep).is_none_or(|(asked, served)| {
+                match asked == 0 && behind_a_drop(recovered.tenure) {
+                    true => missed == 0,
+                    false => u64::from(served) + missed == u64::from(asked),
+                }
+            })
         };
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
-        let cold =
-            |r: &Recovered| behind_a_drop(r.tenure) && r.sweep.is_some_and(|(asked, _)| asked == 0);
-        let accounted = (shard.recoveries.iter()).all(|r| cold(r) || listed(r))
+        let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
         shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
     };
