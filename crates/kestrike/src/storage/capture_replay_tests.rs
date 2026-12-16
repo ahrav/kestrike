@@ -418,12 +418,18 @@ impl<'s> Replay<'s> {
             }
             Step::Complete => {
                 let counter = self.counter.ok_or("complete without a pass")?;
-                // A change of the membership behind the start that the suffix did not record released the pass.
-                if storage.submit_capture_unit(counter, || ()) != Err(CaptureError::Released) {
+                // A change of the membership behind the start that the suffix did not record released the pass,
+                // and a released pass refuses a unit of its cut ahead of the unit's submission.
+                let mut submitted = false;
+                let unit = storage.submit_capture_unit(counter, || submitted = true);
+                if unit != Err(CaptureError::Released) {
                     return Err("complete of a pass the storage would publish".into());
                 }
                 let saved = storage.capture_saved(counter);
                 self.saved = saved.map_err(|error| format!("complete {error:?}"))?;
+                if submitted {
+                    return Err("complete submitted a unit of a released pass".into());
+                }
                 finish_test_capture(storage, counter)
                     .map_err(|error| format!("finish {error:?}"))?;
                 self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
