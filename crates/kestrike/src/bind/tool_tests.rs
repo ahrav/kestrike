@@ -1317,7 +1317,7 @@ fn a_tool_whose_open_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored()
 }
 
 /// The same rule holds behind a signal through the descriptor that the
-/// kernel refuses: the wait behind it finds the tool running, and the
+/// kernel refuses: a wait then finds a running child at the tool's PID, and the
 /// runner sends no signal by PID while `SIGCHLD` is ignored.
 #[test]
 fn a_tool_whose_descriptor_signal_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored() {

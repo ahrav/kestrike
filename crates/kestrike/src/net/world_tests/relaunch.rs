@@ -16,6 +16,11 @@
 //! loads over a copy of the closed incarnation's media, so the load
 //! changes neither the run's media nor its lifecycle.
 //!
+//! [`SUCCESSOR_PLANT`] holds a bootstrap plant for the successor's attach
+//! of the thread's next warm relaunch. The relaunch takes it and arms it
+//! around that attach alone, so a load with no owner that runs ahead of
+//! the attach forwards its root verdicts as decoded.
+//!
 //! Each incarnation attaches its own storage, so one volume runs per storage
 //! over that storage's life, and every incarnation's device reports the
 //! same attach facts over one media handle. A relaunch runs only once the
@@ -52,7 +57,7 @@
 //! link. Every datagram in flight on the dead link is dropped, as at any
 //! relaunch, and the references it held return as it drops.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -66,6 +71,7 @@ use crate::storage::{MetadataOutcome, Session, Storage};
 use crate::storage::owner_fixture::{
     Device, QuiesceMode, TestPlatform, arena, set_clock, storage_warm_as,
 };
+use crate::storage::volume_fixture::{BootstrapPlant, planted};
 
 use super::super::audit::Verdict;
 use super::super::client::Client;
@@ -367,8 +373,13 @@ impl Mixed<'_, '_, '_> {
             let device = match warm {
                 Some((named, clock, coverage)) => {
                     set_clock(fresh.storage, &[Some(tick)]);
-                    warm_device(fresh.storage, fresh.buffers, media, named, clock, coverage)
-                        .expect("a warm relaunch's record names a checkpoint its attach admits")
+                    let attach =
+                        || warm_device(fresh.storage, fresh.buffers, media, named, clock, coverage);
+                    let device = match SUCCESSOR_PLANT.take() {
+                        Some(plant) => planted(plant, attach),
+                        None => attach(),
+                    };
+                    device.expect("a warm relaunch's record names a checkpoint its attach admits")
                 }
                 None => Device::over(fresh.storage, fresh.buffers, Rc::clone(media)),
             };
@@ -467,6 +478,11 @@ pub(super) fn loaded_over<R>(
         return Some(Err(outcome));
     }
     Some(Ok(open(&storage, &mut device)))
+}
+
+thread_local! {
+    /// The bootstrap plant the calling thread's next warm relaunch takes and arms around its successor's attach.
+    pub(super) static SUCCESSOR_PLANT: Cell<Option<BootstrapPlant>> = const { Cell::new(None) };
 }
 
 /// `PRIVATE_PAIR` keeps index routing reproducible across processes when `successor` is `None`.

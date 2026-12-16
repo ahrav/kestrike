@@ -11,7 +11,7 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Probed, Root, Slot, TileRefusal,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
     Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
@@ -1256,6 +1256,32 @@ fn a_whole_root_at_a_longer_layouts_slot_b_refuses_a_sealed_cold_reset_with_no_w
     }
 }
 
+/// `planted` arms its plant for its body and puts back the plant the thread held before, when the body returns and
+/// when it unwinds. The reissue probe arms its own plant the same way, so an outer plant stands again behind it.
+#[test]
+fn a_plant_scope_puts_back_the_thread_s_prior_plant_on_return_and_on_unwind() {
+    use super::super::volume_fixture::{BootstrapPlant, attach_probing, planted};
+    use super::PLANT;
+    let (outer, inner) = (
+        BootstrapPlant::InvalidAsUnread,
+        BootstrapPlant::InvalidAsOtherLayout,
+    );
+    assert_eq!(PLANT.get(), None);
+    planted(outer, || {
+        assert_eq!(PLANT.get(), Some(outer));
+        planted(inner, || assert_eq!(PLANT.get(), Some(inner)));
+        assert_eq!(PLANT.get(), Some(outer), "behind an inner scope");
+        let (storage, arena) = (plain(2), root_arena());
+        let probe = attach_probing(&storage, &arena, &media(MEDIA), session_at(1, 1), true);
+        assert!(probe.is_ok(), "the reissue probe attaches");
+        assert_eq!(PLANT.get(), Some(outer), "behind the reissue probe");
+    });
+    assert_eq!(PLANT.get(), None, "behind the outer scope");
+    let unwound = std::panic::catch_unwind(|| planted(outer, || panic!("the scope unwinds")));
+    assert!(unwound.is_err());
+    assert_eq!(PLANT.get(), None, "behind an unwound scope");
+}
+
 const ARBITRARY: u64 = 0x0725_B1A4_C0DE_5EED;
 
 #[test]
@@ -1764,15 +1790,14 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
         slot: Slot::B,
         version: 0x8003,
     };
-    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::B };
     let older = Undecodable::Foreign { version: 0x8003 };
     let other_role = Undecodable::Unsupported { version: 0x8003 };
     let probe = |valid: bool| {
-        if valid {
+        Some(if valid {
             valid_probe()
         } else {
             invalid_probe()
-        }
+        })
     };
     for (name, a, b) in [
         ("two valid roots", true, true),
@@ -1780,45 +1805,44 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
         ("two invalid slots", false, false),
     ] {
         let own = a || b;
-        let step = |candidate: Probed| scan_step(&(probe(a), probe(b)), candidate);
+        let step = |candidate| scan_step(&(probe(a), probe(b)), candidate);
         assert_eq!(step(invalid_probe()), None, "{name}: an invalid candidate");
-        assert_eq!(step(None), Some(unreadable), "{name}: an unread candidate");
         assert_eq!(
             step(valid_probe()),
             Some(MetadataOutcome::FormatMismatch),
             "{name}: a root that decodes at a candidate"
         );
         assert_eq!(
-            step(Some(Err(Undecodable::ForeignLayout))),
+            step(Err(Undecodable::ForeignLayout)),
             Some(MetadataOutcome::FormatMismatch),
             "{name}: a whole root of this version"
         );
         assert_eq!(
-            step(Some(Err(older))),
+            step(Err(older)),
             Some(if own { unsupported_at_b } else { foreign_at_b }),
             "{name}: a whole root of another version"
         );
         assert_eq!(
-            step(Some(Err(other_role))),
+            step(Err(other_role)),
             Some(unsupported_at_b),
             "{name}: a whole block of another version and another role"
         );
     }
 }
 
-fn valid_probe() -> Probed {
-    Some(Ok((
+fn valid_probe() -> Result<(FormatId, Root), Undecodable> {
+    Ok((
         FORMAT,
         Root::reset(
             3,
             crate::storage::TEST_CLOCK.encode(),
             crate::storage::TEST_FEED.encode(),
         ),
-    )))
+    ))
 }
 
-fn invalid_probe() -> Probed {
-    Some(Err(Undecodable::Invalid))
+fn invalid_probe() -> Result<(FormatId, Root), Undecodable> {
+    Err(Undecodable::Invalid)
 }
 
 #[test]

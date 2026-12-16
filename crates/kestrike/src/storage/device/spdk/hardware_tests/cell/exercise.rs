@@ -92,7 +92,8 @@ Required variables:
                              stop accepts control characters that are not white space in the state path
                              for recovery; other commands refuse them.
                              Commands other than stop refuse Unicode noncharacters in the state path, and
-                             start refuses one in any value that it passes to its unit.
+                             start refuses one, and a control character, in any value that it passes to
+                             its unit.
                              start opens the state directory once and, from its lifecycle lock on, reads
                              and writes its records in that directory, whatever the path names later.
                              It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
@@ -216,15 +217,25 @@ lock. Each exits 2, with no ledger and no pattern record added, while a start, a
 the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
 opened or locked for another reason, an open that would block included. check reads the ledger's absence again
 under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
+fails ahead of the link of the ledger's name, or at that link, check exits 2 and has added no ledger. Where it
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.
 start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
-directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
-standing identity record is a refused state directory, exit 2, and so is
+directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark
+cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped
+before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed
+verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's
+sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is
+for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
+While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
+device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the
+mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
+of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
+mark alone: a start that finds a bound volume and no identity record exits 2.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
