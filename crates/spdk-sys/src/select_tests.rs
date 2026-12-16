@@ -1676,7 +1676,8 @@ impl Warm {
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
             .env("PATH", &self.path)
             .env("SPDK_SYS_ARCHIVES", digest)
-            .env_remove("SPDK_SYS_BINDINGS_ONLY");
+            .env_remove("SPDK_SYS_BINDINGS_ONLY")
+            .env_remove("CARGO_BUILD_BUILD_DIR");
         if let Some(searched) = searched {
             let inherited = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
                 Ok(encoded) => encoded.split('\x1f').map(String::from).collect(),
@@ -1728,6 +1729,13 @@ impl Warm {
 }
 
 #[cfg(not(spdk_sys_asan))]
+fn inode(file: &Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let entry = std::fs::metadata(file).unwrap_or_else(|e| std::panic!("{}: {e}", file.display()));
+    (entry.dev(), entry.ino())
+}
+
+#[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_reruns_the_checks() {
     use std::os::unix::fs::MetadataExt;
@@ -1770,14 +1778,17 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
         );
     }
     warm.one_patch();
+    let plan = script.out.join("link-plan.txt");
+    let published = inode(&plan);
     let again = warm.cargo(&["build"], "measured", None);
     assert!(
         again.passed,
         "the same digest reruns no check:\n{}",
         again.stderr
     );
-    assert!(
-        !again.stderr.contains("Compiling spdk-sys"),
+    assert_eq!(
+        inode(&plan),
+        published,
         "the older archive reran the build script:\n{}",
         again.stderr
     );
@@ -1802,14 +1813,25 @@ fn a_list_of_metadata_directories_reruns_no_check_while_each_stands_unchanged() 
     let mut warm = Warm::new("metadata-list");
     let behind = warm.tree.0.join("pkgconfig-behind");
     std::fs::create_dir(&behind).unwrap();
-    warm.modules = std::env::join_paths([PathBuf::from(&warm.modules), behind]).unwrap();
-    warm.built();
+    warm.modules = std::env::join_paths([PathBuf::from(&warm.modules), behind.clone()]).unwrap();
+    let plan = warm.built().out.join("link-plan.txt");
+    let published = inode(&plan);
     let again = warm.cargo(&["build"], "measured", None);
     assert!(again.passed, "{}", again.stderr);
-    assert!(
-        !again.stderr.contains("Compiling spdk-sys"),
+    assert_eq!(
+        inode(&plan),
+        published,
         "a list of two metadata directories reran the build script:\n{}",
         again.stderr
+    );
+    std::fs::write(behind.join("added.pc"), "").unwrap();
+    let changed = warm.cargo(&["build"], "measured", None);
+    assert!(changed.passed, "{}", changed.stderr);
+    assert_ne!(
+        inode(&plan),
+        published,
+        "an entry added to the list's second directory reran no check:\n{}",
+        changed.stderr
     );
 }
 
@@ -1854,14 +1876,15 @@ fn a_refused_rerun_leaves_the_copies_and_the_plan_of_the_last_run_that_passed() 
     let copy = script.copy("libspdk_env_dpdk.a");
     let plan = script.out.join("link-plan.txt");
     let checked = (std::fs::read(&copy).unwrap(), std::fs::read(&plan).unwrap());
+    let published = (inode(&copy), inode(&plan));
     warm.one_patch();
     let refused = warm.cargo(&["build"], "measured-again", None);
     assert!(!refused.passed, "{}", refused.stderr);
     assert!(refused.stderr.contains(ONE_PATCH), "{}", refused.stderr);
     let left = (std::fs::read(&copy).unwrap(), std::fs::read(&plan).unwrap());
     assert!(
-        left == checked,
-        "the refused run changed {} or {}",
+        left == checked && (inode(&copy), inode(&plan)) == published,
+        "the refused run wrote {} or {}",
         copy.display(),
         plan.display()
     );
@@ -1880,6 +1903,29 @@ fn the_build_refuses_a_thin_archive_of_the_install_by_its_path() {
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn each_symbol_check_reads_the_staged_copy_of_its_archive() {
+    let mut warm = Warm::new("checked-copy");
+    let stub = warm.tree.0.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let log = warm.tree.0.join("nm-operands");
+    let body = std::format!(
+        "printf '%s\\n' \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec nm \"$@\"\n",
+        log.display()
+    );
+    executable(&stub, "nm", &body);
+    let behind = std::env::split_paths(&warm.path);
+    warm.path = std::env::join_paths(std::iter::once(stub).chain(behind)).unwrap();
+    let staged = warm.built().out.join("archives.staged");
+    let operands = std::fs::read_to_string(&log).unwrap();
+    let mut read: Vec<&Path> = operands.lines().map(Path::new).collect();
+    read.sort_unstable();
+    let checked = ["rte_bus_pci", "spdk_env_dpdk", "spdk_nvme"]
+        .map(|archive| staged.join(std::format!("libspdk_sys_checked_{archive}.a")));
+    assert_eq!(read, checked.each_ref().map(PathBuf::as_path), "{operands}");
 }
 
 #[cfg(not(spdk_sys_asan))]
