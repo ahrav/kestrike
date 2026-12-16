@@ -65,7 +65,7 @@ use crate::failover::records::ROOT_UNITS;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
-    PoolKind, ReservationLimits,
+    PoolKind, RefusalReason, ReservationLimits,
 };
 
 /// The name of the reading's report in the state directory.
@@ -159,9 +159,24 @@ fn fated(writes: &mut [Stated], number: &Value, fate: Fate) -> Option<()> {
     Some(())
 }
 
+/// `refusal` is the driver's refusal that the wrapper states by `name`, the reason's `Debug` form: `None` for
+/// a name no refusal of the driver has.
+pub(crate) fn refusal(name: &str) -> Option<RefusalReason> {
+    let reason = match name {
+        "QueueFull" => RefusalReason::QueueFull,
+        "InvalidRange" => RefusalReason::InvalidRange,
+        "DeviceGone" => RefusalReason::DeviceGone,
+        "NotVerified" => RefusalReason::NotVerified,
+        "Unsupported" => RefusalReason::Unsupported,
+        _ => return None,
+    };
+    Some(reason)
+}
+
 /// `lined` takes one whole line of the record behind its header into `writes`: `None` for a line that is no
 /// object of the record's table, for a write out of the tenure's numbering or of a range the device cannot
-/// take, for a `completed` line whose status is none of the device's or whose `ok` is not what that status
+/// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
+/// device's or whose `ok` is not what that status
 /// states for its write's length, and for a `completed` or `refused` line [`fated`] refuses.
 fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
     let object = line.as_object()?;
@@ -193,7 +208,8 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
         return Some(());
     }
     if keyed(&["refused", "reason"]) {
-        line["reason"].as_str()?;
+        // The wrapper states a refusal by the driver's own name for it.
+        refusal(line["reason"].as_str()?)?;
         return fated(writes, &line["refused"], Fate::Refused);
     }
     if keyed(&["completed", "status", "ok"]) {

@@ -34,8 +34,8 @@ use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Prebind, READING, Report, Road, Settled,
-    Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, replayed, standing, taken,
-    timed,
+    Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, refusal, replayed,
+    standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::ROOT_UNITS;
@@ -262,6 +262,43 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
             ],
         ),
         (
+            "a status below the device's field",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "nvme": -1 }, "ok": false }),
+            ],
+        ),
+        (
+            "a kernel result past its field",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "kernel": 1_u64 << 31 }, "ok": false }),
+            ],
+        ),
+        (
+            "a kernel result below its field",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "kernel": -(1_i64 << 31) - 1 }, "ok": false }),
+            ],
+        ),
+        (
+            "a refusal by no name of the driver's",
+            vec![stated.clone(), json!({ "refused": 0, "reason": "Full" })],
+        ),
+        (
+            "a read off a unit",
+            vec![json!({ "read": { "start": 512, "len": PIECE } })],
+        ),
+        (
+            "a read of a length off a sector",
+            vec![json!({ "read": { "start": 0, "len": 100 } })],
+        ),
+        (
+            "a read of a length past the device's field",
+            vec![json!({ "read": { "start": 0, "len": 1_u64 << 32 } })],
+        ),
+        (
             "a read of no range",
             vec![json!({ "read": { "start": 0 } })],
         ),
@@ -285,11 +322,32 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     let mut unparsed = record(&whole);
     unparsed.extend_from_slice(b"no line\n");
     assert!(replayed(&unparsed).unwrap_err().contains("line 4"));
-    // A whole line that is not the one text of its value is no line of the record: a member stated twice, and
-    // a space the wrapper does not write.
+    // The reader knows each refusal of the driver by the name the wrapper states it by.
+    let next = |reason| match reason {
+        RefusalReason::QueueFull => RefusalReason::InvalidRange,
+        RefusalReason::InvalidRange => RefusalReason::DeviceGone,
+        RefusalReason::DeviceGone => RefusalReason::NotVerified,
+        RefusalReason::NotVerified => RefusalReason::Unsupported,
+        RefusalReason::Unsupported => RefusalReason::QueueFull,
+    };
+    let mut reason = RefusalReason::QueueFull;
+    for _ in 0..5 {
+        assert_eq!(refusal(&format!("{reason:?}")), Some(reason));
+        reason = next(reason);
+    }
+    assert_eq!(reason, RefusalReason::QueueFull, "every refusal once");
+    // A whole line that is not the one text of its value is no line of the record: a member stated twice, in
+    // the line's object or in an object inside it, and a space the wrapper does not write.
+    let twice = format!("{}\n", write(1, UNIT, &piece(8)));
+    let twice = twice.replacen("\"start\":", "\"start\":4096,\"start\":", 1);
+    assert_eq!(twice.matches("\"start\":").count(), 2, "{twice}");
     for respelled in [
         "{\"completed\":0,\"completed\":0,\"ok\":true,\"status\":{\"nvme\":0}}\n",
         "{\"completed\": 0,\"ok\":true,\"status\":{\"nvme\":0}}\n",
+        "{\"completed\":0,\"ok\":true,\"ok\":true,\"status\":{\"nvme\":0}}\n",
+        "{\"completed\":0,\"ok\":true,\"status\":{\"nvme\":0,\"nvme\":0}}\n",
+        "{\"read\":{\"len\":4096,\"start\":0,\"start\":0}}\n",
+        twice.as_str(),
     ] {
         let mut bytes = record(std::slice::from_ref(&stated));
         bytes.extend_from_slice(respelled.as_bytes());
