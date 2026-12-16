@@ -66,7 +66,9 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/lane_quarantine/host.rs", "defaulted"),
     ("src/tools/lane_supervise/supervise.rs", "launched"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
+    ("src/tools/native_install/cleared.rs", "cleared"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
+    ("src/tools/reach_measure/hold.rs", "held"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
     ("src/tools/weaken_orderings/run.rs", "differs"),
     ("src/tools/weaken_orderings/run.rs", "run"),
@@ -101,6 +103,10 @@ const MAKERS: &[(&str, &str)] = &[
     (
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
+    ),
+    (
+        "src/restart/mod.rs",
+        "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
     ),
     (
         "src/restart/mod.rs",

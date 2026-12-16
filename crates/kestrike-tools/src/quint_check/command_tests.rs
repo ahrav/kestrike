@@ -163,21 +163,41 @@ fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
 
-fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
-    let scratch = Scratch::new("quint-command");
-    let top = Scratch::new("quint-command-top");
-    private_dir(&scratch.0.join("bin"));
-    for (path, standin) in object(member(row, "standins")).iter() {
-        let standin = text(standin).replace("{scratch}", &shell_word(&scratch.0));
-        script(&scratch.0.join(path.to_str().unwrap()), &standin);
+/// `placed` writes only after [`paths::plain`] accepts every `standins` and `entries` key of `row`.
+///
+/// # Errors
+///
+/// `placed` reports the first key that [`paths::plain`] rejects, checking `standins` before
+/// `entries`. `scratch` is unchanged.
+fn placed(scratch: &Path, row: &Value) -> Result<(), String> {
+    let standins = object(member(row, "standins"));
+    let entries = object(member(row, "entries"));
+    for (kind, keys) in [("stand-in", standins), ("entry", entries)] {
+        for (key, _) in keys.iter() {
+            paths::plain(Path::new(key.to_str().unwrap()))
+                .map_err(|outside| format!("{kind} key {outside}"))?;
+        }
     }
-    for (path, entry) in object(member(row, "entries")).iter() {
-        let path = scratch.0.join(path.to_str().unwrap());
+    private_dir(&scratch.join("bin"));
+    for (path, standin) in standins.iter() {
+        let standin = text(standin).replace("{scratch}", &shell_word(scratch));
+        script(&scratch.join(path.to_str().unwrap()), &standin);
+    }
+    for (path, entry) in entries.iter() {
+        let path = scratch.join(path.to_str().unwrap());
         match entry {
             Value::Null => private_dir(&path),
             entry => fs::write(&path, text(entry)).unwrap(),
         }
     }
+    Ok(())
+}
+
+fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
+    let scratch = Scratch::new("quint-command");
+    let top = Scratch::new("quint-command-top");
+    placed(&scratch.0, row)
+        .unwrap_or_else(|refusal| panic!("{}: {refusal}", text(member(row, "name"))));
     private_dir(&top.0.join("quint"));
     let mut model = String::new();
     if let Value::Array(names) = member(row, "cases") {
@@ -284,13 +304,13 @@ fn masked(ran: &Ran, bytes: &[u8]) -> String {
         .into_owned()
 }
 
-fn tree(ran: &Ran) -> Vec<String> {
+fn tree(scratch: &Path) -> Vec<String> {
     let mut listed = Vec::new();
-    let mut pending = vec![ran.scratch.0.clone()];
+    let mut pending = vec![scratch.to_owned()];
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();
-            let relative = path.strip_prefix(&ran.scratch.0).unwrap().to_str().unwrap();
+            let relative = path.strip_prefix(scratch).unwrap().to_str().unwrap();
             let relative = RANDOM.replace_all(relative, "kestrike-quint-{random}");
             if fs::symlink_metadata(&path).unwrap().is_dir() {
                 listed.push(format!("{relative}/"));
@@ -376,7 +396,7 @@ fn holds(name: &str) -> Ran {
         assert_eq!(stderr, recorded, "{name}: standard error");
     }
     assert_eq!(
-        tree(&ran),
+        tree(&ran.scratch.0),
         texts(member(row, "tree")),
         "{name}: the scratch listing"
     );
@@ -931,7 +951,7 @@ fn a_failing_git_ends_with_exit_1_and_no_record_where_the_script_left_the_revisi
         .into_iter()
         .filter(|entry| entry != "out/results.json")
         .collect();
-    assert_eq!(tree(&ran), listed);
+    assert_eq!(tree(&ran.scratch.0), listed);
     let top = paths::resolve(&ran.top.0).unwrap();
     let stderr = String::from_utf8(ran.stderr.clone()).expect("the run writes UTF-8");
     assert_eq!(
@@ -1119,16 +1139,62 @@ fn the_date_is_the_clock_s_utc_reading_with_its_microseconds_floored() {
     assert_eq!(isoformat(last).ok().unwrap(), "9999-12-31T23:59:59+00:00");
 }
 
-fn with_standin(path: &str, standin: &str) -> Value {
-    let mut row = row("the-record-names-no-run").clone();
+fn keyed(row: &Value, of: &str, key: &str, value: Value) -> Value {
+    let mut row = row.clone();
     let Value::Object(fields) = &mut row else {
         panic!("a row is an object")
     };
-    let Some(Value::Object(standins)) = fields.get_mut("standins") else {
-        panic!("a row holds its stand-ins")
+    let Some(Value::Object(keys)) = fields.get_mut(of) else {
+        panic!("a row holds {of}")
     };
-    standins.insert(path, Value::String(Text::from(standin)));
+    keys.insert(key, value);
     row
+}
+
+fn with_standin(path: &str, standin: &str) -> Value {
+    let standin = Value::String(Text::from(standin));
+    keyed(row("the-record-names-no-run"), "standins", path, standin)
+}
+
+#[test]
+fn a_recorded_key_that_leaves_the_scratch_directory_is_refused_before_a_file_is_written() {
+    let recorded = row("an-output-directory-that-exists");
+    let parent = Scratch::new("quint-command-refused");
+    let scratch = parent.0.join("scratch");
+    private_dir(&scratch);
+    let escaped = parent.0.join("escaped");
+    let absolute = escaped.to_str().unwrap();
+    let members = [
+        ("standins", "stand-in", Value::String("#!/bin/sh\n".into())),
+        ("entries", "entry", Value::String("kept\n".into())),
+        ("entries", "entry", Value::Null),
+    ];
+    for (of, kind, value) in members {
+        for (key, reason) in [
+            (absolute, "is absolute"),
+            ("../escaped", "holds a .. component"),
+        ] {
+            let found = placed(&scratch, &keyed(recorded, of, key, value.clone()));
+            assert_eq!(
+                (found, tree(&parent.0)),
+                (
+                    Err(format!("{kind} key {key} {reason}")),
+                    vec!["scratch/".to_owned()]
+                )
+            );
+        }
+    }
+    assert_eq!(placed(&scratch, recorded), Ok(()));
+    let written = [
+        "scratch/",
+        "scratch/bin/",
+        "scratch/bin/git",
+        "scratch/bin/java",
+        "scratch/out/",
+        "scratch/out/kept",
+        "scratch/quint",
+    ];
+    assert_eq!(tree(&parent.0), written);
 }
 
 fn sleeper(path: &str, seconds: u32) -> Value {
@@ -1751,6 +1817,54 @@ fn the_source_the_output_and_the_quint_path_are_resolved() {
     }
 }
 
+/// A dangling symlink occupies an ancestor of `--output`, so `mkdir` returns `EEXIST` for the
+/// symlink's path.
+#[test]
+fn an_output_parent_that_cannot_be_made_is_named_and_stays_as_it_was() {
+    let row = row("the-record-names-no-run");
+    for below in ["out", "gap/out"] {
+        let (scratch, top, model) = laid_out(row);
+        let dangling = scratch.0.join("dangling");
+        symlink(scratch.0.join("gone"), &dangling).unwrap();
+        let args = [
+            OsString::from("--quint"),
+            scratch.0.join("quint").into_os_string(),
+            OsString::from("--output"),
+            dangling.join(below).into_os_string(),
+        ];
+        let environ = environ_of(row, &scratch);
+        let interrupt = Interrupt::new();
+        let setting = Setting {
+            dispatch: &MADE_DISPATCH,
+            environ: &environ,
+            bound: START_BOUND,
+            now: reading,
+            interrupt: &interrupt,
+        };
+        let calls = RefCell::new(Vec::new());
+        let mut run = made_run(object(member(row, "ends")), &model, &calls);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
+        let refusal = format!(
+            "quint-check: {}: File exists (os error 17)\n",
+            dangling.display()
+        );
+        assert_eq!(
+            (exit, String::from_utf8(err).unwrap()),
+            (1, refusal),
+            "{below}"
+        );
+        assert!(out.is_empty(), "{below}: no evidence line");
+        assert!(calls.borrow().is_empty(), "{below}: no case ran");
+        assert_eq!(
+            fs::read_link(&dangling).unwrap(),
+            scratch.0.join("gone"),
+            "{below}"
+        );
+        assert!(!scratch.0.join("gone").exists(), "{below}");
+    }
+}
+
 fn root_taken(roots: &[(&str, &str)], made: &[&str]) -> PathBuf {
     let scratch = Scratch::new("quint-command-roots");
     for name in made {
@@ -1779,6 +1893,28 @@ fn the_named_roots_are_tried_in_their_order_with_dot_dot_read_by_its_text() {
     assert_eq!(root_taken(&all[1..], &["c"]), Path::new("c"));
     let behind_absent = [("TMPDIR", "missing/../a"), ("TEMP", "b")];
     assert_eq!(root_taken(&behind_absent, &["a", "b"]), Path::new("a"));
+}
+
+#[test]
+fn an_unmade_scratch_names_the_parent_that_ended_the_search_or_lists_each_refused_parent() {
+    let sentence = |untaken: Untaken| match unmade(untaken) {
+        Stop::Failed(sentence) => sentence.to_string(),
+        _ => panic!("an unmade scratch fails the run"),
+    };
+    let first = || PathBuf::from("/first");
+    let drawn = Untaken::Random {
+        parent: first(),
+        error: io::Error::from_raw_os_error(libc::EIO),
+    };
+    assert_eq!(sentence(drawn), "/first: Input/output error (os error 5)");
+    assert_eq!(
+        sentence(Untaken::Exhausted { parent: first() }),
+        "/first: no usable temporary directory name found"
+    );
+    assert_eq!(
+        sentence(Untaken::Refused(vec![first(), PathBuf::from("/second")])),
+        "No usable temporary directory found in ['/first', '/second']"
+    );
 }
 
 fn sleeping() -> Child {

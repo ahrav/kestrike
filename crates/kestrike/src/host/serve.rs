@@ -8,6 +8,9 @@
 //!   fencing covers every FILL and INVALIDATE the tenure admits.
 //! - ONE-ATTACH: an incarnation attaches its volume once and reaches `Live` only through the bootstrap of that
 //!   attach.
+//! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver and the table
+//!   depth before [`Volume::attach`]. A refusal yields [`Exit::Fault`] and returns the driver in
+//!   [`Custody::Driver`].
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -70,10 +73,12 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
 };
+use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, MetadataOutcome, PhysicalClock,
-    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, LoadCause, LoadRefusal,
+    MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
+    RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -183,6 +188,16 @@ pub struct Handover<'w> {
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
+    /// When a clock refusal holds bring-up during a warm load, [`bring_up`] offers `sink` the following
+    /// line-feed-terminated record:
+    ///
+    /// ```text
+    /// line=held-load shard=<s> volume=<id> generation=<g> owner=<host> attempts=<E> pid=<pid> incarnation=<n> refusal=<LoadRefusal> cause=Clock reason=<class> sub_reason=<sub-reason>
+    /// ```
+    ///
+    /// Before hand-over, on its own thread, [`bring_up`] offers the entire record to `sink` in a single `write` call,
+    /// so a short write emits only a prefix of the record. The caller supplies a nonblocking sink.
+    pub sink: &'w mut dyn std::io::Write,
 }
 
 /// The private field of `Keeper` confines calls of [`Owner::warm_read`] to this module.
@@ -256,9 +271,10 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///
 /// # Errors
 ///
-/// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when [`Volume::attach`], the
-/// facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A refused attach and an
-/// issued facade return the driver and leave the storage's facade and attach untouched.
+/// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when `HostGate::admit`,
+/// [`Volume::attach`], the facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A
+/// refused shape, a refused attach and an issued facade return the driver and leave the storage's facade and
+/// attach untouched.
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -270,7 +286,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
-/// HELD-LOAD status if all `held.tries` hand-over attempts fail.
+/// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
+/// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
+/// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
@@ -335,6 +353,15 @@ where
     }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
+    if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
+        (&unbrought.exit, &unbrought.custody)
+        && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
+    {
+        let line = clock_line(&held, *target, refusal, reason);
+        // A single `write` call limits the sink to one attempt even if it reports `Interrupted`. Dropping the
+        // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
+        let _ = contain(|| drop(held.sink.write(line.as_bytes())));
+    }
     let last = held_load_status(
         (&held.holder, held.shard, held.run),
         (&unbrought.exit, load),
@@ -583,8 +610,7 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 pub const SINGLE_REACH_FOREIGN: &str =
     "serve: a single-reach tenure found a foreign format and requests no flip";
 
-/// The bring-up's steps before the owner's first poll: the attach over the tenure's arena, the facade and its
-/// registration, the owner's start and the coverage fencing's install. Returns the owner unpolled; [`turn_up`]
+/// Returns the owner unpolled; [`turn_up`]
 /// judges an end short of `Live` by the `(g, owner, E)` of the owner's tenure. A storage whose facade is already
 /// issued refuses before the attach, and a refused attach leaves the storage's facade unissued.
 ///
@@ -624,7 +650,7 @@ where
 ///
 /// As [`start_up`].
 pub(crate) fn start_up_with_nonce<'s, 'a, 'm, P, D, T>(
-    _gate: &HostGate,
+    gate: &HostGate,
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
@@ -669,6 +695,12 @@ where
     if storage.is_issued() {
         return Err(fault(
             "storage: the facade is already issued".to_owned(),
+            Custody::Driver { disk, transport },
+        ));
+    }
+    if let Err(refused) = gate.admit(storage, arena, &disk, depth) {
+        return Err(fault(
+            format!("attach shape: {refused:?}"),
             Custody::Driver { disk, transport },
         ));
     }
@@ -1063,6 +1095,25 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     line
 }
 
+/// `clock_line` formats a held bring-up's clock refusal according to the [`Handover::sink`] record format.
+#[cold]
+fn clock_line(
+    held: &Handover<'_>,
+    tenure: Target,
+    refusal: LoadRefusal,
+    reason: ClockReason,
+) -> String {
+    let (pid, incarnation) = (held.run.0, held.run.1.get());
+    let (shard, volume) = (held.shard.get(), held.holder.volume.as_str());
+    let (generation, owner, attempts) =
+        (tenure.generation.get(), tenure.owner.get(), tenure.attempts);
+    let cause = LoadCause::Clock;
+    format!(
+        "line=held-load shard={shard} volume={volume} generation={generation} owner={owner} attempts={attempts} \
+         pid={pid} incarnation={incarnation} refusal={refusal:?} cause={cause:?} {reason}\n"
+    )
+}
+
 /// Holds a process with no tenure while it parks in `waiting`: the role the records name for this host when the
 /// park begins, which is `Restart` after a tenure or an acknowledged bump or takeover of this host, `Fresh` after a
 /// fresh refusal before its bump, and `Retired` for a retired volume. Once per view period it calls `period`, which
@@ -1130,6 +1181,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
     }
 }
 
+#[cfg(test)]
+#[path = "serve_clock_line_tests.rs"]
+mod clock_line_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;

@@ -1627,12 +1627,14 @@ impl Exchange for TableExchange {
 /// The production class maps each error code the store qualification recorded to its outcome, bare or after a `#`
 /// namespace, and every other code and a transport failure to unknown. It makes one exchange call per request, the
 /// write it was given under the key's text, a create of an empty value included, and no read for a write.
+/// It maps [`Fault::Unsent`] to `NotCommitted` with [`Refusal::Unsent`].
 #[test]
 fn dynamo_classifies_recorded_errors() {
     let committed = Version::new(5).unwrap();
     let mut replies = vec![
         (Ok(committed), Outcome::Committed(committed)),
         (Err(Fault::Transport), Outcome::Unknown),
+        (Err(Fault::Unsent), Outcome::NotCommitted(Refusal::Unsent)),
     ];
     for (code, refusal) in DYNAMO_RECORDED {
         for form in dynamo_forms(code) {
@@ -1757,10 +1759,14 @@ fn dynamo_create(client: &mut OverDynamo) -> Result<Version, StoreError> {
 /// it held, and the client still reads the record it created. With no fault the same create commits at the first
 /// version and the same bump at the second, each in one write call, and each raises both watermarks: the client's
 /// shard mark then holds the committed version with the committed record's `(g, E)`.
+/// Under [`Fault::Unsent`] both writes return [`StoreError::Refused`] with [`Refusal::Unsent`].
 #[test]
 fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
     let key = Key::Shard(shard());
-    let mut replies = vec![(Fault::Transport, StoreError::Unknown)];
+    let mut replies = vec![
+        (Fault::Transport, StoreError::Unknown),
+        (Fault::Unsent, StoreError::Refused(Refusal::Unsent)),
+    ];
     for code in DYNAMO_OTHERS {
         for form in dynamo_forms(code) {
             replies.push((Fault::Error(form), StoreError::Unknown));
@@ -1909,20 +1915,36 @@ fn watermark_round_trips_through_its_file_log() {
     );
 
     let directory = fresh_directory("watermark");
-    for path in [
-        directory.join("mark.tmp"),
-        directory.join(".tmp"),
-        PathBuf::new(),
-        directory.join(".."),
-    ] {
-        assert_eq!(
-            FileLog::new(path.clone())
-                .map(|_| ())
-                .map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidInput),
-            "{path:?}: a log never takes another log's staging name"
-        );
-    }
+    let refused = [
+        ("mark.tmp", true),
+        ("mark.TMP", true),
+        ("mark.Tmp", true),
+        (".tmp", true),
+        ("mark.t\u{ad}mp", true),
+        ("mark.tmp\u{200b}", true),
+        ("mark.tmp.", true),
+        ("", false),
+        ("..", false),
+        ("mark/", false),
+        ("mark/.", false),
+    ];
+    let seen = refused.map(|(name, _)| {
+        let path = match name {
+            "" => PathBuf::new(),
+            name => directory.join(name),
+        };
+        let log = FileLog::new(path).map(|_| ()).map_err(|error| {
+            let text = error.to_string();
+            let named = text.contains(&format!("{name:?}")) && text.contains("\".tmp\"");
+            (error.kind(), named)
+        });
+        (name, log)
+    });
+    assert_eq!(
+        seen,
+        refused.map(|(name, staging)| (name, Err((std::io::ErrorKind::InvalidInput, staging)))),
+        "(the path's last name, (the refusal, the error names the staging name and the suffix))"
+    );
     for name in ["mark", "mark.next"] {
         let mut log = FileLog::new(directory.join(name)).unwrap();
         assert_eq!(
@@ -1946,6 +1968,54 @@ fn watermark_round_trips_through_its_file_log() {
         Err(std::io::ErrorKind::InvalidData)
     );
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
+    use super::store::{FileLog, Watermark, WatermarkLog};
+
+    let directory = fresh_directory("watermark-long");
+    let limit = libc::PATH_MAX as usize;
+    let room = |parent: &std::path::Path| limit.saturating_sub(parent.as_os_str().len() + 1);
+    let mut parent = directory.clone();
+    while room(&parent) > 250 {
+        parent.push("d".repeat(200));
+    }
+    std::fs::create_dir_all(&parent).unwrap();
+    let of = |bytes: usize| parent.join("w".repeat(bytes - (limit - room(&parent))));
+    let (longest, past) = (of(limit - 1), of(limit));
+    let mark = Watermark::default();
+
+    let mut log = FileLog::new(longest.clone()).unwrap();
+    let recorded = log.record(&mark).map_err(|error| error.kind());
+    let loaded = log.load().map_err(|error| error.kind());
+    let reloaded = log.reload().map_err(|error| error.kind());
+    let refused = FileLog::new(past.clone())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let written = crate::bind::Mappings::write_kept(&past, &mark.encode())
+        .map(drop)
+        .map_err(|error| error.kind());
+    let opened = std::fs::File::open(&past)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    assert_eq!(
+        (longest.as_os_str().len(), recorded, loaded, reloaded),
+        (limit - 1, Ok(()), Ok(mark.clone()), Ok(mark)),
+        "(the bytes of the longest path, its record, its load, its reload)"
+    );
+    assert_eq!(
+        (past.as_os_str().len(), refused, written, opened),
+        (
+            limit,
+            Err(std::io::ErrorKind::InvalidInput),
+            Ok(()),
+            Err(Some(libc::ENAMETOOLONG))
+        ),
+        "(the bytes of the path one byte longer, a log at it, the record writer at it, an open of it)"
+    );
 }
 
 /// The file log raises a mark by rewriting its slot in place: across a fence of every page and repeated proofs the
@@ -4165,6 +4235,7 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
                 Ok(Watermark::default())
             }
         };
+        let displaced = std::fs::read(&aside).unwrap();
         let raised = owner.bump(&read).map(|_| ());
         if raised != Err(StoreError::Log) {
             unreported.push((case, raised, load()));
@@ -4174,6 +4245,11 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
         }
         withdrawn(&mut owner);
         assert_eq!(load(), survivor, "{case}: the path holds none of the raise");
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            displaced,
+            "{case}: the file under the other name holds none of the raise"
+        );
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(&aside).unwrap();
     }

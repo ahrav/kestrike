@@ -1,5 +1,9 @@
 //! The off-volume store: the record keys, the conditional writes a store class offers, and the one client every
 //! store access goes through.
+//!
+//! - UNKNOWN-MAY-COMMIT: [`Outcome::Unknown`] and [`StoreError::Unknown`] mean that the write may have committed.
+//!   The production class returns them only when a request byte of the write may have reached the service.
+//!   The class returns [`Refusal::Unsent`] when the call ends before sending the write's first request byte.
 
 mod client;
 pub mod contract;
@@ -27,4 +31,5 @@ pub use contract::{ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, Unavailable, 
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]
 pub(crate) use watermark::LOAD_LIMIT;
+pub(crate) use watermark::Linked;
 pub use watermark::{FileLog, Regression, Watermark, WatermarkLog};
