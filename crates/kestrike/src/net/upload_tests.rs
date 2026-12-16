@@ -221,7 +221,7 @@ fn puts_beyond_the_request_slots_are_refused() {
 }
 
 #[test]
-fn a_source_refusal_returns_every_acquired_buffer() {
+fn each_sources_refusal_names_its_reason_and_holds_no_buffer() {
     let shared = arena(8);
     let taken = shared.acquire(PoolKind::ReadResponse).unwrap();
     let mut budget = EngineBudget::new(1 << 20);

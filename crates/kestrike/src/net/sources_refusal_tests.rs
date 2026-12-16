@@ -1,16 +1,22 @@
 //! A refused `memory::sources` call, the caller's budget and the pool's buffers.
 //!
 //! `memory::sources(arena, count, budget)` acquires `count` read-response buffers from
-//! the client's own arena, each at least 8,192 bytes, charging a budget copy written back on success;
-//! any refusal drops every acquired handle.
+//! the client's own arena, each at least 8,192 bytes, charging a budget copy written back on success.
+//! A refusal of `sources` comes ahead of its first acquire or at it, with no handle acquired, so a refused
+//! call holds no buffer. The first test here holds that for a short pool and for a short budget, which are
+//! refused ahead of the first acquire. For a refusal at the first acquire,
+//! `net::memory_tests::a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width` holds it: the
+//! case claims the kind, the arena refuses that acquire, and a later call of the case takes every buffer
+//! of the pool.
 //!
 //! The scenario's arena holds eight read-response buffers. The first test holds one of them and asks
 //! `sources` for eight: the call finds seven free buffers for eight slots and refuses `Exhausted` before
-//! it takes one, so the pool's high-water mark of buffers off its free stack stays at the one held. The
-//! caller's budget, which already carries an earlier charge, reads as it did before the
-//! call, and the pool's free count is still seven. A budget one byte short of the slots refuses
-//! `Budget` in the same state, with that budget unchanged and no buffer taken. The second test runs the
-//! same steps and then releases the held buffer: the call returns eight slots, the budget grew by eight
+//! it takes one or allocates. The caller's budget, which already carries an earlier charge, reads as it
+//! did before the call, and the pool's free count is still seven. A second budget, whose limit holds the
+//! slots and whose room behind its own earlier charge is one byte short of them, refuses `Budget` in the
+//! same state, with that budget unchanged and no buffer taken: behind both refusals the pool's
+//! high-water mark of buffers off its free stack still reads the one held. The second test runs the same
+//! steps and then releases the held buffer: the call returns eight slots, the budget grew by eight
 //! slots' bytes and nothing else, and the slots hold every buffer of the pool until they drop.
 //!
 //! Each test gathers what it saw while the arena lives, lets the buffers and the arena go, and asserts
@@ -25,10 +31,10 @@ use super::upload::SourceSlot;
 
 /// Read-response buffers in the scenario's arena, and the count each call asks for.
 const BUFFERS: u32 = 8;
-/// The budget's limit, far above every charge of the scenario.
+/// The first budget's limit, far above every charge of the scenario.
 const LIMIT: usize = 1 << 20;
-/// Bytes charged to the budget before the first call, so an unchanged budget differs from an empty
-/// one.
+/// Bytes charged to each budget before its first call, so an unchanged budget differs from an empty
+/// one and the short budget's room differs from its limit.
 const EARLIER: usize = 4096;
 
 /// The bytes `sources` charges for `BUFFERS` slots.
@@ -54,11 +60,15 @@ struct Seen {
     before: (usize, u32),
     /// The call for every buffer of the pool while one is held.
     exhausted: Call,
-    /// The most buffers off the pool's free stack at once, read behind that call.
-    off_stack: u32,
-    /// The call under a budget one byte short of the slots, in the same state; its `used` is that
-    /// short budget's.
+    /// The thread's allocation calls across that call.
+    allocated: usize,
+    /// The short budget's limit and used bytes before its call.
+    tight: (usize, usize),
+    /// The call under that budget, whose limit holds the slots and whose room behind `EARLIER` bytes
+    /// is one byte short of them, in the same state; its `used` is that short budget's.
     short: Call,
+    /// The most buffers off the pool's free stack at once, read behind both refused calls.
+    off_stack: u32,
     /// The call after the held buffer was released, when the run releases it.
     released: Option<Call>,
     /// The pool's free count once every slot and buffer of the run was dropped.
@@ -66,8 +76,9 @@ struct Seen {
 }
 
 /// Holds one read-response buffer of an arena of `BUFFERS`, calls `sources` for all of them under a
-/// budget that carries `EARLIER` bytes, then under a short budget; with `release` it drops the held
-/// buffer and calls once more.
+/// budget that carries `EARLIER` bytes, then under a second budget that carries `EARLIER` bytes and has
+/// one byte less room left than the slots take; with `release` it drops the held buffer and calls once
+/// more.
 fn run(release: bool) -> Seen {
     let shared = arena(BUFFERS);
     let free = || shared.report(PoolKind::ReadResponse).free;
@@ -88,10 +99,14 @@ fn run(release: bool) -> Seen {
             free: free(),
         }
     };
+    let quiet = crate::instrument::allocations();
     let exhausted = call(&mut budget);
-    let off_stack = shared.report(PoolKind::ReadResponse).held_high_water;
-    let mut short = EngineBudget::new(slots_bytes() - 1);
+    let allocated = crate::instrument::allocations() - quiet;
+    let mut short = EngineBudget::new(EARLIER + slots_bytes() - 1);
+    short.charge(EARLIER).ok();
+    let tight = (short.limit(), short.used());
     let short = call(&mut short);
+    let off_stack = shared.report(PoolKind::ReadResponse).held_high_water;
     let released = if release {
         drop(held.take());
         Some(call(&mut budget))
@@ -105,16 +120,19 @@ fn run(release: bool) -> Seen {
         pool,
         before,
         exhausted,
-        off_stack,
+        allocated,
+        tight,
         short,
+        off_stack,
         released,
         after,
     }
 }
 
 /// A call that finds the pool one buffer short refuses `Exhausted` from the pool's count, before a
-/// buffer leaves the free stack, and leaves the caller's budget as it was. A budget too small for the
-/// slots refuses `Budget`, unchanged, with no buffer taken.
+/// buffer leaves the free stack and before it allocates, and leaves the caller's budget as it was. A
+/// budget whose limit holds the slots and whose remaining room does not refuses `Budget`, unchanged,
+/// with no buffer taken at any moment of the call.
 #[test]
 fn a_refused_sources_call_leaves_the_budget_and_takes_no_buffer() {
     let seen = run(false);
@@ -134,16 +152,23 @@ fn a_refused_sources_call_leaves_the_budget_and_takes_no_buffer() {
          they were before the call: {seen:?}"
     );
     assert_eq!(
-        seen.off_stack, 1,
-        "the refusal takes no buffer: only the held one ever left the stack: {seen:?}"
+        (seen.off_stack, seen.allocated),
+        (1, 0),
+        "neither refusal takes a buffer, so only the held one ever left the stack, and the \
+         short pool's refusal allocates nothing: {seen:?}"
+    );
+    assert!(
+        seen.tight.0 >= slots_bytes() && seen.tight.0 - seen.tight.1 == slots_bytes() - 1,
+        "premise: the short budget's limit holds the slots and its room is one byte short of \
+         them: {seen:?}"
     );
     assert!(
         matches!(seen.short.outcome, Err(SourcesError::Budget(_))),
-        "a budget one byte short of the slots refuses `Budget`: {seen:?}"
+        "a budget with one byte less room than the slots take refuses `Budget`: {seen:?}"
     );
     assert_eq!(
         (seen.short.used, seen.short.free),
-        (0, BUFFERS - 1),
+        (EARLIER, BUFFERS - 1),
         "a `Budget` refusal charges nothing and takes no buffer: {seen:?}"
     );
     assert_eq!(seen.after, BUFFERS - 1, "the test still holds one buffer");

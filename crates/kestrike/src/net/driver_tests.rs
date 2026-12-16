@@ -971,6 +971,69 @@ fn negative_control_any_invalidated_acknowledging_the_oldest_invalidate() {
     the_named_invalidate_alone_is_acknowledged(0);
 }
 
+/// An INVALIDATED that names a pending invalidate's request field with another interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, the owner answers the second, of a narrower interval, and the plant gives that INVALIDATED the first one's request field.
+#[test]
+fn an_invalidated_of_another_interval_acknowledges_nothing() {
+    let _planted = plant(Plant::OldestAcknowledged);
+    scene(0x1A8, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::Invalidate), Effect::Drop).window(0, 1);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let lost = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
+        let narrower = scene.submit(key(1), Request::Invalidate { low: 0, high: 5 }, &[], 20_000);
+        let outcomes = [lost, narrower].map(|id| scene.end(id, 300).outcome);
+        assert_eq!(
+            outcomes,
+            [Outcome::Expired; 2],
+            "an INVALIDATED of another interval acknowledged an invalidate"
+        );
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 1, "the INVALIDATED that named no invalidate");
+        scene.drain();
+    });
+}
+
+/// An INVALIDATED the engine accepted ahead of the READY that replaced its session, in one poll, still acknowledges its invalidate: the engine admits it under the session that stands at its frame. The link delivers the INVALIDATED two turns late, into the round whose poll takes the replacing READY. The invalidate ends `Acknowledged` in the turn that counts the new generation, and no result is dropped.
+#[test]
+fn an_invalidated_ahead_of_the_replacing_ready_in_one_poll_still_acknowledges() {
+    scene(0x2A7, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(2));
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
+        scene.round();
+        let now = scene.now();
+        scene.counted(|driver| driver.lose_session(now));
+        let before = scene.driver.session_generation();
+        for _ in 0..10 {
+            if scene.driver.session_generation() != before {
+                break;
+            }
+            let earlier = scene.take(id);
+            assert_eq!(
+                earlier,
+                Taken::Pending,
+                "the INVALIDATED is still on the link"
+            );
+            scene.round();
+        }
+        assert_eq!(scene.driver.session_generation(), before + 1);
+        let Taken::Done(terminal) = scene.take(id) else {
+            panic!("the turn of the new generation ends the invalidate");
+        };
+        assert_eq!(
+            (terminal.outcome, terminal.endpoint, terminal.decided_us),
+            (Outcome::Acknowledged, Some(0), scene.now() - ROUND_US),
+            "an INVALIDATED accepted under its session was read as failed"
+        );
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 0, "the acknowledgment is no late result");
+        scene.drain();
+    });
+}
+
 /// A result behind a terminal is dropped and counted. A put and an invalidate are each submitted with a deadline at the time of the round whose poll brings the owner's result: that round's step ends the operation `Expired` first, with no endpoint, and counts the result. A get's reply in the poll of its deadline's turn is dropped inside the engine, so a get is cancelled just ahead of the round that brings its COMPLETE, ends `Cancelled`, and the engine's result is the dropped one. The round is taken from a first, undisturbed scene of the same seed.
 #[test]
 fn a_result_behind_a_terminal_is_dropped_and_counted() {
@@ -1019,13 +1082,15 @@ fn a_result_behind_a_terminal_is_dropped_and_counted() {
     }
 }
 
-/// A get the engine ends behind fragments it handed out ends `Failed` with the engine's status, names no object and gives no byte, though the buffer it returns holds the copied prefix. The session is replaced while a thirteen-fragment get is under way.
+/// A get the engine ends behind fragments it handed out ends `Failed` with the engine's status, names no object and gives no byte: the buffer it returns holds zeros where the driver had copied fragments over the caller's marks. The session is replaced while a thirteen-fragment get is under way.
 #[test]
 fn a_get_that_fails_behind_copied_fragments_gives_no_byte() {
     let stored = payload(100_000, 8);
     scene_with(0x1AC, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
         scene.open(1);
-        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        // The buffer comes in marked, so zeros in it afterwards are the driver's.
+        let fragment = FRAGMENT_LEN as usize;
+        let id = scene.submit(key(1), Request::Get, &vec![0xEE; 2 * fragment], 40_000);
         for _ in 0..4 {
             scene.round();
         }
@@ -1047,11 +1112,12 @@ fn a_get_that_fails_behind_copied_fragments_gives_no_byte() {
                 &[][..]
             )
         );
-        let fragment = FRAGMENT_LEN as usize;
+        let buffer = terminal.into_buffer();
         assert!(
-            terminal.into_buffer()[..fragment] == stored[..fragment],
-            "premise: the first fragment was copied before the session ended"
+            buffer[..2 * fragment].iter().all(|&byte| byte == 0),
+            "the fragments copied over the marks before the session ended are cleared"
         );
+        assert!(buffer[..stored.len()].iter().all(|&byte| byte == 0));
         scene.drain();
     });
 }
@@ -1345,6 +1411,40 @@ fn a_turn_returns_the_next_time_it_has_work() {
         }
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 1, "the late INVALIDATED");
+        scene.drain();
+    });
+}
+
+/// An entry at its last generation retires with its operation: that operation ends as any other, its handle stays gone, the entry takes no later operation, and the table refuses a submit one entry earlier.
+#[test]
+fn an_entry_at_its_last_generation_retires_with_its_operation() {
+    scene(0x1A57, |mut scene| {
+        scene.open(1);
+        // The first submit takes entry 0.
+        scene.driver.start_entry_at(0, u64::MAX);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let last = scene.submit(key(1), asked, &[], 5_000);
+        assert_eq!(scene.end(last, 60).outcome, Outcome::Acknowledged);
+        scene.drain();
+        assert_eq!((scene.take(last), scene.cancel(last)), (Taken::Gone, false));
+        let ids: Vec<_> = (0..ENTRIES - 1)
+            .map(|_| scene.submit(key(1), asked, &[], 5_000))
+            .collect();
+        let now = scene.now();
+        let one_more = Submit {
+            key: key(1),
+            request: asked,
+            intended_us: now,
+            attempted_us: now,
+            deadline_us: now + 5_000,
+            buffer: Box::default(),
+        };
+        let refused = (scene.driver.submit(one_more, now)).expect_err("the retired entry is gone");
+        assert_eq!(refused.cause, Refusal::Busy);
+        for id in ids {
+            scene.end(id, 60);
+            assert_eq!((scene.take(last), scene.cancel(last)), (Taken::Gone, false));
+        }
         scene.drain();
     });
 }

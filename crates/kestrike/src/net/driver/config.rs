@@ -52,6 +52,8 @@ pub enum DriverError {
     BackoffCeiling,
     /// `policy.silence_floor_us` lies below the larger retry interval of the client's fetch and upload.
     SilenceFloor,
+    /// The budget does not hold the driver's table or the client's request table.
     Budget(EngineBudgetExceeded),
+    /// The engine client refused its own build.
     Client(ClientError),
 }

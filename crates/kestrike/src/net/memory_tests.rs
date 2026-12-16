@@ -64,10 +64,10 @@ fn packet_arena(config: &ValidatedBufferConfig) -> BufferArena<TestPlatform> {
     .unwrap()
 }
 
-/// The bytes a refused `initialize` may allocate beyond the same refusal on the pool alone. On a thread both have warmed, a refused call's panic allocates its message and the growth of the output the harness captures, under 100 KiB with a full backtrace. `request_table` builds the whole table in one call, so no order of `initialize` allocates less than a whole table ahead of the refusal.
+/// The bytes a refused `initialize` may allocate beyond the same refusal on the pool alone. On a thread both have warmed, a refused call's panic allocates its message and the growth of the output the harness captures, under 100 KiB with a full backtrace. The table the case's refused call would build takes over 65 MiB, far above the allowance.
 const REFUSED_PANIC_ALLOWANCE: usize = 1 << 20;
 
-/// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, a budget one byte short refuses with the budget unchanged, and each invalid shape is refused with its documented error.
+/// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, and returns the validated shape: a table of its slots, peers and peer share, and a view that keeps its reserve, not its batch, from data use. A budget one byte short refuses with the budget unchanged, and each invalid shape is refused with its documented error.
 #[test]
 fn initialization_charges_the_computed_total_once_or_nothing() {
     let arena_config = packet_config(6, 16384);
@@ -103,7 +103,8 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     assert_eq!(exact.used(), valid.charge());
     assert_eq!(memory.config, config());
     assert_eq!(memory.receive.report().free, 6);
-    assert_eq!(memory.requests.slots(), 8);
+    let table = &memory.requests;
+    assert_eq!((table.slots(), table.peers(), table.peer_cap()), (8, 3, 2));
     // Over the live view of `memory`, on budgets that 1,000 earlier bytes have partly spent: one a byte short
     // of the table is refused ahead of the view with its exact error and no allocation, and one that fits
     // panics on the pool's refusal with no table built; each reads as before its call. Each refusal is taken
@@ -150,6 +151,15 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     let bound = alone + REFUSED_PANIC_ALLOWANCE;
     assert!(built < bound, "no table precedes the refusal");
     assert_eq!(fits, spent(1000 + wide.charge()), "a refused view");
+    drop(memory);
+    // A batch below the reserve tells the two apart in the view a build returns.
+    let mut lean = config();
+    lean.batch = 1;
+    let lean = lean.validate::<u64>(&arena_config).expect("valid");
+    let mut exact = EngineBudget::new(lean.charge());
+    let memory = lean.initialize(&arena, &mut exact).expect("fits");
+    let view = &memory.receive;
+    assert_eq!((view.control_reserve(), view.data_cap()), (2, 4));
     drop(memory);
 
     let refused = |change: fn(&mut EndpointConfig)| {
@@ -1436,31 +1446,36 @@ fn a_count_one_past_the_slot_index_width_is_refused_on_a_pool_that_holds_it() {
     assert_eq!(free_buffers(&shared), 1, "the refused count took no buffer");
 }
 
-/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer; the pool claimed by a device mempool refuses 8 at the first acquire with nothing allocated; and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
+/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer; an injected refusal of the first acquire refuses 8 with nothing allocated, and both leave a budget that earlier bytes have partly spent as it was; three slots, fewer than the pool holds and than a vector's smallest amortized capacity, are built in exactly their charged bytes; and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
 #[test]
 fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     const POOL: u32 = 8;
     let shared = arena_sized(POOL, 8192);
     assert_eq!(shared.config().pool(PoolKind::ReadResponse).count, POOL);
     let mut budget = EngineBudget::new(1 << 30);
+    budget.charge(1000).unwrap();
     let before = budget;
     assert_eq!(
         sources(&shared, POOL + 1, &mut budget).err(),
         Some(SourcesError::Count)
     );
     assert_eq!(budget, before, "a refused count charges nothing");
-    // A kind that a device mempool claims has every buffer free, so it passes the count; the first acquire
-    // refuses it, before the build allocates.
+    // An injected refusal: no public constructor claims `ReadResponse`, so the case sets the claim a device
+    // mempool sets on a packet kind. Every buffer stays free and the count passes; the arena refuses the first
+    // acquire, before the build allocates.
     let claimed = shared.pools().pool(PoolKind::ReadResponse);
-    assert!(
-        claimed.claim_served(),
-        "premise: no mempool serves the kind"
-    );
+    assert!(claimed.claim_served(), "premise: the kind was unclaimed");
     let quiet = crate::instrument::allocations();
     let refused = sources(&shared, POOL, &mut budget).err();
-    assert_eq!(crate::instrument::allocations(), quiet, "a claimed kind");
+    assert_eq!(crate::instrument::allocations(), quiet, "a refused acquire");
     claimed.end_served();
     assert_eq!((refused, budget), (Some(SourcesError::Exhausted), before));
+    let mut few = EngineBudget::new(1 << 30);
+    let unbuilt = crate::instrument::allocated_bytes();
+    let three = std::hint::black_box(sources(&shared, 3, &mut few).unwrap());
+    let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
+    assert_eq!((built, few.used()), (sources_charge(3), sources_charge(3)));
+    drop(three);
     let unbuilt = crate::instrument::allocated_bytes();
     let slots = sources(&shared, POOL, &mut budget).unwrap();
     let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
@@ -1476,4 +1491,18 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
         "the admitted slots are charged once"
     );
     assert_eq!(free_buffers(&shared), 0, "the refused count took no buffer");
+}
+
+/// A count of zero takes nothing: on an arena with no `ReadResponse` buffer and under a budget with no byte left, the call returns no slot, allocates nothing and leaves the budget as it was.
+#[test]
+fn a_count_of_zero_returns_no_slot_charges_nothing_and_allocates_nothing() {
+    let arena = packet_arena(&packet_config(6, 16384));
+    assert_eq!(arena.config().pool(PoolKind::ReadResponse).count, 0);
+    let mut budget = EngineBudget::new(1000);
+    budget.charge(1000).unwrap();
+    let before = budget;
+    let quiet = crate::instrument::allocations();
+    let slots = sources(&arena, 0, &mut budget).map(|slots| slots.len());
+    assert_eq!(crate::instrument::allocations(), quiet);
+    assert_eq!((slots, budget), (Ok(0), before));
 }
