@@ -1916,7 +1916,14 @@ fn a_request_whose_capture_cannot_publish_resumes_cut_before_any_drain() {
 }
 
 /// Whether the capture pass of `duties` is idle.
-fn pass_idle(duties: &TestDuties<'_>) -> bool {
+fn pass_idle<S: crate::storage::store::Store>(
+    duties: &super::Duties<
+        '_,
+        S,
+        crate::storage::store::sim::MemLog,
+        crate::storage::test_platform::TestPlatform,
+    >,
+) -> bool {
     use super::capture::Pass;
     (duties.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
 }
@@ -4458,4 +4465,406 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
             }
         }
     }
+}
+
+/// The warm object the held-INVALIDATE history invalidates.
+const INVALIDATED: u8 = 3;
+
+/// The entry of [`INVALIDATED`]'s INVALIDATE: its key over the interval of version 0, the version of every warm
+/// object.
+fn held_entry() -> crate::storage::page_coverage::Entry {
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::Interval;
+    let key = crate::storage::warm_sim::object_key(INVALIDATED);
+    (
+        key,
+        Interval::new(CacheVersion(0), CacheVersion(0)).unwrap(),
+    )
+}
+
+/// The warm objects without [`INVALIDATED`]: what a successor serves once the INVALIDATE's object is excluded.
+fn warm_after_the_invalidate() -> super::step_tests::Held {
+    let mut objects = super::step_tests::warm_objects();
+    objects.remove(&INVALIDATED);
+    objects
+}
+
+/// What the outgoing tenure of the held-INVALIDATE history left, with its readings as plain values.
+struct HeldAtStop {
+    volume: Volume,
+    registry: crate::storage::gate_fixture::Control,
+    exit: Exit,
+    /// The proof of the owner's shutdown: `AllReturned` once every command its volume accepted returned, and `None`
+    /// when the owner did not shut down.
+    returned: Option<crate::storage::Quiesced>,
+    /// Why the exit resumed in place, when it did; the tenure then transferred nothing.
+    resumed: Option<crate::failover::report::Resume>,
+    /// Whether the admission of the INVALIDATE returned the removal of a resident object, or its refusal; `None`
+    /// when no turn of the fills-stopped stage found the drain's capture pass under way.
+    removed: Option<Result<bool, crate::storage::InvalidateError>>,
+    /// The held INVALIDATEs before and after the turn that stopped mutations, then the requests the store received
+    /// for the entry's page from the start of that turn, its own coverage step included, to the tenure's end.
+    stop: Option<(usize, usize, usize)>,
+    /// Whether a turn acknowledged the entry.
+    acknowledged: bool,
+    /// From the admission to the tenure's end: whether the store received a write of the entry's page, the commits
+    /// the page gained, and whether the stored page covers the entry at that end.
+    page: (bool, usize, bool),
+    /// The record the store holds after the tenure.
+    record: ShardRecord,
+    /// The checkpoint the record named at the end of the turn that stopped mutations, which the drain's Publish
+    /// wrote, with the record's cut on that turn.
+    published: Option<(crate::failover::records::NamedCheckpoint, u64)>,
+    /// The tenure's session.
+    session: u64,
+    /// The durable end of the tenure's idle suffix log on the turn of its withdrawal.
+    durable: Option<u64>,
+}
+
+/// The unknown replies [`held_at_the_stop`] arms for the page writes behind the entry's first: more writes than a
+/// drain issues, a view period or more apart, before it stops mutations.
+const LATER_PAGE_WRITES: usize = 8;
+
+/// The outgoing tenure of the held-INVALIDATE history: the owner's tenure of the warm volume, with the standby
+/// holding no registration and the stage's store behind [`Paged`](super::cover_tests::Paged), receives one transfer
+/// request once its duties are open. On the first turn of the fills-stopped stage that finds the drain's capture
+/// pass under way it admits the INVALIDATE of [`held_entry`]: the pass started on an earlier turn, so its cut holds
+/// the object and the removal's record lies at or above that cut. The entry's first page write meets an unknown
+/// reply and applies when `committed`; each later page write meets an unknown reply and applies nothing, so the
+/// entry stays held until the drain stops mutations. A tenure whose exit resumes in place ends at the next round.
+fn held_at_the_stop(committed: bool) -> HeldAtStop {
+    use super::cover_tests::{On, Paged, commits, pages, stored_covers};
+    use super::step_tests::{NEVER, STEP_US, step_duties_on};
+    use crate::failover::serving::State;
+    use crate::net::DrainStage;
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store::sim::Arm;
+    use crate::storage::{InvalidateError, WorkBudget};
+    super::roll_tests::reset();
+    let entry = held_entry();
+    crate::host::serve::loop_tests::staged_over_on(
+        warm(),
+        own_alone(),
+        || crate::storage::warm_sim::storage(1),
+        |mut stage| {
+            let probe = Paged::over(&stage.store);
+            let policy = Some(super::capture_tests::policy_every(NEVER));
+            let mut duties = step_duties_on(&stage, probe.clone(), policy, STEP_US)
+                .requesting(key(), super::roll_tests::deadline());
+            let (storage, store) = (stage.storage, stage.store.clone());
+            let session = (stage.owner.as_ref().expect("a live owner")).tenure().get();
+            let mut requested = false;
+            // The admission's answer, the entry's page, and the page's logged requests and its commits then.
+            let mut admitted = None::<(Result<bool, InvalidateError>, u16, usize, usize)>;
+            let (mut stopped, mut acknowledged) = (None, false);
+            let (mut published, mut withdrawn, mut durable) = (None, false, None);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    let resumed = super::roll_tests::resumed_reason().is_some();
+                    stop.store(resumed, std::sync::atomic::Ordering::Release);
+                },
+                |owner, now| {
+                    crate::storage::owner_fixture::set_clock(
+                        storage,
+                        &[Some(super::capture::nanos(now))],
+                    );
+                    if !requested
+                        && duties.open() == super::Open::Opened
+                        && let Some(read) = duties.read.as_ref()
+                    {
+                        duties.deliver(&transfer_request(read.value()));
+                        requested = true;
+                    }
+                    let stage_before = owner.draining();
+                    if admitted.is_none()
+                        && stage_before == Some(DrainStage::Fills)
+                        && !pass_idle(&duties)
+                    {
+                        let page = page_of(&entry.0, pages(owner));
+                        probe.fault(On::PageWrite, Arm::Timeout { commit: committed });
+                        for _ in 0..LATER_PAGE_WRITES {
+                            probe.fault(On::PageWrite, Arm::Timeout { commit: false });
+                        }
+                        let mut budget = WorkBudget::new(1 << 20);
+                        let removed = owner
+                            .invalidate_interval(&entry.0, entry.1, 4, &mut budget)
+                            .map(|removal| {
+                                removal.is_some_and(|removal| removal.removed.is_some())
+                            });
+                        let (asked, at) = (probe.on(page).len(), commits(&store, page));
+                        admitted = Some((removed, page, asked, at));
+                    }
+                    let held_before = owner.held_invalidations();
+                    let asked_before = admitted.map_or(0, |(_, page, ..)| probe.on(page).len());
+                    let exit = duties.turn(owner, now);
+                    acknowledged |= duties.acknowledged().contains(&entry);
+                    if stage_before == Some(DrainStage::Fills)
+                        && owner.draining() == Some(DrainStage::Mutations)
+                    {
+                        stopped = Some((held_before, owner.held_invalidations(), asked_before));
+                        let record = record_of(&store);
+                        published = record.checkpoint.map(|named| (named, record.cut));
+                    }
+                    if !withdrawn && owner.authority_report().state != State::Serving {
+                        withdrawn = true;
+                        let position =
+                            storage.with_suffix(|log| (log.idle(), log.head(), log.durable()));
+                        durable = match position {
+                            Ok((true, head, end)) if head == end => Some(end),
+                            _ => None,
+                        };
+                    }
+                    exit
+                },
+            );
+            let (page, stop) = match admitted {
+                Some((_, page, asked, at)) => {
+                    let log = probe.on(page);
+                    let written = log[asked..].contains(&true);
+                    let covered = stored_covers(&store, page, entry);
+                    (
+                        (written, commits(&store, page) - at, covered),
+                        stopped.map(|(before, after, from)| (before, after, log.len() - from)),
+                    )
+                }
+                None => ((false, 0, false), None),
+            };
+            HeldAtStop {
+                volume: (stage.store.clone(), stage.media.clone()),
+                registry: stage.registry.clone(),
+                exit: served.exit,
+                returned: (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof),
+                resumed: super::roll_tests::resumed_reason(),
+                removed: admitted.map(|(removed, ..)| removed),
+                stop,
+                acknowledged,
+                page,
+                record: record_of(&stage.store),
+                published,
+                session,
+                durable,
+            }
+        },
+    )
+}
+
+/// What the successor of the held-INVALIDATE history served and read.
+struct Succeeded {
+    /// The answers to the GETs of the seeded cycles' keys, 1 to 12 in order, as far as the tenure got.
+    served: Vec<(u8, crate::net::Outcome, Vec<u8>)>,
+    exit: Exit,
+    /// The checkpoint the record named once the successor was live.
+    checkpoint: Option<crate::failover::records::NamedCheckpoint>,
+    /// The successor's recovery report, whose warm part counts the load's failed and unread slot units and the
+    /// entries it installed and omitted.
+    recovery: crate::storage::RecoveryReport,
+}
+
+/// The successor of the held-INVALIDATE history: the standby's restart and warm load over the volume and the
+/// reservation table `left` holds, with the replay's exclusion as production runs it or, without `excluding`, under
+/// the replay's plant `NoExclusion`, set around the tenure, whose load alone replays. The tenure is sent one GET of
+/// each of the seeded cycles' keys, in order, and ends once the last is answered; one that ends earlier leaves the
+/// answers it gave. It issues no FILL and no INVALIDATE.
+fn succeeded(left: &HeldAtStop, excluding: bool) -> Succeeded {
+    use super::capture_tests::GetRun;
+    use super::step_tests::{KEYS, NEVER, step_duties_for};
+    use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
+    let identity = crate::host::recover_tests::Identity::standby();
+    let plant = (!excluding).then_some(DeltaReplayPlant::NoExclusion);
+    let volume = (left.volume.clone(), left.registry.clone());
+    let keys: Vec<u8> = KEYS.collect();
+    let tenure = |mut stage: crate::host::serve::loop_tests::Stage<'_>| {
+        let recovery = stage.owner.as_ref().map(|owner| owner.recovery_report());
+        let checkpoint = record_of(&stage.store).checkpoint;
+        let policy = Some(super::capture_tests::policy_every(NEVER));
+        let mut duties = step_duties_for(&stage, policy, identity.host);
+        let mut gets = GetRun::new(&keys);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if gets.turn(rounds) {
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                }
+            },
+            |owner, now| duties.turn(owner, now),
+        );
+        Succeeded {
+            served: gets.done,
+            exit: served.exit,
+            checkpoint,
+            recovery: recovery.expect("a live successor"),
+        }
+    };
+    with_cell(&DELTA_REPLAY_PLANT, plant, || {
+        crate::host::serve::loop_tests::staged_restart_as(identity, volume, tenure)
+    })
+}
+
+/// A reading of a held-INVALIDATE cell, judged after the successor's serve passed: `Err` names the premise, what
+/// the cell read and what the premise wants.
+fn premise<T: PartialEq + std::fmt::Debug>(name: &str, read: T, wanted: T) -> Result<(), String> {
+    match read == wanted {
+        true => Ok(()),
+        false => Err(format!(
+            "the successor served the expected set; premise unmet, {name}: read {read:?}, wanted {wanted:?}"
+        )),
+    }
+}
+
+/// One cell of the held-INVALIDATE history, driven by one thread with the recovery helpers inline, each tenure's
+/// warm load joining the scoped workers of its shares that hold work before it goes on: the outgoing tenure of
+/// [`held_at_the_stop`], whose coverage write applied when `committed`, then the successor of [`succeeded`], with
+/// the replay's exclusion as production runs it when `excluding`. The successor's serve is judged first, key by key
+/// against `expected` as the seeded cycles judge theirs, and the readings of both tenures after it, so a break in
+/// what the successor serves fails by that serve. Three failures stand around the serve: an outgoing tenure whose
+/// record does not name the standby owner landed no transfer and runs no successor, one that admitted no INVALIDATE
+/// held none and runs no successor, and a successor that ended before every GET was answered fails by the count of
+/// its answers once those it gave were judged. `Err` holds the first failure.
+fn held_invalidate_cell(
+    committed: bool,
+    excluding: bool,
+    expected: &super::step_tests::Held,
+) -> Result<(), String> {
+    let standby = crate::failover::takeover::tests::c_host();
+    let (left, after) = crate::host::serve::tests::inline(|| {
+        let left = held_at_the_stop(committed);
+        // Only a record that names the standby owner gives the standby's restart a tenure.
+        if left.record.owner != standby {
+            let (exit, resumed, owner) = (&left.exit, left.resumed, left.record.owner);
+            return Err(format!(
+                "no transfer landed: the outgoing tenure ended {exit:?}, its exit resumed {resumed:?} and the \
+                 record names {owner:?} owner"
+            ));
+        }
+        // With no INVALIDATE admitted the key's object stays resident, so a served key would show no excluder.
+        if left.removed.is_none() {
+            return Err(
+                "no INVALIDATE was admitted: no turn of the fills-stopped stage found the drain's capture pass \
+                 under way"
+                    .to_owned(),
+            );
+        }
+        let after = succeeded(&left, excluding);
+        Ok((left, after))
+    })?;
+    let (answered, asked) = (after.served.len(), super::step_tests::KEYS.count());
+    (after.served.into_iter()).try_for_each(|get| super::step_tests::judged(expected, get))?;
+    if answered != asked {
+        let exit = after.exit;
+        return Err(format!(
+            "the successor ended {exit:?} with {answered} of {asked} GETs answered"
+        ));
+    }
+    premise(
+        "the outgoing tenure stopped with every command its volume accepted returned",
+        (left.exit, left.returned),
+        (Exit::Stopped, Some(crate::storage::Quiesced::AllReturned)),
+    )?;
+    premise(
+        "the admission, after the drain's pass started, returned a removal",
+        left.removed,
+        Some(Ok(true)),
+    )?;
+    premise(
+        "the held INVALIDATEs before and after the turn that stopped mutations, the requests for the entry's page \
+         from the start of that turn to the tenure's end, and whether a turn acknowledged the entry",
+        (left.stop, left.acknowledged),
+        (Some((1, 0, 0)), false),
+    )?;
+    premise(
+        "a page write was issued, and committed and covers the entry in the committed arm alone",
+        left.page,
+        (true, usize::from(committed), committed),
+    )?;
+    let own = (left.published).filter(|(named, _)| named.session == left.session);
+    premise(
+        "the record names the checkpoint this tenure's drain published, at the cut the record held on the turn \
+         that stopped mutations",
+        (left.record.checkpoint).map(|named| (named, left.record.cut)),
+        own,
+    )?;
+    let cut = left.record.cut;
+    let certified = (left.record.ancestry.as_slice().iter())
+        .find(|suffix| suffix.session == left.session)
+        .map(|suffix| suffix.certified);
+    premise(
+        &format!(
+            "the record certifies the own-session suffix from its cut {cut}, a block or more, to the durable end at \
+             the withdrawal"
+        ),
+        (certified, certified.is_some_and(|end| end > cut)),
+        (left.durable, true),
+    )?;
+    let warm = after.recovery.warm;
+    premise(
+        "the successor stopped at its script's end under a record that names that checkpoint, its load with no \
+         failed and no unread unit",
+        (
+            after.exit,
+            after.checkpoint,
+            warm.failed_units,
+            warm.unread_units,
+        ),
+        (Exit::Stopped, left.record.checkpoint, 0, 0),
+    )?;
+    // With the replay's exclusion off the fenced coverage is the one excluder left, in the committed arm alone;
+    // under production's replay the count is free, so the cell passes whichever excluder leaves the invalidated
+    // object's stored entry out first.
+    let by_coverage = |omitted: u64| (!excluding).then_some(omitted);
+    premise(
+        "the load installed the expected set and, with the replay's exclusion off, the fenced coverage omitted",
+        (warm.installed, by_coverage(warm.omitted)),
+        (expected.len() as u64, by_coverage(u64::from(committed))),
+    )
+}
+
+/// `HandoffCutIsExact` for an INVALIDATE that is held for its coverage write when the drain stops mutations and is
+/// never acknowledged, in four cells of one scripted history. The key's object is resident and the tenure's suffix
+/// is required, so the admission removed the object and recorded the removal at or above the cut of the drain's
+/// pass before the entry was held, and the stop of mutations dropped the entry, with no request for the entry's
+/// page from that turn to the tenure's end.
+///
+/// Cells 1 and 2 run the successor's replay as production does: the successor answers missing for the key whether
+/// the coverage write committed or was dropped, and serves every other warm object with its exact bytes. Cells 3
+/// and 4 turn the replay's exclusion off and read the two excluders apart: with the page committed the fenced
+/// coverage alone keeps the object out, and with it dropped nothing does, so the successor serves the key's earlier
+/// version, the object the INVALIDATE removed, with its exact bytes. Cell 4 is the one place the history reaches an
+/// unacknowledged INVALIDATE that left neither a committed page nor a replayed removal; production's replay reaches
+/// it in no cell.
+#[test]
+fn a_successor_answers_missing_for_an_invalidate_held_at_the_stop_of_mutations_by_each_excluder_alone()
+ {
+    let (missing, earlier) = (
+        warm_after_the_invalidate(),
+        super::step_tests::warm_objects(),
+    );
+    let cells = [
+        (1, true, true, &missing),
+        (2, false, true, &missing),
+        (3, true, false, &missing),
+        (4, false, false, &earlier),
+    ];
+    let failures: Vec<String> = (cells.into_iter())
+        .filter_map(|(cell, committed, excluding, expected)| {
+            let failed = held_invalidate_cell(committed, excluding, expected).err()?;
+            Some(format!(
+                "cell {cell}, the coverage write committed {committed}, the replay excludes {excluding}: {failed}"
+            ))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Control for the cells' judge of the successor's serve: the dropped arm with the replay's exclusion off, judged
+/// with the key expected missing, as the dropped arm under production's replay is judged, fails by the successor's
+/// serve of the key. The failure names the object, the bytes served, which are the earlier version's, and the
+/// absent expectation.
+#[test]
+fn control_a_dropped_coverage_write_with_the_replay_s_exclusion_off_serves_the_earlier_version() {
+    let failure = held_invalidate_cell(false, false, &warm_after_the_invalidate())
+        .expect_err("the successor served the invalidated key's earlier version");
+    let earlier = super::capture_tests::replaced(INVALIDATED);
+    assert_eq!(
+        failure,
+        format!("object {INVALIDATED}: served Some({earlier:?}), held None")
+    );
 }
