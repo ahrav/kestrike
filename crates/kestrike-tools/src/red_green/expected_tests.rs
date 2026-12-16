@@ -487,6 +487,21 @@ fn an_outcome_reads_the_same_with_a_reset_that_ends_in_si() {
             format!("test {TEST} ... {EXPECT}\u{f}\n"),
             format!("\0{EXPECT}\u{f}\n"),
         ),
+        (
+            format!("test {TEST} ... payload\n\u{1b}[31mFAILED\u{1b}[m\u{f}\n"),
+            "\0payload\n\0\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| test {CHILD} ... \u{1b}[31mFAILED\u{1b}[m\u{f}\n"
+            )),
+            "\0\n\0\n\0\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... FAILED\u{f}\n"),
+            "\0FAILED\u{f}\n".to_owned(),
+        ),
+        kept("FAILED\u{f}"),
     ];
     for (output, expected) in rows {
         let found = unframed(output.as_bytes(), &Text::from(TEST));

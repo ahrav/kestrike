@@ -130,9 +130,9 @@ const IGNORED: &str = r"ignored(, (?u:.*))?";
 /// `TIMED` matches the time libtest writes behind an outcome under `--report-time`.
 const TIMED: &str = r"( <(0|[1-9][0-9]*)\.[0-9]{3}s>)?";
 
-/// `STYLED` matches the terminal color and reset sequences libtest writes around an outcome, the SI
-/// byte of a reset among them.
-const STYLED: &str = r"(\x1b(\[[0-9;]*m|\(B)|\x0f)*";
+/// `STYLED` matches libtest's color and reset sequences around an outcome, including an optional
+/// trailing SI byte (`\x0f`) on a reset.
+const STYLED: &str = r"(\x1b(\[[0-9;]*m\x0f?|\(B))*";
 
 pub const QUOTE: &str = "| ";
 
