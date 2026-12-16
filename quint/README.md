@@ -444,7 +444,12 @@ report leaves no verdict, report, receipt or credit of an earlier join: an
 and a judge that exits with no report leaves its exit in `exit.txt` and
 `the Quint judge exited <code> and wrote no report` in `failure.txt`. The
 `quint-shards.json` and `pins.txt` of an earlier join stay until the judge
-writes them again; no receipt binds them. A shard directory
+writes them again. A join whose registry, `verification/quint/expected.json`,
+reads derives its report and its receipt from the shard directories and takes
+nothing of either earlier file into them, and its receipt binds both files by
+the digests of the texts this join writes. A join that ends at a registry it
+cannot read writes a refused receipt whose tool provenance holds the lines of
+a `pins.txt` that stands in `JOIN`. A shard directory
 can still hold `cargo-config.json` or `config.txt`: a shard of a revision
 that wrote them leaves both, a later shard that ends at a check of its
 `EVIDENCE` removes neither, and a shard artifact that such a revision
