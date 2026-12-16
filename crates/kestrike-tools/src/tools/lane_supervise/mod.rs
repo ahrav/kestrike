@@ -25,7 +25,7 @@ pub use limit::limit;
 #[cfg(target_os = "linux")]
 pub(crate) use members::live;
 #[cfg(target_os = "linux")]
-pub use supervise::{GRACE, LAUNCH, REAP, STATED, TIMED_OUT, UNREAD, USAGE, run};
+pub use supervise::{GRACE, LAUNCH, PROBE, REAP, STATED, TIMED_OUT, UNREAD, USAGE, run};
 #[cfg(target_os = "linux")]
 pub(crate) use supervise::{READS, by_signal, code, pinned, read, reporting, say};
 

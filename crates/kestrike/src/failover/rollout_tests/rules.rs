@@ -2594,9 +2594,9 @@ fn an_unreleased_action_is_deliverable_only_while_its_standby_evidence_and_the_g
             Reason::Moved,
         ),
         (
-            "the record names another owner",
+            "the record names another owner by no transfer of the gate",
             |world| world.records.get_mut(&shard(1)).unwrap().owner = host(2),
-            Reason::Moved,
+            Reason::Takeover,
         ),
         (
             "the record moved to another generation",
@@ -2649,6 +2649,195 @@ fn an_unreleased_action_is_deliverable_only_while_its_standby_evidence_and_the_g
         Err(Reason::Authorization),
         "a rebuilt restart whose release no Start installed"
     );
+}
+
+/// `Gate::deliverable` checks the spoiled view before the next tick, while `gate.halt()` is still `None`.
+#[test]
+fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_that_view() {
+    type Spoil = fn(&mut World);
+    const HELD: (ShardState, Option<Blocker>) = (ShardState::ReplacementHeld, None);
+    const HOLDER: (ShardState, Option<Blocker>) =
+        (ShardState::Protected, Some(Blocker::RecordedHolderHold));
+    let cases: [(&str, Spoil, Result<(), Reason>); 11] = [
+        (
+            "a held replacement on another shard",
+            |world| {
+                world.states.insert(shard(2), HELD);
+            },
+            Err(Reason::ReplacementHeld),
+        ),
+        (
+            "a correlated hold on another shard",
+            |world| {
+                let state = (ShardState::NoCandidate, Some(Blocker::CorrelatedHold));
+                world.states.insert(shard(2), state);
+            },
+            Err(Reason::ReplacementHeld),
+        ),
+        (
+            "a recorded-holder hold on the restart's shard",
+            |world| {
+                world.states.insert(shard(1), HOLDER);
+            },
+            Err(Reason::RestartRefused),
+        ),
+        (
+            "a recorded-holder hold on another shard",
+            |world| {
+                world.states.insert(shard(2), HOLDER);
+            },
+            Ok(()),
+        ),
+        (
+            "an owner change on another shard by no transfer of the gate",
+            |world| world.records.get_mut(&shard(2)).unwrap().owner = host(4),
+            Err(Reason::Takeover),
+        ),
+        (
+            "an age equal to the progress bound",
+            |world| world.later(9_999),
+            Ok(()),
+        ),
+        (
+            "an age past the progress bound",
+            |world| world.later(10_000),
+            Err(Reason::ProgressUnverified),
+        ),
+        (
+            "a failed store read beside a held replacement",
+            |world| {
+                world.inputs.store = false;
+                world.states.insert(shard(2), HELD);
+            },
+            Err(Reason::Store),
+        ),
+        (
+            "an age past the progress bound beside a held replacement",
+            |world| {
+                world.later(10_000);
+                world.states.insert(shard(2), HELD);
+            },
+            Err(Reason::ProgressUnverified),
+        ),
+        (
+            "a held replacement beside the store alarm",
+            |world| {
+                world.inputs.store_alarm = true;
+                world.states.insert(shard(2), HELD);
+            },
+            Err(Reason::ReplacementHeld),
+        ),
+        (
+            "a held replacement beside a record at a later tenure",
+            |world| {
+                world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+                world.states.insert(shard(2), HELD);
+            },
+            Err(Reason::ReplacementHeld),
+        ),
+    ];
+    for (name, spoil, expected) in cases {
+        let mut world = solo();
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)], "{name}");
+        let id = first.admitted[0].id;
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.deliverable(id, &world.observation()), Ok(()), "{name}");
+        spoil(&mut world);
+        let unticked = gate.deliverable(id, &world.observation());
+        assert_eq!(unticked, expected, "{name}");
+        assert_eq!(gate.halt(), None, "{name}");
+    }
+}
+
+#[test]
+fn a_delivery_of_an_unsent_transfer_on_a_view_no_tick_read_is_refused_past_the_progress_bound() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = gate.tick(&world.observation(), vec![command]);
+    assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
+    let transfer = admitted.admitted[0].id;
+    world.later(10_000);
+    assert_eq!(gate.deliverable(transfer, &world.observation()), Ok(()));
+    world.later(1);
+    let late = gate.deliverable(transfer, &world.observation());
+    assert_eq!(late, Err(Reason::ProgressUnverified));
+    assert_eq!(gate.halt(), None);
+}
+
+/// The gate holds release 1's canary, the restart of shard 1 on host 1, and the transfer of shard 2, both
+/// unreleased. A view that no tick read completes the restart with full evidence and shows a held restart on shard 1.
+/// A tick on that view watches the restart ahead of its grading and halts `RestartRefused`, and a delivery of the
+/// transfer on that view reads the same watch: it is refused `RestartRefused` and latches nothing.
+#[test]
+fn a_delivery_on_a_view_no_tick_read_reads_a_blocker_against_the_row_that_view_completes() {
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut gate = gate_with(2, 2);
+    let commands = vec![start(A, release(1, NEW)), handoff(&world, 2, 7)];
+    let first = tick(&mut gate, &mut world, commands);
+    assert_eq!(admitted_pairs(&first), [(2, 2), (1, 1)]);
+    let (transfer, restart) = (first.admitted[0], first.admitted[1]);
+    assert_eq!(gate.deliverable(transfer.id, &world.observation()), Ok(()));
+    world.later(20);
+    world.complete(&restart);
+    let held = (ShardState::Protected, Some(Blocker::RestartHeld));
+    world.states.insert(shard(1), held);
+    let refused = gate.deliverable(transfer.id, &world.observation());
+    assert_eq!(refused, Err(Reason::RestartRefused));
+    assert_eq!(gate.halt(), None);
+    assert_eq!(gate.unreleased().count(), 2);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    let restart_refused = (State::Halted, Some(Reason::RestartRefused));
+    assert_eq!((halted.state, halted.reason), restart_refused);
+}
+
+#[test]
+fn a_delivery_on_a_view_no_tick_read_grades_the_rows_on_that_view() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(10_001);
+    let late = gate.deliverable(action.id, &world.observation());
+    assert_eq!(late, Err(Reason::ProgressUnverified));
+    let mut resumed_late = world.clone();
+    resumed_late.entry(1).exit = exit(action.id, resumed());
+    let waiting = gate.deliverable(action.id, &resumed_late.observation());
+    assert_eq!(waiting, Ok(()), "the view shows the restart's first resume");
+    let mut restarted = world.clone();
+    restarted.complete(&action);
+    let verified = gate.deliverable(action.id, &restarted.observation());
+    assert_eq!(
+        verified,
+        Err(Reason::Moved),
+        "the view verifies the restart"
+    );
+    assert_eq!(gate.halt(), None);
+
+    let mut world = solo();
+    let mut gate = super::gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    let retry = retried.admitted[0];
+    assert_eq!((retry.retry, retry.shard), (1, action.shard));
+    assert_eq!(gate.deliverable(retry.id, &world.observation()), Ok(()));
+    world.entry(1).exit = exit(retry.id, resumed());
+    let twice = gate.deliverable(retry.id, &world.observation());
+    assert_eq!(
+        twice,
+        Err(Reason::ResumedTwice),
+        "the view shows the retry resumed"
+    );
+    assert_eq!(gate.halt(), None);
 }
 
 /// A delivery reads the build of the restart's own host, as the admission did: a host whose report names no build

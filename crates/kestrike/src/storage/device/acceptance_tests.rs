@@ -2170,8 +2170,9 @@ fn only_the_acceptance_mode_s_inspection_forms_an_open_report() {
         .collect();
     assert_eq!(
         attaches,
-        ["inspect"],
-        "the mode's one attach is the inspection, which connects with no host identifier"
+        ["inspect_within"],
+        "the mode's one attach is the inspection inside the attach phase's deadline, which connects with no host \
+         identifier"
     );
     let report = tokens(source("crates/kestrike/src/storage/device/acceptance.rs"));
     let crate_only = |name: [&str; 2]| {

@@ -711,8 +711,6 @@ impl Successor {
     /// `started` recognizes the designated tenure by its identity and initial record state. Among this build's
     /// writers the successor write alone makes a clean single-reach record at a generation [`follows`] admits:
     /// [`Reconciler::create_shard`] writes no single-reach record (CREATE-WITHIN-WRITES in `failover::records`).
-    /// The recognition rests on that rule: a record that a create of a build declaring writes of shard format 4
-    /// made at such a generation equals the successor write's in every field this predicate reads.
     fn started(&self, record: &ShardRecord) -> bool {
         let written = follows(self.generation);
         let named = self.names(record) && record.attempts == 0;

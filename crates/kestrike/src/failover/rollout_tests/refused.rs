@@ -19,16 +19,17 @@ fn crowd_reported(world: &mut World) -> Vec<Shard> {
     extra
 }
 
-fn stamps(gate: &Gate) -> Vec<(u64, Option<u64>)> {
+/// Each standing move's host, stamp and `current` flag.
+fn stamps(gate: &Gate) -> Vec<(u64, Option<u64>, bool)> {
     (gate.host_moves())
-        .map(|held| (held.host.get(), held.read_us))
+        .map(|held| (held.host.get(), held.read_us, held.current))
         .collect()
 }
 
 /// Host 4 owns no shard and stands under a move the gate stamped. A refused tick reads a record that names host 4
 /// owner, or a view without host 4: the move's evidence lapses, and the fitting tick behind it, which shows
 /// neither, stamps nothing. A refused tick that reads nothing against the move leaves the stamp at its last
-/// fitting tick.
+/// fitting tick and clears the move's `current` flag, which the fitting tick behind it sets with its own stamp.
 #[test]
 fn a_refused_tick_lapses_a_standing_move_s_evidence_and_stamps_none() {
     for against in [Some(false), Some(true), None] {
@@ -40,7 +41,7 @@ fn a_refused_tick_lapses_a_standing_move_s_evidence_and_stamps_none() {
         let host = host(4);
         let recorded = tick(&mut gate, &mut world, vec![Command::HostMove { host, id }]);
         assert_eq!(recorded.decisions, [Decision::Accepted]);
-        assert_eq!(stamps(&gate), [(4, Some(1_000))]);
+        assert_eq!(stamps(&gate), [(4, Some(1_000), true)]);
         let owned = world.records[&shard(2)];
         match against {
             Some(false) => world.put(shard_record(2, 4, Some(2))),
@@ -52,14 +53,18 @@ fn a_refused_tick_lapses_a_standing_move_s_evidence_and_stamps_none() {
         let over = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(read(&over), HELD, "{against:?}");
         let lapsed = against.map_or(Some(1_000), |_| None);
-        assert_eq!(stamps(&gate), [(4, lapsed)], "{against:?}");
+        assert_eq!(stamps(&gate), [(4, lapsed, false)], "{against:?}");
         world.put(owned);
         world.retired.clear();
         world.omitted.clear();
         world.later(1);
         tick(&mut gate, &mut world, Vec::new());
         let fitting = against.map_or(Some(1_002), |_| None);
-        assert_eq!(stamps(&gate), [(4, fitting)], "{against:?}");
+        assert_eq!(
+            stamps(&gate),
+            [(4, fitting, against.is_none())],
+            "{against:?}"
+        );
     }
 }
 
