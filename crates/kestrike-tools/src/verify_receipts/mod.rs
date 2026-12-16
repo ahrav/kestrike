@@ -52,6 +52,7 @@ mod models;
 mod module_walk;
 #[cfg(target_os = "linux")]
 mod peak;
+#[cfg(target_os = "linux")]
 mod placement;
 mod policy;
 #[cfg(target_os = "linux")]
