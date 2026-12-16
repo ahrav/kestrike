@@ -345,6 +345,11 @@ struct Session<'a> {
     /// Wakes the intakes waiting on a key once the thread staging the
     /// key's first failure has published it or returned an error.
     stored: Condvar,
+    /// The copies of filed inputs intake keeps in `corpus.intake/`, with
+    /// the count that numbers its generated names. An intake holds this
+    /// lock for its whole corpus discard, so two discards take turns and
+    /// each one's record of its copies is whole when the next discard
+    /// returns what `corpus.intake/` holds beside them.
     discarding: Mutex<intake::Discards>,
     /// The corpus's files when the run takes its number, once a killed
     /// run's files are filed.

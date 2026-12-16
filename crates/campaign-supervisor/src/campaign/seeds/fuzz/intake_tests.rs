@@ -1621,21 +1621,26 @@ fn a_link_at_the_runs_directory_holds_the_intake_of_its_workers() {
     );
 }
 
-/// A link that takes a worker's directory's name behind the session's
-/// start holds that worker's intake. The observer moves the directory
-/// aside and puts the link at its name at the intake's first open, which
-/// follows the type check of an intake that goes by the path. The
-/// directory the link names holds another failure's files: the intake is
-/// held with neither failure filed and the files of both directories
-/// kept.
+/// A link that takes a worker's directory's name during its intake
+/// changes no byte the intake stores, and holds the intake. The observer
+/// moves the directory aside and puts the link at its name where the
+/// staging makes its directory, behind the intake's open of the
+/// worker's directory. The link names a directory with another bundle:
+/// the finding holds the bundle of the directory intake opened, the
+/// intake is held, and the files of both directories stay.
 #[test]
 fn a_link_at_a_workers_directory_holds_its_intake() {
     use crate::step::Step;
     session!(case, plan, worker, session);
-    let files =
-        |claim: &'static str| [("first-failure.claim", claim), ("first-failure.input", "i")];
-    let outside = left_at(&case.root.join("outside"), &files("outside\n"));
-    let inside = left(&session, "w0", &files("inside\n"));
+    let files = |bundle: &'static str| {
+        [
+            ("first-failure.bundle", bundle),
+            ("first-failure.claim", "a claim\n"),
+            ("first-failure.input", "i"),
+        ]
+    };
+    let outside = left_at(&case.root.join("outside"), &files("the outside bundle"));
+    let inside = left(&session, "w0", &files("the inside bundle"));
     let moved = session.directory.join("moved");
     let (from, to, target) = (inside.clone(), moved.clone(), outside.clone());
     let mut swap = Some(move || {
@@ -1643,22 +1648,25 @@ fn a_link_at_a_workers_directory_holds_its_intake() {
         std::os::unix::fs::symlink(&target, &from).unwrap();
     });
     let observe = move |step| {
-        if step == Step::Open
+        if step == Step::Mkdir
             && let Some(swap) = swap.take()
         {
             swap();
         }
     };
     let refused = crate::store::fixture::observed(observe, || filed(&session, &inside));
-    assert!(findings(&plan.root).is_empty());
-    for key in ["inside", "outside"] {
-        assert_eq!(count(&plan.root, key), None, "{key}");
-    }
-    let kept = |claim| files(claim).map(|(file, _)| file);
-    assert_eq!(names(&outside), kept("outside\n"));
-    assert_eq!(names(&moved), kept("inside\n"));
+    assert!(inside.is_symlink(), "premise: the link stands");
+    let stored = plan.root.join("failures").join(id("a claim"));
+    assert_eq!(
+        std::fs::read(stored.join("bundle")).ok().as_deref(),
+        Some(b"the inside bundle".as_slice()),
+        "the bundle of the directory intake opened"
+    );
+    let kept = |bundle| files(bundle).map(|(file, _)| file);
+    assert_eq!(names(&outside), kept("the outside bundle"));
+    assert_eq!(names(&moved), kept("the inside bundle"));
     assert!(
-        matches!(&refused, Err(Error::Held(reason)) if reason.contains("the directory w0")),
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("directory w0")),
         "{refused:?}"
     );
 }
@@ -4152,4 +4160,193 @@ fn a_rerun_s_files_are_read_with_the_input_as_the_one_buffer_held() {
     drop(slot);
     let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
     pen.remove().unwrap();
+}
+
+/// The settle checks a copy and removes it through the directory the
+/// discard filled. At the read of the copy's check the observer moves
+/// `corpus.intake/` aside and puts at its name a directory with the same
+/// names, each file with other bytes: the copy leaves the directory the
+/// discard filled, and every file put at the name stays.
+#[test]
+fn a_settle_removes_its_copy_from_the_directory_the_discard_filled() {
+    use crate::step::Step;
+    fn mirrored(from: &Path, to: &Path) {
+        std::fs::create_dir(to).unwrap();
+        for name in names(from) {
+            let (from, to) = (from.join(&name), to.join(&name));
+            if from.is_dir() {
+                mirrored(&from, &to);
+            } else {
+                std::fs::write(&to, "other bytes").unwrap();
+            }
+        }
+    }
+    session!(case, plan, worker, session);
+    let (held, moved) = (plan.root.join("corpus.intake"), plan.root.join("moved"));
+    std::fs::write(plan.root.join("corpus/entry"), "the input").unwrap();
+    let files = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let stood = files_under(&held);
+    assert_eq!(stood.len(), 1, "premise: one copy is held: {stood:?}");
+    let (from, to) = (held.clone(), moved.clone());
+    let mut swap = Some(move || {
+        std::fs::rename(&from, &to).unwrap();
+        mirrored(&to, &from);
+    });
+    let observe = move |step| {
+        if step == Step::Read
+            && let Some(swap) = swap.take()
+        {
+            swap();
+        }
+    };
+    let settled = crate::store::fixture::observed(observe, || session.settled());
+    assert_eq!(files_under(&held), stood, "the files put at the name");
+    let left = files_under(&moved);
+    assert!(left.is_empty(), "the copy the settle checked: {left:?}");
+    settled.expect("the settle passes");
+}
+
+/// The corpus of `case` with the one entry `entry`, whose bytes differ
+/// from the input's and have its length, behind a discard that a kill
+/// cut at its second rename, the one that returns the entry. Returns the
+/// corpus, `corpus.intake/` and the artifact directory.
+fn cut_at_the_return(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
+    use crate::step::{Outcome, Script, Step};
+    let (corpus, held) = (case.root.join("corpus"), case.root.join("corpus.intake"));
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::create_dir(&artifacts).unwrap();
+    std::fs::write(corpus.join("entry"), "the 1nput").unwrap();
+    crate::step::install(Some(Script {
+        nth: Some((Step::Rename, 1, Outcome::Kill)),
+        ..Default::default()
+    }));
+    let discard = || discarded_alone(&case.root, &artifacts, &[], Some(b"the input"));
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(discard));
+    crate::step::install(None);
+    assert!(cut.is_err(), "premise: the kill cuts the discard: {cut:?}");
+    assert!(
+        names(&corpus).is_empty(),
+        "premise: the entry left the corpus"
+    );
+    assert_eq!(files_under(&held).len(), 1, "premise: the entry is held");
+    (corpus, held, artifacts)
+}
+
+/// An entry that a killed discard had taken out of the corpus returns to
+/// its own name at the next discard, and `corpus.intake/` is empty.
+#[test]
+fn an_entry_a_killed_discard_took_out_returns_to_its_name_at_the_next_discard() {
+    let case = Case::new();
+    let (corpus, held, artifacts) = cut_at_the_return(&case);
+    discarded_alone(&case.root, &artifacts, &[], Some(b"the input")).unwrap();
+    assert_eq!(names(&corpus), ["entry"]);
+    assert_eq!(std::fs::read(corpus.join("entry")).unwrap(), b"the 1nput");
+    assert!(files_under(&held).is_empty());
+}
+
+/// Where the corpus holds a newer entry under the name of one a killed
+/// discard had taken out, the next discard is held with both named, and
+/// both stay: the newer entry in the corpus and the older one in
+/// `corpus.intake/`.
+#[test]
+fn an_entry_a_killed_discard_took_out_is_reported_beside_a_newer_entry_of_its_name() {
+    let case = Case::new();
+    let (corpus, held, artifacts) = cut_at_the_return(&case);
+    std::fs::write(corpus.join("entry"), "a newer entry").unwrap();
+    let kept = files_under(&held);
+    let refused = discarded_alone(&case.root, &artifacts, &[], Some(b"the input"));
+    assert_eq!(names(&corpus), ["entry"]);
+    let newer = std::fs::read(corpus.join("entry")).unwrap();
+    assert_eq!(newer, b"a newer entry");
+    assert_eq!(files_under(&held), kept);
+    let older = std::fs::read(held.join(&kept[0])).unwrap();
+    assert_eq!(older, b"the 1nput");
+    let both = |reason: &str| reason.contains("corpus.intake/") && reason.contains("corpus/entry");
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if both(reason)),
+        "{refused:?}"
+    );
+}
+
+/// `files_under` returns the path of each file below `dir`, relative to
+/// `dir`, depth first, in the order `names` gives each directory.
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for name in names(dir) {
+        let path = dir.join(&name);
+        if path.is_dir() {
+            let below = files_under(&path).into_iter();
+            files.extend(below.map(|file| format!("{name}/{file}")));
+        } else {
+            files.push(name);
+        }
+    }
+    files
+}
+
+/// The observer replaces the corpus directory at the rename that takes
+/// `entry` out for its comparison. `entry` differs from the input, so
+/// the discard returns it to the corpus it opened; the replacement keeps
+/// its one file.
+#[test]
+fn a_compared_entry_returns_to_the_corpus_it_left_whatever_directory_takes_the_name() {
+    use crate::step::Step;
+    let case = Case::new();
+    let (corpus, moved) = (case.root.join("corpus"), case.root.join("moved"));
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::create_dir(&artifacts).unwrap();
+    std::fs::write(corpus.join("entry"), "the 1nput").unwrap();
+    let (from, to) = (corpus.clone(), moved.clone());
+    let mut swap = Some(move || {
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("other"), "another").unwrap();
+    });
+    let observe = move |step| {
+        if step == Step::Rename
+            && let Some(swap) = swap.take()
+        {
+            swap();
+        }
+    };
+    let discard = || discarded_alone(&case.root, &artifacts, &[], Some(b"the input"));
+    let discarded = crate::store::fixture::observed(observe, discard);
+    assert_eq!(names(&corpus), ["other"], "the directory put at the name");
+    assert_eq!(names(&moved), ["entry"], "the corpus the discard opened");
+    assert_eq!(std::fs::read(moved.join("entry")).unwrap(), b"the 1nput");
+    discarded.expect("the discard passes");
+}
+
+/// A write through a descriptor opened before the filing changes the
+/// held copy, so the settle returns it. The test replaces the corpus
+/// directory before the settle: the copy returns to the corpus the
+/// discard opened, and the replacement stays empty.
+#[test]
+fn a_held_copy_returns_to_the_corpus_it_left_whatever_directory_takes_the_name() {
+    use std::os::unix::fs::FileExt;
+    session!(case, plan, worker, session);
+    let (corpus, moved) = (plan.root.join("corpus"), plan.root.join("moved"));
+    std::fs::write(corpus.join("entry"), "the input").unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    let writer = options.write(true).open(corpus.join("entry")).unwrap();
+    let files = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    writer.write_all_at(b"THE", 0).unwrap();
+    std::fs::rename(&corpus, &moved).unwrap();
+    std::fs::create_dir(&corpus).unwrap();
+    let settled = session.settled();
+    let put = names(&corpus);
+    assert!(put.is_empty(), "the directory put at the name: {put:?}");
+    assert_eq!(names(&moved), ["entry"], "the corpus the discard opened");
+    assert_eq!(std::fs::read(moved.join("entry")).unwrap(), b"THE input");
+    settled.expect("the settle passes");
 }

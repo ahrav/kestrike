@@ -59,7 +59,7 @@ use super::super::{Error, KEYS, OTHER, held, key};
 use super::{Ended, Filing, Job, Session, Slot, entry, form, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
-use crate::store::{Found, HeldDir, Identity, Name, Opened, Unreadable};
+use crate::store::{HeldDir, Identity, Name, Opened, Unreadable};
 
 /// How long a rerun, and the control worker, may run.
 pub(super) const RERUN: Duration = Duration::from_secs(600);
@@ -1356,25 +1356,32 @@ impl Session<'_> {
             build: &last.build,
             provenance: same.then_some(&self.worker.provenance),
         };
-        // A worker's or the merge's name that holds a directory is filed.
-        // An entry of another type at such a name is passed over.
-        let mut directories = Vec::new();
-        for name in run.names().map_err(held)? {
+        let mut names: Vec<OsString> = run.names().map_err(held)?;
+        names.retain(|name| {
             let text = name.to_string_lossy();
-            let worker = text
-                .strip_prefix('w')
-                .is_some_and(|number| number.parse::<u64>().is_ok());
-            let known = (worker || text == "merge").then(|| Name::new(&text));
-            let Some(known) = known.flatten() else {
-                continue;
+            let worker = text.strip_prefix('w');
+            worker.is_some_and(|number| number.parse::<u64>().is_ok()) || text == "merge"
+        });
+        names.sort();
+        for name in names {
+            // A worker's or the merge's name is opened once and filed where
+            // it holds a directory. An entry of another type at such a
+            // name is passed over.
+            let artifacts = match run.subdirectory(&name) {
+                Ok(Some(artifacts)) => artifacts,
+                Ok(None) => continue,
+                Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => continue,
+                Err(error) => return Err(unopened(&name, error)),
             };
-            if let Found::Directory(_) = run.found(&known).map_err(held)? {
-                directories.push(name);
-            }
-        }
-        directories.sort();
-        for name in directories {
-            let failure = Failure::new("campaign", &[], &run, &name)?;
+            let failure = Failure {
+                target: "campaign",
+                arguments: &[],
+                beside: &run,
+                name: &name,
+                artifacts,
+                killed: false,
+                memory: false,
+            };
             self.drained(&origin, &failure, pen.filter(|_| same))?;
         }
         Ok(())

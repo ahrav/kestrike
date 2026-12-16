@@ -6614,3 +6614,68 @@ fn a_reader_past_the_wait_is_kept_and_a_later_keep_joins_it() {
     assert!(!late(running));
     assert!(!late(done));
 }
+
+/// A read of the suspect list waits for an append that is under way. The
+/// observer starts a read at the append's sync, behind its write, and
+/// the sync then fails, so the append removes its line. The read counts
+/// the one line that stays, and the next suspect, written at the removed
+/// line's place, is read behind that count.
+#[test]
+fn a_read_during_an_append_whose_sync_fails_counts_no_line_the_append_removes() {
+    use crate::step::{Outcome, Script, Step};
+    type Counted = Arc<Mutex<Option<Result<usize, String>>>>;
+    fn waited(counted: &Counted, limit: Duration) -> Option<Result<usize, String>> {
+        let end = Instant::now() + limit;
+        loop {
+            let read = counted.lock().unwrap().clone();
+            if read.is_some() || Instant::now() >= end {
+                return read;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let case = Case::new();
+    let file = case.root.join("suspects.jsonl");
+    let line = |run: u64| {
+        let line = json!({"campaign": "host", "profile": "upload", "run": run, "counts": {"turns": 64}, "seed": run + 100, "build": "b0"});
+        format!("{line}\n")
+    };
+    crate::store::append_host(&file, line(4).as_bytes()).unwrap();
+    let counted = Counted::default();
+    let (root, read) = (case.root.clone(), counted.clone());
+    let mut start = Some(move || {
+        std::thread::spawn(move || {
+            let lines = suspects(&root, 0).map(|(_, lines)| lines);
+            *read.lock().unwrap() = Some(lines.map_err(|error| format!("{error:?}")));
+        })
+    });
+    let early = counted.clone();
+    let observe = move |step| {
+        if step == Step::Sync
+            && let Some(start) = start.take()
+        {
+            drop(start());
+            // A read that nothing holds ends inside this wait.
+            waited(&early, Duration::from_secs(1));
+        }
+    };
+    crate::step::install(Some(Script {
+        nth: Some((Step::Sync, 0, Outcome::Errno(libc::EIO))),
+        observe: Some(Box::new(observe)),
+        ..Default::default()
+    }));
+    let appended = crate::store::append_host(&file, line(9).as_bytes());
+    crate::step::install(None);
+    assert!(appended.is_err(), "premise: the append's sync fails");
+    let confirmed = waited(&counted, Duration::from_secs(30))
+        .expect("the read ends")
+        .expect("the read passes");
+    crate::store::append_host(&file, line(10).as_bytes()).unwrap();
+    let (next, lines) = suspects(&case.root, confirmed).unwrap();
+    let runs: Vec<u64> = next.iter().map(|suspect| suspect.request.run).collect();
+    assert_eq!(
+        (runs, lines),
+        (vec![10], 2),
+        "the next suspect is read behind the count {confirmed} the read stored"
+    );
+}

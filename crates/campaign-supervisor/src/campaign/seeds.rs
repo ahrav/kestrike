@@ -1464,15 +1464,20 @@ impl Frozen<'_> {
                 line["first"] = Value::Null;
                 bytes = format!("{line}\n");
             }
-            // The totals lock orders the appends of every thread.
-            crate::store::append_host(&self.plan.root.join("suspects.jsonl"), bytes.as_bytes())
-                .map_err(|error| {
-                    Error::Held(format!(
-                        "suspects.jsonl: {error}; run {run} of {} (root {seed}) is a suspect \
+            // The totals lock orders the appends of every thread. The
+            // list's lock is another process's while a confirmation
+            // reads the list.
+            let list = self.plan.root.join("suspects.jsonl");
+            crate::store::unbusied(LIST_WAIT, || {
+                crate::store::append_host(&list, bytes.as_bytes())
+            })
+            .map_err(|error| {
+                Error::Held(format!(
+                    "suspects.jsonl: {error}; run {run} of {} (root {seed}) is a suspect \
                      the list does not hold",
-                        profile.as_str()
-                    ))
-                })?;
+                    profile.as_str()
+                ))
+            })?;
         }
         totals.suspects += 1;
         *totals.suspect_keys.entry(key).or_default() += 1;
@@ -2667,7 +2672,9 @@ pub(super) fn sweep(plan: &Plan) -> Result<Value, Error> {
     // A sweep killed during an append leaves a record without its newline
     // at the end of the list. It is cut here, under the root's lock, so
     // the next append starts a line; the reader passes it over until then.
-    crate::store::trim_host(&plan.root.join("suspects.jsonl"), LINE_BOUND + 1).map_err(held)?;
+    let list = plan.root.join("suspects.jsonl");
+    crate::store::unbusied(LIST_WAIT, || crate::store::trim_host(&list, LINE_BOUND + 1))
+        .map_err(held)?;
     // A cgroup root another sweep holds is busy, as a held sweep root is.
     let cgroup = pen::claim(&plan.cgroup)
         .map_err(held)?
@@ -3075,19 +3082,31 @@ pub(super) struct Suspect {
 /// written without the run's output.
 const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 
+/// How long a sweep's trim and each of its appends to `suspects.jsonl`,
+/// and a reader of the list, wait for the list's `flock`. An append
+/// holds it exclusively across its write, its sync and the removal of a
+/// line whose sync failed, and [`suspects`] shares it for its read.
+const LIST_WAIT: Duration = Duration::from_secs(10);
+
 /// The suspects of `root` after its first `from` lines, and the number of
 /// lines read. The list is read a line at a time, so its length has no
 /// bound and each line has [`LINE_BOUND`]. A record at the end of the
-/// list without its newline is not read and not counted.
+/// list without its newline is not read and not counted. The read holds
+/// the list's shared `flock`, so each line it counts is one whose append
+/// ended: a line that a sweep's failed sync removes is never counted.
 ///
 /// # Errors
 ///
 /// A `suspects.jsonl` that cannot be read, a line past the bound, or a
-/// line after `from` that is no suspect.
+/// line after `from` that is no suspect. [`Error::Held`] for a list
+/// whose lock an append holds for [`LIST_WAIT`].
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
     let Some(file) = crate::store::opened_host(&root.join("suspects.jsonl"))? else {
         return Ok((Vec::new(), 0));
     };
+    let file = file
+        .shared(LIST_WAIT)
+        .map_err(|error| Error::Held(format!("suspects.jsonl: its lock: {error}")))?;
     let mut file = BufReader::new(file);
     let mut suspects = Vec::new();
     let mut lines = 0;

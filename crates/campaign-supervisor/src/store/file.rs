@@ -93,22 +93,24 @@ impl Opened {
         step::call(Step::Read, || self.file.read_exact_at(buffer, offset))
     }
 
-    /// Takes the file's shared `flock`, which the guard holds until it
-    /// drops, and tries again for at most `wait` while another open holds
-    /// the exclusive one, as a [`super::ListFile`] does from its open to
-    /// its drop. Bytes read under the guard therefore hold no record of
-    /// an append that its sync can still fail and its rollback remove.
+    /// Takes the file's shared `flock` and returns the file under it,
+    /// trying again for at most `wait` while another open holds the
+    /// exclusive one, as a [`super::ListFile`] does from its open to its
+    /// drop. Bytes read from the returned file therefore hold no record
+    /// of an append that its sync can still fail and its rollback
+    /// remove.
     ///
     /// # Errors
     ///
     /// `ResourceBusy` when the exclusive lock outlasts `wait`; any other
     /// failed lock call.
-    pub fn shared(&self, wait: std::time::Duration) -> io::Result<Shared<'_>> {
+    pub fn shared(self, wait: std::time::Duration) -> io::Result<Shared> {
         super::unbusied(wait, || match self.file.try_lock_shared() {
-            Ok(()) => Ok(Shared(&self.file)),
+            Ok(()) => Ok(()),
             Err(std::fs::TryLockError::WouldBlock) => Err(io::ErrorKind::ResourceBusy.into()),
             Err(std::fs::TryLockError::Error(error)) => Err(error),
-        })
+        })?;
+        Ok(Shared(self))
     }
 
     pub(crate) fn unwritten(&self) -> io::Result<bool> {
@@ -149,15 +151,21 @@ impl io::Read for Opened {
     }
 }
 
-/// The shared `flock` [`Opened::shared`] took. Its drop unlocks the file
-/// for every copy of the descriptor, so the lock ends with the guard
-/// while a forked child still holds a copy.
+/// An opened file under the shared `flock` [`Opened::shared`] took. Its
+/// drop unlocks the file for every copy of the descriptor, so the lock
+/// ends with this value while a forked child still holds a copy.
 #[derive(Debug)]
-pub struct Shared<'a>(&'a File);
+pub struct Shared(Opened);
 
-impl Drop for Shared<'_> {
+impl io::Read for Shared {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Drop for Shared {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        let _ = self.0.file.unlock();
     }
 }
 
