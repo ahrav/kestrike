@@ -365,7 +365,7 @@ impl DeviceLock {
 }
 
 /// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
-fn overflow_uid() -> io::Result<u32> {
+pub(crate) fn overflow_uid() -> io::Result<u32> {
     overflow_uid_at(Path::new(OVERFLOW_UID))
 }
 

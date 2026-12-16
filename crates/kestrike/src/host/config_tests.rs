@@ -5,14 +5,16 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::{
     AGREED, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit, agreed,
-    lines_of, read,
+    lines_of, mapped, read, user,
 };
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -766,6 +768,92 @@ fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
         .collect();
     assert_eq!(Config::load(&valid).map(drop), Ok(()));
     drop(held);
+}
+
+/// A write lease on `file`, the one open of its file, with no process named for the signal of a lease break,
+/// whose default action ends the process. A child another case starts holds a copy of each descriptor this
+/// case closed until the child runs its program, and the kernel answers `EAGAIN` for that long. `false` where
+/// the file system grants no lease: `EINVAL`, or `EAGAIN` for two seconds.
+fn leased(file: &fs::File) -> bool {
+    let begun = Instant::now();
+    // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
+    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } != 0 {
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(libc::EINVAL | libc::EAGAIN) => return false,
+            _ => panic!("F_SETLEASE: {error}"),
+        }
+    }
+    // SAFETY: `file` keeps the descriptor open, and `F_SETOWN` takes an integer argument.
+    let unowned = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, 0) };
+    assert_eq!(unowned, 0, "F_SETOWN: {}", io::Error::last_os_error());
+    true
+}
+
+/// The open that reads a file waits for no holder of a lease on it: under a write lease the file is refused as
+/// `Open`, with the lease asked to break and still its holder's to give up, and the same file is read once
+/// the holder has given the lease up. A blocking open returns the file's bytes when the kernel has waited the
+/// lease out.
+#[test]
+fn a_file_under_a_lease_is_refused_with_no_wait_for_its_holder() {
+    let scratch = Scratch::new("owner-config");
+    let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    let holder = fs::File::open(&valid).unwrap();
+    if !leased(&holder) {
+        eprintln!("the lease is passed over: the file system grants no write lease");
+        return;
+    }
+    let lease = |command: libc::c_int, argument: libc::c_int| {
+        // SAFETY: `holder` keeps the descriptor open, and each command takes an integer argument or none.
+        unsafe { libc::fcntl(holder.as_raw_fd(), command, argument) }
+    };
+    assert_eq!(lease(libc::F_GETLEASE, 0), libc::F_WRLCK);
+    assert_eq!(read(&valid), Err(FileError::Open));
+    // The loader's open reached the lease: the kernel has asked the holder for it.
+    assert_ne!(lease(libc::F_GETLEASE, 0), libc::F_WRLCK);
+    assert_eq!(lease(libc::F_SETLEASE, libc::F_UNLCK), 0);
+    assert_eq!(read(&valid).as_deref(), Ok(VALID.as_bytes()));
+}
+
+/// The caller's user is one the file rules can tell from a user its namespace leaves unmapped, each of which
+/// reads as the overflow user ID: a caller of that ID is refused, whichever number the host sets it to, and
+/// every caller where that ID is root's, which the file rules admit as an owner.
+#[test]
+fn a_caller_that_reads_as_an_unmapped_user_is_refused_as_no_owner() {
+    const USER: u32 = 1000;
+    const OVERFLOW: u32 = 65_534;
+    assert_eq!(mapped(USER, OVERFLOW), Ok(USER));
+    assert_eq!(mapped(0, OVERFLOW), Ok(0));
+    assert_eq!(mapped(OVERFLOW, OVERFLOW), Err(FileError::Owner));
+    assert_eq!(mapped(USER, USER), Err(FileError::Owner));
+    assert_eq!(mapped(OVERFLOW, USER), Ok(OVERFLOW));
+    assert_eq!(mapped(USER, 0), Err(FileError::Owner));
+    assert_eq!(mapped(0, 0), Err(FileError::Owner));
+    // This thread's user, as the kernel reports it beside the host's overflow user ID, is a mapped one.
+    let own = fs::metadata("/proc/thread-self").unwrap().uid();
+    assert_eq!(user(), Ok(own));
+}
+
+/// No case of this file can give a thread another user than its thread-group leader's, which takes a
+/// capability over a second mapped user. The source is held in a case's place: the loader reads its user
+/// once, as the owner of `/proc/thread-self`, and no code of it names an entry of `/proc/self`. The control
+/// is the same source with that read put to the leader's entry.
+#[test]
+fn the_loader_reads_its_user_as_the_calling_thread_s_in_its_source() {
+    const READ: &str = r#"fs::metadata("/proc/thread-self")"#;
+    let reads = |source: &str| {
+        let code = |line: &str| line.split("//").next().unwrap_or(line).to_owned();
+        let code: Vec<String> = source.lines().map(code).collect();
+        let count = |text: &str| code.iter().filter(|line| line.contains(text)).count();
+        (count(READ), count("\"/proc/self"))
+    };
+    let source = include_str!("config.rs");
+    assert_eq!(reads(source), (1, 0));
+    let leader_s = source.replace(READ, r#"fs::metadata("/proc/self")"#);
+    assert_eq!(reads(&leader_s), (0, 1));
 }
 
 /// The directories above a file decide which file its name leads to, so the file's parent passes the crate's

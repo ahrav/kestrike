@@ -18,7 +18,7 @@
 //!   value's type.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
 use std::os::fd::AsRawFd;
@@ -27,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, named_volatile, private_state_dir};
+use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
@@ -47,7 +47,7 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// Another user than root and the process's can write a directory above the file, or retarget an entry the
+    /// Another user than root and the caller's can write a directory above the file, or retarget an entry the
     /// path's resolution reads: the first such path, as [`private_state_dir`] returns it for the file's parent.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
@@ -56,7 +56,8 @@ pub enum FileError {
     Open,
     /// The path names no regular file.
     Kind,
-    /// The file belongs to neither root nor the process's user, or that user cannot be read.
+    /// The file belongs to neither root nor the caller's user, or [`user`] refused the caller: its user cannot
+    /// be read, or cannot be told from a user its namespace leaves unmapped.
     Owner,
     /// The file's mode grants access to its group or to others.
     Mode,
@@ -66,19 +67,20 @@ pub enum FileError {
     Read,
 }
 
-/// The bytes of the file at the absolute `path`: a regular file of root or of the process's user, closed to group
-/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link, in a directory that
-/// passes [`private_state_dir`], so no other user can give the file's name, or a name above it, to another
-/// file. The loader names the file with an open that opens nothing of it, judges its kind there and reads
-/// through that descriptor, so neither a refusal nor a load opens a device node or another special file,
-/// whatever the path names by then.
+/// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
+/// [`user`]'s, closed to group and others, of at most [`FILE_BYTES`] bytes, opened without following a final
+/// link, in a directory that passes [`private_state_dir`], so no other user can give the file's name, or a name
+/// above it, to another file. The loader names the file with an open that opens nothing of it, judges its kind
+/// there and reads through that descriptor, so neither a refusal nor a load opens a device node or another
+/// special file, whatever the path names by then. That the read is of the named file and of no special file
+/// holds where `/proc` is the kernel's process file system, through which the loader reaches the descriptor it
+/// holds and reads its user. The open that reads waits for no holder of a lease: a file under a lease that
+/// open would break is refused as `Open`. The read of a regular file's bytes has no bound in time.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
-    let user = fs::metadata("/proc/self")
-        .map_err(|_| FileError::Owner)?
-        .uid();
+    let user = user()?;
     // The root directory has no parent and is no regular file.
     let above = path.parent().ok_or(FileError::Kind)?;
     private_state_dir(above, user).map_err(FileError::Above)?;
@@ -102,7 +104,13 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));
     // `read_opened` asks `accept` about a regular file and no other, so `Kind` stands until it asks.
     let mut admitted = Err(FileError::Kind);
-    let read = File::open(held).and_then(|file| {
+    // `O_NONBLOCK` fails the open where it would have to break a lease, which a blocking open waits out; on
+    // the reads of a regular file it changes nothing.
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(held);
+    let read = opened.and_then(|file| {
         Mappings::read_opened(file, FILE_BYTES, |meta| {
             admitted = admit(meta.uid(), meta.mode(), meta.len(), user);
             admitted.is_ok()
@@ -113,6 +121,28 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         Err(refusal) if error.kind() == io::ErrorKind::InvalidData => refusal,
         Err(_) => FileError::Open,
     })
+}
+
+/// The calling thread's effective user, which procfs reports as the owner of `/proc/thread-self`: `/proc/self`
+/// names the thread-group leader, whose credentials can differ. `Owner` where that owner or the kernel's
+/// overflow user ID cannot be read, and where [`mapped`] refuses the two.
+fn user() -> Result<u32, FileError> {
+    let user = fs::metadata("/proc/thread-self")
+        .map_err(|_| FileError::Owner)?
+        .uid();
+    mapped(user, overflow_uid().map_err(|_| FileError::Owner)?)
+}
+
+/// `user`, where the two owners the file rules trust can be told from a user the caller's user namespace
+/// leaves unmapped. Every such user reads as the kernel's overflow user ID `overflow`, so a caller of that ID
+/// cannot tell its own files from another user's, and neither can any caller tell root's where that ID is 0.
+/// The loader reads no map of the namespace: it refuses such a caller in the initial user namespace as well,
+/// which leaves no user unmapped.
+fn mapped(user: u32, overflow: u32) -> Result<u32, FileError> {
+    if user == overflow || overflow == 0 {
+        return Err(FileError::Owner);
+    }
+    Ok(user)
 }
 
 /// The lines of `bytes`, as `str::lines` cuts a text: at each line feed, without the carriage return ahead of
@@ -127,7 +157,7 @@ pub(super) fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         })
 }
 
-/// The file rules over an opened regular file's owner, mode and length, for a process of `user`.
+/// The file rules over an opened regular file's owner, mode and length, for a caller of `user`.
 fn admit(owner: u32, mode: u32, len: u64, user: u32) -> Result<(), FileError> {
     if owner != 0 && owner != user {
         return Err(FileError::Owner);

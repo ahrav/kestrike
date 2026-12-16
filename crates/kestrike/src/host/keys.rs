@@ -18,14 +18,15 @@
 //!   that builds the view, for the loader's check and for the caller.
 //! - READ-ONCE: the configuration file and the key file are each read once, at a start, the configuration first
 //!   and then the key file its `keys` value names, and nothing else pairs the two. A writer therefore publishes
-//!   a change of the keys at one point. It writes the whole new key file under a name no configuration names
-//!   yet, syncs that file and its directory, and then replaces the configuration, whose `keys` line names the
+//!   a change of the keys at one point. It writes the whole new key file under a name no configuration has ever
+//!   named, syncs that file and its directory, and then replaces the configuration, whose `keys` line names the
 //!   new file: a synced file renamed into place, and its directory synced. It leaves the earlier key file as
 //!   it stands while a start that read the earlier configuration can still open it. A start then reads one
 //!   configuration beside the key file that configuration was written for, wherever its two reads fall, and a
-//!   power loss leaves the earlier pair or the new one. A change of the configuration alone is that one
-//!   replacement. The loader never removes a key file, and when an earlier key file may be removed is the
-//!   writer's rule to state.
+//!   power loss leaves the earlier pair or the new one. A sync that fails means the change is not made. A
+//!   directory sync that fails behind the configuration's rename leaves the publication unconfirmed, and both
+//!   key files stay until recovery. A change of the configuration alone is that one replacement. The loader
+//!   never removes a key file, and when an earlier key file may be removed is the writer's rule to state.
 
 use std::path::Path;
 
