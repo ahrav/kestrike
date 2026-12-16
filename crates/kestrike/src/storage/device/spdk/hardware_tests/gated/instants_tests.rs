@@ -133,7 +133,15 @@ struct Parked {
     times: Cell<u32>,
     record: RefCell<Option<Record>>,
     writes: RefCell<Vec<u64>>,
+    lengths: RefCell<Vec<u64>>,
 }
+
+type Crash = (
+    Option<Instant>,
+    Option<Request>,
+    Option<bool>,
+    Option<Request>,
+);
 
 /// `first` runs start 1 under the watch of `instant` while a client fills the pattern and then does as `after`
 /// says. A park ends the tenure as a kill does: no device command executes from then on, and the stop is raised.
@@ -145,12 +153,18 @@ fn first<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
-    (instant, stalled, failing, stopping): (
-        Option<Instant>,
-        Option<Request>,
-        Option<bool>,
-        Option<Request>,
-    ),
+    crash: Crash,
+    after: impl FnOnce(&mut Clocked, Result<(), String>) -> T + Send,
+) -> (Tenured, Result<T, String>, Rc<Parked>) {
+    first_armed(setup, rig, doubled, (crash, KEYS), after)
+}
+
+/// `first_armed` is [`first`] with a watch that arms at half of `keys`.
+fn first_armed<T: Send>(
+    setup: &Setup,
+    rig: &mut Sim<'_>,
+    doubled: &mut Doubled,
+    ((instant, stalled, failing, stopping), keys): (Crash, u64),
     after: impl FnOnce(&mut Clocked, Result<(), String>) -> T + Send,
 ) -> (Tenured, Result<T, String>, Rc<Parked>) {
     let acts = acts();
@@ -191,9 +205,12 @@ fn first<T: Send>(
             .map(|control| control.candidates(Stage::Execute))
             .unwrap_or_default();
         let writes = unexecuted.iter().map(|candidate| candidate.0);
-        let writes = writes.filter(|bytes| bytes[10] == 1);
-        *seen.writes.borrow_mut() = writes
+        let writes: Vec<_> = writes.filter(|bytes| bytes[10] == 1).collect();
+        *seen.writes.borrow_mut() = (writes.iter())
             .map(|bytes| u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]))
+            .collect();
+        *seen.lengths.borrow_mut() = (writes.iter())
+            .map(|bytes| 512 * u64::from(u16::from_be_bytes([bytes[11], bytes[12]])))
             .collect();
         killing.set(true);
         raised.store(true, Ordering::Release);
@@ -209,7 +226,7 @@ fn first<T: Send>(
             None => written,
         }
     };
-    let watch = Watch::of(&dir, &based(&dir), (1, KEYS), instant, park).unwrap();
+    let watch = Watch::of(&dir, &based(&dir), (1, keys), instant, park).unwrap();
     let watching = watching(watch);
     let (tenured, answered) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
@@ -312,6 +329,44 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
             }
         }
     }
+}
+
+#[test]
+fn a_hold_at_a_fill_of_one_transfer_records_the_device_range_of_the_pending_write() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = acts();
+    let key = (1..KEYS).find(|key| acts.length(*key) <= 4096 + 64);
+    let key = key.expect("a key of the small class");
+    let crash = (Some(Instant::PayloadWrite), None, None, None);
+    let armed = (crash, 2 * key);
+    let (tenured, _, parked) =
+        first_armed(&setup, &mut rig, &mut doubled, armed, |_, filled| filled);
+    assert_eq!(parked.times.get(), 1, "{tenured:?}");
+    let record = parked.record.borrow().clone();
+    let record = record.expect("the record stands ahead of the park");
+    let flight = record.in_flight.as_ref().expect("a fill in flight");
+    assert_eq!(
+        (record.acked, flight.key),
+        (key, key),
+        "the hold arms at the small key's first fill"
+    );
+    let (writes, lengths) = (parked.writes.borrow(), parked.lengths.borrow());
+    let pending = writes.iter().zip(lengths.iter());
+    let pending: Vec<_> = pending
+        .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
+        .collect();
+    assert_eq!(
+        pending.len(),
+        1,
+        "one payload write is pending: {pending:?}"
+    );
+    assert_eq!(
+        record.ranges, pending,
+        "the recorded range is the device range of the pending payload write"
+    );
 }
 
 #[test]
