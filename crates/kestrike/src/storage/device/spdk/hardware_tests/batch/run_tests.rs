@@ -1053,12 +1053,14 @@ fn a_row_of_hits_at_concurrency_8_holds_more_reads_in_flight_than_at_concurrency
     assert_eq!(first, second);
 }
 
-/// A batch that does not fit is cut ahead of its first stretch, with no driver started, no open and no line: a batch of no concurrency; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
+/// A batch that does not fit is cut ahead of its first stretch, with no driver started, no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
 #[test]
 fn a_batch_that_does_not_fit_starts_no_stretch() {
     let fill = || batch(Row::Fill, 7, (24, 8), 8);
     let mut none = fill();
     none.shape.concurrency = 0;
+    let mut wide = fill();
+    wide.shape.concurrency = 5362;
     let mut resized = fill();
     resized.shape.classes[0].body += 1;
     let mut unfilled = batch(Row::Hit, 7, (24, 8), 8);
@@ -1068,6 +1070,7 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     let unread = batch(Row::Hit, 7, (24, 0), 8);
     let cases = [
         (none, "concurrency"),
+        (wide, "staged: 5362 fills of 200256 bytes pass 1073741824"),
         (resized, "classes"),
         (unfilled, "counts"),
         (more, "counts"),

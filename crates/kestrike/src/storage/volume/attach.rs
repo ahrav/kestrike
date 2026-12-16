@@ -419,6 +419,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let words = storage.pool().journal_words();
         let session = authority.session();
         words.set_attached((session.shard(), session.get()));
+        // A warm attach reads its source under one layout, and from here on the volume admits that layout alone for
+        // its checkpoint units and suffix blocks.
+        if let Some(source) = authority.warm.as_deref() {
+            words.set_loaded(*source.layout());
+        }
         words.set_block_write(area.block_write());
         // Every check `CommandTable::new` makes passed above, and `trial` shows the budget covers its charge.
         let report_commands = disk

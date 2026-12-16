@@ -5,7 +5,9 @@
 //! A symlink at the last component fails the open. A FIFO opens without a writer, and [`read`] refuses it
 //! before reading. The open of a terminal device can make it the controlling terminal of a session leader
 //! that has none, and [`read`] then refuses the device as `not a regular file`. Path resolution follows
-//! symlinks in directory components, so [`read`] trusts those directories. On the open descriptor,
+//! symlinks in directory components, so [`read`] trusts those directories. [`read_walked`] uses the root
+//! from [`anchored`]: [`walk::open`] refuses a symlink at every component below that root and opens the
+//! file with `O_NOCTTY`. On the open descriptor,
 //! [`read`] takes its status, refuses `not a regular file`, refuses `over <bound> bytes` before reading,
 //! faults on a status block size in [`REFUSED_BLOCKS`] before it asks for a buffer,
 //! reads through [`in_blocks`], and refuses `it grew while it was read` if more than `size` bytes arrive.
@@ -19,19 +21,25 @@
 //! copies them into a buffer of their own length.
 
 use std::alloc::{self, Layout};
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::summaries::{Error, Refusal, TOOL_FAILURE};
 use crate::fixtures::close;
-use crate::text::{self, Text, text};
+use crate::text::{self, Piece, Text, text};
+use crate::verify_receipts::walk::{self, Unopened};
 
 /// The size in bytes of the largest file that [`read`] returns.
 pub const READ_BYTES: u64 = 256 << 20;
+
+/// `Inputs` gives a judgment the text of the input at a path, owned or lent for `'a`.
+pub type Inputs<'a> = dyn Fn(&Path) -> Result<Cow<'a, Text>, Error> + 'a;
 
 /// The block size of [`in_blocks`] for a file whose status gives a block size of 1 byte or less.
 const DEFAULT_BLOCK: usize = 8192;
@@ -58,10 +66,66 @@ pub(crate) fn read_within(path: &Path, bound: u64) -> Result<Text, Error> {
     read_through(path, bound, true, reading, close)
 }
 
-/// `read_plain` reads as [`read`] does and keeps every terminal control sequence of the text.
-pub(super) fn read_plain(path: &Path) -> Result<Text, Error> {
+/// `read_walked` reads `path` as [`read`] does and opens it with [`walk::open`] from the root that
+/// [`anchored`] gives for `top` and `path`.
+///
+/// # Errors
+///
+/// `read_walked` shares the errors of [`read`]. After `unreadable input <path>: `, an open failure
+/// reports `<link> is a symbolic link` with the path of the first linked component, `it names no
+/// file below <root>` for a name with a `..` component or with no normal component, or the system's
+/// error.
+pub(super) fn read_walked(top: &Path, path: &Path) -> Result<Text, Error> {
+    walked(top, path, true)
+}
+
+/// `read_plain_walked` reads as [`read_walked`] does and keeps every terminal control sequence of the
+/// text.
+pub(super) fn read_plain_walked(top: &Path, path: &Path) -> Result<Text, Error> {
+    walked(top, path, false)
+}
+
+/// `anchored` returns the root a walk of `path` starts at and the name it walks below that root. The
+/// root is `top` for a `path` whose leading components are those of `top`, the root directory for
+/// any other absolute path, and the working directory for any other relative path. An empty `top`
+/// stands for the working directory.
+fn anchored<'a>(top: &'a Path, path: &'a Path) -> (&'a Path, &'a Path) {
+    if !top.as_os_str().is_empty()
+        && let Ok(name) = path.strip_prefix(top)
+    {
+        return (top, name);
+    }
+    match path.strip_prefix("/") {
+        Ok(name) => (Path::new("/"), name),
+        Err(_) => (Path::new("."), path),
+    }
+}
+
+fn walked(top: &Path, path: &Path, strip: bool) -> Result<Text, Error> {
+    walked_with(top, path, strip, &mut |_| {})
+}
+
+/// `walked_with` preserves path resolution semantics: a `path` ending in `/` or `/.` must resolve
+/// to a directory.
+fn walked_with(
+    top: &Path,
+    path: &Path,
+    strip: bool,
+    step: &mut dyn FnMut(&Path),
+) -> Result<Text, Error> {
+    let spelled = path.as_os_str().as_bytes();
+    let directory = spelled.ends_with(b"/") || spelled.ends_with(b"/.");
+    let (root, name) = anchored(top, path);
+    let opened = walk::open(root, name, directory, step);
+    let file = opened.map_err(|unopened| match unopened {
+        Unopened::Linked(link) => refused(path, text!(root.join(link), " is a symbolic link")),
+        Unopened::Unnamed => refused(path, text!("it names no file below ", root)),
+        Unopened::System(error) | Unopened::Status(error) | Unopened::Reopened(error) => {
+            unreadable(path, error)
+        }
+    })?;
     let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
-    read_through(path, READ_BYTES, false, reading, close)
+    read_open(file, path, READ_BYTES, strip, reading, close)
 }
 
 /// The fields of a file's status that [`bytes_of`] judges: whether the file is regular, its size and its
@@ -81,13 +145,11 @@ fn status_of(file: &File) -> io::Result<Status> {
     })
 }
 
-/// `read_through` hands the open file and each buffer of [`in_blocks`] to `reading`, and closes the file
-/// through `closing` once [`bytes_of`] returns, whatever it returns. `strip` applies [`without_ansi`].
 fn read_through(
     path: &Path,
     bound: u64,
     strip: bool,
-    mut reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
+    reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
     closing: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Text, Error> {
     let file = OpenOptions::new()
@@ -95,6 +157,20 @@ fn read_through(
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
         .map_err(|error| unreadable(path, error))?;
+    read_open(file, path, bound, strip, reading, closing)
+}
+
+/// `read_open` hands the open `file` and each buffer of [`in_blocks`] to `reading`, and closes the file
+/// through `closing` once [`bytes_of`] returns, whatever it returns. `strip` applies [`without_ansi`].
+/// `path` names the file in each error.
+fn read_open(
+    file: File,
+    path: &Path,
+    bound: u64,
+    strip: bool,
+    mut reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
+    closing: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Text, Error> {
     let outcome = status_of(&file)
         .map_err(|error| unreadable(path, error))
         .and_then(|status| bytes_of(path, &status, bound, |buffer| reading(&file, buffer)));
@@ -107,7 +183,7 @@ fn read_through(
     Ok(Text::from(if strip { without_ansi(lines) } else { lines }))
 }
 
-/// `normalized` gives a decoded text as [`read`] and [`read_stream`] give it.
+/// `normalized` gives a decoded text as [`read`] and [`read_bytes`] give it.
 pub(super) fn normalized(decoded: String) -> Text {
     Text::from(without_ansi(text::newlines(decoded)))
 }
@@ -169,7 +245,7 @@ fn bytes_of(
         return Err(refused(path, "not a regular file"));
     }
     if status.size > bound {
-        return Err(refused(path, &format!("over {bound} bytes")));
+        return Err(refused(path, format!("over {bound} bytes")));
     }
     let block = block_of(path, status.block)?;
     let wanted =
@@ -293,26 +369,40 @@ fn retried(mut read: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {
 }
 
 fn unreadable(path: &Path, error: impl Display) -> Error {
-    refused(path, &error.to_string())
+    refused(path, error.to_string())
 }
 
-/// `read_stream` gives the text of `stream`, naming the stream `source` in its refusals: at most
-/// [`READ_BYTES`] bytes, refused as `over 268435456 bytes` at one byte more, decoded as UTF-8;
-/// `text::newlines` normalizes line endings before `without_ansi` strips ANSI sequences, as in [`read`].
+/// `read_stream` gives the text of `stream`, naming the stream `source` in its refusals: it reads at
+/// most [`READ_BYTES`] bytes and one more, and gives them the text [`read_bytes`] gives.
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and the read's or the
-/// decoding's error, or `over 268435456 bytes`.
-pub fn read_stream(source: &str, stream: impl Read) -> Result<Text, Error> {
-    let path = Path::new(source);
+/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and the read's error, and
+/// the refusals of [`read_bytes`].
+pub fn read_stream(source: impl AsRef<Path>, stream: impl Read) -> Result<Text, Error> {
+    let path = source.as_ref();
     let mut bytes = Vec::new();
     stream
         .take(READ_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| unreadable(path, error))?;
+    read_bytes(path, bytes)
+}
+
+/// `read_bytes` gives the text of `bytes`, the whole of an input the caller holds, naming the input
+/// `source` in its refusals. It refuses more than [`READ_BYTES`] bytes before it decodes one, and
+/// decodes the buffer it is given as UTF-8, so the text of bytes with no `\r` and no ANSI sequence
+/// stands in that buffer; `text::newlines` normalizes line endings before `without_ansi` strips
+/// ANSI sequences, as in [`read`].
+///
+/// # Errors
+///
+/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and `over 268435456
+/// bytes` or the decoding's error.
+pub fn read_bytes(source: impl AsRef<Path>, bytes: Vec<u8>) -> Result<Text, Error> {
+    let path = source.as_ref();
     if bytes.len() as u64 > READ_BYTES {
-        return Err(refused(path, &format!("over {READ_BYTES} bytes")));
+        return Err(refused(path, format!("over {READ_BYTES} bytes")));
     }
     let decoded = String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))?;
     Ok(normalized(decoded))
@@ -328,7 +418,7 @@ fn unfit(path: &Path, bytes: usize) -> Error {
     ))
 }
 
-fn refused(path: &Path, words: &str) -> Error {
+fn refused(path: &Path, words: impl Piece) -> Error {
     Error::Refused(Refusal::new(
         TOOL_FAILURE,
         text!("unreadable input ", path, ": ", words),
