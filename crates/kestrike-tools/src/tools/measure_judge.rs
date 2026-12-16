@@ -257,15 +257,23 @@ path that holds no '=', and exactly the arguments of the command above behind it
 starts with SIGUSR1 blocked, standard input null and its standard
 output on the tool's standard error, and waits for its exit with no timeout and no retry, so a
 caller bounds the run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where
-it fails itself, as an env that does not take the option does, 126 where --fio cannot be run and
-127 where --fio is absent, and fio-run reports each as fio's status; reads the identity of --device again and requires the first, holding the
+it fails itself, as an env that does not take the option does, and fio-run reports that as fio's
+status; reads the identity of --device again and requires the first, holding the
 first descriptor open from the first read to the second; requires that --output still names the file
 it made, which fio truncates and writes, refuses it empty, syncs it and its directory and reads it
 under its 16 MiB bound through the descriptor of its create; and writes the receipt whole, syncs
 it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
-paths, and --device, --fio, --job and --output are UTF-8. --fio names an ELF executable or a script
-with a #! line that names an interpreter, as the kernel starts them: fio-run reads up to the first
-256 bytes of the file ahead of its creates, and any other file is refused ahead of the start. The
+paths, and --device, --fio, --job and --output are UTF-8. env starts --fio through execvp, which
+hands a file that the kernel refuses with ENOEXEC to /bin/sh, so ahead of its creates fio-run
+refuses a --fio that is absent or no regular file, reads up to the first 256 bytes of the file and
+refuses one whose first line is neither the ELF magic nor a #! line with an interpreter's name. The
+name starts at the first byte behind #! that is no space or tab and stands ahead of a line feed or
+a NUL, and a file of 256 bytes or more with neither in its first 256, the kernel's bound, holds a
+space or a tab behind the name's start. A --fio whose open for reading fails with EACCES is started
+unread: /bin/sh runs with fio-run's rights and cannot read that file either. The check reads those
+bytes alone and takes a file that the kernel refuses with ENOEXEC for a cause outside them, such as
+a script whose #! line names an interpreter that is itself a text file with no #! line, or a text
+file that opens with the ELF magic, which some shells run. The
 mount list is read twice, ahead of
 the creates: a procfs mounted behind those reads is not seen, nor a name that names another file in
 fio through a file system of another type. On kernels before 5.8 a mount removed during one read
@@ -858,20 +866,29 @@ const ELF: &[u8] = b"\x7fELF";
 const SCRIPT: &[u8] = b"#!";
 const LINE_MAX: usize = 256;
 
+/// `open` fails with `EACCES` where the file's mode or a directory of its path denies the access.
+const EACCES: i32 = 13;
+
 fn interpreted(head: &[u8]) -> bool {
     let Some(rest) = head.strip_prefix(SCRIPT) else {
         return false;
     };
-    let ended = rest.iter().position(|byte| *byte == b'\n');
+    let ended = rest.iter().position(|byte| matches!(byte, b'\n' | 0));
     let line = &rest[..ended.unwrap_or(rest.len())];
     let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
     let Some(name) = line.iter().position(|byte| !blank(byte)) else {
         return false;
     };
     let cut = ended.is_none() && head.len() == LINE_MAX;
-    !cut || line[name..].iter().any(|byte| blank(byte) || *byte == 0)
+    !cut || line[name..].iter().any(blank)
 }
 
+/// glibc's `execvp`, through which `ENV` starts `program`, hands a file that the kernel refuses
+/// with `ENOEXEC` to `/bin/sh`. `kernel_form` returns `Ok` for a regular file whose first
+/// `LINE_MAX` bytes open with `ELF`, or with `SCRIPT` and hold an interpreter's name whole.
+/// `kernel_form` also returns `Ok` for a regular file whose open for reading fails with `EACCES`:
+/// `/bin/sh` starts with the caller's rights, so the shell's open of that file fails as well.
+/// `kernel_form` returns `Err` for every other `program`.
 pub fn kernel_form(program: &Path) -> Result<(), String> {
     let named = |reason: String| format!("--fio {program:?}: {reason}");
     let unread = |error: io::Error| named(error.to_string());
@@ -880,11 +897,14 @@ pub fn kernel_form(program: &Path) -> Result<(), String> {
         false => Err(named("the name is of no regular file".to_owned())),
     };
     regular(fs::metadata(program).map_err(unread)?)?;
-    let file = OpenOptions::new()
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK | O_NOCTTY)
-        .open(program)
-        .map_err(unread)?;
+        .open(program);
+    let file = match opened {
+        Err(error) if error.raw_os_error() == Some(EACCES) => return Ok(()),
+        opened => opened.map_err(unread)?,
+    };
     regular(file.metadata().map_err(unread)?)?;
     let mut head = Vec::with_capacity(LINE_MAX);
     file.take(LINE_MAX as u64)

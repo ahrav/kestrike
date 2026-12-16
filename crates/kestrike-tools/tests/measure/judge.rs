@@ -957,17 +957,26 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     starts with SIGUSR1 blocked, standard input null and its standard output on the tool's \
     standard error, and waits for its exit with no timeout and no retry, so a caller bounds the \
     run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where it fails \
-    itself, as an env that does not take the option does, 126 where --fio cannot be run and 127 \
-    where --fio is absent, and fio-run reports each as fio's status; reads the identity of \
+    itself, as an env that does not take the option does, and fio-run reports that as fio's \
+    status; reads the identity of \
     --device again and requires the first, holding the first descriptor open from the first read \
     to the second; requires that --output still names the file it made, which fio truncates and \
     writes, refuses it empty, syncs it and its directory and reads it under its 16 MiB bound \
     through the descriptor of its create; and writes the receipt whole, syncs it and its \
     directory and exits 0. --job and --output stand with ./ ahead of them or as absolute paths, \
-    and --device, --fio, --job and --output are UTF-8. --fio names an ELF executable or a \
-    script with a #! line that names an interpreter, as the kernel starts them: fio-run reads \
-    up to the first 256 bytes of the file ahead of its creates, and any other file is refused \
-    ahead of the start. The mount list is read twice, ahead of \
+    and --device, --fio, --job and --output are UTF-8. env starts --fio through execvp, which \
+    hands a file that the kernel refuses with ENOEXEC to /bin/sh, so ahead of its creates \
+    fio-run refuses a --fio that is absent or no regular file, reads up to the first 256 bytes \
+    of the file and refuses one whose first line is neither the ELF magic nor a #! line with an \
+    interpreter's name. The name starts at the first byte behind #! that is no space or tab \
+    and stands ahead of a line feed or a NUL, and a file of 256 bytes or more with neither in \
+    its first 256, the kernel's bound, holds a space or a tab behind the name's start. A --fio \
+    whose open for reading fails with EACCES is started unread: /bin/sh runs with fio-run's \
+    rights and cannot read that file either. The check reads those bytes alone and takes a file \
+    that the kernel refuses \
+    with ENOEXEC for a cause outside them, such as a script whose #! line names an interpreter \
+    that is itself a text file with no #! line, or a text file that opens with the ELF magic, \
+    which some shells run. The mount list is read twice, ahead of \
     the creates: a procfs mounted behind those reads is not seen, nor a name that names another \
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
     during one read can hide the next row, and two equal reads narrow that and do not close it, \
@@ -1102,7 +1111,7 @@ fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
          and exactly the arguments of the command above behind it, so that fio starts with \
          SIGUSR1 blocked, standard input null and its standard output on the tool's standard \
          error, and waits for its exit with no timeout and no retry, so a caller bounds the run;",
-        "and fio-run reports each as fio's status; reads the \
+        "and fio-run reports that as fio's status; reads the \
          identity of --device again and requires the first,",
         "and writes the receipt whole, syncs it and its directory and exits 0.",
         "and the length, which the prefill extends for a short regular file, is no part of the \
@@ -2387,7 +2396,12 @@ fn fio_run_refuses_an_executable_text_file_with_no_interpreter_line_and_writes_n
     let script = stand_in(&dir);
     let neither = "the file opens with neither the ELF magic nor \"#!\"";
     let unnamed = "the file's \"#!\" line names no interpreter whole in its first 256 bytes";
-    for (name, first, reason) in [("text", "", neither), ("bare", "#!\n", unnamed)] {
+    let blanks = format!("#!{}\0\n", " ".repeat(253));
+    for (name, first, reason) in [
+        ("text", "", neither),
+        ("bare", "#!\n", unnamed),
+        ("blanks", &blanks, unnamed),
+    ] {
         let fio = dir.join(format!("{name}-fio"));
         crate::stand_in::executable(&fio, &format!("{first}{body}"));
         let fio = fio.to_str().expect("UTF-8");
@@ -2417,7 +2431,8 @@ fn a_fio_is_taken_where_it_opens_with_the_elf_magic_or_a_line_that_names_an_inte
     let unnamed = "the file's \"#!\" line names no interpreter whole in its first 256 bytes";
     let long = |name: usize, behind: &str| format!("#!/{}{behind}", "a".repeat(name));
     let blanks = format!("#!{}/bin/sh\n", " ".repeat(254));
-    let heads: [(&str, Vec<u8>, Option<&str>); 25] = [
+    let blanks_to_a_nul = format!("#!{}\0", " ".repeat(253));
+    let heads: [(&str, Vec<u8>, Option<&str>); 31] = [
         ("elf", b"\x7fELF".to_vec(), None),
         ("elf-longer", b"\x7fELF\x02\x01\x01".to_vec(), None),
         ("script", b"#!/bin/sh\n".to_vec(), None),
@@ -2431,11 +2446,29 @@ fn a_fio_is_taken_where_it_opens_with_the_elf_magic_or_a_line_that_names_an_inte
             None,
         ),
         ("unended-of-255", long(252, "").into_bytes(), None),
+        ("name-to-a-nul", b"#!/bin/sh\0\n".to_vec(), None),
+        (
+            "name-to-a-nul-in-byte-256",
+            long(252, "\0").into_bytes(),
+            None,
+        ),
         ("bare", b"#!".to_vec(), Some(unnamed)),
         ("bare-line", b"#!\n/bin/sh\n".to_vec(), Some(unnamed)),
         ("blank-line", b"#! \t \n/bin/sh\n".to_vec(), Some(unnamed)),
         ("blanks-alone", b"#! \t ".to_vec(), Some(unnamed)),
         ("blanks-to-the-bound", blanks.into_bytes(), Some(unnamed)),
+        (
+            "blanks-to-a-nul-in-byte-256",
+            blanks_to_a_nul.into_bytes(),
+            Some(unnamed),
+        ),
+        ("nul-first", b"#!\0/bin/sh\n".to_vec(), Some(unnamed)),
+        (
+            "blanks-to-a-nul",
+            b"#! \t \0/bin/sh\n".to_vec(),
+            Some(unnamed),
+        ),
+        ("nul-alone", b"#!\0".to_vec(), Some(unnamed)),
         ("unended-of-256", long(253, "").into_bytes(), Some(unnamed)),
         ("cut-name", long(254, "").into_bytes(), Some(unnamed)),
         ("cut-long-name", long(400, "\n").into_bytes(), Some(unnamed)),
@@ -2475,6 +2508,61 @@ fn a_fio_is_taken_where_it_opens_with_the_elf_magic_or_a_line_that_names_an_inte
         refusal,
         Err(format!("--fio {pipe:?}: the name is of no regular file"))
     );
+}
+
+#[test]
+fn fio_run_starts_a_fio_that_it_cannot_read_and_no_shell_runs_a_text_file_that_it_cannot_read() {
+    use kestrike_tools::tools::measure_judge::kernel_form;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let device = scratch.sparse("a.img", SPAN);
+    let body = STAND_IN
+        .strip_prefix("#!/bin/sh\n")
+        .expect("the stand-in opens with its interpreter line");
+    let closed = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        crate::stand_in::executable_mode(&path, bytes, 0o111);
+        let unread = fs::File::open(&path).map_err(|error| error.kind()).err();
+        (path.to_str().expect("UTF-8").to_owned(), unread)
+    };
+    let absent = Some(std::io::ErrorKind::NotFound);
+    let (elf, elf_unread) = closed("true", &read(Path::new("/usr/bin/true")));
+    let run = collected(&dir, &elf, &device, "elf");
+    let shown = stderr(&run);
+    assert_eq!(run.status.code(), Some(1), "a copy of true: {shown}");
+    assert!(run.stdout.is_empty(), "a copy of true");
+    assert!(
+        shown.contains("the output is empty"),
+        "a copy of true starts, exits 0 and leaves the output empty: {shown}"
+    );
+    assert_eq!(read(&dir.join("elf.fio")), read(&golden("job.fio")));
+    assert!(read(&dir.join("elf.json")).is_empty());
+    for end in ["receipt", "receipt.part"] {
+        let gone = lookup_error(&dir.join(format!("elf.{end}")));
+        assert_eq!(gone, absent, "elf.{end}");
+    }
+    assert_eq!(kernel_form(Path::new(&elf)), Ok(()), "a copy of true");
+    let (text, text_unread) = closed("text-fio", body.as_bytes());
+    let denied = Some(std::io::ErrorKind::PermissionDenied);
+    if elf_unread != denied || text_unread != denied {
+        println!("skip: this process opens a file of mode 0111 for reading");
+        return;
+    }
+    assert_eq!(kernel_form(Path::new(&text)), Ok(()), "a text file");
+    let report = named_output(&device);
+    scratch.file("text.json.report", report.as_bytes());
+    let run = collected(&dir, &text, &device, "text");
+    let shown = stderr(&run);
+    assert_eq!(run.status.code(), Some(1), "a text file: {shown}");
+    assert!(run.stdout.is_empty(), "a text file");
+    assert!(
+        shown.contains("fio ended with exit status: "),
+        "a text file is started and no shell reads it: {shown}"
+    );
+    for end in ["json.starts", "json.args", "receipt", "receipt.part"] {
+        let gone = lookup_error(&dir.join(format!("text.{end}")));
+        assert_eq!(gone, absent, "text.{end}");
+    }
 }
 
 #[test]
