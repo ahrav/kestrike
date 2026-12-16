@@ -4,10 +4,25 @@
 use std::fs;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
+    self, Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
 };
-use crate::hit_gate::{self, HEADER_KEYS};
+use super::told;
+use crate::hit_gate::{self, HEADER_KEYS, Refusal};
 use crate::measure::workload::Workload;
+use crate::text::Text;
+
+/// A refusal of the judge's parse is told by its sentence, and one of a reservation its JSON
+/// reader was refused, which holds no sentence, by what no memory holds.
+#[test]
+fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
+    let unfit = told(&Refusal::unfit(), "its JSON value");
+    assert_eq!(unfit, "no memory holds its JSON value");
+    let refused = Refusal::refused(Text::from("a sample is not JSON: a reason"));
+    assert_eq!(
+        told(&refused, "its JSON value"),
+        "a sample is not JSON: a reason"
+    );
+}
 
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
@@ -40,10 +55,7 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         lines[0] = lines[0].replace(from, to);
         lines
     };
-    let number = |at: usize, place: usize| {
-        let number = member(&base[at], place).parse::<u64>();
-        number.expect("the member is a number")
-    };
+    let number = |at: usize, place: usize| fixtures::number(&base[at], place);
     let lined = |at: usize, place: usize, value: u64| {
         let mut lines = base.clone();
         lines[at] = with(&lines[at], place, value);
@@ -97,7 +109,7 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let ordered = |lines: &[String], place: usize| {
         let stamps: Vec<u64> = lines[1..]
             .iter()
-            .map(|line| member(line, place).parse().expect("a stamp"))
+            .map(|line| fixtures::number(line, place))
             .collect();
         stamps.is_sorted()
     };
@@ -302,7 +314,7 @@ fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
     desk.put("workload.json", &slow);
     let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
     let lines = gate_of(&slow, SEED);
-    let sent = |at: usize| member(&lines[at], 0).parse::<u64>().expect("a number");
+    let sent = |at: usize| fixtures::number(&lines[at], 0);
     let offsets = [1, 2, 3, 4].map(|at| sent(at) - sent(1));
     assert_eq!(offsets, [0, 333_333, 666_666, 1_000_000]);
     let ended = desk.lines(&lines, &[]);

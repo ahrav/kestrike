@@ -145,9 +145,9 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     Ok(Verdict::new(workload.kind(), rows, lines, notes))
 }
 
-fn sorted(name: &str, values: impl Iterator<Item = u64>) -> Result<Vec<u64>, String> {
+fn sorted(name: &str, values: impl Iterator<Item = u64>, limit: u64) -> Result<Vec<u64>, String> {
     let mut sorted: Vec<u64> = values.collect();
-    if sorted.len() as u64 > COUNT_MAX {
+    if sorted.len() as u64 > limit {
         let count = sorted.len();
         return Err(format!(
             "{name} counts {count} samples, above the limit of one measure"
@@ -167,10 +167,22 @@ impl Figures {
     /// A tally that counts more latencies than [`COUNT_MAX`], whether or not the bound leaves
     /// its rows out.
     fn row(&mut self, quantiles: &[(&'static str, Quantile)], tally: Tally) -> Result<(), String> {
+        self.row_within(quantiles, tally, COUNT_MAX)
+    }
+
+    /// [`Figures::row`] with `limit`, at most [`COUNT_MAX`], as the most latencies a tally
+    /// counts: a tally past it is refused ahead of the bound on other outcomes, so a row that
+    /// the bound would leave out refuses the file all the same.
+    fn row_within(
+        &mut self,
+        quantiles: &[(&'static str, Quantile)],
+        tally: Tally,
+        limit: u64,
+    ) -> Result<(), String> {
         let over = tally.over();
         let (expected, others) = (tally.expected, tally.others);
         let name = quantiles.first().map_or("", |(name, _)| name);
-        let sorted = sorted(name, tally.latencies.into_iter())?;
+        let sorted = sorted(name, tally.latencies.into_iter(), limit)?;
         for (name, q) in quantiles {
             if over {
                 self.notes.push(format!(

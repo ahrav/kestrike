@@ -84,8 +84,9 @@ stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
 An allocation the allocator refuses ends the process by a signal, with no exit status of the
-tool's. The reservations of an input file's buffer and of the rows of the hit gate's file, one
-for each line its header plans, are the allocations whose refusal the tool detects, as exit 1.";
+tool's. The reservations of an input file's buffer, of the rows of the hit gate's file, one
+for each line its header plans, and of the hit gate judge's JSON reader for that file's header
+and lines are the allocations whose refusal the tool detects, as exit 1.";
 
 #[derive(Debug)]
 struct Asked {

@@ -7,6 +7,7 @@ use super::super::fixtures::{
     Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, latencies, number, rows,
     with, workload,
 };
+use super::{Figures, Tally};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::workload::Workload;
@@ -182,6 +183,41 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
     let rows = samples(&found);
     assert_eq!(rows[0].len(), 2_401);
     nearest_rank_held(&ended.out, &latency_rows(&rows)[..4]);
+}
+
+/// A tally that counts more latencies than the limit of one measure refuses the file, whether
+/// or not the bound on other outcomes would leave its rows out. With five latencies beside five
+/// requests that ended otherwise, half of the ten the rows expect, a limit of four gives the
+/// refusal by the count and no note, and a limit of five the two rows' notes and no refusal.
+#[test]
+fn a_tally_past_the_sample_limit_is_refused_where_the_bound_would_leave_its_rows_out() {
+    let tally = || Tally {
+        expected: 10,
+        others: 5,
+        latencies: vec![7; 5],
+    };
+    let rows = [("hit-latency-p50", P50), ("hit-latency-p90", P90)];
+    let mut figures = Figures {
+        lines: Vec::new(),
+        notes: Vec::new(),
+    };
+    let refusal = "hit-latency-p50 counts 5 samples, above the limit of one measure";
+    assert_eq!(
+        figures.row_within(&rows, tally(), 4),
+        Err(refusal.to_owned())
+    );
+    assert!(figures.lines.is_empty() && figures.notes.is_empty());
+    assert_eq!(figures.row_within(&rows, tally(), 5), Ok(()));
+    assert!(figures.lines.is_empty(), "the bound leaves both rows out");
+    let noted = |row: &str| {
+        format!(
+            "{row}: 5 of the 10 requests the row expects ended with another outcome, above one in a thousand"
+        )
+    };
+    assert_eq!(
+        figures.notes,
+        [noted("hit-latency-p50"), noted("hit-latency-p90")]
+    );
 }
 
 /// The planted mutation: the nearest rank's ceiling division replaced by a floor division. The

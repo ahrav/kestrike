@@ -4,8 +4,8 @@
 
 use super::super::driven;
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_of, errored, member, number, rows, text, with,
-    workload,
+    self, Desk, SEED, WORKLOAD, counted, driver, driver_of, errored, member, number, rows, text,
+    with, workload,
 };
 use super::super::rows::{ROWS, lines};
 use super::super::run::in_flight;
@@ -72,7 +72,7 @@ fn late_hit(lines: &[String]) -> usize {
 /// `lines` with `add` added to the member `place` of the row `at`.
 fn raised(lines: &[String], at: usize, place: usize, add: u64) -> Vec<String> {
     let mut lines = lines.to_vec();
-    let value: u64 = member(&lines[at], place).parse().expect("a number");
+    let value = number(&lines[at], place);
     lines[at] = with(&lines[at], place, value + add);
     lines
 }
@@ -130,7 +130,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let hit = late_hit(&base);
     let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
     let (miss, fill) = (miss.expect("a miss"), miss.expect("a miss") + 1);
-    let ended: u64 = member(&base[miss], 2).parse().expect("the miss's end");
+    let ended = number(&base[miss], 2);
     let second = saturation.start + load.len()..saturation.end - 1;
     let turn = second
         .clone()
@@ -161,9 +161,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         )
     };
     let digest = workload().sha256().to_owned();
-    let spanned: u64 = member(&base[saturation.start + 5], 1)
-        .parse()
-        .expect("a start");
+    let spanned = number(&base[saturation.start + 5], 1);
     // The last saturation row intended a microsecond ahead of the phase's begin plus
     // `saturation_s` and started a microsecond behind it, in a phase that closes 10,000
     // microseconds later: neither the row's intended send nor the phase's end stands at the
@@ -441,8 +439,7 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         &[("hits", 1), ("compared_bytes", compared)],
     );
     let ended = saturation.end;
-    let closes: u64 = member(&base[saturation.start], 1).parse().expect("a start");
-    let closes = closes + 1_000_000;
+    let closes = number(&base[saturation.start], 1) + 1_000_000;
     let brief = edited(&base, |lines| {
         lines[ended] = counted(&base[ended], "end_us", |end| end - 1)
     });
@@ -595,8 +592,7 @@ fn the_schedule_takes_each_file_the_form_allows() {
     let sent = number(&base[waited], 1) - 5_000;
     let waited = edited(&base, |lines| lines[waited] = with(&base[waited], 0, sent));
     let (last, closing) = (saturation.end - 1, saturation.end);
-    let closes: u64 = member(&base[saturation.start], 1).parse().expect("a start");
-    let closes = closes + 1_000_000;
+    let closes = number(&base[saturation.start], 1) + 1_000_000;
     let stamps = [
         (0, closes - 1),
         (1, closes - 1),
@@ -615,10 +611,7 @@ fn the_schedule_takes_each_file_the_form_allows() {
     // In the phase that starts at `first`, the fifth row ends later, so three requests span
     // the start of the ninth, and the eighth starts and ends at that stamp.
     let ahead = |first: usize, longer: u64| {
-        let stamp = |at: usize, place: usize| -> u64 {
-            let stamp = member(&base[at], place).parse();
-            stamp.expect("a stamp")
-        };
+        let stamp = |at: usize, place: usize| number(&base[at], place);
         let held = with(&base[first + 4], 2, stamp(first + 4, 2) + longer);
         let lines = edited(&base, |lines| lines[first + 4] = held);
         instant(&lines, first + 7, stamp(first + 8, 1))
@@ -697,10 +690,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let hit = late_hit(&base);
     let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
     let fill = miss.expect("a miss") + 1;
-    let number = |at: usize, place: usize| -> u64 {
-        let number = member(&base[at], place).parse();
-        number.expect("the member is a number")
-    };
+    let number = |at: usize, place: usize| fixtures::number(&base[at], place);
     let planted = |from: usize| {
         let mut lines = base.clone();
         let last = lines.len() - 1;
