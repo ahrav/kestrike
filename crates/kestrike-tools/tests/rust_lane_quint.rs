@@ -2197,6 +2197,39 @@ fn a_run_ends_at_a_directory_shaped_as_a_git_directory_whose_objects_is_a_dangli
 }
 
 #[test]
+fn a_run_ends_at_a_bare_repository_that_holds_a_git_entry() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let bare = lane.path("bare");
+    let clone = ["clone", "--quiet", "--bare", "--template=", "."];
+    git(&lane, &root, &[&clone[..], &[utf8(&bare)]].concat());
+    let nested = lane.path("nested");
+    directory(&nested, 0o700);
+    git(&lane, &nested, &["init", "--quiet", "--template="]);
+    fs::rename(nested.join(".git"), bare.join(".git")).expect("the entry is moved");
+    let held = bare.join("refs/heads");
+    earlier(&held);
+    let before = entries(&held);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &held);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    let inside = fs::canonicalize(&bare).expect("the Git directory resolves");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
+             Git directory {}\n",
+            held.display(),
+            inside.display()
+        )
+    );
+    assert_eq!(entries(&held), before);
+    kept(&held, "a bare repository that holds a .git entry");
+}
+
+#[test]
 fn a_run_ends_at_a_git_read_of_the_chain_that_fails_or_names_no_directory() {
     let directory_line = |word: &str, root: &Path, held: &Path| {
         format!(

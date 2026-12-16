@@ -2303,8 +2303,7 @@ quint() {
       # A directory that holds `HEAD` beside `objects` or `commondir` has the shape of a Git directory. Each
       # name counts even if it is a dangling symlink. At a directory that holds `.git`, Git names the Git
       # directory and the common directory, which a linked work tree shares.
-      if [ ! -e "${above:-/}/.git" ] && [ ! -L "${above:-/}/.git" ] \
-        && { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
+      if { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
         && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
           || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; then
         refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
