@@ -4563,6 +4563,65 @@ fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_ser
     );
 }
 
+/// A stand-in reader's answer: a file system type, or the error number of a failed read.
+type TypeAnswer = Result<super::local_fs::Magic, i32>;
+
+thread_local! {
+    /// The device and inode of a directory and the answer [`directory_reads`] gives for a descriptor of it.
+    static DIRECTORY_TYPE: std::cell::Cell<Option<((u64, u64), TypeAnswer)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn directory_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    match DIRECTORY_TYPE.get() {
+        Some((at, answer)) if at == (meta.dev(), meta.ino()) => {
+            answer.map_err(std::io::Error::from_raw_os_error)
+        }
+        _ => super::local_fs::type_of(file),
+    }
+}
+
+/// [`directory_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` for a descriptor of one private state directory.
+/// `OwnerLock::acquire` returns `PermissionDenied` for either substitution and leaves the directory empty, and
+/// takes the lock where the descriptor reads its real type.
+#[test]
+fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_its_lock_entry() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(owner), "served-lock", 0o700);
+    let meta = fs::metadata(&state).unwrap();
+    let acquired = |answer: Option<TypeAnswer>| {
+        DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
+        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
+        let acquired = OwnerLock::acquire(&state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        super::binder::STAND_IN_TYPE.set(None);
+        DIRECTORY_TYPE.set(None);
+        let listed: Vec<_> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        (acquired, listed)
+    };
+    let outcomes = [
+        acquired(Some(Ok(libc::FUSE_SUPER_MAGIC))),
+        acquired(Some(Err(libc::EIO))),
+        acquired(None),
+    ];
+    fs::remove_dir_all(&state).unwrap();
+    assert_eq!(
+        outcomes,
+        [
+            (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Ok(()), vec!["bind.lock".to_owned()])
+        ],
+        "(the acquisition, the state directory's entries) with the held directory read as FUSE, as a failed read, \
+         and as its own type"
+    );
+}
+
 #[test]
 fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
     let setup = Setup::new();

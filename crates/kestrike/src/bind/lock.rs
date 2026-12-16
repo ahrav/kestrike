@@ -139,6 +139,8 @@ impl OwnerLock {
     ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
     ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
     ///   link on a `nosymfollow` mount.
+    /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
+    ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
     ///   fails the open with `ENXIO`.
@@ -166,6 +168,9 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open(given)?;
+        if !directory.is_local() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
