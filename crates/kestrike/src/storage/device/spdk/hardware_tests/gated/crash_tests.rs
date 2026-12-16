@@ -161,11 +161,17 @@ fn tenure<T: Send>(
         Arc::new(AtomicBool::new(false)),
     );
     killable(rig, Arc::clone(&kill), Arc::clone(&stop));
-    let parks = Rc::new(Cell::new(0));
-    let (parked, killing, raised) = (Rc::clone(&parks), Arc::clone(&kill), Arc::clone(&stop));
+    let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+    let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unkilled));
+    let (killing, raised) = (Arc::clone(&kill), Arc::clone(&stop));
+    // The park blocks the owner's thread until `kill` is raised or `SPAN` expires.
     let park = Box::new(move || {
         parked.set(parked.get() + 1);
-        killing.store(true, Ordering::Release);
+        let begun = Reading::now();
+        while !killing.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        expired.set(!killing.swap(true, Ordering::AcqRel));
         raised.store(true, Ordering::Release);
     });
     let of = (ordinal, KEYS);
@@ -197,6 +203,10 @@ fn tenure<T: Send>(
     });
     drop(watching);
     unhooked();
+    assert!(
+        !unkilled.get(),
+        "the owner's hold ended at its bound: `commands` raised no kill behind it"
+    );
     (tenured, done, parks.get())
 }
 
@@ -205,6 +215,60 @@ fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(exercise, given, commands::remote, timing, &mut out);
     (exit, String::from_utf8(out).unwrap())
+}
+
+/// `Relayed::flush` signals the fill's driver through `seen` when `text` starts with `\nHELD ` and ends with `last`.
+struct Relayed<'s> {
+    text: Vec<u8>,
+    last: String,
+    seen: &'s AtomicBool,
+}
+
+impl<'s> Relayed<'s> {
+    fn of(instant: Instant, seen: &'s AtomicBool) -> Self {
+        Self {
+            text: Vec::new(),
+            last: format!("\nINSTANT {}\n", instant.word()),
+            seen,
+        }
+    }
+}
+
+impl std::io::Write for Relayed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.text.starts_with(b"\nHELD ") && self.text.ends_with(self.last.as_bytes()) {
+            self.seen.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
+/// `driven` waits for a matching flush, fill completion, or expiry of `SPAN` before setting `kill`.
+fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+    let instant = given.instant.expect("a fill at an instant");
+    let (seen, returned) = (AtomicBool::new(false), AtomicBool::new(false));
+    let mut out = Relayed::of(instant, &seen);
+    let (exit, live) = std::thread::scope(|threads| {
+        let fill = threads.spawn(|| {
+            let _returned = Raised(&returned);
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            filling(exercise, given, commands::remote, timing, &mut out)
+        });
+        let begun = Reading::now();
+        let waits = || !(seen.load(Ordering::Acquire) || returned.load(Ordering::Acquire));
+        while waits() && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
+        kill.store(true, Ordering::Release);
+        (fill.join().unwrap(), live)
+    });
+    ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
 fn check(exercise: &Exercise) -> (i32, String) {
@@ -245,11 +309,15 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (first, (exit, out), parks) =
-            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
-                fill(exercise, &given)
+        let (first, ((exit, out), live), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                driven(exercise, &given, kill)
             });
         assert!(matches!(first.stopped, Stopped::Unproven(_)), "{first:?}");
+        assert!(
+            live,
+            "{word}: the INSTANT line stands while the owner is held and the fill waits: {out}"
+        );
         assert_eq!((exit, parks), (0, 1), "{word}: {out}");
         let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
         let record = cycle.record(1).expect("the owner's record");
@@ -410,18 +478,22 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
-        let (dir, base) = (cycle.dir(), cycle.base());
         let (sent, stream) = (acts.steps().count() as u64, 2 * refilled(acts));
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let acked = AtomicU64::new(0);
-        let (first, (exit, out, margin, pauses, unkilled), parks) =
-            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let (first, (exit, out, margin, pauses, unkilled), parks) = tenure(
+            &cycle,
+            (&mut rig, &mut doubled),
+            (1, &given),
+            |kill| {
                 let left = if whole { u64::MAX } else { sent + 3 };
+                let (seen, live) = (AtomicBool::new(false), AtomicBool::new(false));
                 let answered = || {
-                    let record = Record::read(dir, base, 1).unwrap();
-                    record.is_some_and(|record| record.ask.is_some())
+                    let relayed = seen.load(Ordering::Acquire);
+                    live.store(relayed, Ordering::Release);
+                    relayed
                 };
                 let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                     let call = commands::remote(exercise, acts, opening)?;
@@ -433,21 +505,28 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
                         answered: &answered,
                     })
                 };
-                let (mut out, mut pauses) = (Vec::new(), Vec::new());
+                let mut out = Relayed::of(Instant::Streaming, &seen);
+                let mut pauses = Vec::new();
                 let mut pause = |pace: Duration| {
                     pauses.push(pace);
                     std::thread::sleep(pace);
                 };
                 let timing: Timing<'_> = (&mut clock_us, &mut pause);
                 let exit = filling(exercise, &given, connect, timing, &mut out);
+                assert_eq!(
+                    live.load(Ordering::Acquire),
+                    !whole,
+                    "the cut falls behind the INSTANT line on the fill's output, and a whole stream has none"
+                );
                 let ledger = Book::open(&exercise.base.state, &exercise.header());
                 let first = filled(&ledger.unwrap().unwrap().0)[0];
                 let unkilled = whole.then(|| check(exercise));
                 let margin = whole.then(|| past(exercise, acts, first));
                 kill.store(true, Ordering::Release);
-                let out = String::from_utf8(out).unwrap();
+                let out = String::from_utf8(out.text).unwrap();
                 (exit, out, margin, pauses, unkilled)
-            });
+            },
+        );
         assert_eq!(first.open, Opened::Cold, "{first:?}");
         assert_eq!((exit, parks), (0, 0), "whole {whole}: {out}");
         let record = cycle.record(1).expect("the record behind the fill's ask");
