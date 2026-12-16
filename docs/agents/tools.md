@@ -954,8 +954,10 @@ number of the host's pages, since the kernel counts whole pages under an address
 adds less than one page. A reduced start loses its reduction rounded up to whole pages. The
 image's read (`Image::read`) returns each refusal by name, among them a listing whose `LOAD`
 segments overlap or descend, whose first segment holds
-no file bytes, or whose file type is not `DYN`, and the case
-`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` plants
+no file bytes, whose file type is not `DYN`, or whose program-header lines differ in number from
+the count the listing announces. The cases
+`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` and
+`a_listing_cut_short_of_its_announced_program_headers_is_refused` plant
 each refusal the read returns. The witness case
 `chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
 prints the image's two extents and both bases as its first line under `--nocapture`.
@@ -1952,7 +1954,10 @@ The tool `fis-controller` and its cases name Python in these places:
 - The registry check: `judge` in `crates/kestrike-tools/src/fis_controller/judge.rs` calls the library's
   `judge_launch`. Once the manifest passes its checks, `registry_rows` of
   `crates/kestrike-tools/src/hardware_lane/registry.rs` checks the profiles in the controller's process
-  through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. The controller
+  through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. That load
+  declares the inventory, so the check refuses a catalog that holds a record the catalog's shape rule
+  fails, as `select-tests` does; `hardware-lane run` and `judge` and the readiness judge run the same
+  check. The controller
   reads its signal record at the judgment's entry and behind it; `--aws-seconds` bounds no step of the
   check, whose reads the selector's reader bounds. The receipt and the launch identity stay in the
   controller.
@@ -2070,6 +2075,31 @@ controls from `verification/obligations.json`.
   where no `--output` is given), `harness --module LANE` and `judged` (the options of `run`) print what
   the selector's loaders read, one JSON object and a line feed, and exit 0. A refusal of a loader is exit
   2 with one line `select-tests: <words>`; `judged` exits 0 for every report it prints.
+- Each command that declares the inventory holds each record of the catalog to the shape rule that
+  `bash scripts/tool.sh verify-receipts admit` holds it to, `check_shape` of
+  `crates/kestrike-tools/src/verify_receipts/shapes.rs`, before it takes a required target's tests from
+  the catalog's records. The check runs where a required target of a crate or of the `asan` entry
+  names a catalog job; an inventory whose targets name none declares without a read of the catalog's
+  records. `select-tests check` runs the rule on the loaded catalog whatever its targets name, ahead
+  of its own rules, which read the catalog's records themselves. It refuses the catalog at the first record the rule fails, as a tool failure
+  with the reason `malformed catalog record <index>`, ` with id <id>` for a map that holds one, `: ` and
+  the rule's sentence; `<index>` counts the records from 0. A `records` map or text holds no record:
+  each of its keys or code points is an item the rule fails, so the command refuses a map with a key
+  and a text with a code point at record 0. The receipt verifier declares the inventory from the
+  records the rule admits, and from none for a `records` map or text, so `verify-receipts admit`
+  reports each record, key and code point the rule fails.
+
+Every command that loads the inventory, the registry and the catalog reads them by a walk from the top
+level, which refuses a symbolic link at each directory of a document's name and at the file. The refusal
+carries the code 2 and the reason `unreadable input <path>: <link> is a symbolic link`: a command exits 2
+with it, and `judged` writes it into its report and exits 0. The top level's own path is resolved with
+its links followed. On Linux the walk reads the type of a document's entry through an `O_PATH` descriptor
+and opens a regular file alone for reading. `inventory --catalog FILE` reads FILE in the place of `verification/obligations.json`
+and walks the directories of FILE's path alone: from the top level where FILE's written leading
+components are the top level's, and otherwise from the root directory for an absolute FILE or the working
+directory for a relative one. A FILE with a `..` component behind that start is refused. A FILE that ends
+in `/` or in `/.` names a directory, as in path resolution, so a regular file spelled that way is refused
+with the system's `Not a directory`.
 
 Every command exits 120 where a write to a standard stream fails or ends short.
 
@@ -2120,10 +2150,12 @@ The word `unheld-kept FILE SHA256` takes a descriptor of `FILE` with `O_PATH` an
 entry's type at that descriptor, and prints nothing where the entry is a regular file of at most 2^30 bytes
 whose SHA-256 is `SHA256`, 64 lowercase hexadecimal digits. It refuses a link at the last component, a
 FIFO, a socket and a device by that type, ahead of any read open, so it starts the open of a regular file
-alone. It opens `/proc/self/fd` as a directory, requires `fstatfs` to report `PROC_SUPER_MAGIC` for that
-open directory, and opens the descriptor's entry there for reading, by `openat` from the directory it
-holds, with `O_NONBLOCK` and `O_NOCTTY`. It requires the device and inode numbers of the file it
-reopened to equal those of the held entry, so the bytes are those of the inode whose type it read, and
+alone. It opens `/proc/thread-self/fd`, the descriptors of the calling thread, as a directory, requires `fstatfs` to report `PROC_SUPER_MAGIC` for that
+open directory, and reads the device and inode numbers of the descriptor's entry there through an
+`O_PATH` open, by `openat` from the directory it holds. It requires those numbers to equal the held
+entry's, opens the entry for reading with `O_NONBLOCK` and `O_NOCTTY`, and requires the same numbers of
+the file it reopened (`reopened_within` of `crates/kestrike-tools/src/verify_receipts/register.rs`), so
+the bytes are those of the inode whose type it read, and
 reads them
 with `bounded_read` of `crates/kestrike-tools/src/verify_receipts/shared.rs`, the reader of the receipt's
 credit. The word runs on Linux, and on every other system it refuses each call. The workspace lane starts
@@ -2138,7 +2170,7 @@ The word `killed NAME FILE` reads `FILE`, the end file of a command the lane ran
 returned 137, and prints one line that opens with `NAME ended with 137` and says what the file states
 of the command's end. It exits 0 behind every reading. It takes a descriptor of `FILE` with
 `O_PATH` and `O_NOFOLLOW`, reads the entry's type at that descriptor, and starts the read open of a
-regular file alone, through the descriptor's entry of `/proc/self/fd` under the checks of the word
+regular file alone, through the descriptor's entry of `/proc/thread-self/fd` under the checks of the word
 `unheld-kept` (`entry` of `crates/kestrike-tools/src/tools/lane_read/unheld.rs` serves both words), so a
 device, a FIFO or a socket at the name gets no read open. It takes at
 most 12 bytes of a regular file, one more than the longest line. `signal 9` reads as the
@@ -2164,7 +2196,7 @@ bytes its `text` gives and no others.
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
 | 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not five`; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
-| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
+| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
@@ -2957,17 +2989,24 @@ one line for a PREFIX outside this rule:
   whose replacement reads `&` and `\` as syntax, and Make expands `$` in that file, so a prefix with one
   of those bytes installs under another path than PREFIX. The list admits no space, quote, `~`, `:`, `%`
   or `=` either.
-- A PREFIX that names an entry is judged by its resolved path alone: the path with each link, `.`, `..`
-  and repeated slash resolved. That path is a directory that holds no entry, read through one open of
-  the directory, and that the real user can search and write (`access` with `W_OK | X_OK`). A link to
-  an empty directory and `empty/.` are admitted, and the word prints the directory's own path.
+- A PREFIX that names an entry is looked up as spelled, with one `stat`, and then judged by its resolved
+  path: the path with each link, `.`, `..` and repeated slash resolved. That path is a directory that
+  holds no entry, read through one open of the directory, and that the real user can search and write
+  (`access` with `W_OK | X_OK`). A link to an empty directory and `empty/.` are admitted, and the word
+  prints the directory's own path.
 - A PREFIX that names no entry ends in a plain name, neither empty nor `.` nor `..`, and its parent
   resolves to a directory the real user can search and write. The word prints the resolved parent and
   that name. A `..` behind a missing component, as `absent/../occupied`, is refused, since its parent
   does not resolve.
 - A lookup that fails for another cause than a missing entry is a refusal that carries the error: a
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and
-  a directory the user cannot search or list are refused this way.
+  a directory the user cannot search or list are refused this way. The lookup of PREFIX as spelled
+  walks every component in the kernel before the path is resolved. A file ahead of `..`, as
+  `file/../empty`, therefore fails with `ENOTDIR` on every target, also where the C library's `realpath`
+  simplifies `file/..` lexically and resolves the sibling `empty`. A spelling over the kernel's path
+  limit, `PATH_MAX`, fails with `ENAMETOOLONG`, also where its resolved path is short, as `empty` with
+  `/.` repeated behind it. A `..` behind a directory the real user cannot search, as `locked/../empty`,
+  fails with `EACCES`, also where glibc's `realpath` resolves the sibling `empty`.
 
 `build` configures, installs, measures and records under the printed path. Where that path differs
 from PREFIX as spelled, `build-inputs.txt` ends with the line `prefix PREFIX resolves to PATH`. Neither
@@ -2982,7 +3021,11 @@ The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` 
 hold each acceptance and refusal on directories of their own. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
-and a guard returns each mode to 0700 ahead of the scratch tree's removal.
+and a guard returns each mode to 0700 ahead of the scratch tree's removal. One case gives `resolved_by`
+the stand-in `lexical` in the place of `canonicalize`, which resolves `..` from the components of the
+path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case, the
+row of the spelling over the path limit and, where the modes bind, the row of a `..` behind the mode
+0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the build case of
