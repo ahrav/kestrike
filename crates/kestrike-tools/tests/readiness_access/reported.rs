@@ -1,12 +1,13 @@
-//! Cases that hold each rule of [`scans`](super::scans) to texts written for it: the escalation and
-//! step-effect rules, each branch of the three matchers written as code, and each refusal of the
-//! access and escalation scans.
+//! Cases that hold each rule of [`scans`](super::scans) to texts written for it: the escalation,
+//! parameter and step-effect rules, each branch of the three matchers written as code, and each
+//! refusal of the access and escalation scans.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::scans::{
-    commands, inherited_access, miswritten_gate_states, not_read_only, owned, pairs,
-    reads_a_state_field, step_reads_undeclared, undeclared, unescalated, unprofiled,
+    commands, inherited_access, miswritten_gate_states, not_read_only, owned, pairs, parameters,
+    parameters_section, reads_a_state_field, step_reads_undeclared, undeclared, unescalated,
+    unlisted, unprofiled,
 };
 
 #[test]
@@ -247,4 +248,51 @@ fn each_access_and_escalation_scan_refuses_a_text_that_lacks_the_row_or_parent_i
             .expect_err("4,301 digits")
             .contains("Required access")
     );
+}
+
+const README: &str = concat!(
+    "# Runbooks\n\n`{before}`\n\n## Parameters\n\n",
+    "Every name: `{oncall}`, `{state_dir}` and the `{escalation_*}` contacts.\n\n",
+    "## Evidence\n\n`{evidence_store}`\n",
+);
+
+#[test]
+fn a_parameter_that_the_readme_s_section_lists_by_no_name_and_no_family_is_reported() {
+    let lacks = |text: &str| unlisted(README, text).expect("the README holds the section");
+    assert_eq!(
+        lacks("`{oncall}` reads `{state_dir}/status.json`; `{escalation_owner}`, `{escalation_*}`"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        lacks("`{oncall}` waits `{bind_wait}`, then `{escalations}` and `{state}`"),
+        ["bind_wait", "escalations", "state"]
+    );
+    assert_eq!(
+        lacks("`{before}` and `{evidence_store}`"),
+        ["before", "evidence_store"]
+    );
+    assert_eq!(
+        parameters_section(README),
+        Ok(
+            "## Parameters\n\nEvery name: `{oncall}`, `{state_dir}` and the `{escalation_*}` contacts.\n\n"
+        )
+    );
+    let last = README.replace("## Evidence", "### Evidence");
+    assert_eq!(unlisted(&last, "`{evidence_store}`"), Ok(Vec::new()));
+    assert_eq!(
+        parameters(
+            "{a1_b} {A} {1a} {a-b} {} {a b} {a*} {*} ${ctrl} \\u{e9} \\u{5c} $ {d} u{e} {\"pk\":{\"S\":\"x\"}}"
+        ),
+        BTreeSet::from(["a1_b", "a*", "d", "e"])
+    );
+    for (readme, count) in [
+        (
+            "# Runbooks\n\n### Parameters\n\n## Parameters and more\n",
+            "0 lines",
+        ),
+        ("## Parameters\n`{a}`\n## Parameters\n`{b}`\n", "2 lines"),
+    ] {
+        let refusal = unlisted(readme, "`{a}`").expect_err(readme);
+        assert!(refusal.starts_with(count), "{refusal:?}");
+    }
 }

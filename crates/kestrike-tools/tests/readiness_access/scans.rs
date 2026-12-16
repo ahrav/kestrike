@@ -1,5 +1,6 @@
-//! The module derives read roles, effects, gate states, escalation parameters and `aws` profiles from
-//! a runbook's text. The module reads the committed runbook index and the files its entries name.
+//! The module derives read roles, effects, gate states, escalation parameters, parameter names and
+//! `aws` profiles from a runbook's text. The module reads the committed runbook index and the files
+//! its entries name.
 //!
 //! Lines, visible lines, headings, code spans, README citations and tags come from
 //! `kestrike_tools::readiness`. White space is Python's `str` white space ([`words`], [`strip_str`]),
@@ -30,6 +31,8 @@ static PARENT: LazyLock<Regex> = LazyLock::new(|| compiled(r"As \[(RB-[a-z-]+)\]
 static LINK_MARK: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A\(README\.md#([^)]+)\)\z"));
 static ESCALATION: LazyLock<Regex> = LazyLock::new(|| compiled(r"\{escalation_[a-z_]+\}"));
 static ESCALATION_ROW: LazyLock<Regex> = LazyLock::new(|| row_of("Escalation"));
+static PARAMETER: LazyLock<Regex> = LazyLock::new(|| compiled(r"\{([a-z][a-z0-9_]*\*?)\}"));
+const PARAMETERS_HEADING: &str = "## Parameters";
 static LINK_TARGET: LazyLock<Regex> = LazyLock::new(|| compiled(r"\]\([^)]*\)"));
 static SPAN_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"`([^`]*)`"));
 static CALL: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[a-z][a-z0-9-]*\z"));
@@ -450,6 +453,60 @@ pub(crate) fn unescalated(text: &str) -> Result<Vec<String>, String> {
     Ok(escalation_parameters(text)
         .difference(&declared)
         .map(|name| (*name).to_owned())
+        .collect())
+}
+
+/// `parameters` returns the name inside each parameter reference of `text`, such as `oncall` in
+/// `{oncall}`. Names match `[a-z][a-z0-9_]*`, with an optional trailing `*` for a family. The scan
+/// skips matches whose opening brace immediately follows `$` or `\u`.
+pub(crate) fn parameters(text: &str) -> BTreeSet<&str> {
+    PARAMETER
+        .captures_iter(text)
+        .filter_map(|found| {
+            let before = &text[..found.get(0)?.start()];
+            let named = !before.ends_with('$') && !before.ends_with("\\u");
+            found.get(1).filter(|_| named).map(|name| name.as_str())
+        })
+        .collect()
+}
+
+/// `parameters_section` returns the lines of `readme` from its `## Parameters` line to the next
+/// line that starts `## `, or to the end. It requires exactly one `## Parameters` line.
+pub(crate) fn parameters_section(readme: &str) -> Result<&str, String> {
+    let mut starts = Vec::new();
+    let mut at = 0;
+    for line in readme.split_inclusive('\n') {
+        if line.trim_end_matches('\n') == PARAMETERS_HEADING {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    let [start] = starts[..] else {
+        return Err(format!(
+            "{} lines read {PARAMETERS_HEADING:?} where one is expected",
+            starts.len()
+        ));
+    };
+    let body = &readme[start + PARAMETERS_HEADING.len()..];
+    let end = body.find("\n## ").map_or(body.len(), |next| next + 1);
+    Ok(&readme[start..start + PARAMETERS_HEADING.len() + end])
+}
+
+/// `unlisted` returns the sorted parameter names in `text` that need entries in the
+/// `## Parameters` section of `readme`. The section lists a parameter by its own name or by a
+/// family, a listed name that ends in `*` whose prefix the parameter starts with.
+pub(crate) fn unlisted(readme: &str, text: &str) -> Result<Vec<String>, String> {
+    let listed = parameters(parameters_section(readme)?);
+    let families: Vec<&str> = listed
+        .iter()
+        .filter_map(|name| name.strip_suffix('*'))
+        .collect();
+    Ok(parameters(text)
+        .into_iter()
+        .filter(|name| {
+            !listed.contains(name) && !families.iter().any(|family| name.starts_with(family))
+        })
+        .map(str::to_owned)
         .collect())
 }
 

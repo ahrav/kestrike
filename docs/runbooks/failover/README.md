@@ -403,15 +403,40 @@ decoder it would call is `Record::decode` of
 ## Parameters
 
 Every name in braces is a parameter, resolved from the operator file outside
-this repository: people and roles (`{oncall}`, `{approver}`, a person other than
-the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
-(`{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
-`{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`), access
-(`{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI profiles
-`{store_read_profile}` and `{ec2_read_profile}`), tools (`{report_viewer}`) and
-the waits, wave values and controller commands each runbook names. A read step
-runs under a read-only role. A runbook that needs a value the operator file
-does not hold stops at that step.
+this repository. This section lists each of them, and a case of the tools crate
+(`crates/kestrike-tools/tests/readiness_access/`) holds the list to the names
+the files of this directory use:
+
+- People and roles: `{oncall}`, `{approver}`, a person other than the requester,
+  `{runbook_owner}`, `{key_custodian}` and the `{escalation_*}` contacts.
+- Places: `{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
+  the directory lock `{directory_lock}`, `{region}`, `{zone_name}`,
+  `{store_table}` and `{evidence_store}`.
+- Access: `{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI
+  profiles `{store_read_profile}` and `{ec2_read_profile}`, the service's user
+  `{reconciler_user}` and a host's instance control `{instance_control}`.
+- Tools: `{report_viewer}`, the reader of the origin's request rate
+  `{origin_rate_source}`, and the deploy controller `{deploy_controller}` with
+  its commands `{controller_stop}` and `{controller_abandon}`.
+- A bind ([RB-bind-volume](RB-bind-volume.md)): `{bind_host}`, `{volume_id}`,
+  `{wc_manifest}`, `{bind_state_dir}`, each other owner's `{other_state_dir}`,
+  `{no_iommu_allowlist}` and `{bind_wait}`.
+- Waits: `{answer_wait}`, `{bypass_review_wait}`, `{completion_wait}`,
+  `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`,
+  `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`,
+  `{store_wait}`, `{takeover_wait}` and `{warm_up_wait}`, the poll
+  `{store_poll}`, the review `{zone_hold_review}` and the deadline
+  `{handoff_deadline}`.
+- Wave values: `{wave_hosts}`, `{wave_handoffs}`, `{wave_spacing_us}`,
+  `{wave_window_us}`, `{wave_progress_us}`, `{wave_retry_us}` and
+  `{wave_hold_alarm_us}`.
+- A zone's return ([RB-zone-return](RB-zone-return.md)): `{return_batch}`,
+  `{origin_baseline}`, `{origin_load_budget}` and `{zone_baseline}`.
+- The stall monitor's `{stall_window}` and `{stall_stop_max}`.
+- `{since}`, the start of a journal read, which the person who reads sets.
+
+A read step runs under a read-only role. A runbook that needs a value the
+operator file does not hold stops at that step.
 
 ## Evidence
 

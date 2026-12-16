@@ -2,11 +2,12 @@
 //! the texts written for the profile, gate-state, step-access and guide-access rules.
 //!
 //! The tree is the checkout two directories above this crate. The profile case reads every file
-//! directly in the runbook directory whose name ends in `.md`. "Every indexed runbook" is the
-//! sorted set of files the runbook index names, which the gate-state, step-access, escalation and
-//! header cases read, and "the guides" are the files of its entries of kind `investigation`, which
-//! the guide-access case reads. The escalation case reads procedures beside guides, since each
-//! runbook's Escalation row says where to go when a step deviates.
+//! directly in the runbook directory whose name ends in `.md`, and the parameter case reads the
+//! same files. "Every indexed runbook" is the sorted set of files the runbook index names, which
+//! the gate-state, step-access, escalation and header cases read, and "the guides" are the files of
+//! its entries of kind `investigation`, which the guide-access case reads. The escalation case reads
+//! procedures beside guides, since each runbook's Escalation row says where to go when a step
+//! deviates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -23,8 +24,8 @@ use super::scans::{
     GATE_STATES, HEADER_ROW, NAMED_ID, NO_STATUS_READ, SEALED_ONLY, array, commands, committed,
     document, entries, escalation_parameters, field, guides, indexed_files, indexed_runbooks,
     inherited_access, markdown_files, member, miswritten_gate_states, not_read_only, owned, pairs,
-    reads_a_state_field, root, step_reads_undeclared, string, text_at, undeclared, unescalated,
-    unprofiled,
+    parameters, parameters_section, reads_a_state_field, root, step_reads_undeclared, string,
+    text_at, undeclared, unescalated, unlisted, unprofiled,
 };
 
 const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
@@ -1077,6 +1078,51 @@ fn each_committed_guide_declares_in_its_escalation_row_each_escalation_parameter
         index(),
         files.keys().collect::<Vec<_>>()
     );
+}
+
+/// The test checks `.md` files directly under the runbook directory, including `README.md`. The
+/// README's `## Parameters` section must cover every parameter used outside the section. Each
+/// entry must match at least one such use; a trailing `*` matches by prefix.
+#[test]
+fn the_readme_s_parameters_list_every_parameter_the_runbook_directory_uses() {
+    let directory = root().join(rd::RUNBOOKS);
+    let readme = text_at(&directory.join("README.md"));
+    let section =
+        parameters_section(&readme).unwrap_or_else(|unread| panic!("README.md: {unread}"));
+    let texts: BTreeMap<PathBuf, String> = markdown_files(&directory)
+        .into_iter()
+        .map(|path| {
+            let name = path.file_name().expect("a listed entry has a name");
+            (PathBuf::from(name), text_at(&path).replace(section, ""))
+        })
+        .collect();
+    let lacking: BTreeMap<&Path, Vec<String>> = texts
+        .iter()
+        .map(|(name, text)| {
+            let lacks = unlisted(&readme, text).unwrap_or_else(|unread| panic!("{unread}"));
+            (name.as_path(), lacks)
+        })
+        .filter(|(_, lacks)| !lacks.is_empty())
+        .collect();
+    assert_eq!(lacking, BTreeMap::new());
+    let used: BTreeSet<&str> = texts.values().flat_map(|text| parameters(text)).collect();
+    for name in [
+        "oncall",
+        "escalation_owner",
+        "bind_wait",
+        "wave_hosts",
+        "since",
+    ] {
+        assert!(used.contains(name), "no runbook is read to use {{{name}}}");
+    }
+    let idle: Vec<&str> = parameters(section)
+        .into_iter()
+        .filter(|listed| match listed.strip_suffix('*') {
+            Some(family) => !used.iter().any(|name| name.starts_with(family)),
+            None => !used.contains(listed),
+        })
+        .collect();
+    assert_eq!(idle, Vec::<&str>::new());
 }
 
 #[test]
