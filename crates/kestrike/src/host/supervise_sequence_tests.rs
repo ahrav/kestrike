@@ -267,8 +267,8 @@ impl Modelled {
     }
 }
 
-/// What the runs of one call reached: each pair of state and event a step met, and the counts of the steps
-/// the rules turn on.
+/// What the runs of one call reached: each pair of state and event a step met, the counts of the steps
+/// the rules turn on, and the counts of the readings and of the cores the runs are stated to draw.
 #[derive(Default)]
 struct Reached {
     pairs: [[bool; EVENTS]; STATES],
@@ -276,6 +276,12 @@ struct Reached {
     published: u32,
     abandoned: u32,
     exits: u32,
+    /// The ticks in a backoff that read one microsecond short of its end, its end and one microsecond past it.
+    around_the_end: [u32; 3],
+    /// The ends of the running child that read earlier than the tick that started it.
+    backdated: u32,
+    /// The runs whose core was built behind a last incarnation.
+    behind_a_last: u32,
 }
 
 /// Runs every seed's events through a core under `plant`, the judge and the model.
@@ -290,12 +296,29 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
         let mut rng = SplitMix64::new(seed);
         // Odd seeds build the core behind a last incarnation, at or ahead of the clock's first readings.
         let last = (seed % 2 == 1).then(|| inc(1 + rng.below(10 * S)));
+        reached.behind_a_last += u32::from(last.is_some());
         let mut run = Modelled::new(plant, last);
         let mut now_us = rng.below(3 * S);
         for at in 0..1 + rng.below(EVENTS_MAX) {
+            let due_us = run.model.due.flatten();
             let event = run.model.draw(&mut rng, &mut now_us);
             let before = run.core().state;
             reached.pairs[before.row()][event.column()] = true;
+            reached.backdated += u32::from(matches!(
+                (before, event),
+                (
+                    State::Running { incarnation: running, started_us, .. },
+                    Event::End { incarnation, now_us, .. },
+                ) if running == incarnation && now_us < started_us
+            ));
+            if let (State::Backoff { .. }, Event::Tick { now_us }, Some(due_us)) =
+                (before, event, due_us)
+            {
+                let around = [due_us.checked_sub(1), Some(due_us), due_us.checked_add(1)];
+                for (count, reading) in reached.around_the_end.iter_mut().zip(around) {
+                    *count += u32::from(reading == Some(now_us));
+                }
+            }
             let output = run.step(event).map_err(|rule| (rule, seed, at))?;
             let closed = matches!(before, State::HandingOver { .. })
                 && matches!(run.core().state, State::Backoff { .. });
@@ -313,7 +336,9 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
 /// Over every seed the core keeps the six rules under the judge and agrees with the reference model after each
 /// step, from a core with a last incarnation and from one with none. The runs meet every pair of state and
 /// event and, hundreds of times each, a restart behind a backoff, a hand-over published, a hand-over abandoned
-/// at its last try and an exit.
+/// at its last try and an exit. They draw what the module states of them: hundreds of ticks in a backoff at
+/// its end, one microsecond short of it and one microsecond past it, hundreds of ends of the running child
+/// that read earlier than its start, and a core built behind a last incarnation for half the seeds.
 #[test]
 fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every_step() {
     let reached = runs(None).unwrap_or_else(|(rule, seed, at)| {
@@ -327,6 +352,10 @@ fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every
         reached.exits,
     ];
     assert!(counts.iter().all(|count| *count >= 200), "{counts:?}");
+    let [short, on, past] = reached.around_the_end;
+    let drawn = [short, on, past, reached.backdated];
+    assert!(drawn.iter().all(|count| *count >= 200), "{drawn:?}");
+    assert_eq!(u64::from(reached.behind_a_last), SEEDS / 2);
 }
 
 /// The rule a core under `plant` breaks first over the generated runs.

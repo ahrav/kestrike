@@ -55,6 +55,8 @@ pub(super) enum Plant {
     FlatBackoff,
     /// Takes an end that names another incarnation for the end of the child the state holds.
     AnyEnd,
+    /// Steps under the working terms whatever terms its policy holds.
+    WorkingTerms,
 }
 
 /// A core as a case steps it: sound, or with one planted defect.
@@ -66,7 +68,8 @@ pub(super) struct Subject {
 impl Subject {
     /// Steps the core, or does what the plant does in the core's place for the pair the plant names. A plant of
     /// a child's end acts on the end that names the running child alone, so an end of another incarnation meets
-    /// the core as it is; `AnyEnd` is the plant that reads no incarnation.
+    /// the core as it is; `AnyEnd` is the plant that reads no incarnation, and `WorkingTerms` steps every pair
+    /// under the working policy.
     pub(super) fn step(&mut self, event: Event) -> Option<Output> {
         let own = matches!(
             (self.core.state, event),
@@ -145,6 +148,13 @@ impl Subject {
                 label,
                 unpublished,
             }),
+            (Some(Plant::WorkingTerms), ..) => {
+                let kept = self.core.policy;
+                self.core.policy = policy();
+                let output = self.core.step(event);
+                self.core.policy = kept;
+                output
+            }
             _ => self.core.step(event),
         }
     }
@@ -159,10 +169,15 @@ pub(super) struct Run {
 impl Run {
     /// A run from an idle core built behind `last`.
     pub(super) fn new(plant: Option<Plant>, last: Option<Incarnation>) -> Self {
-        let core = Core::new(policy(), last);
+        Self::under(policy(), plant, last)
+    }
+
+    /// A run from an idle core of `policy` built behind `last`, under the judge of that policy.
+    pub(super) fn under(policy: Policy, plant: Option<Plant>, last: Option<Incarnation>) -> Self {
+        let core = Core::new(policy, last);
         Self {
             subject: Subject { core, plant },
-            judge: Judge::new(&policy(), last),
+            judge: Judge::new(&policy, last),
         }
     }
 
@@ -1010,7 +1025,8 @@ fn refused(pairs: &[(Event, Option<Output>)]) -> Result<(), &'static str> {
 /// short of the first backoff past the last end, a wake at the end's own time and a wake one microsecond past
 /// the cap, and passes the same run with the wake and the start at the first backoff. Behind an end that reads
 /// earlier than its child's start it refuses a wake one first backoff past the end's reading and passes the
-/// wake one first backoff past the start.
+/// wake one first backoff past the start. It refuses under the same rule a start that answers no tick, here a
+/// first start in answer to a status.
 #[test]
 fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_rule() {
     let fault = Some(Ended::Fault);
@@ -1037,6 +1053,11 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
         Err("a backoff above zero precedes each start")
     );
     assert_eq!(refused(&[begun, (backdated, wake(4 * S))]), Ok(()));
+    let unticked = (serving(3 * S), start(3 * S, None));
+    assert_eq!(
+        refused(&[unticked]),
+        Err("a backoff above zero precedes each start")
+    );
 }
 
 /// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
@@ -1240,6 +1261,139 @@ fn a_hand_over_of_one_try_is_abandoned_at_its_first_refusal() {
         assert_eq!(core.step(event), output);
         assert_eq!(judge.judge(event, output), Ok(()));
     }
+}
+
+/// A first backoff, a cap and the publish tries, with the waits in microseconds a core of those terms backs
+/// off behind each of its first ends in a row without `Serving`.
+type Stated = (u64, u64, u32, &'static [u64]);
+
+/// The working terms.
+const WORKING: Stated = (
+    BACKOFF_US,
+    BACKOFF_CAP_US,
+    PUBLISH_TRIES,
+    &[S, 2 * S, 4 * S, 8 * S, 8 * S],
+);
+/// A first backoff of 300 ms that doubles past the working cap to a cap of 20 s, with five tries.
+const WIDE: Stated = (
+    300_000,
+    20 * S,
+    5,
+    &[
+        300_000,
+        600_000,
+        1_200_000,
+        2_400_000,
+        4_800_000,
+        9_600_000,
+        19_200_000,
+        20 * S,
+        20 * S,
+    ],
+);
+/// A first backoff that stands at its cap of 9 s, above the working cap, with one try.
+const LEVEL: Stated = (9 * S, 9 * S, 1, &[9 * S, 9 * S, 9 * S]);
+/// A first backoff of one microsecond under a cap of three, below the working first backoff, with two tries.
+const SHORT: Stated = (1, 3, 2, &[1, 2, 3, 3]);
+
+/// Steps a core of `stated`'s terms, sound or under `plant`, under the judge of those terms. Each end in a row
+/// without `Serving` is answered with the wake its stated wait past the end, a tick one microsecond short of
+/// that wake with the wake again, and the tick at it with the restart. The child behind them publishes
+/// `Serving` and returns its final status unpublished; the cell refuses every try, and the wake behind the
+/// last refusal stands the first backoff past that child's end.
+///
+/// # Errors
+///
+/// The rule the judge names for a step; [`rules::BACKOFF`] for a wake or a restart other than the stated one;
+/// [`rules::EACH_TRY`] for an end or a refused try with tries left that no publish try answers.
+fn by_its_terms(
+    plant: Option<Plant>,
+    (backoff_us, cap_us, tries, waits): Stated,
+) -> Result<(), &'static str> {
+    let terms = Terms {
+        backoff_us,
+        cap_us,
+        run_behind_us: 10 * S,
+        start_us: 30 * S,
+        tries,
+    };
+    let mut run = Run::under(Policy::new(terms, None).unwrap(), plant, None);
+    let fault = Some(Ended::Fault);
+    let holds = |answer, stated, rule| (answer == stated).then_some(()).ok_or(rule);
+    let mut now_us = 3 * S;
+    holds(
+        run.step(tick(now_us))?,
+        start(now_us, None),
+        rules::INCREASE,
+    )?;
+    for wait_us in waits {
+        let (child, ended_us) = (now_us, now_us + 7);
+        now_us = ended_us + wait_us;
+        let ended = run.step(end(child, ended_us, fault, None))?;
+        holds(ended, wake(now_us), rules::BACKOFF)?;
+        holds(run.step(tick(now_us - 1))?, wake(now_us), rules::BACKOFF)?;
+        holds(
+            run.step(tick(now_us))?,
+            start(now_us, fault),
+            rules::BACKOFF,
+        )?;
+    }
+    let (child, ended_us) = (now_us, now_us + 7);
+    let publish = Some(Output::Publish {
+        incarnation: inc(child),
+    });
+    holds(run.step(serving(child))?, None, CELL)?;
+    let mut answer = run.step(end(child, ended_us, fault, Some(child)))?;
+    for _ in 0..tries {
+        holds(answer, publish, rules::EACH_TRY)?;
+        answer = run.step(published(child, false))?;
+    }
+    holds(answer, wake(ended_us + backoff_us), rules::BACKOFF)
+}
+
+/// The core reads its first backoff, its cap and its tries from its policy and holds no working value in their
+/// place. Under a backoff that doubles from 300 ms past the working cap to 20 s with five tries, under a first
+/// backoff at its cap of 9 s with one try, under a first backoff of one microsecond with a cap of three and
+/// two tries, and under the working terms, each end in a row without `Serving` is answered with the stated
+/// wake, the tick at that wake restarts and the tick one microsecond short of it does not, the end of a child
+/// that published `Serving` returns the backoff to the policy's first value, and a hand-over that the cell
+/// refuses makes the policy's tries, no fewer and no more, before that backoff. The judge of each policy
+/// passes every step.
+#[test]
+fn the_core_backs_off_and_hands_over_by_its_policy_s_terms() {
+    for stated in [WORKING, WIDE, LEVEL, SHORT] {
+        assert_eq!(by_its_terms(None, stated), Ok(()), "{stated:?}");
+    }
+}
+
+/// Control of the policy's terms: the planted core `WorkingTerms` steps under the working terms whatever
+/// terms its policy holds. Under the working policy it is the sound core, and the table and the working terms'
+/// run pass it. Under each of the other terms its first wake stands one working second past the end, which
+/// the stated wake refuses under the wide terms and the judge under the two others. Under the working backoff
+/// with five tries it abandons the hand-over at the third refused try, and with two tries it makes a third,
+/// and the judge names each; the sound core passes both.
+#[test]
+fn control_a_core_that_reads_the_working_terms_fails_under_another_policy() {
+    let plant = Some(Plant::WorkingTerms);
+    assert_eq!(table(plant), Ok(()));
+    assert_eq!(by_its_terms(plant, WORKING), Ok(()));
+    for stated in [WIDE, LEVEL, SHORT] {
+        assert_eq!(
+            by_its_terms(plant, stated),
+            Err("a backoff above zero precedes each start"),
+            "{stated:?}"
+        );
+    }
+    let (backoff_us, cap_us, _, waits) = WORKING;
+    let five = (backoff_us, cap_us, 5, waits);
+    let two = (backoff_us, cap_us, 2, waits);
+    assert_eq!(
+        by_its_terms(plant, five),
+        Err("a hand-over makes each of its tries")
+    );
+    assert_eq!(by_its_terms(plant, two), Err("publish tries are bounded"));
+    assert_eq!(by_its_terms(None, five), Ok(()));
+    assert_eq!(by_its_terms(None, two), Ok(()));
 }
 
 /// The event a caller builds from a status its child published carries what the core reads of it: the
