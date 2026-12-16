@@ -21,12 +21,13 @@ use crate::failover::report::{Phase, RecoveryStatus};
 use crate::failover::restart::tests::{host, shard_now, volume_id};
 use crate::failover::serving::{Cause, State};
 use crate::failover::sim::host as host_of;
-use crate::failover::takeover::tests::c_host;
+use crate::failover::takeover::tests::{c_host, holder_of};
 use crate::host::agent::tests::{boot_of, keys, reporting};
 use crate::host::agent::{Agent, Inputs, Outputs, Synced};
 use crate::host::duties::{Linked, Open};
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Link, Status};
+use crate::host::recover::{Role, role};
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, staged};
 use crate::host::{Exit, HostGate};
 use crate::net::ownership::{
@@ -108,6 +109,8 @@ pub(super) struct Row {
     pub(super) successor_retired: bool,
     /// Set when the agent addresses a displacement to the process of the new generation.
     pub(super) successor_displaced: bool,
+    /// The role the records give the displaced volume's next incarnation at the row's end.
+    pub(super) next: Option<Role>,
     pub(super) refusals: usize,
 }
 
@@ -453,6 +456,7 @@ pub(super) fn paired(case: Case) -> Row {
             row.ended = Some((last.get() - at, served.exit));
         }
         assert_eq!(shard_now(&stage.store).generation.get(), generation + 1);
+        row.next = role(&mut store_client(&stage.store), shard(), &holder_of(host())).ok();
     });
     crate::host::agent::tests::displace(earlier);
     row.into_inner()
@@ -580,6 +584,7 @@ fn a_displacement_from_the_hosts_agent_ends_the_displaced_tenure_one_turn_behind
     let rows = grid(true);
     for ((case, row), (_, before)) in rows.iter().zip(&present) {
         assert!(!row.successor_displaced, "{case:?}");
+        assert_eq!(row.next, Some(Role::Retired), "{case:?}");
         let Some(lag) = case.sync_lag else {
             assert_eq!(row, before, "{case:?}");
             continue;
