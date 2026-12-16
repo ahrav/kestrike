@@ -3,7 +3,8 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::thread;
@@ -176,7 +177,12 @@ pub(super) fn stopped_in_the_lock_digest(
     }
     signal(child.pid(), libc::SIGTERM);
     written(&sent, "");
-    child.wait(HANG)
+    let ended = child.wait(HANG);
+    let stand_in = lane.bin().join("sha256sum");
+    fs::remove_file(&stand_in).unwrap_or_else(|error| {
+        panic!("{row}: the digest stand-in stays ahead of the case's later commands: {error}")
+    });
+    ended
 }
 
 pub(super) fn path_without_rm(lane: &Lane) -> OsString {
@@ -306,4 +312,42 @@ pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
         planted,
         "{row}: another entry stands at exit.txt"
     );
+}
+
+/// A reader holds the FIFO at `exit.txt`, so an open for writing there returns at once and a
+/// write reaches the reader. A process subject to directory permissions cannot unlink the FIFO
+/// while `evidence` has mode 0500.
+pub(super) fn assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink(
+    lane: &Lane,
+    evidence: &Path,
+    command: Command,
+) {
+    let exit = evidence.join("exit.txt");
+    made(evidence);
+    fifo(&exit);
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&exit)
+        .unwrap_or_else(|error| panic!("{}: {error}", exit.display()));
+    let planted = shape(&exit);
+    let (status, stdout, stderr) = {
+        let _held = Unwritable::new(evidence);
+        stopped_in_the_lock_digest(lane, command, "a FIFO with a reader")
+    };
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    let mut sent = Vec::new();
+    match reader.read_to_end(&mut sent) {
+        Err(error) if error.kind() != io::ErrorKind::WouldBlock => {
+            panic!("{}: {error}", exit.display())
+        }
+        _ => {}
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&sent),
+        "",
+        "the stop wrote to the FIFO it could not unlink"
+    );
+    assert!(stderr.contains(NOT_UNLINKED), "{stderr}");
+    assert_eq!(shape(&exit), planted, "another entry stands at exit.txt");
 }

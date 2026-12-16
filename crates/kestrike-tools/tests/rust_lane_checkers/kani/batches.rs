@@ -20,8 +20,9 @@ use super::fixture::{BatchLane, HANG, ignoring, unheard};
 use super::left::{
     EARLIER_LINE, Left, SUMMARY, Unwritable, assert_evidence_unlinked_by_the_standard_rm,
     assert_failed_provision_spared, assert_own_file, assert_own_summary_replaced,
-    assert_stop_keeps_an_entry_it_cannot_unlink, assert_stopped_in_the_lock_digest, inert_rm,
-    path_without_rm, stopped_in_the_lock_digest,
+    assert_stop_keeps_an_entry_it_cannot_unlink,
+    assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink, assert_stopped_in_the_lock_digest,
+    inert_rm, path_without_rm, stopped_in_the_lock_digest,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
@@ -1212,22 +1213,106 @@ fn a_kani_provision_that_fails_writes_through_no_link_made_at_the_lane_s_own_sum
     assert_failed_provision_spared(&fixture.lane, &fixture.evidence, &kept, &done, &step);
 }
 
+const JUDGED: [&str; 3] = ["report.json", "receipt.json", "credit.json"];
+
 #[test]
 fn a_stop_ahead_of_the_kani_lane_s_function_writes_143_through_no_entry_left_at_exit_txt() {
     const EARLIER: &str = "{\"credited\": true}\n";
     for kind in Left::ALL {
         let fixture = BatchLane::new();
-        let credit = fixture.evidence.join("credit.json");
+        let listing = fixture.evidence.join("kani-list.json");
         made(&fixture.evidence);
-        written(&credit, EARLIER);
+        written(&listing, EARLIER);
+        for name in JUDGED {
+            written(&fixture.evidence.join(name), EARLIER);
+        }
         let command = fixture.command("pr", &[]);
         assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, kind);
         assert_eq!(
-            read_file(&credit),
+            read_file(&listing),
             EARLIER,
             "{kind:?}: the stop arrived behind the lane function's opening removal"
         );
+        for name in JUDGED {
+            assert!(
+                !exists(&fixture.evidence.join(name)),
+                "{kind:?}: {name} of an earlier run stands beside the stop's 143"
+            );
+        }
     }
+}
+
+const CREDITED: &str = "### Kani pr profile: credited";
+
+#[test]
+fn a_kani_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_credited_run() {
+    let fixture = BatchLane::new();
+    let passed = fixture.run("pr", &[]);
+    assert_eq!(passed.code, Some(0), "{passed:?}");
+    written(
+        &fixture.evidence.join("credit.json"),
+        "{\"refusals\": []}\n",
+    );
+    let earlier = fixture.summarized("pr");
+    assert!(earlier.contains(CREDITED), "the run that passed: {earlier}");
+    let command = fixture.command("pr", &[]);
+    let (status, stdout, stderr) =
+        stopped_in_the_lock_digest(&fixture.lane, command, "the stopped run");
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert_eq!(read_file(&fixture.evidence.join("exit.txt")), "143\n");
+    let stopped = fixture.summarized("pr");
+    assert!(
+        stopped.contains("### Kani pr profile: red") && !stopped.contains(CREDITED),
+        "the stopped run: {stopped}"
+    );
+    for name in JUDGED {
+        assert!(
+            !exists(&fixture.evidence.join(name)),
+            "{name} of the run that passed stands beside the stop's 143"
+        );
+    }
+}
+
+#[test]
+fn a_kani_call_with_no_profile_keeps_the_records_of_an_earlier_run() {
+    const EARLIER: &str = "{\"credited\": true}\n";
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    for name in JUDGED {
+        written(&fixture.evidence.join(name), EARLIER);
+    }
+    let step = fixture.run("", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        step.stderr
+            .contains("usage: rust-lane.sh kani pr|scheduled"),
+        "{step:?}"
+    );
+    for name in JUDGED {
+        assert_eq!(
+            read_file(&fixture.evidence.join(name)),
+            EARLIER,
+            "{name}: {step:?}"
+        );
+    }
+}
+
+#[test]
+fn an_earlier_judgment_that_the_kani_lane_cannot_unlink_ends_the_run_at_its_refusal() {
+    let fixture = BatchLane::new();
+    let report = fixture.evidence.join("report.json");
+    made(&report.join("kept"));
+    let step = fixture.run("pr", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(step.stderr.contains("report.json"), "{step:?}");
+    let failure = fixture.lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("rust-lane.sh failed at line ")
+            && failure.contains("rm -f -- \"$EVIDENCE/report.json\""),
+        "{failure}"
+    );
+    assert!(report.join("kept").is_dir(), "{step:?}");
+    assert_eq!(fixture.ran(), Vec::<Vec<String>>::new(), "{step:?}");
 }
 
 #[test]
@@ -1243,6 +1328,16 @@ fn a_kani_run_reuses_its_evidence_directory_with_brace_expansion_off() {
 #[test]
 fn a_kani_run_reuses_its_evidence_directory_with_failglob_inherited() {
     assert_reused_under("failglob", &[], &[("BASHOPTS", "failglob")], |_| Vec::new());
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_failglob_inherited_beside_noglob() {
+    assert_reused_under(
+        "failglob beside noglob",
+        &[],
+        &[("BASHOPTS", "failglob"), ("SHELLOPTS", "noglob")],
+        |_| Vec::new(),
+    );
 }
 
 fn utf8(path: &std::path::Path) -> String {
@@ -1353,6 +1448,16 @@ fn a_stop_keeps_a_fifo_at_exit_txt_that_it_cannot_unlink_and_ends_without_a_writ
         command,
         Left::Fifo,
     );
+}
+
+#[test]
+fn a_stop_that_cannot_unlink_a_fifo_at_exit_txt_sends_its_reader_no_byte() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let command = fixture.command("pr", &[]);
+    assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink(&fixture.lane, &fixture.evidence, command);
 }
 
 #[test]

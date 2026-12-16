@@ -285,7 +285,6 @@ on_signal() {
   fi
   exit "$code"
 }
-trap on_signal TERM INT
 
 # Runs a command under a limit through the tool `lane-supervise`, which starts the command as the leader of its own
 # session and process group and is the command's only waiter. The tool stops the group when the limit passes and
@@ -368,6 +367,13 @@ fail() {
 on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
+
+# Clearing prior results before installing the trap keeps exit status 143 specific to the interrupted profiled
+# `kani` run.
+if [[ ${1:-} == kani && -n ${2:-} ]]; then
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json")
+fi
+trap on_signal TERM INT
 
 # Runs the judge command that follows its first argument in this shell and sets the array that argument names to the
 # command's output lines. A refusal fails the lane with the command's words and its own reason; the command's
@@ -1768,11 +1774,9 @@ kani_setup() {
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
   local index count stem remaining begun left listed=1 opened started recorded stopped=''
-  # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
-  # earlier run, so nothing of an earlier run with other batches stays beside this one.
+  # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end} "$EVIDENCE"/kani-*.{argv,txt,exit,end} \
-    "$EVIDENCE"/kani-run.json{,.tmp} \
-    "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
+    "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
     "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt ${OWN_SUMMARY:+"$OWN_SUMMARY"})
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the

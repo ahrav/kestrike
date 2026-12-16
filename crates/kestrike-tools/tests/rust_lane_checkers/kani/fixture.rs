@@ -281,6 +281,19 @@ impl BatchLane {
         self.lane.run_within(command, RUN)
     }
 
+    pub(super) fn summarized(&self, profile: &str) -> String {
+        let summary = self.lane.path("summary.md");
+        cleared(&summary);
+        let words = ["summary", "kani", profile];
+        let mut command = kani_command(&self.lane, &self.top, &[], &words, &[]);
+        git_env(&mut command);
+        command.envs(borrowed(&self.env));
+        let step = self.lane.run_within(command, RUN);
+        assert_eq!(step.code, Some(0), "{step:?}");
+        fs::read_to_string(&summary)
+            .unwrap_or_else(|error| panic!("{}: {error}", summary.display()))
+    }
+
     pub(super) fn planned(&self, profile: &str) -> &[Vec<String>] {
         if profile == "pr" {
             &self.pr
