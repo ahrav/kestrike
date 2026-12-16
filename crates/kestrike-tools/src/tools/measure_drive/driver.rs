@@ -6,8 +6,10 @@
 //! behind the `poll` call that handed its decision over. In the steady phase `attempted_us` is
 //! read ahead of a request's first call; in the closed loops it is the request's `start_us`. The
 //! content of a fill is generated once, ahead of the stamps of its first call, and kept with the
-//! fill until the client admits it, so a call offered again generates nothing and no stamp of a
-//! request holds the generation of its own content. What the driver does between two turns, the
+//! fill until the client admits it, so a call offered again generates nothing and neither a
+//! fill's `attempted_us` nor its `start_us` stands ahead of the generation of its own content. A
+//! steady fill's `intended_us` is its GET's, so the fill's interval from its intended time does
+//! hold that generation. What the driver does between two turns, the
 //! generation of a fill's content and the comparison of a hit, delays the next turn, so it
 //! stands inside the span of every request in flight across it and inside the phase's span. The
 //! driver holds the content of every fill that waits for admission, at the most one object of the
@@ -48,8 +50,10 @@ pub enum Stop {
     /// room for a phase: the phase's last intended send, or the end of the saturation's span, is
     /// a time the sample clock cannot read. The samples file ends with neither last line.
     Client(&'static str),
-    /// The samples file did not take every byte: a write of a line failed, or the flush behind
-    /// the last line did, so the file may hold its closing line and still be short on disk.
+    /// The samples file did not take every byte: a write of a line failed, or a flush did. The
+    /// flush behind the last line leaves a file that may hold that line and still be short on
+    /// disk. The flush behind a stop on the client's interface leaves a file with neither last
+    /// line, and the run ends with this stop in that one's place.
     Write(io::Error),
 }
 
@@ -101,10 +105,18 @@ pub(super) type Flights<'t> = BTreeMap<u64, Flight<'t>>;
 
 /// A fill with its content, the metadata's bytes ahead of the body's. The bytes stay with the
 /// request they were generated for, from the generation until the client admits the PUT, so no
-/// offer pairs a request with another's content.
+/// offer pairs a request with another's content. Both fields are private: a sibling file reads
+/// the request and sets neither.
 pub(super) struct Fill<'t> {
-    pub(super) request: &'t Request,
+    request: &'t Request,
     content: Vec<u8>,
+}
+
+impl<'t> Fill<'t> {
+    /// The request the fill's content was generated for.
+    pub(super) fn request(&self) -> &'t Request {
+        self.request
+    }
 }
 
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
@@ -354,7 +366,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 
 /// Drives `client` through the load, the steady phase with its read-back and the saturation of
 /// `tape` under the plan it was read with, and writes the samples file of the run to `out`. The
-/// header's members and wall clock are read once, at the instant the sample clock reads 0.
+/// header's members and wall clock are read once, in the calls directly behind the reading that
+/// is the sample clock's zero.
 ///
 /// The run takes a client of its own, one that holds no admitted request and no decision to hand
 /// over as the run starts: the run's tokens count from 0, so a decision of an earlier run would

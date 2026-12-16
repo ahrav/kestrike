@@ -1,5 +1,5 @@
-//! P4 ONE-ROW, the writer's clause: given the values of the form's fixture rows, the samples
-//! writer writes those lines byte for byte.
+//! Given the values of the form's fixture rows, the samples writer writes those lines byte for
+//! byte.
 
 use std::collections::BTreeMap;
 
