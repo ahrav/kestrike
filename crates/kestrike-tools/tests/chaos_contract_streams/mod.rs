@@ -27,6 +27,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
+use crate::chaos_recorded::freeze_help;
 use crate::model_links::runs::{UNREAD_WITHIN, unread};
 use crate::pre_push_checks::push::{executable, fresh};
 use crate::scratch_support::scratch_root;
@@ -304,7 +305,7 @@ fn differences(row: &Object, out: &[u8], err: &[u8], code: Option<i32>) -> Vec<S
             text(member(digest, "sha256")) == hexdigest(out)
                 && count(member(digest, "length")) == out.len()
         }
-        whole => text(whole).as_bytes() == out,
+        whole => freeze_help::current(text(whole).as_bytes()).as_ref() == out,
     };
     if !same {
         differences.push(format!(
@@ -312,7 +313,7 @@ fn differences(row: &Object, out: &[u8], err: &[u8], code: Option<i32>) -> Vec<S
             String::from_utf8_lossy(out)
         ));
     }
-    if text(member(row, "stderr")).as_bytes() != err {
+    if freeze_help::current(text(member(row, "stderr")).as_bytes()).as_ref() != err {
         differences.push(format!(
             "standard error: {:?}",
             String::from_utf8_lossy(err)

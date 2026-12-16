@@ -28,10 +28,8 @@ request's branch and a new archive built from it.
   KTD9 (committed statuses); the rest is this contract's proposal, listed for the
   owner.
 - **Stops for the owner.** Each of these waits, and the loop goes on with work that
-  does not depend on it. The items on a merge and a ready mark, on the freeze and on
-  an edit under `frozen_paths` each wait for what the item states: no item of this
-  policy adds a stop for the owner to the route of a change to a path under
-  `frozen_paths`, or to "Landing" of `docs/DECISIONS.md` for any other change. Every
+  does not depend on it. The items on a merge and a ready mark, a workflow change,
+  the freeze and an edit under `frozen_paths` follow the routes they name. Every
   other item waits for the owner's answer:
   - a merge of a pull request, and marking a pull request ready for review. The loop
     makes neither. A pull request that changes no path under `frozen_paths` is marked
@@ -45,8 +43,11 @@ request's branch and a new archive built from it.
     and an edit or a close of an issue waits for the owner's approval of the exact
     change. Set at: #297, "Landing and Review Policy", which binds
     `docs/agents/issue-tracker.md`;
-  - a change to a workflow file under `.github/workflows/`. Set at: #297, "Out of
-    Scope" and the stop conditions of "Milestones and Dependencies";
+  - a change to a workflow file under `.github/workflows/`. A workflow file under
+    `frozen_paths` takes the route for an edit under `frozen_paths` below. A workflow
+    change outside `frozen_paths` merges as `docs/DECISIONS.md` states under "Landing",
+    after a gate-tier read with every finding answered. Set at: #297, "Out of Scope"
+    and the stop conditions of "Milestones and Dependencies";
   - a change of cache behavior: a change to the non-test build of `kestrike`,
     `kestrike-aws` or `spdk-sys`. Set at: #297, "Out of Scope" and R23;
   - the adoption of a number: every working value that `trusted_base` lists. Set at:

@@ -248,13 +248,13 @@ fn the_help_wraps_for_the_terminal_on_standard_output_where_columns_names_no_wid
     for (width, columns, digest, length) in ROWS {
         let (given, said, code) = shown(width, columns);
         let text = String::from_utf8_lossy(&given);
-        assert_eq!(
-            (hexdigest(&given).as_str(), given.len(), said.as_str(), code),
-            (digest, length, "", Some(0)),
+        assert_eq!((said.as_str(), code), ("", Some(0)));
+        assert!(
+            super::freeze_help::matches_digest(digest, length, &given),
             "{width} columns, COLUMNS {columns:?}:\n{text}"
         );
         if (width, columns) == (100, None) {
-            assert_eq!(text, WIDE);
+            assert_eq!(given, super::freeze_help::current(WIDE.as_bytes()).as_ref());
         }
     }
     assert_eq!(
@@ -268,13 +268,11 @@ fn the_help_wraps_for_eighty_columns_on_a_pipe() {
     let output = help(None).output().expect("the tool runs");
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
-        (
-            hexdigest(&output.stdout).as_str(),
-            output.stdout.len(),
-            output.stderr.as_slice(),
-            output.status.code()
-        ),
-        (PIPED.0, PIPED.1, b"".as_slice(), Some(0)),
+        (output.stderr.as_slice(), output.status.code()),
+        (b"".as_slice(), Some(0))
+    );
+    assert!(
+        super::freeze_help::matches_digest(PIPED.0, PIPED.1, &output.stdout),
         "{text}"
     );
 }

@@ -106,7 +106,7 @@ const SECTIONS: [(&str, &[(&str, &str)]); 3] = [
         &[
             (
                 "--freeze-commit FULL-ID",
-                "compare rows and frozen paths with this commit, which the owner names by its full id",
+                "compare rows and frozen paths with the merge into main that changes a frozen path; give its full commit id",
             ),
             (
                 "--frozen FROZEN",

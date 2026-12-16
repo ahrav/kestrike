@@ -160,8 +160,8 @@ optional arguments:
 
 freeze:
   --freeze-commit FULL-ID
-                        compare rows and frozen paths with this commit, which
-                        the owner names by its full id
+                        compare rows and frozen paths with the merge into main
+                        that changes a frozen path; give its full commit id
   --frozen FROZEN       compare rows with a saved copy of the frozen ledger
 
 claim:
@@ -241,12 +241,14 @@ freeze:
     rows and
     frozen
     paths with
-    this
-    commit,
-    which the
-    owner names
-    by its full
-    id
+    the merge
+    into main
+    that
+    changes a
+    frozen
+    path; give
+    its full
+    commit id
   --frozen FROZEN
     compare
     rows with a
@@ -272,7 +274,7 @@ claim:
 ";
 
 #[test]
-fn the_help_at_the_default_width_and_at_ten_columns_is_python_s() {
+fn the_help_wraps_at_the_default_width_and_at_ten_columns() {
     let (code, out, err) = ended_in(&["-h"], &[]);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out, HELP_AT_80);
@@ -294,7 +296,7 @@ fn the_help_wraps_at_thirty_columns() {
                     directory of judge\n        and probe receipts:\n        check every status\n        against them\n  --build BUILD\n        \
                     full digest of the\n        build now on the\n        copy, as the harness\n        records it: a status\n        \
                     about another build\n        is a finding\n\nfreeze:\n  --freeze-commit FULL-ID\n        compare rows and\n        \
-                    frozen paths with\n        this commit, which\n        the owner names by\n        its full id\n  --frozen FROZEN\n        \
+                    frozen paths with\n        the merge into main\n        that changes a\n        frozen path; give\n        its full commit id\n  --frozen FROZEN\n        \
                     compare rows with a\n        saved copy of the\n        frozen ledger\n\nclaim:\n  --claim\n        print READINESS.md\n        \
                     for a valid contract\n  --check-claim FILE\n        report a\n        READINESS.md that\n        differs from what\n        \
                     --claim prints\n";
