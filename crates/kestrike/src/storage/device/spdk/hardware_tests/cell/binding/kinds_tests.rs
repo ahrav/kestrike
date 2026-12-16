@@ -15,7 +15,7 @@ use super::super::super::measure_tests::{
     clock, inputs, of_this_thread, on_two_low_cpus, provenance, variables,
 };
 use super::super::super::owner::{Refused, cpus_of};
-use super::super::super::owner_tests::{Scratch, scripted};
+use super::super::super::owner_tests::{Scratch, put, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep, Recorded,
@@ -3835,7 +3835,7 @@ fn a_local_release_re_pointed_at_a_failed_unlink_keeps_its_record_by_the_copy_in
             std::fs::rename(&path, &moved_to).unwrap();
             std::fs::create_dir(&path).unwrap();
             let admitted = admitted.as_deref().expect("the admitted record");
-            std::fs::write(mappings_path(&path), admitted).unwrap();
+            put(&mappings_path(&path), admitted).unwrap();
         }
     };
     let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));

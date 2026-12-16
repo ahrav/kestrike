@@ -8668,12 +8668,14 @@ fn a_release_under_a_set_group_id_scratch_root_admits_the_handoff_it_creates() {
     let outer = Scratch::new();
     let parent = outer.path().join("set-group-id");
     super::owner_tests::private(&parent);
-    std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o2700)).unwrap();
-    let bound = Bound::in_scratch(Scratch::under(&parent), "nvme");
     let mode = |dir: &std::path::Path| {
         let meta = std::fs::symlink_metadata(dir).unwrap();
         std::os::unix::fs::MetadataExt::mode(&meta) & 0o7777
     };
+    if mode(&parent) & 0o2000 == 0 {
+        std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o2700)).unwrap();
+    }
+    let bound = Bound::in_scratch(Scratch::under(&parent), "nvme");
     let root = mode(bound.scratch.path());
     assert_eq!(root, 0o2700, "premise: the scratch root inherits the bit");
     let created = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -10015,11 +10017,18 @@ struct Reopened(PathBuf);
 
 impl Drop for Reopened {
     fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, PermissionsExt::from_mode(0o700));
+        let reopened = std::fs::set_permissions(&self.0, PermissionsExt::from_mode(0o700));
+        if let Err(error) = reopened.as_ref()
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            use std::io::Write;
+            let at = self.0.display();
+            let _ = writeln!(io::stderr(), "the reopen of {at}: {error}");
+        }
     }
 }
 
-/// `closed_directories_refuse_lookups` returns whether this process's lookup in a directory of mode 0o000 fails with `PermissionDenied`. A process holding `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` completes the lookup under any UID.
+/// `closed_directories_refuse_lookups` returns whether this process's lookup in a mode-0o000 directory fails with `PermissionDenied`. A process of any UID can bypass the directory's search permission check when its effective `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` covers the directory.
 fn closed_directories_refuse_lookups() -> bool {
     let scratch = Scratch::new();
     let closed = scratch.path().join("closed");
