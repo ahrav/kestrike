@@ -349,6 +349,9 @@ pub trait CallerStage<P: Platform> {
 
     /// Down, ahead of the port's stop: stops the device and returns its stop
     /// proof for the registration, or `None` for a stage that leased nothing.
+    /// A stage that returns `None` while the registration still counts a
+    /// lease of its own ends the release here, with
+    /// [`Cause::CallerUnstopped`].
     ///
     /// # Errors
     ///
