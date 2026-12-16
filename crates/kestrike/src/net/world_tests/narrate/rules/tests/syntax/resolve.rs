@@ -686,6 +686,27 @@ impl<'a> Solver<'a> {
         } else {
             Vec::new()
         };
+        // A statement invocation in the read's block can write the items of
+        // its macro's definition into that block.
+        let invoked: BTreeSet<&str> = if path.len() == 1 {
+            self.corpus
+                .events()
+                .filter_map(|(other, at, event)| match event {
+                    Event::Invocation {
+                        name: invoked,
+                        block: (start, end),
+                    } if other == file
+                        && at.inline == site.inline
+                        && (*start..=*end).contains(&site.place) =>
+                    {
+                        Some(invoked.as_str())
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
         for (other, at, event) in self.corpus.events() {
@@ -729,11 +750,14 @@ impl<'a> Solver<'a> {
                     item,
                     block,
                     wide,
+                    definition,
                     ..
                 } => {
                     let local = path.len() == 1 && other == file && at.inline == site.inline;
-                    let shadows = local
-                        && block.is_some_and(|(start, end)| (start..=end).contains(&site.place));
+                    let shadows = *definition && invoked.contains(macro_name.as_str())
+                        || local
+                            && block
+                                .is_some_and(|(start, end)| (start..=end).contains(&site.place));
                     // A qualified read looks in its target module alone. A
                     // bare read sees its own module, each glob import's
                     // module and, for a header, every module the remote

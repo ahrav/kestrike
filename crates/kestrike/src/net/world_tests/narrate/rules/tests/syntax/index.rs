@@ -1835,6 +1835,20 @@ impl<'ast> Visit<'ast> for Index {
             for attr in &node.attrs {
                 self.visit_attribute(attr);
             }
+            let block = if self.macro_names.is_empty() {
+                self.block
+            } else {
+                self.macro_block
+            };
+            if let Some(block) = block
+                && let Some(last) = node.mac.path.segments.last()
+            {
+                let name = name(&last.ident);
+                self.push_quoted(node.mac.path.span(), || Event::Invocation {
+                    name: name.clone(),
+                    block,
+                });
+            }
             self.macro_return(&node.mac);
             self.macro_tokens(&node.mac, true, None, false);
         }
@@ -2019,6 +2033,7 @@ impl Index {
                         self.macro_block
                     },
                     wide: false,
+                    definition: false,
                 };
                 self.push(mac.path.span(), event);
             }
@@ -2218,6 +2233,7 @@ impl Index {
             item: false,
             block,
             wide: false,
+            definition: false,
         });
     }
 
@@ -3052,6 +3068,7 @@ impl Index {
             item: matches!(source, OpaqueSource::Macro { item: true, .. }),
             block,
             wide: matches!(source, OpaqueSource::Attribute),
+            definition,
         });
     }
 }

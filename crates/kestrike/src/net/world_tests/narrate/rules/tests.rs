@@ -292,6 +292,17 @@ fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert_eq!(report.failures.len(), 1, "{report:?}");
     assert!(report.failures[0].ends_with("opaque wrap can declare rule constant RULE_TEXT"));
+    for invocation in ["declare!();", "declare!(pub);", "crate::declare!();"] {
+        let block_definition = format!(
+            "const RULE_TEXT: &str = \"cataloged\";\nmacro_rules! declare {{ ($($v:vis)?) => {{ $($v)? const RULE_TEXT: &str = \"uncataloged\"; }}; }}\npub fn run() {{ {invocation} Failure::Violation(0, RULE_TEXT); }}"
+        );
+        assert_ast_refusal(
+            &ast_scan(&block_definition),
+            "opaque declare can declare rule constant RULE_TEXT",
+        );
+    }
+    let elsewhere = "const RULE_TEXT: &str = \"cataloged\";\nmacro_rules! declare { () => { const RULE_TEXT: &str = \"uncataloged\"; }; }\nfn other() { declare!(); }\npub fn run() { Failure::Violation(0, RULE_TEXT); }";
+    assert_ast_rules(ast_scan(elsewhere), &["cataloged"]);
 }
 
 #[test]

@@ -158,6 +158,16 @@ pub(super) enum Event {
         /// Whether the marker's declarations reach past its block, as an
         /// attribute's do. A marker shadows inside its block either way.
         wide: bool,
+        /// Whether the tokens form a `macro_rules!` definition's body. A
+        /// statement invocation can introduce declarations from that body
+        /// into the invocation's block.
+        definition: bool,
+    },
+    /// A statement macro's invocation in a block: the last segment of the
+    /// macro's path and the block that holds the invocation.
+    Invocation {
+        name: String,
+        block: (Place, Place),
     },
     Error(String),
     /// The scan reads the name as the library's macro, or as the library's
