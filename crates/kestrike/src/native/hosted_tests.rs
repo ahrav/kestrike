@@ -26,12 +26,11 @@ use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    guarded, native, notified, parse, started,
+    native, notified, parse,
 };
 use crate::bind::fixture::Live;
 use crate::bind::{HeldDirectory, Mappings, OwnerLock};
 use crate::net::serving::Serving;
-use crate::storage::test_platform::TestPlatform;
 use crate::storage::{HugepageSize, PoolKind};
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
@@ -214,6 +213,8 @@ struct Shown {
     reads: Vec<(usize, usize)>,
     /// The lines the start returned for the error stream, in order.
     said: Vec<String>,
+    /// Whether the scripted stages held a receive mock or a late release's state behind the start.
+    cached: [bool; 2],
 }
 
 /// One start of `step` over fresh scripted stages with `fail` and `plant`,
@@ -271,19 +272,12 @@ fn run_over(
         state,
         mappings: inventory,
     };
-    let (_, ok, said) = started(
-        given,
-        &mut process.stages,
-        TestPlatform::heap(4096),
-        process.supervisor.clone(),
-        &mut read,
-        |_| {
-            ready_at = Some(script.steps());
-            ready
-                .then_some(())
-                .ok_or_else(|| "the case's ready step reports none".to_owned())
-        },
-    );
+    let (_, ok, said) = process.started(given, &mut read, |_| {
+        ready_at = Some(script.steps());
+        ready
+            .then_some(())
+            .ok_or_else(|| "the case's ready step reports none".to_owned())
+    });
     assert!(counts.is_empty(), "the start read every scripted count");
     Shown {
         ok,
@@ -291,6 +285,7 @@ fn run_over(
         ready_at,
         reads,
         said,
+        cached: process.cached(),
     }
 }
 
@@ -857,6 +852,29 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     ];
     assert_eq!(facts, expected);
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A start run through the scripted process leaves the script nothing
+/// cached over its arena: a start that fails between its view stage and
+/// its receive pool made a receive mock that no stage took, and behind the
+/// start the script holds neither that mock nor a late release's state.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_through_the_scripted_process_leaves_no_mock_cached_over_its_arena() {
+    for fail in [Stage::HeaderPool, Stage::PayloadPool, Stage::ReceivePool] {
+        let state = scratch("uncached");
+        let counts = no_share(free(10), free(9), free(10));
+        let script = (Some(fail), None);
+        let shown = run_start("serve", &state, ROUTED, script, &counts, true);
+        assert!(!shown.ok && !shown.reported, "{fail:?}");
+        let failed = value(&record(&state, "end"), "failed");
+        assert_eq!(failed, format!("{fail:?}"));
+        assert_eq!(shown.cached, [false; 2], "{fail:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
 }
 
 /// The counts of a start whose arena's stage takes nine pages of 2 MiB and
@@ -1919,16 +1937,9 @@ fn serve_over(
         mappings: &mappings(false),
         locks: (OwnerLock::acquire(state).unwrap(), None),
     };
-    let status = guarded(
-        locked,
-        &mut process.stages,
-        TestPlatform::heap(4096),
-        process.supervisor.clone(),
-        read,
-        notify.map(AsRef::as_ref),
-        streams,
-    );
+    let status = process.guarded(locked, read, notify.map(AsRef::as_ref), streams);
     assert_eq!(process.supervisor.requests(), 0);
+    assert_eq!(process.cached(), [false; 2], "the script keeps no mock");
     status
 }
 

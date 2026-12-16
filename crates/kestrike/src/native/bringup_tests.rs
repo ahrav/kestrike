@@ -7,6 +7,7 @@
 //! registration count, the port's stop and close, and the arena's release.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -28,6 +29,7 @@ use super::dataplane_tests::{host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::hosted::{self, Free, Given, Locked, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
 use super::pci::{BUS_MASTER, Function};
@@ -198,8 +200,10 @@ impl Script {
     }
 }
 
-/// The scripted stages of one process.
-pub(super) struct Scripted {
+/// The scripted stages of one process. No case module reaches them: a
+/// start runs over them through [`Process`], under the guard that drops
+/// what they cached over its arena.
+struct Scripted {
     script: Rc<Script>,
     /// The process's latch: a start reserves it ahead of its arena, and the
     /// environment stage spends the reservation, as the process's own does.
@@ -877,7 +881,7 @@ const POOL_CHARGES: [usize; 3] = [3, 5, 11];
 /// One process's scripted stages, its caller's stage and its supervisor.
 pub(super) struct Process {
     pub(super) script: Rc<Script>,
-    pub(super) stages: Scripted,
+    stages: Scripted,
     caller: Caller,
     pub(super) supervisor: Arc<Recorder>,
     /// The inventory each start is given.
@@ -946,6 +950,58 @@ impl Process {
     /// Whether the process's one environment is reserved or spent.
     fn latched(&self) -> bool {
         self.stages.latch.load(Ordering::Acquire)
+    }
+
+    /// Whether the script holds a receive mock over a start's arena, and
+    /// whether it holds the state of a late release.
+    pub(super) fn cached(&self) -> [bool; 2] {
+        [self.stages.receive.is_some(), self.stages.late.is_some()]
+    }
+
+    /// The hosted program's [`hosted::started`] over this process's stages
+    /// and its supervisor, on a fresh heap platform, with what that
+    /// function returns. The script keeps no mock over the start's arena
+    /// behind the call, however the call ends.
+    pub(super) fn started(
+        &mut self,
+        given: Given<'_>,
+        counts: &mut dyn FnMut() -> Option<Free>,
+        at_ready: impl FnOnce(&Record) -> Result<(), String>,
+    ) -> (Record, bool, Vec<String>) {
+        let (platform, supervisor) = (TestPlatform::heap(4096), self.supervisor.clone());
+        let stages = Uncached(&mut self.stages);
+        hosted::started(
+            given,
+            &mut *stages.0,
+            platform,
+            supervisor,
+            counts,
+            at_ready,
+        )
+    }
+
+    /// The hosted program's [`hosted::guarded`] over this process's stages
+    /// and its supervisor, on a fresh heap platform, with the status that
+    /// function returns. The script keeps no mock over the start's arena
+    /// behind the call, however the call ends.
+    pub(super) fn guarded(
+        &mut self,
+        locked: Locked<'_>,
+        counts: &mut dyn FnMut() -> Option<Free>,
+        notify: Option<&OsStr>,
+        streams: Streams,
+    ) -> u8 {
+        let (platform, supervisor) = (TestPlatform::heap(4096), self.supervisor.clone());
+        let stages = Uncached(&mut self.stages);
+        hosted::guarded(
+            locked,
+            &mut *stages.0,
+            platform,
+            supervisor,
+            counts,
+            notify,
+            streams,
+        )
     }
 
     /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order.
