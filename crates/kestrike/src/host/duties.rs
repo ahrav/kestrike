@@ -1652,6 +1652,9 @@ mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
 #[cfg(test)]
+#[path = "duties_roll_flood_tests.rs"]
+mod roll_flood_tests;
+#[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;
 #[cfg(test)]
