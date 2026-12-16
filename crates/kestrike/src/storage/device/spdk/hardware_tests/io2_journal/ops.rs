@@ -178,8 +178,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         logged(self.storage)
     }
 
+    /// A seam of the cases: the next `start` of `request` fills `body` in place of the pattern's bytes. A `prepare`, and a `start` of another request, prepare the pattern's bytes again, so a case starts `request` directly behind this call. It panics on a body of another length than the request's class stages, which no fill would complete.
     #[cfg(test)]
     pub(super) fn write_prepared(&mut self, request: Request, body: Option<Vec<u8>>) {
+        let staged = self.classes.get(request.class).map(Class::staged);
+        assert!(
+            (body.as_ref()).is_none_or(|body| Some(body.len()) == staged),
+            "a body of the length the request's class stages"
+        );
         self.prepared = Some(Prepared {
             request,
             ready: true,

@@ -2,10 +2,10 @@
 //!
 //! - ONE-SET: the pass stages its units through the tenure's one possibly-named set, which the tenure's first Publish settled with that checkpoint's slot named. The pass reserves another slot, so no unit write of the pass reaches the units the store's record names.
 //! - PACED-PAST-THE-SPAN: unit writes are paced at one interval, the least whole number of microseconds that, taken once for each unit of the stage, sums past the time the pass is to outlast. The first write is due one interval behind the encode and each later one an interval behind the write before it, so the last is staged past that time.
-//! - IN-FLIGHT: a pass is in flight from its start until it ends, and while an unrecorded membership change has not released it. A fill over the open log appends its record by its publication, so it releases no pass.
-//! - ONE-PASS: a pass that is dropped ahead of its end leaves the storage's pass in flight, so the storage refuses the start of another pass on that tenure; dropped between its encode and its end it also leaves its reservation in the tenure's set, which then offers no free slot.
+//! - IN-FLIGHT: a pass is in flight from its start until it ends, while no unrecorded membership change has released it and the storage has not abandoned it; a pass the storage abandoned reads neither in flight nor released. A fill over the open log appends its record by its publication, so it releases no pass.
+//! - ONE-PASS: a started pass that is dropped ahead of its end leaves the storage's pass in flight, so the storage refuses the start of another pass on that tenure. Dropped behind an encode that staged its units and ahead of its first try at its end, it also leaves its reservation in the tenure's set, which then offers no free slot; that first try releases the reservation, also where a busy capture mutex keeps the storage's end for a later step.
 //!
-//! The pass's unit commands and the log's sealed blocks share the volume's journal cell and its maintenance buffers: a unit command is refused `Busy` while a sealed block waits or is being written, and a block that seals while a unit command is out is staged at that command's terminal.
+//! The pass's unit commands and the log's sealed blocks share the volume's journal cell and its maintenance buffers: a unit command is refused `Busy` while a sealed block waits or is being written, and no block is staged while a unit command is out. Once that command's terminal has freed the cell, the volume's writer stages the sealed blocks, one a write, ahead of the pass's next unit command.
 
 use std::cell::{Cell, RefCell};
 
@@ -111,7 +111,7 @@ impl<'s, 'p> Pass<'s, 'p> {
         })
     }
 
-    /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A pass that has started is not started again.
+    /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A span that is open at the start is read from this reading on, so its time ahead of the start counts under neither sum. A pass that has started is not started again.
     pub(crate) fn start(&mut self, now_us: u64) -> Result<(), Cut> {
         if !matches!(self.reached, Stage::Idle) {
             return Err(Cut::new("capture-start: the pass has started"));
@@ -122,6 +122,9 @@ impl<'s, 'p> Pass<'s, 'p> {
             (self.storage).try_start_capture(&mut self.policy, nanos(now_us), false, false, free);
         match started {
             Ok(Some(started)) => {
+                if let Some(span) = self.span.as_mut() {
+                    span.read_us = span.read_us.max(now_us);
+                }
                 self.counter = started.counter;
                 self.reached = Stage::Walking(checkpoint::Cut::new());
                 Ok(())
@@ -178,7 +181,7 @@ impl<'s, 'p> Pass<'s, 'p> {
         matches!(self.reached, Stage::Ended)
     }
 
-    /// Ends the pacing: each later unit write is staged at the first step that finds the journal cell free.
+    /// Ends the pacing: each later unit write is due at once, and is staged at the first step at which the capture mutex is free and the volume admits it, with the journal cell free and a maintenance buffer at hand.
     pub(crate) fn unpace(&mut self) {
         self.paced = false;
     }
@@ -360,7 +363,7 @@ impl<'s, 'p> Pass<'s, 'p> {
         }
     }
 
-    /// Takes the proof that the cut may publish. The proof requires the tenure's suffix, which is open over a journal tenure, and a pass no unrecorded membership change released.
+    /// Takes the proof that the cut may publish, which the storage gives for a pass that no unrecorded membership change released. A returned proof marks the tenure's suffix required; over a journal tenure that suffix is open, so a fill behind the proof is recorded as one ahead of it.
     fn prove(&mut self, staged: StagedCheckpoint) -> Stage {
         match self.storage.cut_intact(self.tenure, self.counter) {
             Ok(_) => {
@@ -390,7 +393,7 @@ impl<'s, 'p> Pass<'s, 'p> {
     }
 }
 
-/// The rig of a tenure while its pass runs: each step makes one step of the pass over the volume, at the clock's last reading `read_us`, and then runs the rig under it. The pass's step stands ahead of the rig's, so the loop's reading behind a step follows the device's poll with no work of the pass between the two, and the reading behind the step that encodes the cut closes that poll's interval.
+/// The rig of a tenure while its pass runs: each step makes one step of the pass over the volume, at the clock's last reading `read_us`, and then runs the rig under it. The pass's step stands ahead of the rig's, so a caller that reads its clock behind each step reads it behind the device's poll with no work of the pass between the two, and the reading it hands the step behind the one that encodes the cut closes that poll's interval.
 pub(super) struct Paced<'r, 's, 'p, R> {
     pub(super) rig: &'r mut R,
     pub(super) pass: &'r RefCell<Pass<'s, 'p>>,

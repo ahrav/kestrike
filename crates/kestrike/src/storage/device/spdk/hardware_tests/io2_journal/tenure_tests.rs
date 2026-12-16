@@ -121,6 +121,10 @@ fn the_log_reads_open_behind_the_first_publish() {
     assert_eq!(chain[0].end, record.cut + plan.journal());
     let again = tenure.log(&mut rig, plan.bounds, &mut admitted);
     assert_eq!(again, Err(Cut::new("suffix: opened before")));
+    assert!(
+        tenure.parts().is_some() && logged(&storage) == Some(Logged::default()),
+        "a refused second opening leaves the log open and the set at hand"
+    );
 
     shut(&mut rig, tenure.volume).unwrap();
     assert_eq!((rig.attached(), rig.stops), (false, 1));
@@ -173,6 +177,7 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     let mut tenure = tenure.unwrap();
     let refused = tenure.log(&mut rig, closed_plan.bounds, &mut admitted);
     assert_eq!(refused, Err(unopened));
+    assert_eq!(logged(&storage), None, "the storage's log reads not open");
     let published = tenure
         .record()
         .is_some_and(|record| record.checkpoint.is_some());
