@@ -1211,8 +1211,10 @@ pub type Surveyed = Result<(Role, VolumeRecord, ShardRecord), StoreError>;
 /// [`wait`] and [`stand_by`](super::recover::stand_by) share this loop. If `stop` is set, the loop returns
 /// [`Exit::Stopped`] before reading the role. The loop returns the first value `act` produces. If the role read
 /// fails and `client.withdrawn()` is true, `wait_with` returns `Err(Exit::Rerun(Rerun::Records))` before calling
-/// `act`. For all other role reads, `act` decides whether to end the wait and handles enrollment for the unnamed
-/// host or takeover for the standby.
+/// `act`. A role read that unwinds, in the store or in its watermark log, ends the wait
+/// `Err(Exit::Rerun(Rerun::Unwound))`: the read runs inside an unwind boundary, and `period` and `act` run
+/// outside it. For all other role reads, `act` decides whether to end the wait and handles enrollment for the
+/// unnamed host or takeover for the standby.
 pub fn wait_with<S: Store, L: WatermarkLog, X>(
     _gate: &HostGate,
     (shard, holder): (Shard, &Holder),
@@ -1226,7 +1228,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
         if stop.load(Ordering::Acquire) {
             return Err(Exit::Stopped);
         }
-        let read = survey(client, shard, holder);
+        let Ok(read) = contain(|| survey(client, shard, holder)) else {
+            return Err(Exit::Rerun(Rerun::Unwound));
+        };
         if read.is_err() && client.withdrawn() {
             return Err(Exit::Rerun(Rerun::Records));
         }
