@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::case_tests::{array, fields, object, text};
-use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::dispatch::{DETECT_WITNESS_REPLAY, WitnessModel};
 use super::names_tests;
 use super::{
     Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, RUN_TABLE, Refusal, Traces,
@@ -105,6 +105,139 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
     let found = blob_id::<sha1::Sha1>(&fs::read(file).unwrap());
     (found != id).then_some(found)
+}
+
+/// When `tree` equals the recorded model minus its final line feed, the first copy recreates the model.
+/// The extra space gives the second copy a blob ID distinct from `recorded`.
+pub(super) fn changed_copy(tree: &str, recorded: &str) -> String {
+    let differs = |copy: &String| blob_id::<sha1::Sha1>(copy.as_bytes()) != recorded;
+    let copies = [format!("{tree}\n"), format!("{tree} \n")];
+    let changed = copies.into_iter().find(differs);
+    changed.expect("two texts of different lengths have different blobs")
+}
+
+#[test]
+fn a_changed_copy_of_a_model_that_lost_its_last_line_feed_differs_from_the_recorded_blob() {
+    let recorded = "module made {\n}\n";
+    let id = blob_id::<sha1::Sha1>(recorded.as_bytes());
+    assert_eq!(changed_copy(recorded, &id), "module made {\n}\n\n");
+    let cut = recorded.strip_suffix('\n').unwrap();
+    assert_eq!(changed_copy(cut, &id), "module made {\n} \n");
+    for tree in [recorded, cut, ""] {
+        let copy = changed_copy(tree, &id);
+        assert_ne!(blob_id::<sha1::Sha1>(copy.as_bytes()), id, "{tree:?}");
+        assert!(copy.starts_with(tree) && copy != tree, "{tree:?}");
+    }
+}
+
+/// The frozen rows store a null `trace` for this many reach twins of the suffix family.
+pub(super) const SHORT_REACH_TWINS: usize = 21;
+
+fn exact_reach_twin(fields: &CaseFields) -> bool {
+    fields.family == "suffix"
+        && fields.name.ends_with("-reached")
+        && !fields.recipe.is_empty()
+        && fields.trace == Some(Integer::from(fields.recipe.len() + 1))
+}
+
+/// `departs` returns `true` for a suffix reach twin when the trace in `frozen` is null, the trace in
+/// `declared` equals the recipe's length plus one, and all other fields match. `departs` returns `false`
+/// when all fields match.
+///
+/// # Errors
+///
+/// `departs` names the case of every other pair.
+pub(super) fn departs(declared: &CaseFields, frozen: &CaseFields) -> Result<bool, String> {
+    if declared == frozen {
+        return Ok(false);
+    }
+    let untraced = CaseFields {
+        trace: None,
+        ..declared.clone()
+    };
+    if exact_reach_twin(declared) && untraced == *frozen {
+        return Ok(true);
+    }
+    Err(format!(
+        "{}: the declaration differs from its frozen row: {declared:?} and {frozen:?}",
+        declared.name
+    ))
+}
+
+/// For a listed suffix reach twin whose trace equals the recipe's length plus one, `untraced_text` returns
+/// the JSON text the frozen digest row covers, with the trace set to null.
+pub(super) fn untraced_text(listed: &Value) -> Option<String> {
+    let Value::Object(members) = listed else {
+        return None;
+    };
+    let mut declared = members.clone();
+    declared.remove("inputs");
+    declared.remove("module");
+    if declared.len() != 16 || !exact_reach_twin(&fields(&Value::Object(declared))) {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("trace", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
+#[test]
+fn a_departure_is_a_suffix_reach_twin_s_exact_trace_over_a_null_one_and_nothing_else() {
+    let mut twin = forms::declaration("suffix", "suffix-run-given-reached".into());
+    twin.recipe = vec!["seal".into(), "lose".into()];
+    twin.expected = super::Expected::Violation;
+    twin.invariant = Some("unreached".into());
+    let frozen = twin.clone();
+    twin.trace = Some(Integer::from(3u64));
+    assert_eq!(departs(&frozen, &frozen), Ok(false));
+    assert_eq!(departs(&twin, &twin), Ok(false));
+    assert_eq!(departs(&twin, &frozen), Ok(true));
+    let refused = |declared: &CaseFields, frozen: &CaseFields| {
+        let error = departs(declared, frozen).unwrap_err();
+        assert!(
+            error.starts_with(&format!("{}: the declaration differs", declared.name)),
+            "{error}"
+        );
+    };
+    refused(&frozen, &twin);
+    for change in [
+        |f: &mut CaseFields| f.trace = Some(Integer::from(2u64)),
+        |f: &mut CaseFields| f.trace = Some(Integer::from(4u64)),
+        |f: &mut CaseFields| f.family = "mint".into(),
+        |f: &mut CaseFields| f.name = "suffix-run-given".into(),
+        |f: &mut CaseFields| f.recipe.clear(),
+        |f: &mut CaseFields| f.extra = "  val other = true\n".into(),
+    ] {
+        let mut other = twin.clone();
+        change(&mut other);
+        refused(&other, &frozen);
+    }
+    let mut later = frozen.clone();
+    later.after = Some(Integer::from(1u64));
+    refused(&twin, &later);
+}
+
+#[test]
+fn the_untraced_text_of_a_listed_twin_holds_a_null_trace_and_every_other_member_in_place() {
+    let listed = |trace: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "suffix-run-given-reached", "command": "tlc", "settings": {{"BOUND": "2"}}, "invariant": "unreached", "temporal": null, "extra": "", "expected": "violation", "lasso": false, "family": "suffix", "recipe": ["seal", "lose"], "mutations": [], "step": null, "trace": {trace}, "depth": null, "after": null, "deadline": null, "inputs": {{}}, "module": null}}"#
+        ))
+        .unwrap()
+    };
+    assert_eq!(
+        untraced_text(&listed("3")),
+        Some(json::text(&listed("null")))
+    );
+    for other in ["null", "2", "4"] {
+        assert_eq!(untraced_text(&listed(other)), None, "{other}");
+    }
+    let Value::Object(mut mint) = listed("3") else {
+        panic!("a listed case is an object");
+    };
+    mint.insert("family", Value::String("mint".into()));
+    assert_eq!(untraced_text(&Value::Object(mint)), None);
+    assert_eq!(untraced_text(&Value::Null), None);
 }
 
 fn script_blobs_hold(document: &str, scripts: &[(&str, &[u8])]) -> Result<(), String> {
@@ -898,7 +1031,7 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let mut models: Vec<&str> = witnessed.chain([own.as_str()]).collect();
     models.sort_unstable();
     models.dedup();
@@ -1100,11 +1233,14 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
                 .contains(&name)
                 .then(|| format!("{name}.qnt")),
         };
-        let model = family.module.witness_model.map(String::from);
+        let model = family
+            .module
+            .witness_model
+            .map(|model| model.file.to_owned());
         assert_eq!(model, wanted, "{name}");
     }
     for &(name, family) in DISPATCH.0 {
-        if let Some(file) = family.module.witness_model
+        if let Some(WitnessModel { file, .. }) = family.module.witness_model
             && !MODELS.iter().any(|(model, ..)| *model == name)
         {
             fs::copy(tree().join(file), dir.0.join(file)).unwrap();
@@ -1230,7 +1366,7 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let mut files: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
     files.sort_unstable();
     files.dedup();
@@ -1321,7 +1457,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let own = documents.map(|(name, ..)| format!("{name}.qnt"));
     let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
     models.sort_unstable();
@@ -1355,9 +1491,8 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let mut edited = fs::OpenOptions::new().append(true).open(&model).unwrap();
-        edited.write_all(b"\n").unwrap();
-        drop(edited);
+        let tree = fs::read_to_string(&model).unwrap();
+        fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
         let drifted = compare(document, name, &dir.0).unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
@@ -1530,7 +1665,7 @@ fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
     let models = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     for file in models {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }

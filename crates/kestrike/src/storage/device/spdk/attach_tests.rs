@@ -19,7 +19,7 @@ use super::super::profile::{
     completion_is_durable,
 };
 use super::checks::{IdentityPart, recorded_identity};
-use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
+use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, namespace_handle};
 use super::limits::{LimitsError, NamespaceFacts};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
@@ -2888,6 +2888,105 @@ fn spdk_attach_error_connect() {
     assert!(!attached().contains(bdf));
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
     DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock");
+}
+
+/// The refusal of the restart's attach over `setup` under the fixture's local record.
+fn restart_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAttachError> {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    SpdkDisk::<Scripted>::attach_restart(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        crate::failover::assignment_tests::record(),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .err()
+}
+
+/// A mappings file that is gone at the restart's authority read refuses `Mappings` ahead of every native call. The
+/// restart's admission passes over the recorded setup before the file is removed.
+#[test]
+fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call() {
+    let bdf = "0000:ae:02.0";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let record = crate::failover::assignment_tests::record();
+    setup
+        .lock
+        .restart_authority(setup.host(), record)
+        .expect("premise: the restart's authority read reads the mappings")
+        .expect("premise: the restart's admission passes");
+    std::fs::remove_file(setup.state.join("mappings")).unwrap();
+    assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Mappings));
+    assert_eq!(calls(), []);
+    assert!(!attached().contains(bdf));
+}
+
+/// A mappings file rewritten with another boot between the restart's authority read and the connect's reread
+/// refuses `Stale` ahead of the device lock and every native call. The rewrite runs only behind a passed
+/// admission, so the authority read admitted the file, and the connect's reread compares it with the host's
+/// current IDs. The case holds the address's device lock across the run, so a comparison behind the device claim
+/// would refuse `DeviceLock`. A file that is stale at the authority read refuses there, as `Authority(Binding)`.
+#[test]
+fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale() {
+    let bdf = "0000:ae:02.1";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let boot = "6f2a9a1c-0000-4000-8000-0000000000ff";
+    let mut other = setup.lock.mappings().unwrap();
+    other.boot = boot.to_owned();
+    let path = setup.state.join("mappings");
+    BETWEEN_RESTART_READS.set(Some(Box::new(move || other.write(&path).unwrap())));
+    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let held = DeviceLock::acquire(&locks, bdf).expect("the device lock is free ahead of the run");
+    assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Stale));
+    drop(held);
+    assert!(
+        BETWEEN_RESTART_READS.with_borrow(Option::is_none),
+        "the restart ran the rewrite behind its admission and ahead of the connect's reread"
+    );
+    assert_eq!(
+        setup.lock.mappings().unwrap().boot,
+        boot,
+        "the rewrite stands in the file the lock reads"
+    );
+    assert_eq!(calls(), []);
+    assert!(!attached().contains(bdf));
+}
+
+/// A namespace whose format carries metadata bytes refuses `Limits(Formatted)` behind the restart's connect, at
+/// the namespace's facts. The Identify page's one format and the scripted facts carry the same eight bytes, and
+/// the page advertises the separate metadata buffer that format selects. The refusal detaches the controller,
+/// frees its address and releases the device lock.
+#[test]
+fn a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_frees_the_lock() {
+    let bdf = "0000:ae:02.2";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| {
+        let page = script.namespace_data.as_mut().unwrap();
+        assert_eq!(
+            (page.nlbaf, page.flbas.format()),
+            (0, 0),
+            "premise: the page lists one format, the one in use"
+        );
+        page.lbaf[0].set_ms(8);
+        page.mc.set_pointer(1);
+        script.facts = Some(NamespaceFacts {
+            metadata_size: 8,
+            ..script.facts.unwrap()
+        });
+    });
+    assert_eq!(
+        restart_refusal(&setup),
+        Some(SpdkAttachError::Limits(LimitsError::Formatted))
+    );
+    assert_eq!(
+        calls(),
+        [&[Call::ConnectOptions, Call::Connect][..], &EARLY_DETACH].concat()
+    );
+    assert!(!attached().contains(bdf));
+    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+    DeviceLock::acquire(&locks, bdf).expect("the refused attach released the device lock");
 }
 
 #[test]
