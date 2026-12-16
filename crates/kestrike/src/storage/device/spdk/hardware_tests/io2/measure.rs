@@ -68,7 +68,7 @@ fn usage(why: &str) -> i32 {
     2
 }
 
-fn load() -> Option<String> {
+pub(crate) fn load() -> Option<String> {
     let source = Path::new(LOAD_SOURCE);
     load_of(source.parent()?, source)
 }
@@ -195,7 +195,7 @@ pub(super) fn reserved(state: &Path, path: &Path) -> bool {
 }
 
 /// The classes this case runs under: every class of the cell but `characterization`. That class is the raw volume's, which the case `characterize` takes: a run of the cache recorded under it would stand as the kind's ceiling.
-pub(super) fn class_admitted(class: &str) -> Result<(), String> {
+pub(crate) fn class_admitted(class: &str) -> Result<(), String> {
     match class {
         "characterization" => Err(
             "KESTRIKE_CELL_CLASS: the class characterization is the raw volume's, and this entry measures the cache"
@@ -227,20 +227,20 @@ pub(super) fn reserved_input(
 }
 
 /// The device and inode numbers of the directory `lock` holds, read through the lock's own descriptor.
-pub(super) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
+pub(crate) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let held = std::fs::metadata(binding::held_state(lock)).ok()?;
     Some((held.dev(), held.ino()))
 }
 
 /// The owner lock of the state directory at `state`, taken again by that name behind a tenure that released its own, where the directory it holds is the one the admission's lock held, `admitted`. Another directory at the name is left as it stands: the run then seals nothing, as a run that cannot take the lock does.
-pub(super) fn resealed(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+pub(crate) fn resealed(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
     let lock = OwnerLock::acquire(state).ok()?;
     (admitted.is_some() && identity(&lock) == admitted).then_some(lock)
 }
 
 /// Hands back a device whose bind this run did not complete. A run that holds no record of its bind hands nothing back.
-pub(super) fn unwound(
+pub(crate) fn unwound(
     device: &Device,
     standing: Standing,
     binder: &dyn Steps,
@@ -445,7 +445,7 @@ pub(super) fn gate(
 }
 
 /// The workload file's bytes, read again behind the input check, where they are the bytes `first` read ahead of that check and parse to the workload the check read. The parsed workload keeps less than the file holds (a miss share as whether it is nonzero, for one), and the tape is made from the file, so the two reads are held to each other byte for byte: the check's own read stood between them.
-pub(super) fn reread(
+pub(crate) fn reread(
     inputs: &Inputs,
     workload: &Workload,
     first: Option<&[u8]>,
@@ -460,7 +460,7 @@ pub(super) fn reread(
 }
 
 /// The refusal of a run that names a step gate: the case takes none, and the variable is refused by its name ahead of the input check, which would build the gate from the variable's descriptors.
-pub(super) fn stepped(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str> {
+pub(crate) fn stepped(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str> {
     var("KESTRIKE_CELL_STEP").map(|_| "KESTRIKE_CELL_STEP: this entry takes no step gate")
 }
 
@@ -683,7 +683,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
 }
 
 /// The standing that a refusal ahead of the bind leaves, by the step the mappings file asks of the bind.
-pub(super) fn standing_of(step: Binding) -> Standing {
+pub(crate) fn standing_of(step: Binding) -> Standing {
     match step {
         Binding::Reuse => Standing::Unrestored,
         Binding::Bind => Standing::None,

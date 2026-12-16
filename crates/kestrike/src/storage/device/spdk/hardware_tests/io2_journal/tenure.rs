@@ -2,19 +2,17 @@
 //!
 //! - PUBLISH-BEFORE-SUFFIX: [`Tenure::log`] runs one capture pass over the tenure's membership, writes and reads back its checkpoint units and publishes it to the store ahead of the suffix's opening, so the suffix opens over a record that names a checkpoint. A log that reads not open ends the opening with a cut.
 //! - NO-WARM-SUCCESSOR: the open retires the owner file and its authorization ahead of the attach, and the tenure writes neither, so no later open of the device by the cell is warm. That open takes the cell's cold arm over the roots this tenure wrote, which record its plan's prefix: where that prefix is another than the cell's, the cold arm is refused `FormatMismatch` until the device is zeroed.
-//! - HELD-DIRECTORY: under the owner lock of its state directory the open admits that directory in the held form ([`admitted`]), so its overlap check and its retirement of the owner file act in the directory the lock holds, whatever takes that directory's name behind the admission, and the tenure keeps that form for every later read or write of its state ([`Tenure::dir`]).
+//! - HELD-DIRECTORY: under the owner lock of its state directory the open admits that directory in the held form, by the io2 case's [`held_form`], so its overlap check and its retirement of the owner file act in the directory the lock holds, whatever takes that directory's name behind the admission, and the tenure keeps that form for every later read or write of its state ([`Tenure::dir`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::super::cell::binding::{
-    OwnerLock, begin_replay, format, held_state, seal, state_held, window_open,
-};
-use super::super::cell::device::held_dir;
+use super::super::cell::binding::{OwnerLock, begin_replay, format, seal, window_open};
 use super::super::cell::owner::{
     CellRig, Cut, EVENTS, Overlap, Refused, idle, overlap, revoke, variant,
 };
 use super::super::cell::state;
+use super::super::io2::tenure::held_form;
 use super::layout::Planned;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
@@ -77,17 +75,6 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
-}
-
-/// The directory an open acts in for the state directory `dir`. Under `lock`, the owner lock of that directory, it is the held form as the io2 case's stand admits it: `dir` passes the cell's admission for the lock, its name must still lead to the directory the lock holds, and the path returned leads through the lock's own descriptor, closed by `.` so that the directory itself is the path's last component. Where the cell's `held_state` is the lock's state path, as in the binding file's start form, the directory admitted is that path. With no lock it is `dir` by its name, for a rig whose state directory no other process reaches.
-fn admitted(lock: Option<&OwnerLock>, dir: &Path) -> Result<PathBuf, Cut> {
-    let Some(lock) = lock else {
-        return Ok(dir.to_owned());
-    };
-    let named = held_dir(lock, dir)?;
-    state_held(Some(lock), &named).map_err(Cut::new)?;
-    let held = held_state(lock);
-    Ok(if held == named { named } else { held.join(".") })
 }
 
 fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
@@ -234,7 +221,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 
 /// Opens a tenure of `plan` cold over `rig`'s volume, with `storage` a storage of `plan` and no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order: the state directory `dir` is checked against the device's directory, the capacity against the shape and the metadata units of `storage` against the plan's layout, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
 ///
-/// A caller that holds the owner lock of `dir` hands it as `lock`. The open then admits `dir` in the held form ahead of the overlap check, and that check and the owner file's retirement act in the directory the lock holds: a directory that takes `dir`'s name behind the admission keeps its owner file. With no lock every step goes by `dir`'s name.
+/// A caller that holds the owner lock of `dir` hands it as `lock`. The open then admits `dir` in the held form ahead of the overlap check, by the io2 case's [`held_form`]: the cell's admission for the lock, a name that still leads to the directory the lock holds, and a path through the lock's own descriptor. That check and the owner file's retirement act in the directory the lock holds: a directory that takes `dir`'s name behind the admission keeps its owner file. With no lock every step goes by `dir`'s name, for a rig whose state directory no other process reaches.
 ///
 /// # Errors
 ///
@@ -252,7 +239,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !dir.is_absolute() {
             return Err(Cut::new("state-directory"));
         }
-        let dir = admitted(lock, dir)?;
+        let dir = lock.map_or_else(|| Ok(dir.to_owned()), |lock| held_form(lock, dir))?;
         let device = rig.device_dir().map_err(Cut::from)?.to_owned();
         if overlap(&dir, &device) != Overlap::Apart {
             return Err(Cut::new("state-directory"));
