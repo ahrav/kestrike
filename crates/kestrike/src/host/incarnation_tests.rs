@@ -696,18 +696,22 @@ fn starting_precedes(seen: &[(&'static str, Option<Phase>)]) -> Result<(), &'sta
     }
 }
 
-/// `begun` runs [`begin`] for a restart on a warm volume and samples the link's status phase at the first store read
-/// and at connect. `drive` runs caller code on the incarnation's client before [`begin`].
+fn locked(link: &'static Link) -> impl Fn() -> Option<Phase> + Clone {
+    move || link.status.hold().map(|status| status.phase)
+}
+
+/// `begun` runs [`begin`] for a restart on a warm volume and calls `phase` at the first store read and at connect.
+/// `drive` runs caller code on the incarnation's client before [`begin`].
 fn begun(
     link: &'static Link,
     tries: u32,
+    phase: impl Fn() -> Option<Phase> + Clone + 'static,
     drive: impl FnOnce(&mut Client<Watched, MemLog>),
 ) -> (Vec<(&'static str, Option<Phase>)>, Option<Exit>) {
     let world = World::warm(false);
     let seen = Seen::default();
-    let phase = move || link.status.hold().map(|status| status.phase);
-    let read = Rc::clone(&seen);
-    let noted = move || read.borrow_mut().push(("store read", phase()));
+    let (read, at_read) = (Rc::clone(&seen), phase.clone());
+    let noted = move || read.borrow_mut().push(("store read", at_read()));
     let store = Watched {
         inner: world.store.clone(),
         first: Some(Box::new(noted)),
@@ -769,7 +773,7 @@ fn begun(
 #[test]
 fn an_incarnation_publishes_starting_with_its_run_before_its_first_store_read_and_its_connect() {
     let link: &'static Link = Box::leak(Box::default());
-    let (seen, exit) = begun(link, 1, |_| {});
+    let (seen, exit) = begun(link, 1, locked(link), |_| {});
     assert_eq!((starting_precedes(&seen), exit), (Ok(()), None), "{seen:?}");
     let starting = link.status.take().expect("the Starting status");
     assert_eq!((starting.phase, starting.run()), (Phase::Starting, run(2)));
@@ -779,7 +783,7 @@ fn an_incarnation_publishes_starting_with_its_run_before_its_first_store_read_an
 #[test]
 fn control_a_role_read_ahead_of_the_starting_status_fails_the_starting_order() {
     let link: &'static Link = Box::leak(Box::default());
-    let (seen, _) = begun(link, 1, |client| {
+    let (seen, _) = begun(link, 1, locked(link), |client| {
         let holder = *inputs().holder();
         survey(client, shard(), &holder).expect("the role read");
     });
@@ -794,7 +798,7 @@ fn control_a_role_read_ahead_of_the_starting_status_fails_the_starting_order() {
 #[test]
 fn control_a_shard_read_ahead_of_the_starting_status_fails_the_starting_order() {
     let link: &'static Link = Box::leak(Box::default());
-    let (seen, _) = begun(link, 1, |client| {
+    let (seen, _) = begun(link, 1, locked(link), |client| {
         let read = client.read::<ShardRecord>(Key::Shard(shard()));
         read.expect("the shard read");
     });
@@ -810,7 +814,9 @@ fn control_a_shard_read_ahead_of_the_starting_status_fails_the_starting_order() 
 fn a_starting_status_the_cell_refuses_ends_the_incarnation_with_no_store_read_and_no_connect() {
     let link: &'static Link = Box::leak(Box::default());
     std::mem::forget(link.status.hold());
-    let (seen, exit) = begun(link, 3, |_| {});
+    // The leaked hold keeps the cell locked. A store read or connect therefore uses the observer's `None` result
+    // and adds an entry to `seen`, which fails the comparison.
+    let (seen, exit) = begun(link, 3, || None, |_| {});
     assert_eq!(
         (seen, exit),
         (Vec::new(), Some(Exit::Fault(UNANNOUNCED.to_owned())))
@@ -834,9 +840,14 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             taken_us: u64::MAX,
         };
         let reads = Cell::new(0_u64);
+        let expected = taken_at.unwrap_or(5);
         // Each reading advances a quarter of a status period; the agent's caller takes the cell at one of them.
         let now = || {
             reads.set(reads.get() + 1);
+            assert!(
+                reads.get() <= expected,
+                "{taken_at:?}: the wait reads the turn clock past its bound"
+            );
             if taken_at == Some(reads.get()) {
                 assert!(link.status.take().is_some(), "the Starting status");
             }
@@ -862,7 +873,6 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             (&mut status, now),
         );
         assert!(matches!(begun, Begun::Tenure { .. }), "{taken_at:?}");
-        let expected = taken_at.unwrap_or(5);
         assert_eq!(
             reads.get(),
             expected,
