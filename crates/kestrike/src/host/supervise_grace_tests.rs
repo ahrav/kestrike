@@ -73,6 +73,18 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Kept)> {
         (ROW, inside, Some(WAIT), Ok(None)),
         (
             ROW,
+            summing(10 * S),
+            blank("", WAIT.effect),
+            Err(PolicyError::Unnamed),
+        ),
+        (
+            ROW,
+            summing(10 * S),
+            blank(WAIT.name, ""),
+            Err(PolicyError::Unnamed),
+        ),
+        (
+            ROW,
             Terms {
                 run_behind_us: u64::MAX,
                 ..inside
@@ -236,6 +248,13 @@ fn the_constructor_holds_the_sum_to_the_grace_unless_the_policy_names_the_wait()
         ..last
     };
     assert_eq!(past.sum_us(), None);
+    // The run-behind bound and the cap alone pass the last `u64`, with no start bound.
+    let early = Terms {
+        run_behind_us: u64::MAX,
+        start_us: 0,
+        ..summing(60 * S)
+    };
+    assert_eq!(early.sum_us(), None);
 }
 
 /// Control of GRACE-SUM: a planted constructor that sums the cap and the start bound alone admits the terms

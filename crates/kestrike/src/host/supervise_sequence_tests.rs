@@ -421,7 +421,8 @@ fn control_a_core_that_starts_with_a_hand_over_pending_fails_hand_over_precedes_
         broken(Plant::OverHandOver),
         Err("hand-over precedes Starting")
     );
-    let pending = [tick(3 * S), end(5 * S, None, Some(3 * S)), tick(900 * S)];
+    let held = Some(Ended::Held);
+    let pending = [tick(3 * S), end(5 * S, held, Some(3 * S)), tick(900 * S)];
     assert_eq!(
         judged(Some(Plant::OverHandOver), None, &pending),
         Err("hand-over precedes Starting")
@@ -437,7 +438,7 @@ fn control_a_core_that_never_abandons_a_hand_over_fails_publish_tries_are_bounde
     assert_eq!(broken(Plant::Unbounded), Err("publish tries are bounded"));
     let refused = [
         tick(3 * S),
-        end(5 * S, None, Some(3 * S)),
+        end(5 * S, Some(Ended::Held), Some(3 * S)),
         published(3 * S, false),
         published(3 * S, false),
         published(3 * S, false),

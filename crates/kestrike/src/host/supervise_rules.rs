@@ -32,11 +32,12 @@ pub(super) const ONE_AT_A_TIME: &str = "one incarnation of a volume at a time";
 /// Rule 2: a start's incarnation is `Incarnation::next` of the last start's and the tick's time.
 pub(super) const INCREASE: &str = "incarnations increase";
 /// Rule 3: every start but the first answers a tick at least the first backoff past the last end, and each wake
-/// lies from the first backoff to the cap past it. An end that reads earlier than the tick that started its child
-/// counts at that tick.
+/// between an end of the running child and the start that follows it lies from the first backoff to the cap
+/// past that end. An end that reads earlier than the tick that started its child counts at that tick.
 pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
-/// Rule 4: no start while a publish try is unanswered, and a publish try answers only the end of the running
-/// child or a refused try, for the status of the ended incarnation.
+/// Rule 4: no start while a publish try is unanswered, and a publish try answers only a refused try or the end of
+/// the running child that names an unpublished status of that incarnation, names that incarnation, and follows
+/// no stop request.
 pub(super) const HAND_OVER: &str = "hand-over precedes Starting";
 /// Rule 4: one hand-over makes at most the policy's tries.
 pub(super) const TRIES: &str = "publish tries are bounded";

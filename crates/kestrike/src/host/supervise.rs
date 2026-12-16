@@ -7,14 +7,16 @@
 //! The caller's side of the protocol:
 //!
 //! - [`Event::Tick`] with its clock's reading once at its own start, and again when the time of an
-//!   [`Output::Wake`] has come. A first tick that reads zero on a core built with no last incarnation starts
-//!   nothing and asks for no wake, so a caller whose clock can read zero ticks again until a start answers.
+//!   [`Output::Wake`] has come, at once where that time has already passed. A first tick that reads zero on a
+//!   core built with no last incarnation starts nothing and asks for no wake, so a caller whose clock can read
+//!   zero ticks again until a start answers.
 //! - [`Event::Status`] for each status its child publishes, every one of them ahead of that child's end.
 //! - One end for each [`Output::Start`], once that child has ended, given to the core through
-//!   [`Unpublished::end`]. The end does not say which child ended, so the core takes it for the running child's: a
-//!   caller reads each end from that child's own descriptor and sends it once. A start the caller could not carry
-//!   out is answered with an end at that time, under the label that start carried and with no status, so the
-//!   volume's last exit label stands for the start behind it.
+//!   [`Unpublished::end`] with the clock's reading the caller takes once it has read that end. The end does not
+//!   say which child ended, so the core takes it for the running child's: a caller reads each end from that
+//!   child's own descriptor and sends it once. A start the caller could not carry out is answered with an end at
+//!   that time, under the label that start carried and with no status, so the volume's last exit label stands
+//!   for the start behind it.
 //! - [`Event::Published`] with the cell's answer to each [`Output::Publish`], once and ahead of any event but a
 //!   stop request. An answer names its hand-over by the incarnation and not the try within it, so a second answer
 //!   to one try is read as the answer to the next. The keeper hands a status out for every publish of the core it
@@ -40,11 +42,12 @@
 //!   tick's time. The last incarnation lives in memory alone; a core built with none still orders its starts after
 //!   an earlier supervisor's of the same boot, as [`Incarnation::next`] states.
 //! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
-//!   holds above zero, counted from the time of the child's end, or from the tick that started the child where
-//!   the end reads earlier. The backoff doubles with each consecutive incarnation that ended without publishing
-//!   `Serving`, up to [`Terms::cap_us`], and no count of ends stops the restarts: the tick at a backoff's end
-//!   starts the next incarnation. The clock's range does stop them: a backoff whose end lies past `u64::MAX`
-//!   never ends, and [`Incarnation::next`] assigns nothing after `u64::MAX`.
+//!   holds above zero, counted from the reading the child's end carries, or from the tick that started the child
+//!   where that reading is earlier; the core corrects no other reading. The backoff doubles with each consecutive
+//!   incarnation that ended without publishing `Serving`, up to [`Terms::cap_us`], and no count of ends stops
+//!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
+//!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
+//!   `u64::MAX`.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
@@ -59,10 +62,12 @@
 //! - GRACE-SUM: a [`Policy`] exists only for terms whose run-behind bound, cap and start bound sum to at most
 //!   [`RESTART_GRACE_US`], or beside a [`Wait`] that names the wait past the grace and its effect (HOST-HEALTH of
 //!   [`super::agent`]). The sum bounds the time from an ended incarnation's last status to its successor's first
-//!   for a caller that closes the hand-over inside the backoff and ticks at each wake: the core starts at the
-//!   first tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
-//!   an incarnation, so a hand-over that outlasts the backoff and a late tick add their time, which the caller
-//!   bounds.
+//!   for one restart: a successor that the caller starts and that reaches its first status, behind an end the
+//!   caller read as the child ended, a hand-over it closed inside the backoff and a tick at the wake. The core
+//!   starts at the first tick at or past the backoff's end and behind the hand-over's close, while
+//!   [`Incarnation::next`] assigns an incarnation, so an end read late, a hand-over that outlasts the backoff and
+//!   a late tick add their time, which the caller bounds, and each start that reaches no status adds its own run
+//!   and one more backoff.
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
@@ -91,9 +96,9 @@ pub struct Terms {
 }
 
 impl Terms {
-    /// The longest time from an ended incarnation's last status to its successor's first, for a caller that closes
-    /// the hand-over inside the backoff and ticks at each wake (GRACE-SUM): the run-behind bound, the cap and the
-    /// start bound together, and `None` where the sum passes `u64::MAX`.
+    /// The longest time from an ended incarnation's last status to its successor's first, for one restart under
+    /// the caller's conditions that GRACE-SUM states: the run-behind bound, the cap and the start bound together,
+    /// and `None` where the sum passes `u64::MAX`.
     pub const fn sum_us(&self) -> Option<u64> {
         match self.run_behind_us.checked_add(self.cap_us) {
             Some(behind) => behind.checked_add(self.start_us),
@@ -102,12 +107,12 @@ impl Terms {
     }
 }
 
-/// The wait past the restart grace that a policy names, and the effect its deployment accepts. The host agent
-/// reads an owner silent once its last status is older than the grace, and counts a silent owner against the
-/// host's health as HOST-HEALTH of [`super::agent`] states.
+/// The wait past the restart grace that a policy names, and the effect its deployment accepts. HOST-HEALTH of
+/// [`super::agent`] states when the host agent reads an owner silent past the grace and what a silent owner
+/// costs the host's health.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wait {
-    /// Which of the three bounds passes the grace.
+    /// The wait that puts the sum of the three bounds past the grace.
     pub name: &'static str,
     /// What the agent then reads and what the deployment accepts of it.
     pub effect: &'static str,
@@ -122,7 +127,7 @@ pub enum PolicyError {
     CapBelowBackoff,
     /// The hand-over has no publish try, which would abandon every final status untried.
     NoTry,
-    /// The policy names a wait whose name or effect is empty.
+    /// A wait given beside the terms has an empty name or effect, whatever their sum.
     Unnamed,
     /// The run-behind bound, the cap and the start bound sum past [`RESTART_GRACE_US`], or past `u64::MAX`, and
     /// the policy names no wait.
@@ -139,7 +144,7 @@ pub struct Policy {
 
 impl Policy {
     /// The policy of `terms`. It names `wait` where the terms' sum passes the restart grace; a wait given beside a
-    /// sum inside the grace binds nothing and is not kept.
+    /// sum inside the grace is held to its texts and then dropped.
     ///
     /// # Errors
     ///
@@ -254,7 +259,8 @@ pub enum Event {
         incarnation: Incarnation,
         phase: Phase,
     },
-    /// The child ended at `now_us`; [`Unpublished::end`] builds it.
+    /// The child ended, and the caller's clock read `now_us` once it had read that end; [`Unpublished::end`]
+    /// builds it.
     End {
         now_us: u64,
         /// The label of the child's exit, and `None` for a death by signal. An end that answers a start the
@@ -308,9 +314,9 @@ pub enum Output {
     /// Make one try to publish into the volume's cell the final status that the child of `incarnation` returned
     /// unpublished, which [`Unpublished::status`] hands out, and answer with [`Event::Published`].
     Publish { incarnation: Incarnation },
-    /// Send [`Event::Tick`] once the clock reads `at_us`. The time is counted from the child's end, so behind a
-    /// late end or a hand-over that closed late it can lie at or behind the caller's clock; the tick is then due
-    /// at once.
+    /// Send [`Event::Tick`] once the clock reads `at_us`. The time is counted as [`State::Backoff`] states, from
+    /// the child's end or from the tick that started the child where the end reads earlier, so behind a late end
+    /// or a hand-over that closed late it can lie at or behind the caller's clock; the tick is then due at once.
     Wake { at_us: u64 },
     /// Forward the stop request to the running child.
     Forward,
@@ -321,7 +327,8 @@ pub enum Output {
 /// The final status the last ended child returned unpublished, kept for the core's caller. A caller gives each
 /// end of a child to its core through [`Unpublished::end`] and takes the status of each [`Output::Publish`] from
 /// [`Unpublished::status`], so the rule that a publish try carries the status of the incarnation its output
-/// names, and no other, has one body for every caller. One keeper serves one core.
+/// names, and no other, has one body for every caller. One keeper serves one core, and so one volume: the end of
+/// another volume's child must not reach it, and nothing in the keeper refuses one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Unpublished(Option<Box<Status>>);
 
@@ -443,7 +450,8 @@ const _: () = {
 
 /// The supervision of one volume's owner incarnations: the state, and beside it the last incarnation the core
 /// assigned, the count of consecutive incarnations that ended without publishing `Serving`, and the exit label
-/// of the last end.
+/// of the last end. One core serves one volume: it tells statuses and ends apart by their incarnation alone, so
+/// a status or an end of another volume's incarnation must not reach it, and nothing in the core refuses one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Core {
     policy: Policy,

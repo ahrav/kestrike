@@ -59,14 +59,15 @@ fn a_new_end_replaces_the_kept_status() {
     let mut core = Core::new(policy(), None);
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(7)), start(7, None));
+    let label = Some(Ended::Held);
     assert_eq!(
-        keeper.end(&mut core, 5 * S, None, Some(held(7))),
+        keeper.end(&mut core, 5 * S, label, Some(held(7))),
         publish(7)
     );
     assert_eq!(core.step(published(7, true)), wake(6 * S));
-    assert_eq!(core.step(tick(6 * S)), start(6 * S, None));
+    assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
     assert_eq!(
-        keeper.end(&mut core, 9 * S, None, Some(held(6 * S))),
+        keeper.end(&mut core, 9 * S, label, Some(held(6 * S))),
         publish(6 * S)
     );
     assert_eq!(keeper.status(inc(7)), None);
@@ -80,12 +81,13 @@ fn an_end_with_no_status_leaves_none() {
     let mut core = Core::new(policy(), None);
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(7)), start(7, None));
+    let held_end = Some(Ended::Held);
     assert_eq!(
-        keeper.end(&mut core, 5 * S, None, Some(held(7))),
+        keeper.end(&mut core, 5 * S, held_end, Some(held(7))),
         publish(7)
     );
     assert_eq!(core.step(published(7, true)), wake(6 * S));
-    assert_eq!(core.step(tick(6 * S)), start(6 * S, None));
+    assert_eq!(core.step(tick(6 * S)), start(6 * S, held_end));
     let label = Some(Ended::Stopped);
     assert_eq!(keeper.end(&mut core, 9 * S, label, None), wake(11 * S));
     assert_eq!(keeper.status(inc(7)), None);

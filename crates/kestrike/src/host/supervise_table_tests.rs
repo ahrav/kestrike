@@ -588,6 +588,15 @@ fn waiting_rows() -> Vec<Row> {
             ),
         ),
         stay(
+            "a tick one microsecond short of a backoff that ends at the clock's last reading answers with the end",
+            (rules::BACKOFF, Arm::Start),
+            (
+                core(backoff(Some(u64::MAX)), 7, 1, held),
+                tick(u64::MAX - 1),
+            ),
+            wake(u64::MAX),
+        ),
+        stay(
             "a last incarnation of u64::MAX has no successor",
             (rules::INCREASE, Arm::Start),
             (core(backoff(Some(U)), u64::MAX, 1, held), tick(U)),
@@ -925,9 +934,11 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
 }
 
 /// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
-/// the running child's end with an unpublished status of that incarnation. The refused tries answer a status
-/// of the successor, a tick, an accepted try, an end that returned no status and a stopped child's end, and
-/// one names another incarnation than the ended one. The judge passes the hand-over the core makes.
+/// the running child's end with an unpublished status of that incarnation, and one behind a stop request. The
+/// refused tries answer a status of the successor, a tick, an accepted try, an end that returned no status, an
+/// end that names another incarnation's status, a stopped child's end and a refused try behind the stop request
+/// that abandoned its hand-over, and one names another incarnation than the ended one. The judge passes the
+/// hand-over the core makes.
 #[test]
 fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_hand_over_rule() {
     let held = Some(Ended::Held);
@@ -956,18 +967,27 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
     let on_a_tick = [begun, quiet, (tick(5 * S + 1), publish(3 * S))];
     let behind_an_accepted_try = [begun, tried, (taken, publish(3 * S))];
     let with_no_status = [begun, (end(5 * S, held, None), publish(3 * S))];
+    let with_another_s_status = [begun, (end(5 * S, held, Some(2 * S)), publish(3 * S))];
     let behind_a_stop = [
         begun,
         (Event::Stop, Some(Output::Forward)),
         (ended, publish(3 * S)),
     ];
+    let refused_behind_a_stop = [
+        begun,
+        tried,
+        (Event::Stop, Some(Output::Exit)),
+        (published(3 * S, false), publish(3 * S)),
+    ];
     let for_another = [begun, (ended, publish(2 * S))];
-    let out_of_place: [&[(Event, Option<Output>)]; 6] = [
+    let out_of_place: [&[(Event, Option<Output>)]; 8] = [
         &late,
         &on_a_tick,
         &behind_an_accepted_try,
         &with_no_status,
+        &with_another_s_status,
         &behind_a_stop,
+        &refused_behind_a_stop,
         &for_another,
     ];
     for (index, pairs) in out_of_place.into_iter().enumerate() {
