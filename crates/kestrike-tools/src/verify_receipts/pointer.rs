@@ -87,7 +87,7 @@ fn row_gap(
         format!("its judge names the row {}, not itself", named.row)
     } else if let Some(project) = unfiled {
         format!("its judge names the project file {project}, which is no file of the tree")
-    } else if let Some(linked) = named.record {
+    } else if let Some(linked) = named.record() {
         let held = match record(catalog, linked)? {
             Some(Value::Object(held)) => text(held, "job"),
             _ => None,

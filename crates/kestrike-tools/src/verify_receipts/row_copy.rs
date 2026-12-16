@@ -2,26 +2,56 @@
 //! outside the tree, its comparison with the entries the commit names, the one-line change of a
 //! row's mutant, and the removal.
 //!
-//! Invariants: every write of a run lands under the scratch directory, and the removal leaves
-//! neither that directory nor an entry of the tree's worktree list behind. A copy stands only
-//! where its `HEAD` is the judged commit and its files are the commit's.
+//! Invariants: a copy stands only where its `HEAD` is the judged commit and its files are the
+//! commit's. Its removal leaves neither the scratch directory nor an entry of the tree's
+//! worktree list behind, and a run that could not remove its copy ends as a refusal. The
+//! signal handlers are installed ahead of the copy, so SIGINT, SIGTERM and SIGHUP are recorded
+//! and the run ends through the removal.
+//!
+//! Limits: a process that the system kills leaves its copy, the directory
+//! `verify-receipts-row-*` under the temporary directory with its entry in the worktree list,
+//! and no later run clears it; `git worktree remove --force --force <directory>/tree` and the
+//! directory's removal do. A child that started a session of its own is outside the group the
+//! run stops, so a grandchild that ignores its own stop can outlive the copy.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use sha1::Sha1;
 use sha2::Sha256;
 
 use super::contract::git_read;
 use super::fault::Fault;
-use super::row::git;
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
 use crate::paths::realpath;
+use crate::process;
 use crate::red_green::tree::{EXECUTABLE, Entries, FILE, blob_id, named_entries, tree_difference};
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
+
+/// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
+/// space at its end, and a refusal that names the words where Git exits other than 0.
+pub(super) fn git(top: &Path, environ: &Environ, words: &[&str]) -> Result<String, Fault> {
+    let failed = || refusal(format!("git {} failed", words.join(" ")));
+    let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let printed = git_read(top, environ, &words)?.ok_or_else(failed)?;
+    let printed = String::from_utf8(printed).map_err(|_| failed())?;
+    Ok(printed.trim_end().to_owned())
+}
+
+/// `closing` is the end of a run in a scratch copy behind the copy's removal: the run's own
+/// where the removal passed, and a refusal where it failed, which names both where both
+/// failed.
+pub(super) fn closing<T>(ran: Result<T, Fault>, closed: Result<(), Fault>) -> Result<T, Fault> {
+    match (ran, closed) {
+        (ran, Ok(())) => ran,
+        (Ok(_), Err(left)) => Err(left),
+        (Err(fault), Err(left)) => Err(refusal(format!("{}; {}", fault.reason(), left.reason()))),
+    }
+}
 
 /// `mutated` is `text` with `new` in the place of `old`, at the one place where `old` starts,
 /// overlapping places counted.
@@ -40,43 +70,68 @@ pub(super) fn mutated(text: &str, old: &str, new: &str) -> Result<String, usize>
     }
 }
 
-/// A run's scratch directory with the worktree `tree` in it. Dropping it removes both.
+/// The one installation of the process's signal handlers, ahead of its first scratch copy.
+static HANDLERS: OnceLock<Result<(), String>> = OnceLock::new();
+
+/// A run's scratch directory with the worktree `tree` in it. [`Scratch::close`] removes both
+/// and says whether it could; dropping an open copy removes what it can.
 pub(super) struct Scratch<'a> {
     top: &'a Path,
     environ: &'a Environ,
     scratch: PathBuf,
     entries: Entries,
+    open: bool,
 }
 
 impl<'a> Scratch<'a> {
-    /// `new` makes a directory under the temporary directory `environ` names, `/tmp` where it
-    /// names none, and adds `commit` there as a detached worktree of the repository at `top`,
-    /// with hooks off.
+    /// `new` installs the signal handlers, makes a directory under the temporary directory
+    /// `environ` names, `/tmp` where it names none, and adds `commit` there as a detached
+    /// worktree of the repository at `top`, with hooks off.
     ///
     /// # Errors
     ///
-    /// The temporary directory stands inside `top`, the directory cannot be made, Git refuses
-    /// the worktree, or the copy's `HEAD` or a file of it differs from `commit`; what was made
-    /// by then is removed.
+    /// The handlers cannot be installed, the temporary directory stands inside `top`, Git
+    /// lists no tree of `commit`, the directory cannot be made, Git refuses the worktree, or
+    /// the copy's `HEAD` or a file of it differs from `commit`. What was made by then is
+    /// removed, and the refusal names a removal that failed.
     pub(super) fn new(top: &'a Path, environ: &'a Environ, commit: &str) -> Result<Self, Fault> {
         let unmade = |why: &dyn std::fmt::Display| refusal(format!("no scratch copy: {why}"));
+        let installed = HANDLERS.get_or_init(|| {
+            let installed = process::install_handlers();
+            installed.map_err(|error| error.to_string())
+        });
+        if let Err(error) = installed {
+            return Err(unmade(&format!("no signal handler stands: {error}")));
+        }
         let named = environ::get(environ, "TMPDIR").filter(|root| !root.is_empty());
         let root = named.map_or(Path::new("/tmp"), |root| Path::new(root));
         let root = realpath(root).map_err(|error| unmade(&error))?;
         if root.starts_with(realpath(top).map_err(|error| unmade(&error))?) {
             return Err(unmade(&"the temporary directory stands inside the tree"));
         }
-        let scratch = make_temp_dir("verify-receipts-row-", &root).map_err(|e| unmade(&e))?;
         let listing = ["ls-tree", "-r", "-z", "--full-tree", commit].map(OsStr::new);
-        let listed = git_read(top, environ, &listing)?.unwrap_or_default();
+        let listed = git_read(top, environ, &listing)?;
+        let listed = listed.ok_or_else(|| unmade(&format!("git lists no tree of {commit}")))?;
         let entries = named_entries(&listed).map_err(|_| unmade(&"a malformed tree record"))?;
+        let scratch = make_temp_dir("verify-receipts-row-", &root).map_err(|e| unmade(&e))?;
         let copy = Self {
             top,
             environ,
             scratch,
             entries,
+            open: true,
         };
-        let tree = copy.tree();
+        match copy.added(commit) {
+            Ok(()) => Ok(copy),
+            Err(fault) => closing(Err(fault), copy.close()),
+        }
+    }
+
+    /// `added` adds `commit` as the copy's worktree and holds its `HEAD` and its files to the
+    /// commit.
+    fn added(&self, commit: &str) -> Result<(), Fault> {
+        let unmade = |why: &dyn std::fmt::Display| refusal(format!("no scratch copy: {why}"));
+        let tree = self.tree();
         let place = tree
             .to_str()
             .ok_or_else(|| unmade(&"its path is no UTF-8"))?;
@@ -88,12 +143,16 @@ impl<'a> Scratch<'a> {
             "--quiet",
             "--detach",
         ];
-        git(top, environ, &[&add[..], &[place, commit]].concat())?;
-        let head = git(&tree, environ, &["rev-parse", "HEAD"])?;
-        match copy.differs(None)? {
+        git(
+            self.top,
+            self.environ,
+            &[&add[..], &[place, commit]].concat(),
+        )?;
+        let head = git(&tree, self.environ, &["rev-parse", "HEAD"])?;
+        match self.differs(None)? {
             _ if head != commit => Err(unmade(&"its HEAD is not the judged commit")),
             Some(path) => Err(unmade(&format!("it differs from {commit} at {path}"))),
-            None => Ok(copy),
+            None => Ok(()),
         }
     }
 
@@ -132,15 +191,22 @@ impl<'a> Scratch<'a> {
         Ok(tree_difference(&self.tree(), &entries)?)
     }
 
-    /// `close` removes the worktree and the scratch directory. The second `--force` removes a
-    /// locked worktree. Git drops a registration whose directory is gone, so a removal that
-    /// failed while the directory stood runs once more behind it. The listing ends each record
-    /// with a NUL, so a path with a line feed reads as one record.
+    /// `close` removes the worktree and the scratch directory, and ends the copy: a copy that
+    /// could not be removed is not removed again at its drop.
     ///
     /// # Errors
     ///
     /// The worktree stays listed or the directory stays.
-    pub(super) fn close(&self) -> Result<(), Fault> {
+    pub(super) fn close(mut self) -> Result<(), Fault> {
+        self.open = false;
+        self.removed()
+    }
+
+    /// The removal. The second `--force` removes a locked worktree. Git drops a registration
+    /// whose directory is gone, so a removal that failed while the directory stood runs once
+    /// more behind it. The listing ends each record with a NUL, so a path with a line feed
+    /// reads as one record.
+    fn removed(&self) -> Result<(), Fault> {
         let tree = self.tree();
         let place = tree.to_string_lossy();
         let remove = ["worktree", "remove", "--force", "--force", &place];
@@ -171,8 +237,8 @@ impl<'a> Scratch<'a> {
 
 impl Drop for Scratch<'_> {
     fn drop(&mut self) {
-        if self.scratch.exists() {
-            let _ = self.close();
+        if self.open {
+            let _ = self.removed();
         }
     }
 }

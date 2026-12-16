@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::row_receipt::{Outcome, absolute, placed, written};
+use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, written};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 
@@ -94,7 +94,7 @@ fn a_place_is_cleared_outside_the_closed_directories_alone() {
 /// A receipt is one object of `key` and `run`: the key holds the row, the mode, the judge's
 /// words, the inputs, the tool with the verifier's digest, the outcome and the detail, and the
 /// run the start, the seconds and the commit. A row's id or a detail that holds an absolute
-/// path leaves no file.
+/// path is refused ahead of the write.
 #[test]
 fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
     let scratch = Scratch::new("row-receipt");
@@ -110,14 +110,18 @@ fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
         "--ledger",
         "a/l.json",
     ];
-    let texts = [
-        "a-row",
-        "live",
-        "a-record: workspace credited at c; t ... ok",
-        "c",
-        "s",
-    ];
-    written(&place, texts, &command, &inputs, Outcome::Credited, 1.5).expect("a receipt");
+    let receipt = Receipt {
+        row: "a-row",
+        mode: "live",
+        command: &command,
+        inputs: &inputs,
+        outcome: Outcome::Credited,
+        detail: "a-record: workspace credited at c; t ... ok",
+        started: "s",
+        seconds: 1.5,
+        commit: "c",
+    };
+    written(&place, &receipt).expect("a receipt");
     let text = fs::read_to_string(&place).expect("the receipt reads");
     let Ok(Value::Object(receipt)) = json::parse(&text) else {
         panic!("a receipt is a JSON object: {text}");
@@ -136,23 +140,15 @@ fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
         text.ends_with("}\n") && text.starts_with("{\n  \"key\": {"),
         "{text}"
     );
-    fs::remove_file(&place).expect("the receipt is removed");
-    for texts in [
-        ["/tmp/a-row", "live", "a detail", "c", "s"],
-        [
-            "a-row",
-            "live",
-            "t FAILED: /tmp/x/tree/a.rs holds 2",
-            "c",
-            "s",
-        ],
+    keyed("a-row", "a-record: workspace credited at c; t ... ok").expect("no absolute path");
+    for (row, detail) in [
+        ("/tmp/a-row", "a detail"),
+        ("a-row", "t FAILED: /tmp/x/tree/a.rs holds 2"),
     ] {
-        let refused = written(&place, texts, &command, &inputs, Outcome::Mismatch, 1.5);
-        let refused = refused.expect_err("an absolute path is refused");
+        let refused = keyed(row, detail).expect_err("an absolute path is refused");
         assert!(
             refused.reason().to_string().contains("absolute path"),
             "{refused}"
         );
-        assert!(!place.exists(), "a refused receipt leaves no file");
     }
 }

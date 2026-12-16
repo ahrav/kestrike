@@ -24,14 +24,14 @@ pub(super) fn refusal(reason: impl Into<Text>) -> Fault {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     /// The lane judged the selection and no refusal stands, or the mutant survived.
-    Credited,
+    Credited = 0,
     /// A test or a control of the selection has no `ok` outcome, or the row's own check
     /// rejected the mutant with the row's expected text.
-    Mismatch,
+    Mismatch = 1,
     /// The run gave no verdict on the row. It leaves no receipt.
-    Failure,
+    Failure = 2,
     /// The run stopped ahead of a verdict.
-    Incomplete,
+    Incomplete = 3,
 }
 
 impl Outcome {
@@ -40,7 +40,12 @@ impl Outcome {
     }
 
     pub(super) const fn word(self) -> &'static str {
-        ["credited", "mismatch", "tool-failure", "incomplete"][self as usize]
+        match self {
+            Self::Credited => "credited",
+            Self::Mismatch => "mismatch",
+            Self::Failure => "tool-failure",
+            Self::Incomplete => "incomplete",
+        }
     }
 }
 
@@ -108,29 +113,43 @@ fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
     Value::Object(object)
 }
 
-/// `written` writes a receipt at `place`: one JSON object of `key` and `run`, indented by two
-/// spaces, and a line feed. The `key` holds the row's id, the `mode`, the judge's words as
-/// `command`, the digest of each of `inputs` by its path below the top, the tool and the
-/// `outcome` with its `detail` line; the `run` holds the start as a UTC stamp, the run's
-/// `seconds` and the judged `commit`.
+/// `keyed` refuses a row's id or a detail line that holds an absolute path, which a second run
+/// of the row would hold under another name, so that no `key` and no report of a verdict
+/// holds one.
+pub(super) fn keyed(row: &str, detail: &str) -> Result<(), Fault> {
+    match [row, detail].into_iter().find(|text| absolute(text)) {
+        None => Ok(()),
+        Some(text) => Err(refusal(format!(
+            "no receipt's key holds an absolute path, as this text does: {text}"
+        ))),
+    }
+}
+
+/// What a receipt holds beside the tool: the members of its `key` and of its `run`. The
+/// `command` is the judge's words, `inputs` the digest of each of the row's two files by its
+/// path below the top, `started` a UTC stamp and `commit` the judged commit. The caller holds
+/// `row` and `detail` to [`keyed`].
+pub(super) struct Receipt<'a> {
+    pub row: &'a str,
+    pub mode: &'a str,
+    pub command: &'a [&'a str],
+    pub inputs: &'a [(&'a str, String)],
+    pub outcome: Outcome,
+    pub detail: &'a str,
+    pub started: &'a str,
+    pub seconds: f64,
+    pub commit: &'a str,
+}
+
+/// `written` writes `receipt` at `place`: one JSON object of `key` and `run`, indented by two
+/// spaces, and a line feed. The `key` holds the row's id, the mode, the judge's words as
+/// `command`, the inputs, the tool with the verifier's source digest and the outcome with its
+/// detail line; the `run` holds the start, the seconds and the commit.
 ///
 /// # Errors
 ///
-/// The row's id or the detail holds an absolute path, which a second run would hold under
-/// another name, or the file cannot be written.
-pub(super) fn written(
-    place: &Path,
-    [row, mode, detail, commit, started]: [&str; 5],
-    command: &[&str],
-    inputs: &[(&str, String)],
-    outcome: Outcome,
-    seconds: f64,
-) -> Result<(), Fault> {
-    if let Some(text) = [row, detail].into_iter().find(|text| absolute(text)) {
-        return Err(refusal(format!(
-            "no receipt's key holds an absolute path, as this text does: {text}"
-        )));
-    }
+/// The file cannot be written; the refusal names `--receipt` and the step that failed.
+pub(super) fn written(place: &Path, receipt: &Receipt<'_>) -> Result<(), Fault> {
     let digest = judges::digest("verify_receipts").expect("the build hashes the verifier");
     let tool = [
         ("name", string(TOOL)),
@@ -138,26 +157,27 @@ pub(super) fn written(
         ("sha256", string(digest)),
     ];
     let mut digests = Object::new();
-    for (path, digest) in inputs {
+    for (path, digest) in receipt.inputs {
         digests.insert(*path, string(digest));
     }
+    let command = receipt.command.iter().map(|word| string(word));
     let key = object([
-        ("row", string(row)),
-        ("mode", string(mode)),
-        (
-            "command",
-            Value::Array(command.iter().map(|word| string(word)).collect()),
-        ),
+        ("row", string(receipt.row)),
+        ("mode", string(receipt.mode)),
+        ("command", Value::Array(command.collect())),
         ("inputs", Value::Object(digests)),
         ("tool", object(tool)),
-        ("outcome", string(outcome.word())),
-        ("detail", string(detail)),
+        ("outcome", string(receipt.outcome.word())),
+        ("detail", string(receipt.detail)),
     ]);
     let run = [
-        ("started", string(started)),
-        ("seconds", Value::Float(seconds)),
-        ("commit", string(commit)),
+        ("started", string(receipt.started)),
+        ("seconds", Value::Float(receipt.seconds)),
+        ("commit", string(receipt.commit)),
     ];
     let text = json::indented_in_order(&object([("key", key), ("run", object(run))])) + "\n";
-    hit_gate::write_receipt(place, &text).map_err(|unwritten| refusal(unwritten.sentence().clone()))
+    hit_gate::write_receipt(place, &text).map_err(|unwritten| {
+        let sentence = unwritten.sentence().to_string();
+        refusal(sentence.replacen("--output ", "--receipt ", 1))
+    })
 }

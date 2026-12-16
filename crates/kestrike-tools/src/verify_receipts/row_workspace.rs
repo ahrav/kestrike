@@ -2,10 +2,10 @@
 //! lane's own recipe and receipt step for a clean-tree run, and the mutant run, which reruns
 //! the selection's tests in a scratch copy through the tool `reproduce-test`.
 //!
-//! Invariants: every child the arm starts runs in the scratch copy and writes beside it, with
-//! the scratch directory's own build directory. A mutant run ends as a mismatch only at a
-//! selected test that the reproducer reports as failed and whose stored output holds the row's
-//! expected text outside the lines the test harness prints around a failure.
+//! Invariants: every child the arm starts runs in the scratch copy's worktree with its streams
+//! and its build directory beside it. A mutant run ends as a mismatch only at a selected test
+//! that the reproducer reports as failed and whose stored output holds the row's expected text
+//! outside the lines the test harness prints around a failure.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -15,20 +15,20 @@ use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
 use super::fault::Fault;
 use super::pointer::WORKSPACE;
-use super::pointer_ledgers::beside;
-use super::pointer_links::{record, texts};
-use super::pointer_sides::Tree;
-use super::row::{Arm, Run, Verdict, closing};
-use super::row_copy::{Scratch, mutated};
+use super::pointer_links::{Selection, record, texts};
+use super::row::{Arm, Run, Verdict};
+use super::row_copy::{Scratch, closing};
 use super::row_receipt::{Outcome, refusal};
-use super::shared::{read_json, spelled};
-use crate::chaos_contract::{under, yaml_list};
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
-use crate::process::{self, INTERRUPT};
+use crate::process::INTERRUPT;
 use crate::red_green::expected::unframed;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
 use crate::test_run::{Stop, Supervised, supervise};
+
+#[cfg(test)]
+#[path = "row_workspace_tests.rs"]
+mod tests;
 
 /// The link that names the image this process runs, which starts the reproducer.
 const SELF_IMAGE: &str = "/proc/self/exe";
@@ -38,42 +38,44 @@ const RECIPE: [&str; 2] = [
     "exec timeout --kill-after=60s 303m bash scripts/rust-lane.sh workspace",
     "exec bash scripts/rust-lane.sh summary workspace",
 ];
+/// The count of Cargo's jobs that the hosted workflow gives the lane's step, the one count at
+/// which the lane holds its compilers to their bound.
+const JOBS: (&str, &str) = ("CARGO_BUILD_JOBS", "2");
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
 
+/// How a child of the arm ended: its exit status, or the signal recorded for this process
+/// that stopped it.
+enum Ended {
+    Exit(i32),
+    Signal(i32),
+}
+
 /// `child` runs `argv` in the worktree of `copy` as the leader of a session of its own with
 /// exactly `environ`, its streams in the files `<name>.stdout` and `<name>.stderr` beside the
-/// worktree, and stops its group at a signal recorded for this process. It returns the child's
-/// exit status, or as the inner error the signal that interrupted it.
+/// worktree, and stops its group at a signal recorded for this process, one recorded ahead of
+/// its start among them.
 ///
 /// # Errors
 ///
-/// The signal handlers cannot be installed, the child cannot start, or its group cannot be
-/// stopped.
+/// The child cannot start, or its group cannot be stopped.
 fn child(
     copy: &Scratch<'_>,
     name: &str,
     argv: &[&OsStr],
     environ: &Environ,
-) -> Result<Result<i32, i32>, Fault> {
-    process::install_handlers().map_err(|error| Fault::system(Path::new("sigaction"), &error))?;
+) -> Result<Ended, Fault> {
     let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
-    let files = ["stdout", "stderr"].map(|stream| copy.beside(&format!("{name}.{stream}")));
+    let [stdout, stderr] =
+        ["stdout", "stderr"].map(|stream| copy.beside(&format!("{name}.{stream}")));
     let unstarted = |why: &dyn std::fmt::Display| refusal(format!("{name} did not run: {why}"));
     let tree = copy.tree();
-    match supervise(
-        &INTERRUPT,
-        &argv,
-        &files[0],
-        &files[1],
-        Some(&tree),
-        environ,
-    ) {
-        Ok(Supervised::Exited(status)) => Ok(Ok(status)),
+    match supervise(&INTERRUPT, &argv, &stdout, &stderr, Some(&tree), environ) {
+        Ok(Supervised::Exited(status)) => Ok(Ended::Exit(status)),
         Ok(Supervised::Unstarted(error)) => Err(unstarted(&error)),
         Err(Stop::Refused { code, .. }) if code == INTERRUPTED => {
-            Ok(Err(INTERRUPT.recorded().unwrap_or_default()))
+            Ok(Ended::Signal(INTERRUPT.recorded().unwrap_or_default()))
         }
         Err(stop) => Err(unstarted(&stop)),
     }
@@ -81,76 +83,57 @@ fn child(
 
 /// `tests` is each test of the run's selection with the package and the target the reproducer
 /// takes it by: the judge's own for a selection of exact tests, and for a record each of its
-/// tests under the one required target of the test inventory that lists it, the package's
-/// library as `lib`.
-fn tests<'a>(run: &Run<'a>, inventory: &'a Value) -> Result<Vec<[&'a str; 3]>, Fault> {
-    let judge = run.judge;
-    let Some(id) = judge.record else {
-        let named = [
-            judge.package.unwrap_or_default(),
-            judge.target.unwrap_or_default(),
-        ];
-        return Ok(judge
-            .tests
-            .iter()
-            .map(|test| [named[0], named[1], *test])
-            .collect());
+/// tests under the one required target of the declared test inventory that lists it, the
+/// package's library as `lib`. The declared inventory holds, beside the tests the committed
+/// file lists, the ones it derives from the catalog.
+fn tests<'a>(run: &Run<'a>) -> Result<Vec<[&'a str; 3]>, Fault> {
+    let id = match &run.judge.selection {
+        Selection::Record(id) => *id,
+        Selection::Exact {
+            package,
+            target,
+            tests,
+        } => {
+            let named = tests.iter().map(|test| [*package, *target, *test]);
+            return Ok(named.collect());
+        }
     };
-    let members = |value: Option<&'a Value>| match value {
+    let listed = |value: Option<&'a Value>| match value {
         Some(Value::Object(members)) => members.iter().collect(),
         _ => Vec::new(),
     };
-    let member = |value: &'a Value, name: &str| match value {
+    let held = |value: &'a Value, name: &str| match value {
         Value::Object(members) => members.get(name),
         _ => None,
     };
-    let held = record(&run.checkout.catalog, id)?;
-    let listed = held.and_then(|held| texts(member(held, "tests")));
-    let mut resolved = Vec::new();
-    for test in listed.unwrap_or_default() {
-        let mut found = Vec::new();
-        for (package, entry) in members(member(inventory, "ordinary")) {
-            for (target, listing) in members(member(entry, "required")) {
-                let lists = texts(member(listing, "tests")).is_some_and(|ids| ids.contains(&test));
-                if let (true, Some(package), Some(target)) =
-                    (lists, package.to_str(), target.to_str())
-                {
-                    let library = target == package.replace('-', "_");
-                    found.push([package, if library { "lib" } else { target }, test]);
-                }
-            }
+    let mut targets = Vec::new();
+    for (package, entry) in listed(held(&run.checkout.inventory, "ordinary")) {
+        for (target, listing) in listed(held(entry, "required")) {
+            targets.push((package, target, texts(held(listing, "tests"))));
         }
-        let [one] = found[..] else {
+    }
+    let own = record(&run.checkout.catalog, id)?;
+    let own = own.and_then(|own| texts(held(own, "tests")));
+    let mut resolved = Vec::new();
+    for test in own.unwrap_or_default() {
+        let lists = |ids: &Option<Vec<&str>>| ids.as_ref().is_some_and(|ids| ids.contains(&test));
+        let found = targets.iter().filter(|(.., ids)| lists(ids));
+        let found: Vec<_> = found.collect();
+        let [(package, target, _)] = found[..] else {
             let count = found.len();
             return Err(refusal(format!(
                 "{count} required targets of {INVENTORY} list the test {test}, not one"
             )));
         };
-        resolved.push(one);
+        let (Some(package), Some(target)) = (package.to_str(), target.to_str()) else {
+            return Err(refusal(format!(
+                "the target that lists {test} is named in no UTF-8"
+            )));
+        };
+        let library = target == package.replace('-', "_");
+        resolved.push([package, if library { "lib" } else { target }, test]);
     }
     Ok(resolved)
-}
-
-/// `frozen` refuses a mutant target that no item of `frozen_paths` of the run's project file
-/// covers: the file the judge names, or the `project.yaml` beside the ledger. An item that
-/// names the one file covers it.
-fn frozen(run: &Run<'_>) -> Result<(), Fault> {
-    let beside = beside(run.judge.ledger, "project.yaml");
-    let project = run.judge.project.unwrap_or(&beside);
-    let source = Tree::new(run.top, run.environ).side.file(project)?;
-    let source = source.and_then(|bytes| String::from_utf8(bytes).ok());
-    let items = yaml_list(
-        &Text::from(source.unwrap_or_default()),
-        "frozen_paths",
-        None,
-    );
-    let target = run.mutant.path;
-    if under(&Text::from(target), &items) {
-        return Ok(());
-    }
-    Err(refusal(format!(
-        "no item of frozen_paths of the project file {project} covers the mutant's target {target}"
-    )))
 }
 
 /// `stored` is the line of a failed test's stored output, in the one run directory under
@@ -186,111 +169,139 @@ fn stored(
     Ok(None)
 }
 
+/// How the rerun of one test ended.
+enum Step {
+    Passed,
+    /// The test failed, and its stored output holds the row's expected text in no line.
+    Unrelated,
+    /// The run ends at this test.
+    Ended(Verdict),
+}
+
+/// `step` reruns the test `selected`, the one at `at` of the selection, through the
+/// reproducer in the copy's worktree, its artifacts beside it: a mismatch where the test
+/// fails with the row's expected text in its stored output, and an incomplete run at an
+/// interruption or the reproducer's watchdog.
+///
+/// # Errors
+///
+/// The reproducer ends with no verdict on the test: a refused request, a build failure or a
+/// crash.
+fn step(
+    run: &Run<'_>,
+    copy: &Scratch<'_>,
+    environ: &Environ,
+    at: usize,
+    selected: [&str; 3],
+) -> Result<Step, Fault> {
+    let [package, target, test] = selected;
+    let name = format!("reproduce-{at}");
+    let (tree, artifacts) = (copy.tree(), copy.beside(&name));
+    let words = [
+        "reproduce-test",
+        "--package",
+        package,
+        "--target",
+        target,
+        "--test",
+        test,
+        "--attempts",
+        "1",
+        "--lane",
+        "row",
+        "--artifacts",
+    ];
+    let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
+    argv.extend(words.map(OsStr::new));
+    argv.push(artifacts.as_os_str());
+    let ended = child(copy, &name, &argv, environ)?;
+    let said = fs::read_to_string(copy.beside(&format!("{name}.stdout")));
+    let said = said.unwrap_or_default();
+    let said = said.trim();
+    let stopped = |code: &str, why: &str| {
+        let reason = format!("the rerun of {test} stopped: {why}");
+        Step::Ended(Verdict::ended(
+            run.judge,
+            Outcome::Incomplete,
+            code,
+            &reason,
+        ))
+    };
+    Ok(match ended {
+        Ended::Exit(NOT_REPRODUCED) => Step::Passed,
+        Ended::Exit(REPRODUCED) => match stored(&artifacts, &tree, test, run.mutant.expect)? {
+            None => Step::Unrelated,
+            Some(line) => Step::Ended(Verdict {
+                outcome: Outcome::Mismatch,
+                detail: format!("{test} FAILED: {line}"),
+            }),
+        },
+        Ended::Exit(INTERRUPTED) => stopped("interrupted", said),
+        Ended::Exit(WATCHDOG) => stopped("watchdog", said),
+        Ended::Exit(status) => {
+            return Err(refusal(format!(
+                "the reproducer gave no verdict on {test}: exit {status}: {said}"
+            )));
+        }
+        Ended::Signal(signal) => stopped("interrupted", &format!("signal {signal}")),
+    })
+}
+
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
-/// the reproducer, in the copy's worktree with a build directory beside it. It ends as a
-/// mismatch at the first failed test whose stored output holds the row's expected text, as
-/// credited where every test passes, a surviving mutant, and as incomplete at an interruption
-/// or the reproducer's watchdog.
+/// the reproducer, with a build directory beside the copy's worktree. It ends as a mismatch at
+/// the first failed test whose stored output holds the row's expected text, as credited where
+/// every test passes, a surviving mutant, and as incomplete at an interruption or the
+/// reproducer's watchdog.
 ///
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
 /// judged commit in another file than the target, before or after the rerun; the reproducer
-/// ends in another way; or a test fails without the row's expected text and none fails with
-/// it. Each leaves no receipt.
+/// gives no verdict on a test; or a test fails without the row's expected text and none fails
+/// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[[&str; 3]]) -> Result<Verdict, Fault> {
-    let mutant = &run.mutant;
-    let (tree, path) = (copy.tree(), mutant.path);
-    let file = tree.join(path);
+    let path = run.mutant.path;
+    let file = copy.tree().join(path);
     let unread = |error: std::io::Error| Fault::system(&file, &error);
     let before = fs::read_to_string(&file).map_err(unread)?;
-    let changed = mutated(&before, mutant.old, mutant.new).map_err(|count| {
-        refusal(format!(
-            "the mutant's old text stands {count} times in {path}, not once"
-        ))
-    })?;
+    let changed = run.mutant.applied(&before)?;
     fs::write(&file, &changed).map_err(unread)?;
     let alone = || match copy.differs(Some((path, changed.as_bytes())))? {
-        None if changed != before => Ok(()),
-        None => Err(refusal(format!("the mutant changes nothing of {path}"))),
+        None => Ok(()),
         Some(other) => Err(refusal(format!(
             "the scratch copy differs from the judged commit at {other}, beside {path}"
         ))),
     };
     alone()?;
     let mut environ = run.environ.clone();
-    environ::set(
-        &mut environ,
-        "CARGO_TARGET_DIR",
-        copy.beside("target").into(),
-    );
-    let (mut verdict, mut failed) = (None, None);
-    for (at, [package, target, test]) in tests.iter().enumerate() {
-        let name = format!("reproduce-{at}");
-        let artifacts = copy.beside(&name);
-        let words = [
-            "reproduce-test",
-            "--package",
-            package,
-            "--target",
-            target,
-            "--test",
-            test,
-        ];
-        let words = words
-            .iter()
-            .chain(&["--attempts", "1", "--lane", "row", "--artifacts"]);
-        let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
-        argv.extend(words.map(OsStr::new));
-        argv.push(artifacts.as_os_str());
-        let ended = child(copy, &name, &argv, &environ)?;
-        let said = fs::read_to_string(copy.beside(&format!("{name}.stdout")));
-        let said = said.unwrap_or_default().trim().to_owned();
-        let stopped = |why: String| Verdict {
-            outcome: Outcome::Incomplete,
-            detail: format!("{test}: {why}"),
-        };
-        verdict = Some(match ended {
-            Ok(NOT_REPRODUCED) => continue,
-            Ok(REPRODUCED) => match stored(&artifacts, &tree, test, mutant.expect)? {
-                Some(line) => Verdict {
-                    outcome: Outcome::Mismatch,
-                    detail: format!("{test} FAILED: {line}"),
-                },
-                None => {
-                    failed.get_or_insert(*test);
-                    continue;
-                }
-            },
-            Ok(INTERRUPTED | WATCHDOG) => stopped(said),
-            Ok(status) => {
-                return Err(refusal(format!(
-                    "the reproducer gave no verdict on {test}: exit {status}: {said}"
-                )));
+    let built = copy.beside("target");
+    environ::set(&mut environ, "CARGO_TARGET_DIR", built.into());
+    let (mut ended, mut unrelated) = (None, None);
+    for (at, selected) in tests.iter().enumerate() {
+        match step(run, copy, &environ, at, *selected)? {
+            Step::Passed => {}
+            Step::Unrelated => {
+                unrelated.get_or_insert(selected[2]);
             }
-            Err(signal) => stopped(format!("interrupted by signal {signal}")),
-        });
-        break;
+            Step::Ended(verdict) => {
+                ended = Some(verdict);
+                break;
+            }
+        }
     }
     alone()?;
-    match (verdict, failed) {
+    match (ended, unrelated) {
         (Some(verdict), _) => Ok(verdict),
         (None, Some(test)) => Err(refusal(format!(
             "{test} failed without the row's expected text in its stored output, which is no rejection through the row's own check"
         ))),
         (None, None) => {
-            let passed: Vec<String> = tests
-                .iter()
-                .map(|[.., test]| format!("{test} ... ok"))
-                .collect();
-            let detail = format!(
-                "the mutant survived at {}; {}",
-                run.commit,
-                passed.join("; ")
-            );
+            let passed = tests.iter().map(|[.., test]| format!("{test} ... ok"));
+            let passed: Vec<String> = passed.collect();
+            let (commit, passed) = (run.commit, passed.join("; "));
             Ok(Verdict {
                 outcome: Outcome::Credited,
-                detail,
+                detail: format!("the mutant survived at {commit}; {passed}"),
             })
         }
     }
@@ -305,11 +316,12 @@ impl Arm for Workspace {
         Ok(format!("{name} ... ok"))
     }
 
-    /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, no step
-    /// summary of the caller's and a home directory beside the worktree, under which the lane
-    /// script keeps its build directory; the toolchain and Cargo homes stay the caller's. A
-    /// step's status decides nothing: the evidence states the run's end, and the receipt step
-    /// saves the lane's receipt from it, read from the copy.
+    /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
+    /// workflow's count of Cargo's jobs, no step summary of the caller's and a home directory
+    /// beside the worktree, under which the lane script keeps its build directory; the
+    /// toolchain and Cargo homes stay the caller's. A step's status decides nothing: the
+    /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
+    /// read from the copy.
     fn recipe(
         &self,
         run: &Run<'_>,
@@ -329,35 +341,33 @@ impl Arm for Workspace {
         }
         environ::set(&mut environ, "HOME", home.into());
         environ::set(&mut environ, "EVIDENCE", evidence.into());
+        environ::set(&mut environ, JOBS.0, JOBS.1.into());
         environ::remove(&mut environ, "GITHUB_STEP_SUMMARY");
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
-            if let Err(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {
-                let detail = format!("the lane's run was interrupted by signal {signal}");
-                return Ok(Some(Verdict {
-                    outcome: Outcome::Incomplete,
-                    detail,
-                }));
+            if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {
+                let reason = format!("signal {signal} stopped the lane's run");
+                let (judge, stopped) = (run.judge, Outcome::Incomplete);
+                return Ok(Some(Verdict::ended(judge, stopped, "interrupted", &reason)));
             }
         }
         let tree = copy.tree();
         let checkout = Checkout::read(&tree)?;
-        let job = Text::from(run.judge.job);
-        let lane = ("receipt", &job, None, evidence, None, false);
-        judged(
-            &checkout,
-            lane,
-            Vec::new(),
-            &Text::from(run.commit),
-            &environ,
-        )?;
+        let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
+        let (saved, read_only) = (None, false);
+        let lane = ("receipt", &job, None, evidence, saved, read_only);
+        judged(&checkout, lane, Vec::new(), &revision, &environ)?;
         Ok(None)
     }
 
+    /// A record's test that no one required target of the declared inventory lists is
+    /// refused: the reproducer takes a test by its package and target.
+    fn planned(&self, run: &Run<'_>) -> Result<(), Fault> {
+        tests(run).map(drop)
+    }
+
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
-        frozen(run)?;
-        let inventory = read_json(&spelled(&run.top.join(INVENTORY)))?;
-        let tests = tests(run, &inventory)?;
+        let tests = tests(run)?;
         let copy = Scratch::new(run.top, run.environ, run.commit)?;
         closing(rerun(run, &copy, &tests), copy.close())
     }

@@ -9,7 +9,7 @@ use super::records::records_of;
 use crate::json::{Object, Text, Value};
 
 /// The forms of a row's judge.
-pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more";
+pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that opens with no `-`";
 /// The words every judge opens with.
 const OPENING: [&str; 3] = ["scripts/tool.sh", "verify-receipts", "row"];
 /// The opening of an `intent.ref` that links a property to a record.
@@ -40,59 +40,92 @@ pub(super) fn texts(value: Option<&Value>) -> Option<Vec<&str>> {
     texts.collect()
 }
 
+/// What a judge selects: one record of the obligation catalog, or exact tests of one cargo
+/// target, which the `workspace` lane alone reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Selection<'a> {
+    Record(&'a str),
+    Exact {
+        package: &'a str,
+        target: &'a str,
+        tests: Vec<&'a str>,
+    },
+}
+
 /// What a row's judge names. `project` is the project file the judge names, and `None` for the
-/// `project.yaml` beside the ledger. The selection is one `record` of the obligation catalog,
-/// or a `package` and a `target` with exact `tests`.
+/// `project.yaml` beside the ledger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Judge<'a> {
     pub ledger: &'a str,
     pub project: Option<&'a str>,
     pub row: &'a str,
     pub job: &'a str,
-    pub record: Option<&'a str>,
-    pub package: Option<&'a str>,
-    pub target: Option<&'a str>,
-    pub tests: Vec<&'a str>,
+    pub selection: Selection<'a>,
 }
 
 impl<'a> Judge<'a> {
-    /// `words` is the judge in the one order of [`JUDGE_FORM`], a word an item.
-    pub(super) fn words(&self) -> Vec<&'a str> {
-        let one = |option: &'a str, value: Option<&'a str>| value.map(|value| [option, value]);
-        let options = [
-            one("--ledger", Some(self.ledger)),
-            one("--project", self.project),
-            one("--row", Some(self.row)),
-            one("--job", Some(self.job)),
-            one("--record", self.record),
-            one("--package", self.package),
-            one("--target", self.target),
-        ];
-        let tests = self.tests.iter().map(|test| ["--test", *test]);
-        let options = options.into_iter().flatten().chain(tests).flatten();
-        OPENING.into_iter().chain(options).collect()
+    /// The record the judge selects, and `None` for a selection of exact tests.
+    pub(super) fn record(&self) -> Option<&'a str> {
+        match self.selection {
+            Selection::Record(record) => Some(record),
+            Selection::Exact { .. } => None,
+        }
     }
 
-    /// `whole` holds where the selection is one record or a package and a target with a test,
-    /// each word holds a character and no white space or control character, and each test is
-    /// an id of `[A-Za-z0-9_:]+` that the selection holds once.
+    /// The selection as a detail line names it: the record, or `<package> <target>`.
+    pub(super) fn subject(&self) -> String {
+        match self.selection {
+            Selection::Record(record) => record.to_owned(),
+            Selection::Exact {
+                package, target, ..
+            } => format!("{package} {target}"),
+        }
+    }
+
+    /// `words` is the judge in the one order of [`JUDGE_FORM`], a word an item.
+    pub(super) fn words(&self) -> Vec<&'a str> {
+        let mut words = OPENING.to_vec();
+        words.extend(["--ledger", self.ledger]);
+        words.extend(
+            self.project
+                .iter()
+                .flat_map(|project| ["--project", *project]),
+        );
+        words.extend(["--row", self.row, "--job", self.job]);
+        match &self.selection {
+            Selection::Record(record) => words.extend(["--record", *record]),
+            Selection::Exact {
+                package,
+                target,
+                tests,
+            } => {
+                words.extend(["--package", *package, "--target", *target]);
+                words.extend(tests.iter().flat_map(|test| ["--test", *test]));
+            }
+        }
+        words
+    }
+
+    /// `whole` holds where each value is a word of `[A-Za-z0-9_./:-]+` that opens with no `-`,
+    /// so that no value reads as an option or as the syntax of a shell, and a selection of
+    /// exact tests holds a test, each an id of `[A-Za-z0-9_:]+` that it holds once.
     pub(super) fn whole(&self) -> bool {
-        let word = |word: &&str| {
-            !(word.is_empty() || word.contains(|c: char| c.is_whitespace() || c.is_control()))
+        let of = |word: &str, marks: &str| {
+            let named = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
+            !word.is_empty() && !word.starts_with('-') && word.chars().all(named)
         };
-        let id = |test: &&str| {
-            test.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_:".contains(c))
+        let words = self.words();
+        let values = words[OPENING.len()..].chunks(2).map(|pair| pair[1]);
+        let tests = match &self.selection {
+            Selection::Record(_) => true,
+            Selection::Exact { tests, .. } => {
+                let once = |at: usize| !tests[..at].contains(&tests[at]);
+                !tests.is_empty()
+                    && tests.iter().all(|test| of(test, "_:"))
+                    && (0..tests.len()).all(once)
+            }
         };
-        let once = |at: usize| !self.tests[..at].contains(&self.tests[at]);
-        let exact = [
-            self.package.is_some(),
-            self.target.is_some(),
-            !self.tests.is_empty(),
-        ];
-        let selected = exact == [self.record.is_none(); 3];
-        let tests = self.tests.iter().all(id) && (0..self.tests.len()).all(once);
-        selected && tests && self.words().iter().all(word)
+        tests && values.into_iter().all(|value| of(value, "_./:-"))
     }
 }
 
@@ -108,15 +141,22 @@ pub(super) fn judge_of(written: &str) -> Option<Judge<'_>> {
         }
         _ => None,
     };
+    let (ledger, project) = (take("--ledger")?, take("--project"));
+    let (row, job) = (take("--row")?, take("--job")?);
+    let selection = match take("--record") {
+        Some(record) => Selection::Record(record),
+        None => Selection::Exact {
+            package: take("--package")?,
+            target: take("--target")?,
+            tests: std::iter::from_fn(|| take("--test")).collect(),
+        },
+    };
     let judge = Judge {
-        ledger: take("--ledger")?,
-        project: take("--project"),
-        row: take("--row")?,
-        job: take("--job")?,
-        record: take("--record"),
-        package: take("--package"),
-        target: take("--target"),
-        tests: std::iter::from_fn(|| take("--test")).collect(),
+        ledger,
+        project,
+        row,
+        job,
+        selection,
     };
     (rest.is_empty() && judge.whole()).then_some(judge)
 }
