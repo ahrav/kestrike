@@ -2534,3 +2534,25 @@ fn a_held_directory_makes_and_removes_a_tree_beneath_itself() {
     let left = held.names().expect("the listing");
     assert_eq!(left, ["plain"], "the entries behind the removals");
 }
+
+#[test]
+fn a_held_type_read_returns_the_error_of_its_status_query() {
+    use std::ffi::OsStr;
+    let case = Case::new();
+    let (held, _) = linked(&case);
+    let vacant = held.regular(OsStr::new("absent"));
+    assert_eq!(vacant.ok(), Some(false), "a vacant name");
+    let (read, reached) = scripted([], || held.regular(OsStr::new("file")));
+    assert_eq!(read.map(|read| read.ok()), Some(Some(true)));
+    let status = reached.iter().position(|step| *step == Step::Stat);
+    let fault = (
+        status.expect("the status query"),
+        Outcome::Errno(libc::ENOENT),
+    );
+    let (faulted, _) = scripted([fault], || held.regular(OsStr::new("file")));
+    assert_eq!(
+        faulted.map(|read| read.map_err(|error| error.raw_os_error())),
+        Some(Err(Some(libc::ENOENT))),
+        "the type of an entry whose status query reports no entry behind its open"
+    );
+}

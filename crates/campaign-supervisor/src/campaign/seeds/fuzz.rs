@@ -1001,7 +1001,20 @@ fn pruned(runs: &Path) -> io::Result<()> {
 /// than [`RECORD_BOUND`] bytes, and
 /// [`Error::Held`] for bytes that do not parse as a record.
 fn read(root: &Path) -> Result<Option<Record>, Error> {
-    let Some(bytes) = crate::store::read_host(&root.join("fuzz.json"), RECORD_BOUND)? else {
+    decoded(crate::store::read_host(
+        &root.join("fuzz.json"),
+        RECORD_BOUND,
+    )?)
+}
+
+/// The record that `bytes`, the bytes of a `fuzz.json`, hold; `None` for
+/// no file.
+///
+/// # Errors
+///
+/// [`Error::Held`] for bytes that do not parse as a record.
+fn decoded(bytes: Option<Vec<u8>>) -> Result<Option<Record>, Error> {
+    let Some(bytes) = bytes else {
         return Ok(None);
     };
     serde_json::from_slice(&bytes)
@@ -1198,7 +1211,10 @@ fn opened<'a>(
              hand first"
         )));
     }
-    let mut record = read(&plan.root)?.unwrap_or_default();
+    // The record is read in the directory the claim holds, the one
+    // `store` replaces it in.
+    let stored = root.read(&entry("fuzz.json"), RECORD_BOUND)?;
+    let mut record = decoded(stored)?.unwrap_or_default();
     intake::repaired(root, &mut record.keys)?;
     store(root, &record).map_err(held)?;
     if record.alarm {

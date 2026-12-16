@@ -529,13 +529,21 @@ fn discarded(
 /// the append, so the directory a line names outlasts a power loss with
 /// the line. The caller holds the record lock across trim and append so
 /// [`HeldDir::trim`] only removes partial lines from failed appends.
-fn published(base: &HeldDir, key: &str, record: &Value) -> Result<String, Error> {
+/// Behind the rename, the finding's name must give `staged`, the
+/// directory [`Session::staged`] filled: another entry there holds the
+/// intake ahead of the sync, the line, the count and the removals.
+fn published(base: &HeldDir, staged: &HeldDir, key: &str, record: &Value) -> Result<String, Error> {
     let id = id(key);
     let failures = entered(base, OsStr::new("failures"))?;
     failures
         .moved(&entry(&format!("{id}.tmp")), &entry(&id))
-        .and_then(|()| failures.sync())
         .map_err(held)?;
+    if !failures.holds(OsStr::new(&id), staged).map_err(held)? {
+        return Err(Error::Held(format!(
+            "failures/{id} gives another entry than the directory intake staged"
+        )));
+    }
+    failures.sync().map_err(held)?;
     let line = line(&id, record);
     let list = entry("findings.jsonl");
     base.trim(&list)
@@ -633,9 +641,9 @@ impl Session<'_> {
             None
         } else {
             drop(filing);
-            let (rerun, record) = self.staged(base, origin, failure, &found, &key, pen)?;
+            let (rerun, record, staged) = self.staged(base, origin, failure, &found, &key, pen)?;
             filing = self.filing.lock().expect("no thread panics holding it");
-            let line = published(base.dir, &key, &record)?;
+            let line = published(base.dir, &staged, &key, &record)?;
             if rooted {
                 printed(&line);
             }
@@ -662,7 +670,8 @@ impl Session<'_> {
 
     /// Stages the first failure of `key` in `failures/ID.tmp`: its
     /// evidence, its rerun in `pen` and `record.json`. Returns the
-    /// rerun's result and the record [`published`] takes.
+    /// rerun's result, the record [`published`] takes and the staged
+    /// directory.
     fn staged(
         &self,
         base: &Base<'_>,
@@ -671,7 +680,7 @@ impl Session<'_> {
         found: &Evidence,
         key: &str,
         pen: Option<(&Arc<Pen>, &Slot)>,
-    ) -> Result<(&'static str, Value), Error> {
+    ) -> Result<(&'static str, Value, HeldDir), Error> {
         let id = id(key);
         let stage = entry(&format!("{id}.tmp"));
         let (at, directory) = (
@@ -722,7 +731,7 @@ impl Session<'_> {
             .replace(&entry("stderr.tail"), &failure.tail())
             .and_then(|()| staged.replace(&entry("record.json"), &bytes))
             .map_err(held)?;
-        Ok((rerun, record))
+        Ok((rerun, record, staged))
     }
 
     /// Runs the staged input again, alone, in a fresh process in `pen`

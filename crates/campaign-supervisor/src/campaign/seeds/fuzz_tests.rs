@@ -149,6 +149,37 @@ pub(super) fn awaited(paths: &[PathBuf], stop: &OnceLock<&'static str>) {
     }
 }
 
+/// A start reads the record of the directory its claim holds. The
+/// claimed directory, whose record carries the alarm, moves aside, and
+/// another directory with a corpus takes the root's path: the start is
+/// held on the claimed alarm, the claimed record keeps its bytes, and
+/// the directory at the path gets no record.
+#[test]
+fn a_start_reads_the_record_of_the_directory_its_claim_holds() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let alarmed = Record {
+        next: 7,
+        alarm: true,
+        ..Record::default()
+    };
+    store(locked.dir(), &alarmed).unwrap();
+    let aside = case.root.join("aside");
+    std::fs::rename(&plan.root, &aside).unwrap();
+    std::fs::create_dir_all(plan.root.join("corpus")).unwrap();
+    let before = std::fs::read(aside.join("fuzz.json")).unwrap();
+    let next = opened(&plan, &worker, PEN, &locked).map(|session| session.number);
+    assert_eq!(std::fs::read(aside.join("fuzz.json")).unwrap(), before);
+    assert!(!plan.root.join("fuzz.json").exists());
+    assert!(
+        matches!(&next, Err(Error::Held(reason)) if reason.contains("control was missed")),
+        "{next:?}"
+    );
+}
+
 /// The merge's line holds the paths unquoted, so a root or an archive
 /// path with a byte outside its set is refused before the root is
 /// claimed: a space in the root, then a `$` in the archive.

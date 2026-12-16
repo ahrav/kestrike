@@ -1578,6 +1578,71 @@ fn a_link_at_the_corpus_redirects_no_removal_and_holds_the_intake_that_opens_it(
     );
 }
 
+/// A claim whose status query fails behind its open holds the intake:
+/// the fault is no vacant name. The first status query of a filing is
+/// the claim's, since the bundle's name is vacant here.
+#[test]
+fn a_claim_whose_status_query_fails_holds_its_intake() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    crate::step::install(Some(Script {
+        nth: Some((Step::Stat, 0, Outcome::Errno(libc::ENOENT))),
+        ..Default::default()
+    }));
+    let refused = filed(&session, &artifacts);
+    crate::step::install(None);
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
+}
+
+/// A finding is published only where its name gives the directory
+/// intake staged. The observer moves the staged directory aside and
+/// makes an empty directory at its name ahead of the rename that
+/// publishes it: the intake is held with no line, no count and the
+/// worker's files kept.
+#[test]
+fn a_finding_is_published_only_as_the_directory_intake_staged() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let staged = plan
+        .root
+        .join("failures")
+        .join(format!("{}.tmp", id("a claim")));
+    let (from, aside) = (staged.clone(), case.root.join("aside"));
+    let mut swap = Some(move || {
+        std::fs::rename(&from, &aside).unwrap();
+        std::fs::create_dir(&from).unwrap();
+    });
+    let observe = move |step| {
+        if step == Step::Rename
+            && staged.join("record.json").exists()
+            && let Some(swap) = swap.take()
+        {
+            swap();
+        }
+    };
+    let refused = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("staged")),
+        "{refused:?}"
+    );
+}
+
 /// A libFuzzer file whose name is no UTF-8 is read and removed under its
 /// own name: its bytes are stored as the finding's input and the
 /// directory is left empty.

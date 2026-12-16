@@ -1292,21 +1292,25 @@ impl HeldDir {
         }
     }
 
-    /// `regular` returns `true` when [`sys::regular`] reads the entry
-    /// `name` as a regular file, and `false` when the held directory has
-    /// no entry `name`.
+    /// `regular` returns `true` for a regular file and `false` when the
+    /// open of `name` finds no entry.
     ///
     /// # Errors
     ///
-    /// `regular` returns `InvalidData` when [`sys::regular`] returns
-    /// `Ok(false)` and propagates errors from [`spelled`].
+    /// `regular` returns `InvalidData` for an entry of another type, the
+    /// error of the opened entry's status query, `ENOENT` included, and
+    /// the errors of [`spelled`].
     pub fn regular(&self, name: &std::ffi::OsStr) -> io::Result<bool> {
         let name = spelled(name)?;
-        match step::call(Step::Stat, || sys::regular(&self.0, &name)) {
-            Ok(true) => Ok(true),
-            Ok(false) => Err(io::ErrorKind::InvalidData.into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
+        let flags = libc::O_PATH | libc::O_NOFOLLOW;
+        let entry = match step::call(Step::Open, || sys::open_beneath(&self.0, &name, flags, 0)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            entry => entry?,
+        };
+        let status = step::call(Step::Stat, || entry.metadata())?;
+        match status.mode() & libc::S_IFMT {
+            libc::S_IFREG => Ok(true),
+            _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
 
