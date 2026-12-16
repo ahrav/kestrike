@@ -1489,7 +1489,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v105-recorded-drops-and-captures-ahead-of-their-publish";
+    b"fleet-v106-a-transfer-s-row-holds-the-directory-state-of-its-target";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1695,10 +1695,12 @@ pub(crate) struct DutyLog {
     pub(crate) exits: Vec<(u32, Tenure, crate::host::Exit, ExitRecords)>,
     /// The faulted boot tenure of a store-result scenario, as the run ended.
     pub(crate) faulted: Option<FaultedDuty>,
-    /// Each tenure that `serve::teardown` closed, with its shard and whether the owner shut down with its parts
-    /// returned, in close order: a tenure whose turn named a `Rerun` or a `Deposed` exit, and a deposed tenure that
-    /// withdrew in a slot past the cells. Only a tenure whose exit is `Rerun` and whose owner shut down reruns, and
-    /// only while the record still names its host owner; a kept owner keeps its process from rerunning.
+    /// Each tenure that `serve::teardown` closed (`Fleet::tear_down`), with its shard and whether the owner shut down
+    /// with its parts returned, in close order: a tenure whose turn named a `Rerun`, a `Deposed` or a `Retire` exit, a
+    /// tenure whose duties stopped on a transfer and that the fleet then ended (`Fleet::hand_off`,
+    /// `Fleet::end_transferred`), and a deposed tenure that withdrew in a slot past the cells. Only a tenure whose
+    /// exit is `Rerun` and whose owner shut down reruns, and only while the record still names its host owner; a kept
+    /// owner keeps its process from rerunning.
     pub(crate) torn: Vec<(u32, Tenure, bool)>,
     /// The tenures whose recovery line the serving turn read, by shard.
     pub(crate) lines: Vec<(u32, Tenure)>,
@@ -3775,6 +3777,11 @@ struct Fleet<'c> {
     /// a checkpoint of its own at its open, a tenure that loaded a named checkpoint included, and its World records
     /// that capture as a cut of its own ([`World::note_capture`]). Empty unless a case sets it.
     capturing: Vec<usize>,
+    /// The hosts the directory lists `Draining` from each loop's first tick ([`Fleet::directory`]), unless the run
+    /// retires one. Empty unless a case names them, and a case names them before any loop ticks: the listing's
+    /// version counts a retirement alone, and a loop refuses a listing that changed at an unchanged version
+    /// (`Directory::succeeds`).
+    draining: Vec<u64>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4023,6 +4030,7 @@ impl<'c> Fleet<'c> {
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
             capturing: Vec::new(),
+            draining: Vec::new(),
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
