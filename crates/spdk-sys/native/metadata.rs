@@ -48,6 +48,7 @@ pub const QUERIES: [&[&str]; 8] = [
 /// What the build uses of the answers to [`QUERIES`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answers {
+    /// The library directory as printed, without its final line feeds.
     pub libdir: String,
     /// The include root as printed, without its final line feeds: the value
     /// `native/install.sh record` compares with the install's flags and with
@@ -68,8 +69,16 @@ pub struct Answers {
 /// bytes its process printed or as the failure of that process. The include
 /// root and the prefix are the two values the prefix rule compares, so they
 /// are kept as printed, the include root without its final line feeds and
-/// the prefix as bytes; a list of flags or libraries is read by its words,
-/// and the libdir without the white space around it. Every answer but the
+/// the prefix as bytes. The libdir is one path as well and is kept as the
+/// include root is: printed with a space around it, it names another
+/// directory than the modules' search paths do, and the build's comparison
+/// of the two refuses the install. The flags are read by their words, split
+/// at space, tab and line feed, the separators of the shell in which
+/// `native/install.sh record` splits them, so a flag that holds any other
+/// white space, a no-break space among it, stays one word for both;
+/// `record` takes the words of the answer's first line, and `pkg-config`
+/// prints the flags on one. A list of libraries or of search paths is kept
+/// without the white space around it. Every answer but the
 /// prefix names paths the build goes on to read, so it is taken as the text
 /// it is and refused where it is no UTF-8: a decoding that replaced a byte
 /// would name another path than the install's metadata does.
@@ -97,12 +106,15 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
             )
         })
     };
+    let path =
+        |query, printed| Ok::<_, String>(text(query, printed)?.trim_end_matches('\n').to_string());
     let trimmed = |query, printed| Ok::<_, String>(text(query, printed)?.trim().to_string());
-    let libdir = trimmed(0, libdir?)?;
-    let includedir = text(1, includedir?)?.trim_end_matches('\n').to_string();
+    let libdir = path(0, libdir?)?;
+    let includedir = path(1, includedir?)?;
     let prefix = prefix?;
     let cflags = text(3, cflags?)?
-        .split_whitespace()
+        .split([' ', '\t', '\n'])
+        .filter(|word| !word.is_empty())
         .map(ToString::to_string)
         .collect();
     Ok(Answers {

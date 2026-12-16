@@ -546,34 +546,44 @@ fn an_spdk_or_dpdk_archive_named_by_path_links_whole_or_is_refused() {
 
 /// What the eight queries print for an install under `/opt/spdk` whose
 /// include root and prefix queries print `includedir` and `prefix`. The
-/// libdir, the flags and the last answer carry white space that a reader of
-/// words drops.
+/// flags and the two last answers carry white space that a reader of words
+/// drops, and the last answer names a second search path, which the one
+/// ahead of it does not.
 fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
     [
-        " /opt/spdk/lib \n",
+        "/opt/spdk/lib\n",
         includedir,
         prefix,
         "-I/opt/spdk/include -include rte_config.h  -mcpu=neoverse-v2 \n",
         "-L/opt/spdk/lib -lspdk_nvme\n",
         "-L/opt/spdk/lib -l:librte_eal.a\n",
         "-L/opt/spdk/lib\n",
-        "-L/opt/spdk/lib \n",
+        " -L/opt/spdk/lib -L/opt/spdk/lib64 \n",
     ]
     .map(|text| Ok(text.as_bytes().to_vec()))
 }
 
-/// The build keeps of each answer of `pkg-config` what `native/install.sh
-/// record` keeps of it, and reports the failure of the first query that
-/// failed. [`QUERIES`] are the eight queries in their order, the prefix's the
-/// third. Of plain answers the build keeps the include root without its
-/// final line feeds, the prefix as the bytes printed, which `digest_words`
-/// reads without their final line feeds, and the flags by their words, and
-/// the digest script's words name both prefixes. A prefix printed with a
-/// space behind it stays as printed, so the words ask for the raw digest, as
-/// `record` does for that install. An include root printed with a space
-/// behind it stays as printed, so the flags, which name the root without the
-/// space, are refused, as `record` refuses them. Where two queries fail, the
-/// failure of the earlier one in the order is returned, for each pair.
+/// The build keeps of the include root, the prefix and the flags, the three
+/// answers `native/install.sh record` asks for as well, what `record` keeps
+/// of them, and reports the failure of the first query that failed.
+/// [`QUERIES`] are the eight queries in their order, the prefix's the third.
+/// Of plain answers the build keeps the libdir and the include root without
+/// their final line feeds, the prefix as the bytes printed, which
+/// `digest_words` reads without their final line feeds, the flags by their
+/// words and each module's search paths in that module's place, and the
+/// digest script's words name both prefixes. A prefix
+/// printed with a space behind it stays as printed, so the words ask for the
+/// raw digest, as `record` does for that install. An include root printed
+/// with a space behind it stays as printed, so the flags, which name the root
+/// without the space, are refused, as `record` refuses them. A libdir printed
+/// with a space on each side stays as printed, which is another path than the
+/// one the modules' search paths name. The flags are split at space, tab and
+/// line feed and at no other white space, as the shell splits them for
+/// `record`: a no-break space in the include root, and a no-break space and
+/// a form feed between the parts of a define, stay inside their words, and
+/// the flags name that include root once. Where two queries fail, the
+/// failure of the earlier one in the order is returned, for each pair, and
+/// where one fails, its failure.
 #[test]
 fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_that_failed() {
     let queries: [&[&str]; 8] = [
@@ -597,20 +607,21 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
     let root = "/opt/spdk/include";
     let relocated = ["--prefixes", "/opt/spdk", "/usr/local", root];
     let plain = answers(printed("/opt/spdk/include\n", "/opt/spdk\n")).unwrap();
-    let flags = ["-I/opt/spdk/include", "-include", "rte_config.h"];
-    let cflags: Vec<String> = flags
-        .iter()
-        .chain(&["-mcpu=neoverse-v2"])
-        .map(ToString::to_string)
-        .collect();
+    let flags = [
+        "-I/opt/spdk/include",
+        "-include",
+        "rte_config.h",
+        "-mcpu=neoverse-v2",
+    ];
     let kept = Answers {
         libdir: "/opt/spdk/lib".to_string(),
         includedir: root.to_string(),
         prefix: b"/opt/spdk\n".to_vec(),
-        cflags,
+        cflags: names(&flags),
         spdk_libs: "-L/opt/spdk/lib -lspdk_nvme".to_string(),
         dpdk_libs: "-L/opt/spdk/lib -l:librte_eal.a".to_string(),
-        module_dirs: ["-L/opt/spdk/lib", "-L/opt/spdk/lib"].map(ToString::to_string),
+        module_dirs: ["-L/opt/spdk/lib", "-L/opt/spdk/lib -L/opt/spdk/lib64"]
+            .map(ToString::to_string),
     };
     assert_eq!(plain, kept);
     assert_eq!(include_root(&plain.cflags, &plain.includedir), Ok(()));
@@ -632,8 +643,22 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
         refusal.contains("name its include root -I/opt/spdk/include  0 times"),
         "{refusal}"
     );
+    let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
+    given[0] = Ok(b" /opt/spdk/lib \n\n".to_vec());
+    assert_eq!(answers(given).unwrap().libdir, " /opt/spdk/lib ");
+    let mut given = printed("/opt/sp\u{a0}dk/include\n", "/opt/sp\u{a0}dk\n");
+    let spaced = "-I/opt/sp\u{a0}dk/include \t-DNOTE=a\u{a0}b\u{c}c\n-mcpu=neoverse-v2\n";
+    given[3] = Ok(spaced.as_bytes().to_vec());
+    let spaced = answers(given).unwrap();
+    let words = [
+        "-I/opt/sp\u{a0}dk/include",
+        "-DNOTE=a\u{a0}b\u{c}c",
+        "-mcpu=neoverse-v2",
+    ];
+    assert_eq!(spaced.cflags, names(&words));
+    assert_eq!(include_root(&spaced.cflags, &spaced.includedir), Ok(()));
     for first in 0..8 {
-        for second in first + 1..8 {
+        for second in first..8 {
             let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
             given[first] = Err(std::format!("query {first} failed"));
             given[second] = Err(std::format!("query {second} failed"));
