@@ -70,9 +70,14 @@ pub(crate) fn children_awaited() -> Result<(), String> {
 /// `Printed` writes directly to descriptor 1, so `flush` returns `Ok(())`. `Printed::write` propagates kernel errors, including `EBADF` when descriptor 1 is open read-only. In a harness, where descriptor 1 carries libtest's writes alone, the bytes go to libtest's capture and the write returns their count.
 pub(crate) struct Printed;
 
+/// Capture receives text with invalid UTF-8 replaced by `U+FFFD`. When `said::kept` returns `true`, callers report the original byte count.
+fn harnessed(bytes: &[u8]) -> bool {
+    super::said::kept(format_args!("{}", String::from_utf8_lossy(bytes)))
+}
+
 impl Write for Printed {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if super::said::kept(format_args!("{}", String::from_utf8_lossy(bytes))) {
+        if harnessed(bytes) {
             return Ok(bytes.len());
         }
         // SAFETY: `bytes` is readable for `bytes.len()` bytes through the call, and `write` reads that range alone.
@@ -84,6 +89,51 @@ impl Write for Printed {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// `window` returns a deadline in microseconds from one clock reading. It returns `None` if the reading is unavailable, converting `limit_s` to microseconds overflows, or adding that duration to the reading overflows.
+pub(crate) fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
+    clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
+}
+
+/// A write that finds descriptor 1 writable goes out at once and reads no clock. Any other uncaptured write starts its own [`window`] of `limit_s` seconds and returns `TimedOut` before writing any bytes if the window is unavailable or a clock check behind a poll yields no reading or reaches or passes the deadline.
+pub(crate) struct PrintedWithin<'c> {
+    pub(crate) clock: &'c mut dyn FnMut() -> Option<u64>,
+    pub(crate) limit_s: u64,
+}
+
+impl Write for PrintedWithin<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if harnessed(bytes) {
+            return Ok(bytes.len());
+        }
+        written_within(libc::STDOUT_FILENO, bytes, self.clock, self.limit_s)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A writable result permits one write of up to `PIPE_BUF` bytes. Another writer can consume pipe capacity between the poll and the write. While `out` stays unwritable, `written_within` polls it under one [`window`] of `limit_s` seconds and returns `TimedOut` before writing if `clock` returns `None` or a reading at or above the deadline.
+pub(crate) fn written_within(
+    out: libc::c_int,
+    bytes: &[u8],
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_s: u64,
+) -> io::Result<usize> {
+    let most = &bytes[..bytes.len().min(libc::PIPE_BUF)];
+    if !polled(out, libc::POLLOUT, Duration::ZERO)? {
+        let limit_us = window(clock, limit_s).ok_or(io::ErrorKind::TimedOut)?;
+        while !polled(out, libc::POLLOUT, POLL)? {
+            if !clock().is_some_and(|now| now < limit_us) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+        }
+    }
+    // SAFETY: `most` is readable for `most.len()` bytes through the call, and `write` reads that range alone.
+    let written = unsafe { libc::write(out, most.as_ptr().cast(), most.len()) };
+    usize::try_from(written).map_err(|_| io::Error::last_os_error())
 }
 
 /// `memory_file` asks `create` for a memory file that admits seals and carries the execute right. A kernel that does not know `MFD_EXEC` refuses the flag with `EINVAL` and gives every memory file that right, so `create` is called once more without the flag; any other refusal is returned as it is.
@@ -362,13 +412,18 @@ pub(crate) fn piped() -> io::Result<(PipeReader, PipeWriter)> {
 
 /// `readable` returns `Ok(true)` for any event reported by `poll`, including a pipe hangup, and `Ok(false)` for a `POLL` timeout and for a `poll` that a signal interrupted.
 pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
+    polled(pipe.as_raw_fd(), libc::POLLIN, POLL)
+}
+
+/// `polled` returns `Ok(true)` for any reported event, including a hangup or descriptor error. A timeout of `wait` or `EINTR` yields `Ok(false)`; other `poll` failures propagate.
+fn polled(descriptor: libc::c_int, events: libc::c_short, wait: Duration) -> io::Result<bool> {
     let mut polled = libc::pollfd {
-        fd: pipe.as_raw_fd(),
-        events: libc::POLLIN,
+        fd: descriptor,
+        events,
         revents: 0,
     };
-    // SAFETY: `polled` is one valid, writable `pollfd` for the call, and `pipe` holds its descriptor open across it.
-    let ready = unsafe { libc::poll(&mut polled, 1, POLL.as_millis() as libc::c_int) };
+    // SAFETY: `&mut polled` provides one writable `pollfd` for the duration of the call, matching `nfds = 1`.
+    let ready = unsafe { libc::poll(&mut polled, 1, wait.as_millis() as libc::c_int) };
     match (ready, io::Error::last_os_error()) {
         (-1, error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
         (-1, error) => Err(error),

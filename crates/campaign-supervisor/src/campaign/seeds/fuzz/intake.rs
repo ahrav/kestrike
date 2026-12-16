@@ -30,6 +30,10 @@
 //! their shared directory. [`Session::drained`] files such a directory
 //! once per failing input; the worker keeps a claim for the first alone,
 //! so a later input's key is its libFuzzer file's.
+//!
+//! A rerun's process takes paths as its arguments. The rerun keeps
+//! its output in the staged directory even when a symlink replaces
+//! `failures/` after staging.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -43,13 +47,10 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::pen::Pen;
 use super::super::{Error, KEYS, OTHER, held, key};
-use super::{Ended, Filing, Job, Session, Slot, form, store, tail};
+use super::{Ended, Filing, Job, Session, Slot, entry, form, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
-use crate::store::typed_host as present;
-use crate::store::{
-    Identity, Opened, Unreadable, names_host, opened_entry, remove_tree, rename_host, replace_host,
-};
+use crate::store::{Found, HeldDir, Identity, ListFile, Name, Opened, Unreadable};
 
 /// How long a rerun, and the control worker, may run.
 pub(super) const RERUN: Duration = Duration::from_secs(600);
@@ -67,30 +68,126 @@ const KEPT: [&str; 3] = [
     "first-failure.claim",
 ];
 
+pub(super) struct Base<'a> {
+    pub dir: &'a HeldDir,
+    pub path: &'a Path,
+}
+
 /// One ended process whose failure intake files.
 pub(super) struct Failure<'a> {
-    /// The fuzz target it ran, its artifact directory, its output file
-    /// and its arguments, which are empty for a killed run's process.
     pub target: &'a str,
-    pub artifacts: &'a Path,
-    pub log: &'a Path,
     pub arguments: &'a [OsString],
+    pub beside: &'a HeldDir,
+    pub name: &'a OsStr,
+    /// The artifact directory as [`Failure::new`] opened it. Intake reads
+    /// and removes its files through this handle.
+    pub artifacts: HeldDir,
     /// The run killed its pen at a bound; the kernel killed it for memory.
     pub killed: bool,
     pub memory: bool,
 }
 
+fn unopened(name: &OsStr, error: io::Error) -> Error {
+    let name = name.to_string_lossy();
+    Error::Held(format!("the directory {name}: {error}"))
+}
+
+/// The directory at the entry `name` of `dir`; `None` when `dir` has no
+/// such entry.
+fn directory(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Error> {
+    dir.subdirectory(name)
+        .map_err(|error| unopened(name, error))
+}
+
+fn entered(dir: &HeldDir, name: &OsStr) -> Result<HeldDir, Error> {
+    directory(dir, name)?.ok_or_else(|| unopened(name, io::ErrorKind::NotFound.into()))
+}
+
+/// # Errors
+///
+/// [`Error::Held`] when `parent` is absent or `name` gives another entry
+/// than `dir` or none, and for a failed open or status query.
+fn standing_under(base: &HeldDir, parent: &str, name: &str, dir: &HeldDir) -> Result<(), Error> {
+    let named = match directory(base, OsStr::new(parent))? {
+        Some(parent) => parent.holds(OsStr::new(name), dir).map_err(held)?,
+        None => false,
+    };
+    if named {
+        return Ok(());
+    }
+    Err(Error::Held(format!(
+        "{parent}/{name} gives another entry than the directory the run holds"
+    )))
+}
+
+/// When a concurrent caller creates `name` first, `made` opens that
+/// directory.
+fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
+    let spelled = OsStr::new(name);
+    if let Some(dir) = directory(base, spelled)? {
+        return Ok(dir);
+    }
+    match base.create_dir(&entry(name)) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(held(error)),
+        _ => entered(base, spelled),
+    }
+}
+
 impl<'a> Failure<'a> {
-    /// The failure of `ended`, which ran `job` for `target`.
-    pub(super) fn of(target: &'a str, artifacts: &'a Path, job: &'a Job, ended: &Ended) -> Self {
-        Self {
+    pub(super) fn new(
+        target: &'a str,
+        arguments: &'a [OsString],
+        beside: &'a HeldDir,
+        name: &'a OsStr,
+    ) -> Result<Self, Error> {
+        Ok(Self {
             target,
-            artifacts,
-            log: &job.log,
-            arguments: &job.arguments,
+            arguments,
+            beside,
+            name,
+            artifacts: entered(beside, name)?,
+            killed: false,
+            memory: false,
+        })
+    }
+
+    /// # Errors
+    ///
+    /// As [`Failure::new`].
+    pub(super) fn of(
+        target: &'a str,
+        beside: &'a HeldDir,
+        name: &'a OsStr,
+        job: &'a Job,
+        ended: &Ended,
+    ) -> Result<Self, Error> {
+        Ok(Self {
             killed: ended.killed.is_some(),
             memory: ended.out_of_memory,
+            ..Self::new(target, &job.arguments, beside, name)?
+        })
+    }
+
+    fn tail(&self) -> Vec<u8> {
+        let mut log = self.name.to_owned();
+        log.push(".stderr");
+        let opened = self.beside.opened(&log).ok().flatten();
+        let tail = opened.and_then(|opened| tail_of(&opened));
+        tail.unwrap_or_default()
+    }
+
+    fn standing(&self) -> Result<(), Error> {
+        if self
+            .beside
+            .holds(self.name, &self.artifacts)
+            .map_err(held)?
+        {
+            return Ok(());
         }
+        let name = self.name.to_string_lossy();
+        Err(Error::Held(format!(
+            "the artifact directory {name} left its name during its intake"
+        )))
     }
 }
 
@@ -153,28 +250,94 @@ struct Evidence {
     /// The worker's kept input, else, without a claim, the file
     /// libFuzzer wrote: a claim's input is the kept one alone, so a claim
     /// a cut removal left never takes another input's file.
-    input: Option<PathBuf>,
+    input: Option<OsString>,
     claim: Option<Bytes>,
     bytes: Option<Bytes>,
     /// The directory's files in the order intake removes those of the
     /// filed input: the file the key rests on last, so a removal a kill
     /// cut leaves the same key.
-    files: Vec<PathBuf>,
-    read: Vec<(PathBuf, Identity)>,
+    files: Vec<OsString>,
+    /// The identity each name gave at its capture, or `None` for a name
+    /// found vacant.
+    read: Vec<(OsString, Option<Identity>)>,
 }
 
-fn artifact(path: &Path) -> Result<Option<(Bytes, Identity)>, Error> {
-    if !present(path, false).map_err(held)? {
+impl Evidence {
+    fn capture(&mut self, name: &OsStr, identity: Option<Identity>) {
+        match self.read.iter_mut().find(|(read, _)| read == name) {
+            Some((_, captured)) => *captured = identity,
+            None => self.read.push((name.to_owned(), identity)),
+        }
+    }
+
+    fn captured(&self, name: &OsStr) -> Option<Identity> {
+        let read = self.read.iter().find(|(read, _)| read == name);
+        read.and_then(|(_, identity)| *identity)
+    }
+
+    /// # Errors
+    ///
+    /// `standing` returns [`Error::Held`] when a captured name refers to a
+    /// different file.
+    fn standing(&self, artifacts: &HeldDir) -> Result<(), Error> {
+        for (name, captured) in &self.read {
+            let standing = artifacts.opened(name);
+            let standing = standing.map_err(|error| unread(name, &error))?;
+            if standing.map(|opened| opened.identity()) != *captured {
+                return Err(changed(name));
+            }
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// `bundle` returns [`Error::Held`] when the captured bundle name
+    /// refers to a different file at read time.
+    fn bundle(&self, artifacts: &HeldDir) -> Result<Option<Bytes>, Error> {
+        let name = OsStr::new(KEPT[1]);
+        let (bytes, identity) = artifact(artifacts, name)?.unzip();
+        if identity != self.captured(name) {
+            return Err(changed(name));
+        }
+        Ok(bytes)
+    }
+}
+
+fn unread(file: &OsStr, error: &Unreadable) -> Error {
+    let name = file.to_string_lossy();
+    Error::Held(format!("the worker file {name}: {error}"))
+}
+
+fn changed(file: &OsStr) -> Error {
+    let name = file.to_string_lossy();
+    Error::Held(format!(
+        "the worker file {name} changed behind intake's read of it"
+    ))
+}
+
+/// `artifact` returns `None` when `dir` has no entry named `name`. It
+/// checks the entry's own type before a nonblocking open, so a FIFO or a
+/// symlink a worker left ends the read at once.
+///
+/// # Errors
+///
+/// [`Error::Held`] for a symlink, a FIFO, a directory or a device, for a
+/// failed read and for a file written during its read;
+/// [`Error::Unreadable`] for a file past [`ARTIFACT_BOUND`] and for a
+/// failed open.
+fn artifact(dir: &HeldDir, name: &OsStr) -> Result<Option<(Bytes, Identity)>, Error> {
+    if !dir.regular(name).map_err(held)? {
         return Ok(None);
     }
     let vanished = || held(io::ErrorKind::NotFound.into());
-    let mut opened = opened_entry(path)?.ok_or_else(vanished)?;
+    let mut opened = dir.opened(name)?.ok_or_else(vanished)?;
     let length = opened.len();
     if length > ARTIFACT_BOUND {
         return Err(Unreadable::Oversize.into());
     }
     let bytes = Bytes::new(whole(&mut opened).map_err(held)?);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_string_lossy();
     if bytes.len() as u64 != length {
         return Err(Error::Held(format!(
             "the worker file {name} changed its length during its read"
@@ -224,37 +387,32 @@ const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
 /// text; an input kept without a claim; the kind of file libFuzzer wrote,
 /// a [`KINDS`] file before any other and a `slow-unit-` file never; a kill
 /// at a bound; a kill for memory; else an end without an input. A claim
-/// that reads [`OTHER`] has the key `claim: other`, so the key [`OTHER`]
-/// names only failures past the key bound. Reading evidence requires a
-/// directory at `artifacts` and a regular file for the bundle.
-fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Error> {
-    present(artifacts, true).map_err(held)?;
+/// that reads [`OTHER`] has the key `claim: other`.
+fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence, Error> {
     let mut read = Vec::new();
-    let bundle = artifacts.join(KEPT[1]);
-    if present(&bundle, false).map_err(held)?
-        && let Some(opened) = opened_entry(&bundle)?
-    {
-        read.push((bundle, opened.identity()));
-    }
-    let stated = artifacts.join(KEPT[2]);
-    let claim = match artifact(&stated)? {
-        Some((claim, identity)) => {
-            read.push((stated, identity));
-            Some(claim)
-        }
-        None => None,
+    let bundle = OsStr::new(KEPT[1]);
+    let captured = match artifacts.regular(bundle).map_err(held)? {
+        true => artifacts.opened(bundle)?.map(|opened| opened.identity()),
+        false => None,
     };
-    let kept = present(&artifacts.join(KEPT[0]), false)
+    read.push((bundle.to_owned(), captured));
+    let stated = OsStr::new(KEPT[2]);
+    let (claim, identity) = artifact(artifacts, stated)?.unzip();
+    read.push((stated.to_owned(), identity));
+    let kept = artifacts
+        .regular(OsStr::new(KEPT[0]))
         .map_err(held)?
-        .then(|| artifacts.join(KEPT[0]));
+        .then(|| OsString::from(KEPT[0]));
+    if kept.is_none() {
+        read.push((OsString::from(KEPT[0]), None));
+    }
     let kind = |name: &str| {
         KINDS
             .iter()
             .position(|kind| name.starts_with(&format!("{kind}-")))
     };
     let mut written = Vec::new();
-    // A name is read as text to rank it and kept as it is for its path.
-    for name in names_host(artifacts).map_err(held)? {
+    for name in artifacts.names().map_err(held)? {
         let rank = {
             let text = name.to_string_lossy();
             if KEPT.contains(&&*text) {
@@ -281,13 +439,12 @@ fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Er
     };
     let input = kept.or(ending
         .filter(|_| claim.is_none())
-        .map(|(_, name)| artifacts.join(name)));
-    let names = written.iter().rev().map(|(_, name)| name.as_os_str());
+        .map(|(_, name)| name.clone()));
+    let names = written.iter().rev().map(|(_, name)| name.clone());
     Ok(Evidence {
         key,
         files: names
-            .chain([KEPT[1], KEPT[0], KEPT[2]].map(OsStr::new))
-            .map(|name| artifacts.join(name))
+            .chain([KEPT[1], KEPT[0], KEPT[2]].map(OsString::from))
             .collect(),
         input,
         claim,
@@ -298,7 +455,7 @@ fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Er
 
 /// Whether `artifacts` holds a failure's file: a claim, a kept input or a
 /// file libFuzzer wrote for an input that ended its process.
-pub(super) fn failing(artifacts: &Path) -> Result<bool, Error> {
+pub(super) fn failing(artifacts: &HeldDir) -> Result<bool, Error> {
     let found = evidence(artifacts, false, false)?;
     Ok(found.claim.is_some() || found.input.is_some())
 }
@@ -342,9 +499,15 @@ fn line(id: &str, record: &Value) -> String {
 }
 
 /// The IDs `findings.jsonl` under `base` lists.
-fn listed(base: &Path) -> Result<BTreeSet<String>, Error> {
-    let bytes = crate::store::read_host(&base.join("findings.jsonl"), LIST_BOUND)?;
-    Ok(String::from_utf8_lossy(&bytes.unwrap_or_default())
+fn listed(base: &HeldDir) -> Result<BTreeSet<String>, Error> {
+    let list = base.listed(&entry("findings.jsonl"));
+    let list = list.map_err(Unreadable::from)?;
+    list.as_ref().map_or(Ok(BTreeSet::new()), ids)
+}
+
+fn ids(list: &ListFile<'_>) -> Result<BTreeSet<String>, Error> {
+    let bytes = list.read(LIST_BOUND)?;
+    Ok(String::from_utf8_lossy(&bytes)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|line| line["id"].as_str().map(str::to_owned))
@@ -356,24 +519,30 @@ fn listed(base: &Path) -> Result<BTreeSet<String>, Error> {
 /// appends the line of each directory that has none, once `failures/` is
 /// synced as [`published`] syncs it, and gives each directory's key the
 /// count 1 in `keys` when it has none.
-pub(super) fn repaired(base: &Path, keys: &mut BTreeMap<String, u64>) -> Result<(), Error> {
-    let list = base.join("findings.jsonl");
-    crate::store::trim_host(&list, LIST_BOUND).map_err(held)?;
-    let listed = listed(base)?;
-    let failures = base.join("failures");
-    let entries = match names_host(&failures) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(held(error)),
+pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Result<(), Error> {
+    let file = entry("findings.jsonl");
+    let mut list = base.listed(&file).map_err(held)?;
+    let listed = match list.as_mut() {
+        Some(list) => {
+            list.trim(LIST_BOUND).map_err(held)?;
+            ids(list)?
+        }
+        None => BTreeSet::new(),
     };
-    for name in entries {
-        let name = name.to_string_lossy();
+    let Some(failures) = directory(base, OsStr::new("failures"))? else {
+        return Ok(());
+    };
+    for found in failures.names().map_err(held)? {
+        let name = found.to_string_lossy();
         if name.ends_with(".tmp") {
             continue;
         }
         let unread = || Error::Held(format!("failures/{name}/record.json is no record"));
-        let record = failures.join(&*name).join("record.json");
-        let record: Value = crate::store::read_host(&record, LIST_BOUND)?
+        let record = match failures.subdirectory(&found).map_err(Unreadable::from)? {
+            Some(stored) => stored.read(&entry("record.json"), LIST_BOUND)?,
+            None => None,
+        };
+        let record: Value = record
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or_else(unread)?;
         let key = record["key"].as_str().filter(|key| id(key) == *name);
@@ -381,9 +550,13 @@ pub(super) fn repaired(base: &Path, keys: &mut BTreeMap<String, u64>) -> Result<
             record["build"].is_string() && record["rerun"].is_string() && record["run"].is_u64();
         let key = key.filter(|_| whole).ok_or_else(unread)?.to_owned();
         if !listed.contains(&*name) {
-            crate::store::sync_parent(&failures.join(&*name)).map_err(held)?;
+            failures.sync().map_err(held)?;
             let line = line(&name, &record);
-            crate::store::append_host(&list, line.as_bytes()).map_err(held)?;
+            if list.is_none() {
+                list = Some(base.list(&file).map_err(held)?);
+            }
+            let appended = list.as_mut().map(|list| list.append(line.as_bytes()));
+            appended.transpose().map_err(held)?;
             printed(&line);
         }
         keys.entry(key).or_insert(1);
@@ -392,8 +565,11 @@ pub(super) fn repaired(base: &Path, keys: &mut BTreeMap<String, u64>) -> Result<
 }
 
 /// Whether `base` holds the stored first failure of `key`.
-pub(super) fn known(base: &Path, key: &str) -> Result<bool, Error> {
-    present(&base.join("failures").join(id(key)), true).map_err(held)
+pub(super) fn known(base: &HeldDir, key: &str) -> Result<bool, Error> {
+    let Some(failures) = directory(base, OsStr::new("failures"))? else {
+        return Ok(false);
+    };
+    Ok(directory(&failures, OsStr::new(&id(key)))?.is_some())
 }
 
 /// Whether `filed`, the control's failure under `base`, is a complete
@@ -402,61 +578,56 @@ pub(super) fn known(base: &Path, key: &str) -> Result<bool, Error> {
 /// masks, and the stored bundle alone records the rule the run violated.
 /// A caught control shows that a failure of the planted target reaches
 /// its line through intake.
-///
-/// # Errors
-///
-/// [`Error::Held`] for a directory whose status cannot be read for a
-/// cause other than its absence, and [`Error::Unreadable`] for a
-/// `findings.jsonl` under `base` that cannot be read.
-pub(super) fn caught(base: &Path, filed: &Filed) -> Result<bool, Error> {
+pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
     if !filed.key.starts_with("planted: complete violation") || filed.rerun != Some("reproduced") {
         return Ok(false);
     }
-    let id = id(&filed.key);
-    let stored = present(&base.join("failures").join(&id), true).map_err(held)?;
-    Ok(stored && listed(base)?.contains(&id))
+    Ok(known(base, &filed.key)? && listed(base)?.contains(&id(&filed.key)))
 }
 
 const ASIDE: &str = "corpus.intake";
 
 struct Aside {
-    corpus: PathBuf,
+    corpus: Arc<HeldDir>,
     name: OsString,
-    kept: PathBuf,
+    kept: Arc<HeldDir>,
     entry: OsString,
+    slot: HeldDir,
     length: u64,
     digest: Digest,
 }
 
 impl Aside {
     fn settled(&self, fresh: impl FnMut() -> OsString) -> Result<(), Error> {
-        let path = self.kept.join(&self.entry);
         let gone = || held(io::ErrorKind::NotFound.into());
-        let mut opened = opened_entry(&path)?.ok_or_else(gone)?;
+        let mut opened = self.slot.opened(&self.name)?.ok_or_else(gone)?;
         let bound = self.length.saturating_add(1);
         let unchanged = opened.len() == self.length
             && Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == self.digest;
         drop(opened);
-        if unchanged {
-            return crate::store::remove_host(&path).map_err(held);
-        }
-        given(&self.kept, &self.entry, &self.corpus, &self.name, fresh).map_err(held)
+        let left = if unchanged {
+            self.slot.unlink(&self.name)
+        } else {
+            given(&self.slot, &self.name, &self.corpus, &self.entry, fresh)
+        };
+        left.and_then(|()| self.kept.rmdir(&self.entry))
+            .map_err(held)
     }
 }
 
 const VACANT: usize = 1 << 16;
 
 fn given(
-    dir: &Path,
-    entry: &OsStr,
-    corpus: &Path,
+    slot: &HeldDir,
     name: &OsStr,
+    corpus: &HeldDir,
+    own: &OsStr,
     mut fresh: impl FnMut() -> OsString,
 ) -> io::Result<()> {
     let mut to = name.to_owned();
-    let mut own = Some(entry).filter(|own| *own != name);
+    let mut own = Some(own).filter(|own| *own != name);
     for _ in 0..VACANT {
-        match crate::store::moved_between(dir, entry, corpus, &to) {
+        match slot.moved_to(name, corpus, &to) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 to = own.take().map_or_else(&mut fresh, OsStr::to_owned);
             }
@@ -479,33 +650,83 @@ pub(super) struct Discards {
 }
 
 struct Hold<'a> {
-    dir: PathBuf,
+    base: &'a HeldDir,
+    /// `dir` caches the open handle to [`ASIDE`] under `base`.
+    dir: Option<Arc<HeldDir>>,
     session: u64,
     discards: &'a mut Discards,
 }
 
 impl<'a> Hold<'a> {
-    fn under(base: &Path, session: u64, discards: &'a mut Discards) -> Self {
+    fn under(base: &'a HeldDir, session: u64, discards: &'a mut Discards) -> Self {
         Self {
-            dir: base.join(ASIDE),
+            base,
+            dir: None,
             session,
             discards,
         }
     }
 
-    fn restored(&mut self, corpus: &Path) -> Result<(), Error> {
-        let entries = match names_host(&self.dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(held(error)),
+    /// `dir` creates [`ASIDE`] under `base` if absent.
+    fn dir(&mut self) -> Result<Arc<HeldDir>, Error> {
+        if let Some(dir) = &self.dir {
+            return Ok(Arc::clone(dir));
+        }
+        let dir = Arc::new(made(self.base, ASIDE)?);
+        self.dir = Some(Arc::clone(&dir));
+        Ok(dir)
+    }
+
+    fn restored(&mut self, corpus: &HeldDir) -> Result<(), Error> {
+        let Some(dir) = directory(self.base, OsStr::new(ASIDE))? else {
+            return Ok(());
         };
-        let Discards { aside, taken } = &mut *self.discards;
+        let entries = dir.names().map_err(held)?;
+        let aside = &self.discards.aside;
         let recorded = |entry: &OsString| aside.iter().any(|aside| aside.entry == *entry);
         for entry in entries.iter().filter(|entry| !recorded(entry)) {
-            let fresh = || fresh(self.session, taken);
-            given(&self.dir, entry, corpus, entry, fresh).map_err(held)?;
+            match dir.subdirectory(entry) {
+                Ok(Some(slot)) => {
+                    for name in slot.names().map_err(held)? {
+                        returned(&slot, &name, corpus)?;
+                    }
+                    dir.rmdir(entry).map_err(held)?;
+                }
+                Ok(None) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+                    returned(&dir, entry, corpus)?;
+                }
+                Err(error) => return Err(unopened(entry, error)),
+            }
         }
+        self.dir = Some(Arc::new(dir));
         Ok(())
+    }
+
+    fn slot(&mut self, dir: &HeldDir) -> Result<(OsString, HeldDir), Error> {
+        for _ in 0..VACANT {
+            let entry = fresh(self.session, &mut self.discards.taken);
+            let named = entry.to_str().and_then(Name::new);
+            let named = named.ok_or_else(|| held(io::ErrorKind::InvalidInput.into()))?;
+            match dir.make_dir(&named) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                made => return made.map(|slot| (entry, slot)).map_err(held),
+            }
+        }
+        Err(held(io::ErrorKind::AlreadyExists.into()))
+    }
+}
+
+fn returned(from: &HeldDir, name: &OsStr, corpus: &HeldDir) -> Result<(), Error> {
+    match from.moved_to(name, corpus, name) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let name = name.to_string_lossy();
+            Err(Error::Held(format!(
+                "{ASIDE} holds the entry {name} an interrupted discard left, and the corpus \
+                 holds an entry {name}; both stay"
+            )))
+        }
+        moved => moved.map_err(held),
     }
 }
 
@@ -514,78 +735,100 @@ impl<'a> Hold<'a> {
 /// order. A
 /// file of other bytes stays: it is another input's, or no failure's. A
 /// corpus file a running worker removed meanwhile and an absent corpus
-/// directory are passed over; a corpus that is no directory or cannot be
-/// listed, a corpus entry that cannot be read, or an `artifacts` that is
-/// no directory any more holds the intake before it removes an artifact
-/// file.
+/// directory: `discarded` skips those entries.
 fn discarded(
-    base: &Path,
-    artifacts: &Path,
-    owned: &[(PathBuf, Option<Identity>)],
+    base: &HeldDir,
+    failure: &Failure<'_>,
+    owned: &[(OsString, Option<Identity>)],
     bytes: Option<&[u8]>,
     hold: &mut Hold<'_>,
 ) -> Result<(), Error> {
-    present(artifacts, true).map_err(held)?;
-    let corpora = ["corpus", "corpus.new"].map(|corpus| base.join(corpus));
-    if present(&corpora[0], true).map_err(held)? {
-        hold.restored(&corpora[0])?;
+    failure.standing()?;
+    let corpus = directory(base, OsStr::new("corpus"))?.map(Arc::new);
+    if let Some(corpus) = &corpus {
+        hold.restored(corpus)?;
     }
-    for (corpus, bytes) in corpora.iter().filter_map(|corpus| Some((corpus, bytes?))) {
-        if !present(corpus, true).map_err(held)? {
-            continue;
-        }
-        let mut entries = names_host(corpus).map_err(held)?;
-        entries.sort_unstable();
-        for name in &entries {
-            taken(corpus, name, bytes, hold)?;
+    if let Some(bytes) = bytes {
+        let merged = directory(base, OsStr::new("corpus.new"))?.map(Arc::new);
+        for corpus in [corpus, merged].into_iter().flatten() {
+            let mut entries = corpus.names().map_err(held)?;
+            entries.sort_unstable();
+            for name in &entries {
+                taken(&corpus, name, bytes, hold)?;
+            }
         }
     }
-    present(artifacts, true).map_err(held)?;
-    owned
-        .iter()
-        .try_for_each(|(file, read)| removed(file, *read))
+    failure.standing()?;
+    let mut unlinked = Vec::new();
+    for (file, read) in owned {
+        unlinked.extend(removed(&failure.artifacts, file, *read, &unlinked)?);
+    }
+    Ok(())
 }
 
-fn removed(file: &Path, read: Option<Identity>) -> Result<(), Error> {
+fn removed(
+    artifacts: &HeldDir,
+    file: &OsStr,
+    read: Option<Identity>,
+    unlinked: &[Identity],
+) -> Result<Option<Identity>, Error> {
     let Some(read) = read else {
-        return Ok(());
+        return Ok(None);
     };
-    let standing = opened_entry(file).map_err(|error| {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        Error::Held(format!("the worker file {name}: {error}"))
-    })?;
-    if standing.map(|opened| opened.identity()) != Some(read) {
-        return Ok(());
+    let standing = artifacts
+        .opened(file)
+        .map_err(|error| unread(file, &error))?;
+    let Some(standing) = standing.map(|opened| opened.identity()) else {
+        return Ok(None);
+    };
+    // Unlinking a hard link updates the shared inode's status-change time,
+    // so the comparison permits a status-change time mismatch when this
+    // pass has unlinked another link to the same inode.
+    let sibling = unlinked.iter().any(|gone| gone.relinked(&read));
+    if standing != read && !(sibling && standing.relinked(&read)) {
+        return Ok(None);
     }
-    crate::store::remove_host(file).map_err(held)
+    artifacts.unlink(file).map_err(held)?;
+    Ok(Some(read))
 }
 
-fn taken(corpus: &Path, name: &OsStr, bytes: &[u8], hold: &mut Hold<'_>) -> Result<(), Error> {
+fn taken(
+    corpus: &Arc<HeldDir>,
+    name: &OsStr,
+    bytes: &[u8],
+    hold: &mut Hold<'_>,
+) -> Result<(), Error> {
     let length = bytes.len() as u64;
-    let sized = opened_entry(&corpus.join(name))?.is_some_and(|opened| opened.len() == length);
+    let sized = corpus
+        .opened(name)?
+        .is_some_and(|opened| opened.len() == length);
     if !sized {
         return Ok(());
     }
-    crate::store::create_dirs(&hold.dir).map_err(held)?;
-    let entry = fresh(hold.session, &mut hold.discards.taken);
-    match crate::store::moved_between(corpus, name, &hold.dir, &entry) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+    let dir = hold.dir()?;
+    let (entry, slot) = hold.slot(&dir)?;
+    match corpus.moved_to(name, &slot, name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return dir.rmdir(&entry).map_err(held);
+        }
         moving => moving.map_err(held)?,
     }
-    let compared = same(&hold.dir.join(&entry), Some(bytes));
+    let compared = same(&slot, name, Some(bytes));
     if matches!(compared, Ok(true)) {
         hold.discards.aside.push(Aside {
-            corpus: corpus.to_owned(),
+            corpus: Arc::clone(corpus),
             name: name.to_owned(),
-            kept: hold.dir.clone(),
+            kept: dir,
             entry,
+            slot,
             length,
             digest: Digest::of(bytes),
         });
         return Ok(());
     }
     let vacant = || fresh(hold.session, &mut hold.discards.taken);
-    match (compared, given(&hold.dir, &entry, corpus, name, vacant)) {
+    let back = given(&slot, name, corpus, &entry, vacant).and_then(|()| dir.rmdir(&entry));
+    match (compared, back) {
         (Ok(_), back) => back.map_err(held),
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(back)) => Err(Error::Held(format!(
@@ -598,34 +841,31 @@ fn taken(corpus: &Path, name: &OsStr, bytes: &[u8], hold: &mut Hold<'_>) -> Resu
 /// [`Evidence::files`] order: its kept files, its input, and each file of
 /// `artifacts` whose contents equal `bytes`.
 fn owned(
-    artifacts: &Path,
+    artifacts: &HeldDir,
     found: &Evidence,
     bytes: Option<&[u8]>,
-) -> Result<Vec<(PathBuf, Option<Identity>)>, Error> {
-    present(artifacts, true).map_err(held)?;
+) -> Result<Vec<(OsString, Option<Identity>)>, Error> {
     let mut owned = Vec::new();
     for file in &found.files {
-        if KEPT.iter().any(|kept| file.ends_with(kept)) || found.input.as_ref() == Some(file) {
+        let kept = KEPT.iter().any(|kept| file.as_os_str() == OsStr::new(kept));
+        if kept || found.input.as_ref() == Some(file) {
             owned.push((file.clone(), None));
-        } else if let Some(identity) = matched(file, bytes)? {
+        } else if let Some(identity) = matched(artifacts, file, bytes)? {
             owned.push((file.clone(), Some(identity)));
         }
     }
     Ok(owned)
 }
 
-/// `same` returns `Ok(true)` when the entry at `path` itself is a regular
-/// file whose contents equal `bytes`, and `Ok(false)` for no `bytes`, an
-/// open that finds no entry, or a file whose contents differ from `bytes`.
-fn same(path: &Path, bytes: Option<&[u8]>) -> Result<bool, Error> {
-    Ok(matched(path, bytes)?.is_some())
+fn same(dir: &HeldDir, name: &OsStr, bytes: Option<&[u8]>) -> Result<bool, Error> {
+    Ok(matched(dir, name, bytes)?.is_some())
 }
 
-fn matched(path: &Path, bytes: Option<&[u8]>) -> Result<Option<Identity>, Error> {
+fn matched(dir: &HeldDir, name: &OsStr, bytes: Option<&[u8]>) -> Result<Option<Identity>, Error> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    let Some(mut opened) = opened_entry(path)? else {
+    let Some(mut opened) = dir.opened(name)? else {
         return Ok(None);
     };
     if opened.len() != bytes.len() as u64 {
@@ -641,17 +881,30 @@ fn matched(path: &Path, bytes: Option<&[u8]>) -> Result<Option<Identity>, Error>
 /// later step fails, and the `Result` holds the line on success.
 /// The sync precedes the append, so
 /// any line that survives a power loss names a durable directory entry.
-fn published(base: &Path, key: &str, record: &Value) -> (bool, Result<String, Error>) {
+fn published(
+    base: &HeldDir,
+    staged: &HeldDir,
+    key: &str,
+    record: &Value,
+) -> (bool, Result<String, Error>) {
     let id = id(key);
-    let failures = base.join("failures");
-    let directory = failures.join(&id);
-    let renamed = rename_host(&failures.join(format!("{id}.tmp")), &directory)
-        .and_then(|()| crate::store::sync_parent(&directory));
-    if let Err(error) = renamed {
-        return (false, Err(held(error)));
+    let renamed = || {
+        let failures = entered(base, OsStr::new("failures"))?;
+        failures
+            .moved(&entry(&format!("{id}.tmp")), &entry(&id))
+            .map_err(held)?;
+        if !failures.holds(OsStr::new(&id), staged).map_err(held)? {
+            return Err(Error::Held(format!(
+                "failures/{id} gives another entry than the directory intake staged"
+            )));
+        }
+        failures.sync().map_err(held)
+    };
+    if let Err(error) = renamed() {
+        return (false, Err(error));
     }
     let line = line(&id, record);
-    let appended = crate::store::list_host(&base.join("findings.jsonl")).and_then(|mut list| {
+    let appended = base.list(&entry("findings.jsonl")).and_then(|mut list| {
         list.trim(LIST_BOUND)
             .and_then(|()| list.append(line.as_bytes()))
     });
@@ -662,6 +915,17 @@ struct First<'a> {
     key: &'a str,
     claimed: bool,
     bundle: Option<Digest>,
+}
+
+/// A key's staged directory and the names that reach it.
+struct Stage<'a> {
+    base: &'a HeldDir,
+    /// `ID.tmp`, the directory's name under the base's `failures/`.
+    name: &'a str,
+    dir: &'a HeldDir,
+    /// `base.path/failures/ID.tmp`, the path to the directory held by
+    /// `dir`.
+    at: &'a Path,
 }
 
 /// An intake's entry in [`super::Filing::storing`]. Its drop takes the
@@ -716,19 +980,18 @@ impl Filing {
     /// fill the remaining slots.
     fn admitted(
         &mut self,
-        base: &Path,
+        base: &Base<'_>,
         rooted: bool,
         key: &str,
         fault: &mut Option<Error>,
     ) -> Result<Admitted, Error> {
-        let entry = |key: &str| (base.to_owned(), key.to_owned());
+        let entry = |key: &str| (base.path.to_owned(), key.to_owned());
         let keys = &self.record.keys;
         let counted = keys.keys().filter(|keyed| *keyed != OTHER).count();
-        let staging = self
-            .storing
-            .iter()
-            .filter(|(at, staged)| at == base && staged != OTHER && !keys.contains_key(staged));
-        let stored = self.storing.contains(&entry(key)) || known(base, key)?;
+        let staging = self.storing.iter().filter(|(at, staged)| {
+            at == base.path && staged != OTHER && !keys.contains_key(staged)
+        });
+        let stored = self.storing.contains(&entry(key)) || known(base.dir, key)?;
         let bounded = rooted && !stored;
         if bounded && counted < KEYS && counted.saturating_add(staging.count()) >= KEYS {
             return Ok(Admitted::Staged);
@@ -738,7 +1001,14 @@ impl Filing {
         } else {
             key
         };
-        if known(base, key)? {
+        if known(base.dir, key)? {
+            if self.refused.contains(&entry(key)) {
+                return Err(Error::Held(format!(
+                    "this run's publication of failures/{} was refused, and the entry at that \
+                     name is another than the directory it staged",
+                    id(key)
+                )));
+            }
             return Ok(Admitted::Known(key.to_owned()));
         }
         if self.storing.contains(&entry(key)) {
@@ -779,24 +1049,26 @@ impl Session<'_> {
     /// under [`OTHER`] is counted with its files in place.
     pub(super) fn intake(
         &self,
-        base: &Path,
+        base: &Base<'_>,
         origin: &Origin<'_>,
         failure: &Failure<'_>,
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Filed, Error> {
-        let mut found = evidence(failure.artifacts, failure.killed, failure.memory)?;
+        let mut found = evidence(&failure.artifacts, failure.killed, failure.memory)?;
         if let Some(input) = found.input.clone() {
             let vanished = || held(io::ErrorKind::NotFound.into());
-            let (bytes, identity) = artifact(&input)?.ok_or_else(vanished)?;
+            let (bytes, identity) = artifact(&failure.artifacts, &input)?.ok_or_else(vanished)?;
             found.bytes = Some(bytes);
-            found.read.push((input, identity));
+            found.capture(&input, Some(identity));
         }
-        let (owned, mut fault) = match owned(failure.artifacts, &found, found.bytes.as_deref()) {
+        found.standing(&failure.artifacts)?;
+        let compared = owned(&failure.artifacts, &found, found.bytes.as_deref());
+        let (owned, mut fault) = match compared {
             Ok(owned) => (owned, None),
             Err(error) => (Vec::new(), Some(error)),
         };
-        let rooted = base == self.plan.root;
-        let entry = |key: &str| (base.to_owned(), key.to_owned());
+        let rooted = base.path == self.plan.root;
+        let entry = |key: &str| (base.path.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on
         // every path out of this function the guard is dropped first and
         // the drop of `reserved` can take the lock.
@@ -828,14 +1100,21 @@ impl Session<'_> {
             None
         } else {
             drop(filing);
-            let (rerun, record) = self.staged(base, origin, failure, &mut found, &key, pen)?;
+            let (rerun, record, staged) =
+                self.staged(base, origin, failure, &mut found, &key, pen)?;
             filing = self.filing.lock().expect("no thread panics holding it");
             // The record lock covers the reservation's release on both
             // publication success and failure, so the next admission sees
             // the release.
-            let (synced, published) = published(base, &key, &record);
+            let (synced, published) = published(base.dir, &staged, &key, &record);
             if let Some(reserved) = reserved.as_mut() {
                 reserved.release(&mut filing);
+            }
+            let stands = synced || standing_under(base.dir, "failures", &id(&key), &staged).is_ok();
+            if stands {
+                filing.refused.remove(&entry(&key));
+            } else {
+                filing.refused.insert(entry(&key));
             }
             let line = match published {
                 Ok(line) => line,
@@ -859,12 +1138,12 @@ impl Session<'_> {
             // For a repeat missing from `keys`, syncing `failures/` makes
             // the directory entry durable.
             if repeat && !keys.contains_key(&key) {
-                let directory = base.join("failures").join(id(&key));
-                crate::store::sync_parent(&directory).map_err(held)?;
+                let failures = entered(base.dir, OsStr::new("failures"))?;
+                failures.sync().map_err(held)?;
             }
             let count = keys.entry(key.clone()).or_insert(1);
             *count = if repeat { count.saturating_add(1) } else { 1 };
-            store(base, &filing.record).map_err(held)?;
+            store(base.dir, &filing.record).map_err(held)?;
         }
         drop(filing);
         drop(reserved);
@@ -874,17 +1153,16 @@ impl Session<'_> {
         if !(repeat && key == OTHER) {
             let discarding = self.discarding.lock();
             let mut discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut hold = Hold::under(base, self.number, &mut discarding);
-            let read = |file: &PathBuf| found.read.iter().rev().find(|(path, _)| path == file);
+            let mut hold = Hold::under(base.dir, self.number, &mut discarding);
             let owned: Vec<_> = owned
                 .into_iter()
                 .map(|(file, copy)| {
-                    let identity = copy.or(read(&file).map(|(_, identity)| *identity));
+                    let identity = copy.or(found.captured(&file));
                     (file, identity)
                 })
                 .collect();
             let input = found.bytes.as_deref();
-            discarded(base, failure.artifacts, &owned, input, &mut hold)?;
+            discarded(base.dir, failure, &owned, input, &mut hold)?;
         }
         // With a pen and an input, a stop alone leaves a rerun `not run`.
         let cut = rerun == Some("not run") && pen.is_some() && found.input.is_some();
@@ -908,35 +1186,31 @@ impl Session<'_> {
 
     /// Stages the first failure of `key` in `failures/ID.tmp`: its
     /// evidence, its rerun in `pen` and `record.json`. Returns the
-    /// rerun's result and the record [`published`] takes.
+    /// rerun's result, the record [`published`] takes and the staged
+    /// directory.
     fn staged(
         &self,
-        base: &Path,
+        base: &Base<'_>,
         origin: &Origin<'_>,
         failure: &Failure<'_>,
         found: &mut Evidence,
         key: &str,
         pen: Option<(&Arc<Pen>, &Slot)>,
-    ) -> Result<(&'static str, Value), Error> {
+    ) -> Result<(&'static str, Value, HeldDir), Error> {
         let id = id(key);
-        let (staged, directory) = (
-            base.join("failures").join(format!("{id}.tmp")),
-            base.join("failures").join(&id),
+        let stage = entry(&format!("{id}.tmp"));
+        let (at, directory) = (
+            base.path.join("failures").join(stage.as_str()),
+            base.path.join("failures").join(&id),
         );
-        remove_tree(&staged)
-            .and_then(|()| crate::store::create_dirs(&staged.join("rerun")))
+        let bundle = found.bundle(&failure.artifacts)?;
+        found.standing(&failure.artifacts)?;
+        let failures = made(base.dir, "failures")?;
+        let staged = failures
+            .remove_tree(&stage)
+            .and_then(|()| failures.make_dir(&stage))
             .map_err(held)?;
-        let kept = failure.artifacts.join(KEPT[1]);
-        let bundle = match artifact(&kept)? {
-            Some((bundle, identity)) => {
-                found.read.push((kept, identity));
-                Some(bundle)
-            }
-            None => {
-                found.read.retain(|(path, _)| *path != kept);
-                None
-            }
-        };
+        staged.make_dir(&entry("rerun")).map_err(held)?;
         let claim = found.claim.take();
         for (bytes, name) in [
             (found.bytes.as_deref(), "input"),
@@ -944,7 +1218,7 @@ impl Session<'_> {
             (claim.as_deref(), "claim"),
         ] {
             if let Some(bytes) = bytes {
-                replace_host(&staged.join(name), bytes).map_err(held)?;
+                staged.replace(&entry(name), bytes).map_err(held)?;
             }
         }
         let first = First {
@@ -954,7 +1228,17 @@ impl Session<'_> {
         };
         drop((bundle, claim));
         let rerun = match pen.filter(|_| found.input.is_some()) {
-            Some((pen, slot)) => self.rerun(failure.target, &staged, &first, pen, slot)?,
+            Some((pen, slot)) => {
+                let stage = Stage {
+                    base: base.dir,
+                    name: stage.as_str(),
+                    dir: &staged,
+                    at: &at,
+                };
+                let rerun = self.rerun(failure.target, &stage, &first, pen, slot)?;
+                staged.sync_filesystem().map_err(held)?;
+                rerun
+            }
             None => "not run",
         };
         let mut record = json!({
@@ -977,13 +1261,11 @@ impl Session<'_> {
             record["untracked"] = json!(build.untracked);
         }
         let bytes = serde_json::to_vec(&record).expect("the record encodes");
-        replace_host(
-            &staged.join("stderr.tail"),
-            &tail(failure.log).unwrap_or_default(),
-        )
-        .and_then(|()| replace_host(&staged.join("record.json"), &bytes))
-        .map_err(held)?;
-        Ok((rerun, record))
+        staged
+            .replace(&entry("stderr.tail"), &failure.tail())
+            .and_then(|()| staged.replace(&entry("record.json"), &bytes))
+            .map_err(held)?;
+        Ok((rerun, record, staged))
     }
 
     /// Runs the staged input again, alone, in a fresh process in `pen`
@@ -1000,33 +1282,35 @@ impl Session<'_> {
     fn rerun(
         &self,
         target: &str,
-        staged: &Path,
+        stage: &Stage<'_>,
         first: &First<'_>,
         pen: &Arc<Pen>,
         slot: &Slot,
     ) -> Result<&'static str, Error> {
-        let artifacts = staged.join("rerun");
+        let (staged, at) = (stage.dir, stage.at);
         let job = Job {
-            arguments: form(target, &artifacts, [staged.join("input").into()]),
-            log: staged.join("rerun.stderr"),
+            arguments: form(target, &at.join("rerun"), [at.join("input").into()]),
+            log: at.join("rerun.stderr"),
+            beside: staged,
             limit: Instant::now() + RERUN,
         };
         let Some(ended) = self.waited(pen, &job, slot)?.filter(|ended| !ended.stopped) else {
             return Ok("not run");
         };
+        standing_under(stage.base, "failures", stage.name, staged)?;
         if !ended.failed() {
             return Ok("unreproduced");
         }
-        let Evidence { key, claim, .. } =
-            evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
-        let unclaimed = claim.is_none();
-        drop(claim);
-        if !first.claimed || key != first.key {
+        let artifacts = entered(staged, OsStr::new("rerun"))?;
+        let mut again = evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
+        let unclaimed = again.claim.take().is_none();
+        if !first.claimed || again.key != first.key {
             let reproduced = !first.claimed && unclaimed;
             return Ok(if reproduced { "reproduced" } else { "diverged" });
         }
-        let again = artifact(&artifacts.join(KEPT[1]))?.map(|(bytes, _)| semantic(&bytes));
-        let same = match (first.bundle, again) {
+        let second = again.bundle(&artifacts)?.map(|bytes| semantic(&bytes));
+        again.standing(&artifacts)?;
+        let same = match (first.bundle, second) {
             (Some(first), Some(second)) => first == second,
             _ => true,
         };
@@ -1048,40 +1332,32 @@ impl Session<'_> {
         let Some(last) = last else {
             return Ok(());
         };
-        let runs = self.plan.root.join("runs");
-        let run = runs.join(last.run.to_string());
-        if !(present(&runs, true).map_err(held)? && present(&run, true).map_err(held)?) {
+        let Some(run) = self.run_dir(last.run)? else {
             return Ok(());
-        }
-        let entries = crate::store::subdirectories(&run).map_err(held)?;
+        };
         let same = last.build == self.worker.build;
         let origin = Origin {
             run: last.run,
             build: &last.build,
             provenance: same.then_some(&self.worker.provenance),
         };
-        // Checking each entry's own file type confines the intake to
-        // the directories that are direct children of `run`.
         let mut directories = Vec::new();
-        for name in entries {
-            let name = name.to_string_lossy();
-            let worker = name
+        for name in run.names().map_err(held)? {
+            let text = name.to_string_lossy();
+            let worker = text
                 .strip_prefix('w')
                 .is_some_and(|number| number.parse::<u64>().is_ok());
-            if worker || name == "merge" {
-                directories.push(run.join(&*name));
+            let known = (worker || text == "merge").then(|| Name::new(&text));
+            let Some(known) = known.flatten() else {
+                continue;
+            };
+            if let Found::Directory(_) = run.found(&known).map_err(held)? {
+                directories.push(name);
             }
         }
         directories.sort();
-        for artifacts in directories {
-            let failure = Failure {
-                target: "campaign",
-                artifacts: &artifacts,
-                log: &artifacts.with_extension("stderr"),
-                arguments: &[],
-                killed: false,
-                memory: false,
-            };
+        for name in directories {
+            let failure = Failure::new("campaign", &[], &run, &name)?;
             self.drained(&origin, &failure, pen.filter(|_| same))?;
         }
         Ok(())
@@ -1098,8 +1374,8 @@ impl Session<'_> {
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Option<Filed>, Error> {
         let mut first = None;
-        while failing(failure.artifacts)? {
-            let filed = self.intake(&self.plan.root, origin, failure, pen)?;
+        while failing(&failure.artifacts)? {
+            let filed = self.intake(&self.base(), origin, failure, pen)?;
             let left = filed.key == OTHER && filed.rerun.is_none();
             first.get_or_insert(filed);
             if left {
@@ -1107,6 +1383,38 @@ impl Session<'_> {
             }
         }
         Ok(first)
+    }
+
+    pub(super) fn base(&self) -> Base<'_> {
+        Base {
+            dir: self.root,
+            path: &self.plan.root,
+        }
+    }
+
+    /// # Errors
+    ///
+    /// As [`directory`].
+    fn run_dir(&self, number: u64) -> Result<Option<HeldDir>, Error> {
+        let Some(runs) = directory(self.root, OsStr::new("runs"))? else {
+            return Ok(None);
+        };
+        directory(&runs, OsStr::new(&number.to_string()))
+    }
+
+    pub(super) fn held_run(&self) -> Result<HeldDir, Error> {
+        let run = self.run_dir(self.number)?;
+        run.ok_or_else(|| Error::Held(format!("runs/{} is absent", self.number)))
+    }
+
+    /// `standing_run` checks whether the root's `runs/N` entry names the
+    /// directory held by `run`.
+    ///
+    /// # Errors
+    ///
+    /// As [`standing_under`].
+    pub(super) fn standing_run(&self, run: &HeldDir) -> Result<(), Error> {
+        standing_under(self.root, "runs", &self.number.to_string(), run)
     }
 }
 
