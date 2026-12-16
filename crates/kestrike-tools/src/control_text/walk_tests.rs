@@ -423,3 +423,73 @@ fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
     let read = walk(first(), &["leaf"], &mut Declared::default());
     assert_eq!(read.unwrap(), [spelled]);
 }
+
+/// `cfg(any())` and `cfg(false)` evaluate to false in every build. The placed walk skips a module
+/// under either, as an outer attribute or as an inner attribute at the head of its text. The
+/// same words in a comment or a literal, and a `cfg` that some build satisfies, keep the module.
+#[test]
+fn a_placed_walk_skips_a_module_that_cfg_disables_in_every_build() {
+    let test = "#[test]\nfn t() {}\n";
+    let root = concat!(
+        "mod off;\nmod falsy;\nmod live;\nmod noted;\nmod quoted;\n",
+        "#[cfg(false)]\nmod gated {\n    #[test]\n    fn t() {}\n}\n",
+        "mod inline {\n    #![cfg(any())]\n    #[test]\n    fn t() {}\n}\n",
+        "#[cfg(not(any()))]\nmod kept {\n    #[test]\n    fn t() {}\n}\n",
+    );
+    let off = "//! Docs.\n#![allow(dead_code)]\n#![cfg(any())]\nmod child;\n#[test]\nfn t() {}\n";
+    let noted = format!("// #![cfg(any())]\n/* #![cfg(false)] */\n{test}");
+    let quoted =
+        format!("#![doc = \"#![cfg(any())]\"]\nconst TEXT: &str = \"#![cfg(false)]\";\n{test}");
+    let dead = format!("#!/usr/bin/env run\n#![cfg(any())]\n{test}");
+    let mut files = vec![("crates/k/tests/dead.rs".to_owned(), dead.as_str())];
+    for (directory, name) in [("tests", "probe.rs"), ("src", "lib.rs")] {
+        for (file, text) in [
+            (name, root),
+            ("off.rs", off),
+            ("off/child.rs", test),
+            ("falsy.rs", "#![cfg( false )]\n#[test]\nfn t() {}\n"),
+            ("live.rs", "#![cfg(test)]\n#[test]\nfn t() {}\n"),
+            ("noted.rs", &noted),
+            ("quoted.rs", &quoted),
+        ] {
+            files.push((format!("crates/k/{directory}/{file}"), text));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (&**file, *text)).collect();
+    let top = planted("walk-disabled", &files);
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    let disabled = [
+        "off::t",
+        "off::child::t",
+        "falsy::t",
+        "gated::t",
+        "inline::t",
+    ];
+    let enabled = ["live::t", "noted::t", "quoted::t", "kept::t"];
+    for start in [Start::Target("probe"), Start::Library] {
+        for id in disabled {
+            let scopes = scopes_from(&top.0, id, k, start, &mut Declared::default());
+            assert!(scopes.unwrap().is_empty(), "{start:?} {id}");
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(!declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert_eq!(text, "", "{start:?} {id}");
+        }
+        for id in enabled {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(declared, "{start:?} {id}");
+        }
+    }
+    let dead = Start::Target("dead");
+    assert!(!reader.declares_test_from("t", k, dead).unwrap());
+    for id in disabled.into_iter().chain(enabled) {
+        assert!(reader.declares_test(id, k).unwrap(), "{id}");
+    }
+    let tests = top.0.join("crates/k/tests");
+    let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
+    for (module, scopes) in [("gated", 1), ("inline", 1), ("off", 1), ("falsy", 1)] {
+        let listed = listing_walk(first(), &[module], &mut Declared::default());
+        assert_eq!(listed.unwrap().len(), scopes, "{module}");
+    }
+}

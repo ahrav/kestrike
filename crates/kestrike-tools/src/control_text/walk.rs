@@ -41,7 +41,8 @@ pub(super) enum Walk {
     /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
     Listing,
     /// A placed walk follows a module declared at its scope's outer depth alone and reads a
-    /// file strictly. It serves a test that a list places in one target.
+    /// file strictly. For a test listed in one target, the walk skips modules and scope texts
+    /// that `cfg(any())` or `cfg(false)` disables in every build.
     Placed,
 }
 
@@ -325,7 +326,7 @@ struct Scanned {
 pub(crate) struct Declared(HashMap<String, Scanned>);
 
 impl Declared {
-    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Rc<[Child]> {
+    fn scanned(&mut self, body: &str) -> &mut Scanned {
         if !self.0.contains_key(body) {
             let scanned = Scanned {
                 scan: Scan::new(body),
@@ -333,7 +334,18 @@ impl Declared {
             };
             self.0.insert(body.to_owned(), scanned);
         }
-        let scanned = self.0.get_mut(body).expect("the text was just inserted");
+        self.0.get_mut(body).expect("the text was just inserted")
+    }
+
+    /// Whether an inner attribute at the head of the scope text `body` disables the scope in
+    /// every build. Every disabling attribute contains the substring `cfg`, so `disabled` checks
+    /// for that substring before consulting the scan.
+    fn disabled(&mut self, body: &str) -> bool {
+        body.contains("cfg") && self.scanned(body).scan.disabled()
+    }
+
+    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Rc<[Child]> {
+        let scanned = self.scanned(body);
         let key = (name.to_owned(), walk);
         if let Some(children) = scanned.names.get(&key) {
             return Rc::clone(children);
@@ -436,6 +448,9 @@ fn walked(
                     format!("module path reaches the depth limit of {DEPTH_LIMIT}"),
                 ),
             ));
+        }
+        if walk == Walk::Placed && declared.disabled(&body) {
+            continue;
         }
         let Some((&name, rest)) = names.split_first() else {
             found.push(body);

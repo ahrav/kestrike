@@ -30,6 +30,12 @@ static NEVER: LazyLock<Regex> = LazyLock::new(|| {
         r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*any{SPACE}*\({SPACE}*\){SPACE}*\){SPACE}*\]"
     ))
 });
+static DISABLED: LazyLock<Regex> = LazyLock::new(|| {
+    let never = format!(r"(?:any{SPACE}*\({SPACE}*\)|false)");
+    compiled(&format!(
+        r"#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\({SPACE}*{never}{SPACE}*\){SPACE}*\]"
+    ))
+});
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r##"#\[{SPACE}*path{SPACE}*={SPACE}*(r#*)?"([^"]+)"#*{SPACE}*\]"##
@@ -46,6 +52,44 @@ pub(super) enum Declaration<'a> {
 
 pub(super) fn spaces(c: char) -> bool {
     text::is_space(c as u32)
+}
+
+/// Whether `attributes`, the masked code of an item's outer attributes or of a scope's inner
+/// attributes, holds `cfg(any())` or `cfg(false)`, which disable the item in every build.
+pub(super) fn disabled(attributes: &str) -> bool {
+    DISABLED.is_match(attributes)
+}
+
+/// The inner attributes at the head of `code`, a scope text's masked code: each `#![...]` up to
+/// its matching `]`, after any leading shebang.
+fn inner_attributes(code: &str) -> &str {
+    let opens = |rest: &str| rest.trim_start_matches(spaces).starts_with('[');
+    let head = match code.strip_prefix("#!") {
+        Some(rest) if !opens(rest) => rest.split_once('\n').map_or("", |(_, below)| below),
+        _ => code,
+    };
+    let mut rest = head;
+    loop {
+        let inner = rest.trim_start_matches(spaces).strip_prefix('#');
+        let inner = inner.and_then(|at| at.trim_start_matches(spaces).strip_prefix('!'));
+        let Some(inner) = inner.filter(|at| opens(at)) else {
+            break;
+        };
+        let mut depth = 0_usize;
+        let closed = inner.bytes().position(|byte| {
+            match byte {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => return false,
+            }
+            depth == 0
+        });
+        let Some(close) = closed else {
+            break;
+        };
+        rest = &inner[close + 1..];
+    }
+    &head[..head.len() - rest.len()]
 }
 
 /// A masked byte and its source byte have the same offset. A literal space in a name
@@ -183,10 +227,16 @@ impl Scan {
             groups,
         }
     }
+
+    /// Whether an inner attribute at the text's head disables the scope in every build.
+    pub(super) fn disabled(&self) -> bool {
+        disabled(inner_attributes(&self.code))
+    }
 }
 
 /// `scan` is the [`Scan`] of `source`. For [`Walk::Placed`], only declarations at the text's
-/// outer depth contribute modules to the scope. Rust decodes the escapes of a cooked `#[path]`
+/// outer depth contribute modules to the scope, and a declaration whose attributes are
+/// [`disabled`] contributes none. Rust decodes the escapes of a cooked `#[path]`
 /// literal, so on a strict walk a cooked literal that holds a backslash is
 /// [`Declaration::Unknown`]; a raw literal names its file byte for byte.
 pub(super) fn declarations<'a>(
@@ -221,7 +271,8 @@ pub(super) fn declarations<'a>(
         let attrs = c.get(1).expect("the header captures its attributes");
         if enclosing(header.start()).is_some_and(|r| r.start < header.start())
             || NEVER.is_match(attrs.as_str())
-            || walk == Walk::Placed && !outermost(groups, header.start())
+            || walk == Walk::Placed
+                && (disabled(attrs.as_str()) || !outermost(groups, header.start()))
         {
             continue;
         }
