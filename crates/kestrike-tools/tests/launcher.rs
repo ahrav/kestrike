@@ -3569,3 +3569,46 @@ fn a_record_read_short_of_its_end_builds_nothing() {
                  names\n";
     refused_unbuilt(&tree, "a last field with no NUL", &output, names, "");
 }
+
+#[test]
+fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
+    let planted = "refuse() { echo ran >> '@MARKS@'; }\nreadonly -f refuse\n";
+    let rows = [
+        ("a readonly refuse", planted.to_owned()),
+        (
+            "a readonly refuse under errexit",
+            format!("set -e\n{planted}"),
+        ),
+        (
+            "a readonly refuse beside a readonly launch",
+            format!("{planted}launch() {{ echo ran >> '@MARKS@'; }}\nreadonly -f launch\n"),
+        ),
+    ];
+    for (row, startup) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let marks = tree.at("marks").display().to_string();
+        fs::write(tree.at("startup.sh"), startup.replace("@MARKS@", &marks))
+            .expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("BASH_ENV", file.as_str())],
+            &["scan-weakened-tests"],
+        );
+        assert_eq!(output.status.code(), Some(126), "{row}: {output:?}");
+        let lines: Vec<&str> = text(&output.stderr).lines().collect();
+        assert!(
+            lines.len() == 2
+                && lines[0].ends_with("refuse: readonly function")
+                && lines[1]
+                    == "tool.sh: no build outside a clean shell: the caller's shell holds a readonly \
+                        function named refuse",
+            "{row}: bash's line for the definition, then the launcher's: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        assert_eq!(tree.take_log(), Vec::<String>::new(), "{row}");
+        assert!(!tree.at("marks").exists(), "{row}: a planted function ran");
+    }
+}

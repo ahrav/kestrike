@@ -15,9 +15,17 @@ if [[ ${1-} == --build ]]; then
   [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] || { saved=$2 && \exec 2>&"$saved"; }
 fi
 
+# A caller's readonly function named `refuse` blocks this definition, so the `||` branch reports that readonly
+# function and exits with status 126. Even with `errexit` set, bash runs the `||` branch when the definition
+# fails.
 function refuse {
   printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || true
   [[ ${2-} != --build ]] || printf no-clean-shell || true
+  \exit 126
+} || {
+  printf 'tool.sh: no build outside a clean shell: %s\n' "the caller's shell holds a readonly function named refuse" \
+    >&2 || true
+  [[ ${1-} != --build ]] || printf no-clean-shell || true
   \exit 126
 }
 

@@ -65,7 +65,7 @@ function or an alias of the caller's, one named `builtin`, `exec`, `env` or `/us
 subshell collects the names in its own loop and calls no function, and a name that is a name reference stays
 out of the environment, read by `[[ -R ]]` alone, so a subscript of its target expands nowhere. The two
 functions of the caller's shell, `refuse` and `launch`, are defined in the form `function <name> {`, whose
-name no alias rewrites; where a caller's readonly function named `launch` keeps that definition from
+name no alias rewrites; where a caller's readonly function named `refuse` or `launch` keeps that definition from
 holding, the call ends with status 126. The
 build's shell reads no startup file and holds no function, alias, trap, shell option or variable attribute
 of the caller's: `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `POSIXLY_CORRECT`, `CDPATH`, each exported
@@ -98,8 +98,9 @@ controls, and so does a start of the launcher's file with `--build` behind a sta
 which can replace the proof's `read`; the proof removes an exported function named `mapfile`, `printf` or
 `read` ahead of its reads, so such a start meets the list's refusal. A caller's function named `exit`
 beside a state that keeps posix mode off for the refusal, a readonly or name-reference
-`POSIXLY_CORRECT` or a readonly function named `launch`, can change the status the refusal ends with; the
-caller's shell then reaches the end of the file, which holds the build's steps under `--build` alone. The build's shell inherits the caller's open
+`POSIXLY_CORRECT` or a readonly function named `refuse` or `launch`, can change the status the refusal ends
+with; the caller's shell then goes on in the launcher's file, whose build steps run under `--build` alone, in
+a build's shell that proved its start. The build's shell inherits the caller's open
 descriptors and ignored signals, as every program the caller starts does, and closes the one copy of the
 caller's standard error that it takes on the descriptor its word names. Under a caller's `execfail` a start
 that fails still ends the call: the start's subshell then ends with no word, and the binary's start is
@@ -232,7 +233,7 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | --- | --- | --- |
 | 126 | The caller's bash is older than release 4.4, `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the five ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: bash is older than bash 4.4`, `... /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the five that fails |
 | 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields` or a name reference named `POSIXLY_CORRECT`, and under a readonly `saved` or a disabled `exec` builtin of the caller's, for which bash adds lines of its own. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
-| 126 | A caller's readonly function named `launch` keeps the launcher's function of that name from being defined, and bash adds its own line for the definition. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the caller's shell holds a readonly function named launch` |
+| 126 | A caller's readonly function named `refuse` or `launch` keeps the launcher's function of that name from being defined, and bash adds its own line for the definition; a caller's errexit ends the call at neither. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the caller's shell holds a readonly function named refuse` or `... named launch` |
 | 126 | The build's shell cannot prove its start: a record cannot be opened there or a read of it fails before the record's end, or a record differs from the launcher's start in a field, in the count of fields or in a last field that no NUL byte ends, as where the caller starts the launcher's file with `--build` or a start holds another option or name. The shell starts no rustup, no rustc and no Cargo, and the call starts no binary | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`; a start with `--build` also prints `no-clean-shell` on standard output |
 | 127 | The first word is `--build`, the word that starts the build's shell, and the words behind it are not a descriptor number of 10 or more or `-`, with at most one more word | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |
