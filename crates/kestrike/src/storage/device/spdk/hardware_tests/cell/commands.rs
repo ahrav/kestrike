@@ -7,7 +7,7 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{
-    Spdk, arena, authorities, finish, held_dir, no_iommu_allowed, reported, unbound,
+    Spdk, arena, authorities, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
@@ -482,10 +482,10 @@ pub(crate) fn settle_held(
     (step, read)
 }
 
-/// `LockedDir` pairs an owner lock with the directory [`held_dir`] admitted under that lock.
-pub(crate) type LockedDir = (OwnerLock, std::path::PathBuf);
+/// `LockedDir` pairs an owner lock with the device and inode of the directory [`held_dir`] admitted under that lock.
+pub(crate) type LockedDir = (OwnerLock, (u64, u64));
 
-/// `settle_under` admits the directory and reads the mappings record under one owner lock.
+/// `settle_under` admits the directory, identifies it and reads the mappings record under one owner lock.
 pub(crate) fn settle_under(
     dir: &Path,
     serial: &str,
@@ -495,8 +495,10 @@ pub(crate) fn settle_under(
     let taken = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
         .and_then(|lock| {
-            let held = held_dir(&lock, dir);
-            held.map(|held| (lock, held)).map_err(|cut| cut.what)
+            held_dir(&lock, dir).map_err(|cut| cut.what)?;
+            let held =
+                state_of(&lock).map_err(|error| format!("state-directory {:?}", error.kind()))?;
+            Ok((lock, held))
         });
     let (lock, held_at) = match taken {
         Ok(taken) => taken,
@@ -618,10 +620,12 @@ pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+pub(crate) type Settled = ((String, Result<(), String>), Option<(u64, u64)>);
+
 /// `settled_on` releases against `caller`, or against the record its settle step read under the owner lock where
 /// `caller` is `None`. A node read behind a refused or skipped release compares with `caller`, or with `serial`.
 /// `settled_on` holds the owner lock from the mappings record's read through `release_under`, and returns the
-/// directory the settle step admitted under that lock.
+/// device and inode of the directory the settle step admitted under that lock.
 pub(crate) fn settled_on(
     binder: &dyn Owner,
     serial: &str,
@@ -631,7 +635,7 @@ pub(crate) fn settled_on(
         impl Fn(&dyn Reads, &str, &Recorded, Ahead<'_>) -> Result<Option<String>, String>,
         impl Fn(&dyn Reads, &str, Ahead<'_>) -> Option<String>,
     ),
-) -> ((String, Result<(), String>), Option<std::path::PathBuf>) {
+) -> Settled {
     let dir = binder.state_dir();
     let (step, read, taken) = settle_under(dir, serial, binder.host().instance_and_boot(), binder);
     let whole = caller.or(read.as_ref());
@@ -748,7 +752,7 @@ fn settled_reading(
     }
 }
 
-pub(crate) type Freed = (bool, Option<std::path::PathBuf>);
+pub(crate) type Freed = (bool, Option<(u64, u64)>);
 
 /// `limit` sets the deadline for settling the release. [`PrintedWithin`] uses a separate window of `limit_s` seconds on `clock` when waiting to write the `RELEASE` line.
 pub(crate) fn released(
@@ -764,7 +768,7 @@ pub(crate) fn released(
 }
 
 pub(crate) fn released_by(
-    ((read, released), held): ((String, Result<(), String>), Option<std::path::PathBuf>),
+    ((read, released), held): Settled,
     out: &mut impl std::io::Write,
 ) -> Freed {
     if let Err(error) = &released {
@@ -2539,18 +2543,14 @@ pub(crate) fn stop_run<R: FnOnce(&str, u64) -> Freed>(
         Ok(release) => release,
         Err(reason) => return usage(&reason),
     };
-    let (exit, dir) = match identity_serial(&base.state, base) {
+    let exit = match identity_serial(&base.state, base) {
         Ok(serial) => {
-            let (stopped, dir) =
-                stopped(base, state, units, clock, |limit| release(&serial, limit));
-            (stopped.unwrap_or_else(|error| failed(&error)), dir)
+            let stopped = stopped(base, state, units, clock, |limit| release(&serial, limit));
+            stopped.unwrap_or_else(|error| failed(&error))
         }
-        Err(reason) => {
-            let exit = unidentified(base, state, units, clock, &reason);
-            (exit, base.state.clone())
-        }
+        Err(reason) => unidentified(base, state, units, clock, &reason),
     };
-    custody_exit(exit, &dir, boot, no_iommu)
+    custody_exit(exit, &base.state, boot, no_iommu)
 }
 
 fn unidentified(
@@ -2605,21 +2605,28 @@ pub(crate) fn alone(
 
 /// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
 /// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`, even if `ended` is `Err`.
+/// `Some(limit)`, even if `ended` is `Err`. `state` is the device and inode that stop expects for `base.state`.
+/// `stopped` returns an error if the device or inode of the directory admitted by `release`'s settle step differs
+/// from the corresponding value in `state`.
 pub(crate) fn stopped(
     base: &Base,
     state: (u64, u64),
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
     release: impl FnOnce(u64) -> Freed,
-) -> (Result<i32, String>, std::path::PathBuf) {
+) -> Result<i32, String> {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
         .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
     let (freed, held) = window(clock, base.limit_s).map_or((false, None), release);
-    let dir = held.unwrap_or_else(|| base.state.clone());
-    let exit = ended.and_then(|ended_now| stop_exit(&dir, base, ended_now));
-    (exit.map(|exit| if freed { exit } else { 1 }), dir)
+    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
+    if held.is_some_and(|held| held != state) {
+        return Err(
+            "state-directory: the settle step's owner lock holds another directory than stop's"
+                .to_owned(),
+        );
+    }
+    Ok(if freed { exit } else { 1 })
 }
 
 fn unended(base: &Base, last: u64) -> Result<(), String> {

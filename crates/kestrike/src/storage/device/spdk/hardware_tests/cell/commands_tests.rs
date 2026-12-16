@@ -1751,7 +1751,7 @@ fn stops_exit_is_one_wherever_the_release_refuses() {
             (freed, None)
         };
         assert_eq!(
-            stopped(&base, held_id(&base.state), &mut units, &mut clock, release).0,
+            stopped(&base, held_id(&base.state), &mut units, &mut clock, release),
             Ok(exit)
         );
         assert!(asked);
@@ -1778,10 +1778,10 @@ fn stop_asks_a_release_only_inside_a_window_the_clock_gives_and_exits_1_without_
             asked = true;
             (true, None)
         };
-        let read_in = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
+        let stopped = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
         assert_eq!(
-            (read_in, asked),
-            ((Ok(exit), base.state.clone()), given),
+            (stopped, asked),
+            (Ok(exit), given),
             "the release's window given: {given}"
         );
     }
@@ -4431,7 +4431,7 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
         releases += 1;
         (true, None)
     };
-    let (refused, _) = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
+    let refused = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
     let quota = Err("the state directory: QuotaExceeded".to_owned());
     assert_eq!(
         (refused, releases),
@@ -5913,7 +5913,7 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
         asked = Some(limit);
         (true, None)
     };
-    let (stopped, _) = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
+    let stopped = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
     assert!(stopped.is_err_and(|why| why.contains("past the limit")));
     assert_eq!(asked, Some(180_000_000));
 }
@@ -6070,7 +6070,7 @@ fn stopped_behind(
             &mut out,
         )
     };
-    let (exit, _) = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
+    let exit = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
     (settle, exit, String::from_utf8(out).unwrap())
 }
 
@@ -6677,7 +6677,7 @@ fn the_settle_reads_and_releases_under_one_owner_lock_and_a_second_holder_refuse
         *binder.2.borrow(),
         ["state_dir", "held", "release_under whole"]
     );
-    assert_eq!(held, std::fs::canonicalize(&bound.state).ok());
+    assert_eq!(held, Some(held_id(&bound.state)));
     assert_eq!(bound.record(), None, "the release removed the record");
     let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(bound.overrides(), restored);
@@ -6739,7 +6739,7 @@ fn a_settle_step_refused_under_its_owner_lock_frees_the_lock_ahead_of_its_node_r
     let refused = Err("the mappings record names another volume".to_owned());
     assert_eq!(settled, ("ok".to_owned(), refused));
     assert_eq!(*binder.2.borrow(), ["state_dir", "held"], "no release");
-    assert_eq!(held, std::fs::canonicalize(&bound.state).ok());
+    assert_eq!(held, Some(held_id(&bound.state)));
     assert_eq!(bound.record(), stood, "the record stands");
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(bound.overrides(), unrestored);
@@ -7118,7 +7118,7 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
     let release = |_| {
         let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut stepping(20_000_000), 60_000_000);
         let step = super::commands::released(&binder, SERIAL, None, node, 60);
-        *freed.borrow_mut() = Some(step.clone());
+        *freed.borrow_mut() = Some(step);
         step
     };
     let mut units = Fake {
@@ -7128,18 +7128,13 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
     };
     let given = base(&two.given);
     let state = held_id(&given.state);
-    let read_in = stopped(&given, state, &mut units, &mut counting(), release);
+    let stopped = stopped(&given, state, &mut units, &mut counting(), release);
     let row = "a link moved behind the settle step's read";
-    let first = std::fs::canonicalize(two.first()).unwrap();
+    let first = held_id(two.first());
     assert_eq!(
-        freed.into_inner(),
-        Some((false, Some(first.clone()))),
-        "{row}"
-    );
-    assert_eq!(
-        read_in,
-        (Ok(1), first),
-        "{row}: stop reads in the step's directory behind a refused release"
+        (freed.into_inner(), stopped),
+        (Some((false, Some(first))), Ok(1)),
+        "{row}: the refused release names the step's directory, and stop ends at 1"
     );
     let steps = binder.2.borrow();
     let releases: Vec<_> = (steps.iter())
@@ -7153,32 +7148,32 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
     assert_eq!(tree(&two.second), before, "{row}: the second directory");
 }
 
+/// `stop` reads its end record and its custody mark in the directory it holds. Where a moved link gives its settle
+/// step another directory, `stopped` returns an error and `stop_run` exits 1 whatever either directory records.
 #[test]
-fn stop_reads_its_end_record_and_its_custody_in_the_directory_a_moved_link_gave_its_settle_step() {
-    use super::commands::settled_on;
+fn stop_ends_at_1_where_a_moved_link_gave_its_settle_step_another_directory_than_the_one_it_holds()
+{
+    use super::commands::{pinned, settled_on};
     use super::measure::Reads;
     let _quiet = super::binding::spawn_quiet();
     let rows = [
         (
-            "the end record",
-            (Ended::Clean, Ended::Failed),
+            "two clean ends and no mark",
+            (Ended::Clean, Ended::Clean),
             (false, false),
-            1,
         ),
         (
-            "the custody mark",
-            (Ended::Clean, Ended::Clean),
+            "the second directory's failed end and mark",
+            (Ended::Clean, Ended::Failed),
             (false, true),
-            1,
         ),
         (
             "the first directory's failed end and mark",
             (Ended::Failed, Ended::Clean),
             (true, false),
-            0,
         ),
     ];
-    for (row, (first_end, second_end), (first_marked, second_marked), stopped_with) in rows {
+    for (row, (first_end, second_end), (first_marked, second_marked)) in rows {
         let two = TwoDirectories::under(Scratch::new());
         let boot = two.boot();
         ended_in(two.first(), first_end);
@@ -7204,7 +7199,7 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_a_moved_link_gave_
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut counting(), limit);
             let settled = settled_on(&binder, serial, None, clock, (unasked, node));
             let freed = released_by(settled, &mut out);
-            let second = std::fs::canonicalize(&two.second).ok();
+            let second = Some(held_id(&two.second));
             assert_eq!(freed, (true, second), "{row}: the step's directory");
             freed
         };
@@ -7222,9 +7217,145 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_a_moved_link_gave_
             || Ok(release),
             custody,
         );
-        assert_eq!(exit, stopped_with, "{row}: the second directory's exit");
+        assert_eq!(exit, 1, "{row}: the settle step held another directory");
         assert_eq!(*binder.2.borrow(), ["state_dir", "held"], "{row}");
         assert_eq!(two.bound.record(), stood, "{row}: the first record stands");
+    }
+
+    let two = TwoDirectories::under(Scratch::new());
+    ended_in(two.first(), Ended::Clean);
+    let held = directory_held(two.first());
+    let (base, state) = (base(&pinned(&held)), held_id(two.first()));
+    let stop = |admitted: (u64, u64)| {
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let release = |_| (true, Some(admitted));
+        stopped(&base, state, &mut units, &mut counting(), release)
+    };
+    let another =
+        "state-directory: the settle step's owner lock holds another directory than stop's";
+    assert_eq!(stop(held_id(&two.second)), Err(another.to_owned()));
+    assert_eq!(stop(state), Ok(0), "a step in the held directory");
+}
+
+/// When another directory takes the state path's name during the release's node read, `stop` returns the exit of
+/// the directory its settle step held under the owner lock and preserves the replacement directory's contents.
+#[test]
+fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_held_behind_a_replaced_path()
+ {
+    use super::binding::{Binder, mappings_path};
+    use super::commands::{pinned, settled_on};
+    use super::measure::Reads;
+    use std::os::unix::fs::MetadataExt;
+    let _quiet = super::binding::spawn_quiet();
+    let rows = [
+        (
+            "the end record",
+            (Ended::Failed, false),
+            (Ended::Clean, false),
+            true,
+            1,
+        ),
+        (
+            "the custody mark behind a step that reads the block node alone",
+            (Ended::Clean, true),
+            (Ended::Clean, false),
+            false,
+            1,
+        ),
+        (
+            "a clean end beside a failed and marked replacement",
+            (Ended::Clean, false),
+            (Ended::Failed, true),
+            true,
+            0,
+        ),
+    ];
+    for (row, held_with, replacement_with, recorded, stopped_with) in rows {
+        let parents = Scratch::new();
+        let bound = Bound::under(Scratch::under(parents.path()), "nvme");
+        let boot = bound.mappings.pair().1.to_owned();
+        let moved = parents.path().join("moved");
+        let replacement = parents.path().join("replacement");
+        super::owner_tests::private(&replacement);
+        for (dir, (ended, marked)) in [
+            (bound.state.as_path(), held_with),
+            (replacement.as_path(), replacement_with),
+        ] {
+            ended_in(dir, ended);
+            if marked {
+                super::measure::mark(dir, &boot).unwrap();
+            }
+        }
+        if !recorded {
+            std::fs::remove_file(mappings_path(&bound.state)).unwrap();
+        }
+        let held = directory_held(&bound.state);
+        let standing = directory_held(&replacement);
+        let before = tree_held(&standing, &bound.state);
+        let at_pin = Binder::new(bound.binder().host().clone(), pinned(&held));
+        let binder = Told(at_pin, Ok(None), Default::default(), Seams::default());
+        let replaced = std::cell::Cell::new(0);
+        let replacing = || {
+            if replaced.replace(replaced.get() + 1) == 0 {
+                std::fs::rename(&bound.state, &moved).unwrap();
+                std::fs::rename(&replacement, &bound.state).unwrap();
+            }
+            Some("ok".to_owned())
+        };
+        let read = |_: &dyn Reads, _: &str, _: &Recorded, _: &dyn Fn() -> bool| Ok(replacing());
+        let unread = |_: &dyn Reads, _: &str, _: &dyn Fn() -> bool| replacing();
+        let mut out = Vec::new();
+        let release = |serial: &str, limit| {
+            let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut counting(), limit);
+            let settled = settled_on(&binder, serial, None, node, (read, unread));
+            released_by(settled, &mut out)
+        };
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let custody = (Some(boot.as_str()), false);
+        let exit = stop_run(
+            &base(&bound.state),
+            &held,
+            &mut units,
+            &mut counting(),
+            || Ok(release),
+            custody,
+        );
+        assert_eq!(
+            (exit, replaced.get()),
+            (stopped_with, 1),
+            "{row}: the held directory's exit"
+        );
+        let mut steps = vec!["state_dir", "held"];
+        steps.extend(recorded.then_some("release_under whole"));
+        assert_eq!(*binder.2.borrow(), steps, "{row}");
+        let meta = standing.metadata().unwrap();
+        assert_eq!(
+            held_id(&bound.state),
+            (meta.dev(), meta.ino()),
+            "{row}: the state path names the replacement"
+        );
+        let record = std::fs::read(mappings_path(&moved)).map_err(|error| error.kind());
+        assert_eq!(
+            record,
+            Err(std::io::ErrorKind::NotFound),
+            "{row}: the held directory holds no mappings record"
+        );
+        let device = match recorded {
+            true => RESTORED,
+            false => UNRESTORED,
+        };
+        let overrides = (device.to_owned(), UNRESTORED.to_owned());
+        assert_eq!(bound.overrides(), overrides, "{row}");
+        let after = tree_held(&standing, &bound.state);
+        assert_eq!(after, before, "{row}: the replacement");
     }
 }
 
@@ -19959,7 +20090,7 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     let mut units = Placed::of(live.to_vec());
     let state = held_id(&held);
     let refused = stopped(&base, state, &mut units, &mut counting(), |_| (true, None));
-    let refusal = refused.0.unwrap_err();
+    let refusal = refused.unwrap_err();
     for unit in [&foreign, &unstated] {
         let named = format!("stop left the unit {unit} running: it states no ");
         assert_eq!(refusal.matches(&named).count(), 1, "{refusal}");
