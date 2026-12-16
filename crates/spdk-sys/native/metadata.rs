@@ -19,7 +19,7 @@ use std::vec::Vec;
 /// major, minor and patch fields of `spdk/version.h`.
 pub const SPDK_VERSION: [&str; 3] = ["25", "5", "1"];
 
-/// The two SPDK modules whose archives the build links, in the order
+/// The two SPDK modules the build asks `pkg-config` for, in the order
 /// [`Answers::module_dirs`] holds their library search paths.
 pub const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
 /// SPDK's record of the system libraries its archives call.
@@ -62,7 +62,7 @@ pub struct Answers {
     pub spdk_libs: String,
     pub dpdk_libs: String,
     /// The library search paths of each of [`SPDK_MODULES`].
-    pub module_dirs: [String; 2],
+    pub module_dirs: [String; SPDK_MODULES.len()],
 }
 
 /// The values the build uses of what the eight [`QUERIES`] gave, each as the
