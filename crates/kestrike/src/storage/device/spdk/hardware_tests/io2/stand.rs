@@ -1,6 +1,6 @@
 //! The stand of the kind's measured run over the bound volume, and the one tenure of the device's environment that both arms run in. The capture tenure's stretches run over rigs of the stand, the five phases over the cell's own bench of the same lock, environment and arena, and the cell's custody of the stop mark stands around the two.
 //!
-//! The capture tenure and the tenure's setup go by the state directory's path as the owner lock resolved it: the path-form steps (the store's recovery, the stop mark's custody, the capture tenure's zeroing and open) act by that name. Each such step stands behind [`named`], which refuses a name that leads to another directory than the one the lock holds; the name must go on leading there from that check to the step's end, which a state directory of the cell alone gives.
+//! The capture tenure and the tenure's setup act in the directory the owner lock holds. The stand admits the held form of that directory ([`held_form`]): a path through the lock's own descriptor, closed by `.`. The cell's steps that take a directory (the store's recovery, the stop mark's custody, the capture tenure's zeroing and open) resolve every name through that path, so each acts in the locked directory, whatever takes that directory's name behind the admission. The admission refuses a name that already leads to another directory. The lock outlives every such step: the stand borrows it through both stretches, and the tenure's end settles the stop mark ahead of the lock's drop or under the custody that keeps it.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -8,17 +8,16 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::AbortOnUnwind;
-use super::super::cell::binding::{self, Host, OwnerLock};
+use super::super::cell::binding::{Host, OwnerLock};
 use super::super::cell::device::{
-    Bound, Queued, Sessions, Spdk, arena, drawn, finish, held_dir, no_iommu_allowed, reported,
-    unbound,
+    Bound, Queued, Sessions, Spdk, arena, drawn, finish, no_iommu_allowed, reported, unbound,
 };
 use super::super::cell::measure::{
     Advance, Stopped, Tenures, Untenured, advanced, clock_us, closed, custody_begun, inside,
     stopped,
 };
 use super::super::cell::owner::{Cut, Refused, recover_store};
-use super::tenure::{Arm, Stand, Stretch};
+use super::tenure::{Arm, Stand, Stretch, held_form};
 use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
@@ -74,17 +73,9 @@ impl<'a> Volume<'a, '_> {
     }
 }
 
-/// `held`, the name `held_dir` returned for `lock`, where the entry at that name is the directory `lock` holds, and the cell's refusal of a name that leads to another.
-fn named(lock: &OwnerLock, held: PathBuf) -> Result<PathBuf, Cut> {
-    match binding::state_held(Some(lock), &held) {
-        Ok(()) => Ok(held),
-        Err(another) => Err(Cut::new(another)),
-    }
-}
-
 impl<'a> Stand<'a> for Volume<'a, '_> {
     fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
-        held_dir(self.lock, dir).and_then(|held| named(self.lock, held))
+        held_form(self.lock, dir)
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -139,7 +130,7 @@ impl<'a> Stand<'a> for Volume<'a, '_> {
     }
 }
 
-/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the stop mark begun ahead of the run and settled behind it.
+/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the stop mark begun ahead of the run and settled behind it. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
 pub(super) fn tenured<T>(
     of: &Tenures<'_>,
     io: &mut Option<Value>,
@@ -154,7 +145,7 @@ pub(super) fn tenured<T>(
     let (lock, env) = of
         .binder
         .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
-    let held = match held_dir(&lock, of.state).and_then(|held| named(&lock, held)) {
+    let held = match held_form(&lock, of.state) {
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
     };
@@ -180,7 +171,7 @@ fn driven<T>(
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
-    // `of.state` is the directory `held_dir` returned for the tenure's lock, and the stand admits the same one.
+    // `of.state` is the held form of the tenure's lock, so the recovery resolves every name in the directory the lock holds; the stand admits the same form.
     if let Err(cut) = recover_store(of.state) {
         return (Some(lock), unset(cut.what, env));
     }

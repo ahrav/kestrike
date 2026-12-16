@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::super::cell::binding::Records;
+use super::super::cell::binding::{self, OwnerLock, Records};
 use super::super::cell::ops::{Class, TRIES, budget, key_bytes};
 use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::super::cell::phases::Plan;
@@ -16,7 +16,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::pass::{Flight, GAP_S, pace_us};
-use super::tenure::{Arm, Captured, SHARE_PERCENT, Spanned, Stand, Stretch, captured};
+use super::tenure::{Arm, Captured, SHARE_PERCENT, Spanned, Stand, Stretch, captured, held_form};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
@@ -794,6 +794,248 @@ fn the_capture_tenure_zeroes_and_opens_in_the_directory_its_stand_admits() {
         Some(std::io::ErrorKind::NotFound),
         "the admitted directory"
     );
+}
+
+/// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.
+pub(super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
+
+/// Every entry below `dir`, in path order.
+pub(super) fn entries(dir: &Path) -> Vec<Entry> {
+    use std::os::unix::fs::MetadataExt;
+    let (mut found, mut levels) = (Vec::new(), vec![dir.to_owned()]);
+    while let Some(level) = levels.pop() {
+        for entry in std::fs::read_dir(&level).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = meta.is_file().then(|| std::fs::read(&path).unwrap());
+            let below = path.strip_prefix(dir).unwrap().to_owned();
+            found.push((below, meta.ino(), meta.mode() & 0o7777, bytes));
+            if meta.is_dir() {
+                levels.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The names in `dir`, in order.
+fn names(dir: &Path) -> Vec<String> {
+    let listed = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = listed
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Gives `dir` what a cell's state directory holds between two runs: an owner file, which is no canonical one, and a soak store of one record, each with `word` in its bytes.
+pub(super) fn furnished(dir: &Path, word: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(dir.join(state::OWNER), format!("{word}: an owner file\n")).unwrap();
+    let store = dir.join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), format!("{word}\n")).unwrap();
+    for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+}
+
+/// A stand over a simulated rig that holds the owner lock of its state directory, as the stand over a bound volume does. It admits by `admit`. Its draw refuses, as the cell's draw does, a state path that leads to another directory than the one the lock holds, and runs `behind` at the end of a draw that passed.
+struct Locked<'a, 'l> {
+    sim: Sim<'a>,
+    lock: &'l OwnerLock,
+    named: &'l Path,
+    admit: &'l dyn Fn(&Path) -> Result<PathBuf, Cut>,
+    behind: Option<&'l dyn Fn()>,
+}
+
+impl<'a> Stand<'a> for Locked<'a, '_> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        (self.admit)(dir)
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        arm.stretch(&mut self.sim, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        binding::state_held(Some(self.lock), self.named).map_err(Cut::new)?;
+        if let Some(behind) = self.behind.take() {
+            behind();
+        }
+        Ok(())
+    }
+}
+
+/// Where another directory takes the state directory's path: at one clock reading of the tenure, counted from 1, or at the end of the tenure's draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Swap {
+    Reading(u32),
+    Drawn,
+}
+
+/// What a tenure with a swap left.
+pub(super) struct Swapped {
+    pub(super) ran: Captured,
+    /// The simulated rig's count of stopped drivers.
+    pub(super) stops: u32,
+    /// Whether the held directory's owner file stood at the swap.
+    pub(super) owner_at_swap: bool,
+    /// The entries of the other directory ahead of the swap, and of the directory at the state directory's path behind the tenure.
+    pub(super) other: (Vec<Entry>, Vec<Entry>),
+    /// The names in the directory the lock holds, ahead of the tenure and behind it.
+    pub(super) held: (Vec<String>, Vec<String>),
+}
+
+/// Runs the capture tenure over a simulated stand that holds `lock`, the owner lock of the state directory `dir`, and admits by `admit`. At `at` the state directory is renamed aside and another private directory, furnished as a cell's, is renamed to its path; behind the tenure both directories go back under their own names.
+pub(super) fn swapped(
+    dir: &Dir,
+    lock: &OwnerLock,
+    admit: &dyn Fn(&Path) -> Result<PathBuf, Cut>,
+    at: Swap,
+) -> Swapped {
+    let (plan, other) = (plan(), Dir::new());
+    furnished(other.path(), "another cell");
+    let before = (entries(other.path()), names(dir.path()));
+    let moved = PathBuf::from(format!("{}.moved", dir.path().display()));
+    let owner_at_swap = Cell::new(false);
+    let swap = || {
+        owner_at_swap.set(dir.path().join(state::OWNER).exists());
+        std::fs::rename(dir.path(), &moved).unwrap();
+        std::fs::rename(other.path(), dir.path()).unwrap();
+    };
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Locked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        lock,
+        named: dir.path(),
+        admit,
+        behind: (at == Swap::Drawn).then_some(&swap as &dyn Fn()),
+    };
+    let tape = Tape::parse(TAPE).unwrap();
+    let (mut readings, mut now) = (0, FIRST_US);
+    let ran = captured(&mut stand, dir.path(), &plan, &tape, || {
+        readings += 1;
+        if at == Swap::Reading(readings) {
+            swap();
+        }
+        now += STEP_US;
+        Some(now)
+    });
+    let stops = stand.sim.stops;
+    assert!(moved.exists(), "premise: the swap ran");
+    let behind = (entries(dir.path()), names(&moved));
+    std::fs::rename(dir.path(), other.path()).unwrap();
+    std::fs::rename(&moved, dir.path()).unwrap();
+    Swapped {
+        ran,
+        stops,
+        owner_at_swap: owner_at_swap.get(),
+        other: (before.0, behind.0),
+        held: (before.1, behind.1),
+    }
+}
+
+/// `names` without the owner file and the soak store: what a zeroing leaves of a furnished state directory.
+pub(super) fn zeroed(names: &[String]) -> Vec<String> {
+    let gone = [state::OWNER, crate::soak::STORE_DIR];
+    let kept = names.iter().filter(|name| !gone.contains(&name.as_str()));
+    kept.cloned().collect()
+}
+
+/// Whether the cell's binding file stands in its start form, where the cell's `held_state` is the lock's state path and every act goes by name.
+pub(super) fn start_form() -> bool {
+    include_str!("../cell/binding.rs") == include_str!("../cell/binding_start.rs")
+}
+
+/// The zeroing acts in the directory its stand's owner lock holds. Another private directory that takes the state directory's path behind the admission keeps every entry and byte, whether it takes the path ahead of the zeroing's admission of the store, ahead of its retirement of the owner file, or behind that retirement and ahead of its driver and its removal of the store. The held directory is the one zeroed: its owner file and its store are gone. The draw behind the zeroing refuses the path, and no open follows.
+#[test]
+fn a_directory_that_takes_the_path_at_the_zeroing_keeps_its_entries_and_the_held_one_is_zeroed() {
+    if start_form() {
+        return;
+    }
+    let another = "the state directory's path names another directory than the locked one";
+    for (reading, owner_stood) in [(1, true), (2, true), (3, false)] {
+        let dir = Dir::new();
+        furnished(dir.path(), "the locked cell");
+        let lock = OwnerLock::acquire(dir.path()).unwrap();
+        let admit = |given: &Path| held_form(&lock, given);
+        let found = swapped(&dir, &lock, &admit, Swap::Reading(reading));
+        assert_eq!(found.owner_at_swap, owner_stood, "reading {reading}");
+        let (before, behind) = &found.other;
+        assert_eq!(
+            behind, before,
+            "reading {reading}: the directory at the path"
+        );
+        let (before, behind) = &found.held;
+        assert_eq!(
+            behind,
+            &zeroed(before),
+            "reading {reading}: the held directory"
+        );
+        assert_eq!(found.ran.cut, Some(Cut::new(another)), "reading {reading}");
+        assert!(found.ran.open.is_none(), "reading {reading}");
+        assert_eq!(
+            found.stops, 1,
+            "reading {reading}: the zeroing ran to its stop"
+        );
+    }
+}
+
+/// The open acts in the directory its stand's owner lock holds. Another private directory that takes the state directory's path at the end of the draw, behind the zeroing and ahead of the open, keeps every entry and byte, its owner file among them: the open reads no owner file, since the held directory's went with the zeroing, and opens cold there. The tenure then runs uncut to its stop.
+#[test]
+fn a_directory_that_takes_the_path_ahead_of_the_open_keeps_its_owner_file_and_the_open_is_the_held_one_s()
+ {
+    if start_form() {
+        return;
+    }
+    let dir = Dir::new();
+    furnished(dir.path(), "the locked cell");
+    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    let admit = |given: &Path| held_form(&lock, given);
+    let found = swapped(&dir, &lock, &admit, Swap::Drawn);
+    assert!(!found.owner_at_swap, "the zeroing ran ahead of the swap");
+    let (before, behind) = &found.other;
+    assert_eq!(behind, before, "the directory at the path");
+    let (before, behind) = &found.held;
+    assert_eq!(behind, &zeroed(before), "the held directory");
+    assert_eq!(found.ran.cut, None);
+    let open = found.ran.open.as_ref().unwrap();
+    assert_eq!((open.open, open.owner_file), (Opened::Cold, false));
+    assert_eq!(found.stops, 2, "the zeroing's stop and the tenure's");
+}
+
+/// The held form names the directory the lock holds through the lock's descriptor, closed by `.`, and refuses a directory the lock does not hold by the cell's words.
+#[test]
+fn the_held_form_leads_through_the_lock_s_descriptor_to_the_directory_it_holds() {
+    use std::os::unix::fs::MetadataExt;
+    let (dir, other) = (Dir::new(), Dir::new());
+    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    let elsewhere = Cut::new("state-directory: the owner lock holds another");
+    assert_eq!(held_form(&lock, other.path()), Err(elsewhere));
+    if start_form() {
+        return;
+    }
+    let held = held_form(&lock, dir.path()).unwrap();
+    let descriptor = binding::held_state(&lock);
+    assert_eq!(
+        held.to_str(),
+        Some(format!("{}/.", descriptor.display()).as_str())
+    );
+    assert!(
+        descriptor.starts_with("/proc/thread-self/fd"),
+        "{descriptor:?}"
+    );
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.is_dir(), meta.dev(), meta.ino())
+    };
+    assert_eq!(identity(&held), identity(dir.path()));
 }
 
 /// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it.
