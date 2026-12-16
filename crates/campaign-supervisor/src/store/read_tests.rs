@@ -748,11 +748,19 @@ fn a_link_at_an_ancestor_behind_the_ancestor_check_fails_a_private_directory_s_o
         }
         step += 1;
     };
-    let refused = observed(observe, || super::private_dir(&root).map(drop));
+    let recorded = || {
+        let claim = super::private_dir(&root)?;
+        claim.dir().replace(&name("fuzz.json"), b"{}")?;
+        Ok::<_, Error>(())
+    };
+    let refused = observed(observe, recorded);
     assert!(
         matches!(&refused, Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)),
         "{refused:?}"
     );
+    let linked = case.root.join("other/root");
+    let written = fs::read_dir(&linked).expect("the link's target lists");
+    assert_eq!(written.count(), 0, "the link's target holds no entry");
 }
 
 #[test]
