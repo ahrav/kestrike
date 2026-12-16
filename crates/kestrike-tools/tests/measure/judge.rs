@@ -718,10 +718,12 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     than that or holds no \
     one line that opens with a decimal major and minor number; reads the status text of the \
     process, /proc/self/status, and refuses the run by the rules stated for it below; refuses a \
-    --device, --fio, --job \
-    or --output whose resolution \
+    --device, --fio, --job, --output \
+    or --receipt whose resolution \
     passes through a mount of type proc in that list, where a name such as /dev/stdout names one \
-    file in fio-run and another in fio, and one whose resolution meets an existing directory or \
+    file in fio-run and another in fio and a name through /proc/PID/cwd or /proc/self/fd can \
+    name one file at one step of fio-run and another at a later step, and one whose resolution \
+    meets an existing directory or \
     file on a device that no row of that list names; opens --device once with no create, a block \
     device with \
     O_EXCL so that one mounted or held open exclusively is refused from that open to the second \
@@ -5360,6 +5362,67 @@ fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
         .current_dir(&dir)
         .output()
         .expect("the binary starts");
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(dir.join("plain.receipt").exists());
+}
+
+#[test]
+fn a_receipt_path_through_proc_is_refused_with_no_file_made() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let workload = path("workload.json");
+    scratch.file("plain.json.report", named_output(&device).as_bytes());
+    let plain = ["plain.fio", "plain.json", "plain.receipt"].map(|name| scratch_path(&dir, name));
+    symlink("/proc/self/cwd", dir.join("linked")).expect("the link is made");
+    let rooted = format!("/proc/self/root{}", plain[2]);
+    let collect = |receipt: &str| {
+        let args = RunArgs {
+            workload: &workload,
+            device: &device,
+            fio: &fio,
+            job: &plain[0],
+            output: &plain[1],
+            receipt,
+        }
+        .args();
+        judge_command(&args)
+            .current_dir(&dir)
+            .output()
+            .expect("the binary starts")
+    };
+    for receipt in [
+        "/proc/self/cwd/p.receipt",
+        "linked/p.receipt",
+        rooted.as_str(),
+    ] {
+        let run = collect(receipt);
+        assert_eq!(run.status.code(), Some(1), "{receipt}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{receipt}");
+        let reason = format!(
+            "{receipt:?} resolves through /proc or another procfs mount, where a name can name \
+             another file at a later step of fio-run"
+        );
+        assert!(
+            stderr(&run).contains(&reason),
+            "{receipt}: {}",
+            stderr(&run)
+        );
+        for made in [
+            "p.receipt",
+            "p.receipt.part",
+            "plain.fio",
+            "plain.json",
+            "plain.json.args",
+            "plain.receipt",
+            "plain.receipt.part",
+        ] {
+            assert!(!dir.join(made).exists(), "{receipt}: {made}");
+        }
+    }
+    let run = collect(&plain[2]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(dir.join("plain.receipt").exists());
 }

@@ -203,9 +203,11 @@ or where that name is unread, is read from a file off the procfs at /proc, is lo
 or holds no one line
 that opens with a decimal major and minor number; reads the status text of the process,
 /proc/self/status, and refuses the run by the rules stated for it below; refuses a
---device, --fio, --job or --output whose resolution passes through a mount of type proc in that
-list, where a name such as
-/dev/stdout names one file in fio-run and another in fio, and one whose resolution meets an
+--device, --fio, --job, --output or --receipt whose resolution passes through a mount of type proc
+in that list, where a name such as
+/dev/stdout names one file in fio-run and another in fio and a name through /proc/PID/cwd or
+/proc/self/fd can name one file at one step of fio-run and another at a later step, and one whose
+resolution meets an
 existing directory or file on a device that no row of that list names; opens --device once with no create, a
 block device with O_EXCL so that one mounted or held open exclusively is refused from that open
 to the second read below,
@@ -903,14 +905,21 @@ fn guarded<L: Read, K: Read, T: Read>(
     })?;
     released(release, proc)?;
     exit_readable(Path::new(STATUS), proc)?;
-    for name in [&run.device, &run.fio, &run.job, &run.output] {
+    let in_fio = "where a name can name another file in fio";
+    let at_a_later_step = "where a name can name another file at a later step of fio-run";
+    for (name, reason) in [
+        (&run.device, in_fio),
+        (&run.fio, in_fio),
+        (&run.job, in_fio),
+        (&run.output, in_fio),
+        (&run.receipt, at_a_later_step),
+    ] {
         let through = through_texts(name, &mounts, &mut lookup, |held| {
             descriptor(name, held, proc)
         })?;
         if through {
             return Err(format!(
-                "{name:?} resolves through /proc or another procfs mount, where a name can name \
-                 another file in fio"
+                "{name:?} resolves through /proc or another procfs mount, {reason}"
             ));
         }
     }
