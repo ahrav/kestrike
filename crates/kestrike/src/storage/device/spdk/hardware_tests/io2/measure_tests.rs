@@ -617,7 +617,7 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     assert_eq!(arms.last_session(), None);
 }
 
-/// A whole capture samples file is published and its text freed ahead of the judge runs, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.
+/// A whole capture samples file is published and its text freed ahead of the capture samples' judge run, which a run reaches behind the arm "none"'s verdict, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.
 #[test]
 fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     let (state, device) = (Dir::new(), Dir::new());

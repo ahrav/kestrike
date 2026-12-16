@@ -54,12 +54,14 @@ samples are published behind the arm none's verdict: what that publication takes
 a failure of it, keeps the capture lines back and no line of the arm none. The capture arm's targets copy is
 its own and is sealed behind the arm none's verdict, where the capture arm stands with its samples published:
 what that seal takes of the command's limit, and a failure of it, keeps the capture lines back and no line of
-the arm none. Of that
-run's lines the run relays those of hit-latency-p50, hit-latency-p99 and hit-throughput, each with -capture
-behind its target's name, where that judge exited 0. With a targets file each judge run reads a copy of it
+the arm none. Of the capture samples' judge run the run relays the lines of hit-latency-p50, hit-latency-p99
+and hit-throughput, each with -capture behind its target's name, where that judge exited 0. With a targets
+file each judge run reads a copy of it
 that holds the rows its arm measures and no other: for the arm none the rows of those three measures, of
 fill-latency-p99 and of fill-throughput as they stand, and for the arm capture the rows of those three with
--capture behind them, with the suffix taken off.
+-capture behind them, with the suffix taken off. A copy above 1048576 bytes, the judge's bound of a targets
+file, is refused ahead of its seal: the arm none's copy refuses the run ahead of the bind, and the capture
+arm's copy keeps the capture lines back and no line of the arm none.
 RECORD's capture states the capture samples' digest, the tenure's open, and each span: length_us, from the
 span's opening reading to its end, with the microseconds the pass stood in flight and released; completed,
 the rows the span sampled, and of them hits, refused and failed, the gets answered with a hit, refused and
@@ -73,8 +75,9 @@ cut and the capture judge's refusal, each null where there was none. A pass that
 over a volume that admits no unit command again, one that is lost or closed or whose metadata work ended,
 states as its cut capture-unit N: the volume admits no unit command.
 RECORD's arms states for each arm whether its lines were printed and, where not, one word of why.
-first_recovered_hit and refill_time are the values of the arm none's lines of those names, in seconds as that
-judge printed them, or null where it printed none: a run with a targets file states null for both, since the
+first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
+from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
+name: a run with a targets file states null for both, since the
 arm none's copy of that file holds no row of either measure. A value stated is the judge's own: where the
 restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
 of first_recovered_hit does not by itself show a recovered hit.
@@ -273,7 +276,7 @@ pub(super) fn retired_earlier(
     }
 }
 
-/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them.
+/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The check compares paths and not directories, so an input reached through a second mount of the state directory passes it; a cell's host mounts the state directory once.
 pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     fn missing(error: &std::io::Error) -> bool {
         use std::io::ErrorKind::{NotADirectory, NotFound};
