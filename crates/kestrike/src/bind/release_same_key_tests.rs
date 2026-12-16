@@ -836,31 +836,106 @@ fn a_route_with_an_encapsulation_holds_every_key_of_its_destination_and_is_not_t
         "a recorded route with an encapsulation, and the control without one"
     );
     // The reader takes the name behind each word of a block that names a device, a table or a program,
-    // whatever the name spells: behind a name `metric` the route reads, where its last words would else
-    // read as a metric with no value, and a block that ends at the word names nothing and is no line
-    // the reader can read.
+    // whatever the name spells. Behind a device's or a table's name `metric` the route reads, where its
+    // last words would else read as a metric with no value. Behind a program's name `metric` the route
+    // is marked, and the read refuses it as a route with a program's annotation. A block that ends at
+    // the word names nothing and is no line the reader can read.
     let read = |complete: &str| {
         HostRoutes::read(&format!("{LINK_LINES}{complete}"), 6)
             .map(drop)
-            .map_err(|error| error.kind())
+            .map_err(|error| (error.kind(), error.to_string().contains(ANNOTATED)))
     };
-    for block in [
-        "xfrm if_id 0x5 link_dev",
-        "seg6local action End.X nh6 fc00::1 oif",
-        "seg6local action End.X nh6 fc00::1 iif",
-        "seg6local action End.DT4 vrftable",
-        "seg6local action End.BPF endpoint",
-        "bpf in",
-        "bpf out",
-        "bpf xmit",
+    let unreadable = Err((std::io::ErrorKind::InvalidData, false));
+    let annotated = Err((std::io::ErrorKind::InvalidData, true));
+    for (block, named) in [
+        ("xfrm if_id 0x5 link_dev", Ok(())),
+        ("seg6local action End.X nh6 fc00::1 oif", Ok(())),
+        ("seg6local action End.X nh6 fc00::1 iif", Ok(())),
+        ("seg6local action End.DT4 vrftable", Ok(())),
+        ("seg6local action End.BPF endpoint", annotated),
+        ("bpf in", annotated),
+        ("bpf out", annotated),
+        ("bpf xmit", annotated),
     ] {
         assert_eq!(
             [
                 read(&format!("10.9.0.0/16  encap {block} metric dev metric \n")),
                 read(&format!("10.9.0.0/16  encap {block}\n")),
             ],
-            [Ok(()), Err(std::io::ErrorKind::InvalidData)],
+            [named, unreadable],
             "{block}"
+        );
+    }
+}
+
+/// What a refusal of the route read calls a route the reader marks as
+/// holding a program's annotation.
+const ANNOTATED: &str = "a route with a program's annotation";
+
+/// `ip` prints a program's annotation as it stands, with its spaces and its
+/// newlines, so a release's route read takes no word of a route the reader
+/// marks as holding one and refuses: the release fails at its `network`
+/// step, behind the addresses and ahead of every route command, with the
+/// record kept as the bind wrote it. The route stands in the complete
+/// listing, as another device's route, as a device-less route and as a
+/// route whose annotation holds a newline, so that its own words stand on
+/// a second line; or in the ENI's own listing alone, as a listing of
+/// several replies can leave it. The controls release: the same routes
+/// with a tunnel encapsulation that names no program, or with none.
+#[test]
+fn a_release_beside_a_route_with_a_program_s_annotation_fails_its_read_with_the_record_kept() {
+    let released = |own: &str, host: &str| {
+        released_beside(
+            &format!("{PREFIX_ROUTE} \n{OWN_LOCAL}{own}"),
+            &format!("{OWN_PREFIX}{host}"),
+            &[],
+        )
+    };
+    let refused = [
+        (
+            "",
+            "10.60.0.0/16  encap bpf in audit out via 10.0.2.1 dev ens7 \n",
+        ),
+        (
+            "",
+            "blackhole 10.99.0.0/16 encap bpf in policy nexthop hook.o:[entry] src 10.0.1.5 \n",
+        ),
+        (
+            "",
+            "10.50.0.0/16  encap bpf in policy dev ens7\n10.99.0.0/16 table 7 hook.o via 10.0.2.1 dev ens7 src 10.0.1.5 \n",
+        ),
+        ("10.60.0.0/16  encap bpf xmit audit via 10.0.1.1 \n", ""),
+        (
+            "blackhole 10.99.0.0/16 encap seg6local action End.BPF endpoint audit \n",
+            "",
+        ),
+    ];
+    let failed = refused.map(|(own, host)| {
+        let seen = released(own, host);
+        let annotated = |error: &String| error.contains("InvalidData") && error.contains(ANNOTATED);
+        seen.failed_ahead_of_the_routes() && seen.answer.as_ref().is_err_and(annotated)
+    });
+    assert_eq!(
+        failed, [true; 5],
+        "(another device's route, a device-less route and a route with a newline in the complete listing, \
+         a route and a device-less route in the ENI's own listing) of {refused:#?}"
+    );
+    for (own, host) in [
+        ("", "10.60.0.0/16  encap mpls 100 via 10.0.2.1 dev ens7 \n"),
+        ("", "blackhole 10.99.0.0/16 src 10.0.1.5 \n"),
+        (
+            "",
+            "10.50.0.0/16 dev ens7 scope link \n10.99.0.0/16 table 7 via 10.0.2.1 dev ens7 src 10.0.1.5 \n",
+        ),
+        ("10.60.0.0/16  encap mpls 100 via 10.0.1.1 \n", ""),
+        ("blackhole 10.99.0.0/16 \n", ""),
+    ] {
+        let seen = released(own, host);
+        assert_eq!(
+            (seen.answer.clone(), seen.kept, seen.route_commands()),
+            (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+            "the ENI's own listing {own:?} and the complete listing {host:?}: {:?}",
+            seen.runs
         );
     }
 }

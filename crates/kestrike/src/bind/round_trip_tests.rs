@@ -1430,41 +1430,48 @@ fn a_route_of_the_device_listed_only_in_the_complete_listing_refuses_the_bind() 
 
 /// A `seg6local` block names a table behind `vrftable` and a program
 /// behind `endpoint`, and the capture takes each name whatever it spells.
-/// A route of another device whose table or program is named as a word
-/// that takes a value keeps its device, and the bind and the release go on
-/// as beside no such route. A next hop behind such a name is on the device
-/// it names, so a multipath route with that next hop on the ENI refuses
-/// the bind.
+/// A route of another device whose table is named as a word that takes a
+/// value keeps its device, and the bind and the release go on as beside no
+/// such route. A next hop behind such a name is on the device it names, so
+/// a multipath route with that next hop on the ENI refuses the bind. A
+/// program's name is the first word of an annotation `ip` prints as it
+/// stands, so a route with one refuses the bind, here though the name
+/// `out` took no word of its route.
 #[test]
 fn a_table_s_or_a_program_s_name_in_a_seg6local_block_takes_no_word_of_its_route() {
     let alone = released_beside(PRIMARY, PREFIX_ROUTE, "").expect("the bind");
     for host in [
         "10.50.0.0/16  encap seg6local action End.DT4 vrftable in dev vrf100 scope link",
         "10.50.0.0/16  encap seg6local action End.DT4 vrftable metric dev other0 scope link",
-        "10.50.0.0/16  encap seg6local action End.BPF endpoint out dev other0 scope link",
     ] {
         let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{host} \n"));
         assert_eq!(batch.as_ref(), Some(&alone), "{host}");
     }
-    let hop = "10.50.0.0/16 \\\tnexthop encap seg6local action End.DT4 vrftable out dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1";
-    let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{hop} \n"));
-    assert_eq!(batch, None, "{hop}");
+    for refused in [
+        "10.50.0.0/16 \\\tnexthop encap seg6local action End.DT4 vrftable out dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1",
+        "10.50.0.0/16  encap seg6local action End.BPF endpoint out dev other0 scope link",
+    ] {
+        let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{refused} \n"));
+        assert_eq!(batch, None, "{refused}");
+    }
 }
 
 /// `ip` prints the annotation of a program an `encap bpf` block names as
 /// it stands, and one that holds spaces prints as words the capture cannot
-/// tell from the route's own. The capture therefore reads no attribute of
-/// a route with a program. Each of these refuses the bind: a multipath
+/// tell from the route's own. The capture therefore reads no word of a
+/// route with a program, and such a route refuses the bind: a multipath
 /// route, here with a next hop on the ENI whose `dev` the annotation
 /// `audit out` takes; a route to a recorded route's destination, whatever
 /// metric the annotation `policy metric 7 hook.o` reads as; a route whose
 /// `src` is the ENI's address, whatever table the annotation
-/// `policy table 7 hook.o` reads as; and a route to a recorded destination
+/// `policy table 7 hook.o` reads as; a route to a recorded destination
 /// that reads as the ENI's own behind the annotation
-/// `policy dev ens6 metric`, which takes the route's `dev`. The controls
-/// bind: a route with a program to another destination, one whose `src` is
-/// another device's address, and a route with a tunnel encapsulation and
-/// no program to the recorded destination under another metric.
+/// `policy dev ens6 metric`, which takes the route's `dev`; and a route
+/// with a program to another destination, and one whose `src` is another
+/// device's address, which nothing but the program refuses. The controls
+/// bind, each with a tunnel encapsulation that names no program: the last
+/// two routes, and a route to the recorded destination under another
+/// metric.
 #[test]
 fn a_route_with_a_program_s_annotation_is_read_by_none_of_its_attributes() {
     let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
@@ -1474,18 +1481,64 @@ fn a_route_with_a_program_s_annotation_is_read_by_none_of_its_attributes() {
         "10.9.0.0/16  encap bpf in policy metric 7 hook.o via 10.1.1.1 dev d1",
         "10.50.0.0/16  encap bpf in policy table 7 hook.o via 10.1.1.1 dev d1 src 10.0.1.5",
         "10.9.0.0/16  encap bpf xmit policy dev ens6 metric dev d1 scope link",
+        "10.60.0.0/16  encap bpf in audit out via 10.1.1.1 dev d1",
+        "10.50.0.0/16  encap bpf in policy table 7 hook.o via 10.1.1.1 dev d1 src 10.1.1.5",
     ];
     assert_eq!(
         refused.map(bound),
-        [false; 4],
-        "(the next hop on the ENI, the metric, the table, the device) of {refused:#?}"
+        [false; 6],
+        "(the next hop on the ENI, the metric, the table, the device, another destination, another \
+         device's source) of {refused:#?}"
     );
     let admitted = [
-        "10.60.0.0/16  encap bpf in audit out via 10.1.1.1 dev d1",
-        "10.50.0.0/16  encap bpf in policy table 7 hook.o via 10.1.1.1 dev d1 src 10.1.1.5",
+        "10.60.0.0/16  encap mpls 100 via 10.1.1.1 dev d1",
+        "10.50.0.0/16  encap mpls 100 via 10.1.1.1 dev d1 src 10.1.1.5",
         "10.9.0.0/16  encap mpls 100 via 10.1.1.1 dev d1 metric 7",
     ];
     assert_eq!(admitted.map(bound), [true; 3], "{admitted:#?}");
+}
+
+/// A program's name is free text that `ip` prints as it stands, with its
+/// spaces and its newlines, so the capture refuses the bind beside every
+/// route the reader marks as holding a program's annotation and reads no
+/// word behind the mark. Each of these binds by what its other words read
+/// as: a device-less route whose annotation holds the word `nexthop`,
+/// behind which the route's own `src`, the ENI's address, reads as a next
+/// hop's; one whose annotation's last word, `metric`, takes the `src`
+/// keyword as its value; one through a nexthop object the listing names no
+/// device for, where the annotation's `dev d1` reads as the object's
+/// device; and two routes of another device whose annotation holds a
+/// newline, so that the route's own words, with the ENI's address as its
+/// `src`, stand on a second line, which reads as a route of table 7 and as
+/// a multipath route whose `src` is a next hop's. The controls bind: the
+/// same lines with no program, with another device's address where the
+/// line's own `src` is the ENI's in the main table, since the kernel
+/// removes such a route with the address.
+#[test]
+fn a_route_with_a_program_s_annotation_refuses_the_bind_whatever_its_words_read_as() {
+    let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
+    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let refused = [
+        "blackhole 10.99.0.0/16 encap bpf in policy nexthop hook.o:[entry] src 10.0.1.5",
+        "blackhole 10.50.0.0/16 encap bpf out audit metric src 10.0.1.5",
+        "blackhole 10.50.0.0/16 nhid 8  encap bpf in policy dev d1",
+        "10.50.0.0/16  encap bpf in policy dev d1\n10.99.0.0/16 table 7 hook.o via 10.1.1.1 dev d1 src 10.0.1.5",
+        "10.50.0.0/16  encap bpf in policy dev d1\n10.99.0.0/16 nexthop via 10.1.1.1 dev d1 src 10.0.1.5",
+    ];
+    assert_eq!(
+        refused.map(bound),
+        [false; 5],
+        "(the word `nexthop`, the `src` taken as a value, the object's device, the second line in table \
+         7, the second line's next hop) of {refused:#?}"
+    );
+    let admitted = [
+        "blackhole 10.99.0.0/16 src 10.1.1.5",
+        "blackhole 10.50.0.0/16 metric 5 src 10.1.1.5",
+        "blackhole 10.50.0.0/16 nhid 8 via 10.1.1.1 dev d1",
+        "10.50.0.0/16 dev d1 scope link \n10.99.0.0/16 table 7 via 10.1.1.1 dev d1 src 10.0.1.5",
+        "10.50.0.0/16 dev d1 scope link \n10.99.0.0/16 src 10.1.1.5 \\\tnexthop via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1",
+    ];
+    assert_eq!(admitted.map(bound), [true; 5], "{admitted:#?}");
 }
 
 /// A multipath route's own `src` prints ahead of its next hops, and a

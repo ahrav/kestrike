@@ -39,16 +39,13 @@
 //! is every route through a nexthop object on a host with
 //! `net.ipv4.nexthop_compat_mode` set to 0. `ip` prints the annotation of a
 //! program an `encap` block names, behind `in`, `out`, `xmit` or
-//! `endpoint`, as it stands, and one that holds spaces prints as words no
-//! reader can tell from the route's own, so the capture relies on no
-//! attribute of such a route. It refuses with `"routes"` where the route is
-//! multipath, in either family, since a next hop's device may be lost among
-//! the annotation's words; where the annotation holds the word `nexthop`,
-//! since the route then reads as multipath; and where a word of the
-//! annotation takes the route's `dev`, since the route then names no
-//! device. Otherwise it takes the route for a host route, whatever device
-//! it names, under every type of service and metric of its destination and
-//! with its `src` in whatever table it lists. It also refuses with `"routes"`
+//! `endpoint`, as it stands, with its spaces and its newlines, so no word
+//! behind the program's name can be told from the route's own. The capture
+//! reads none: it refuses with `"routes"` where a listing it reads, of
+//! either family, holds a route the reader marks as holding a program's
+//! annotation, of any type and on any device, a device-less route among
+//! them. A host that holds a route with a program therefore binds no ENI
+//! until that route is gone. It also refuses with `"routes"`
 //! for a device-less route of the main or local table, or of a table a
 //! policy rule reads before the main table, that the kernel's lookup of a
 //! recorded gateway returns, for a policy rule that ends that lookup before
@@ -1162,6 +1159,11 @@ impl Host {
                 .is_some_and(|kind| DEVICE_LESS.contains(kind));
             let route = RouteWords::read(&listed, !device_less && !complete)
                 .ok_or(EniError::Unverifiable("routes"))?;
+            // `ip` prints a program's annotation as it stands, so no word behind the reader's mark can be
+            // told from the route's own, and the capture reads none: the route refuses, of any type.
+            if route.annotated {
+                return Err(EniError::Unverifiable("routes"));
+            }
             // A route of these types belongs to no device, so the capture records none. The bind removes one
             // all the same when its nexthop object is on the device, which the listing shows only by naming
             // another device. Each other one stays, a host route.
@@ -1176,17 +1178,13 @@ impl Host {
             // in each next hop, and one through a nexthop object on a host that lists no device for an object.
             // The bind removes a multipath route whole with one next hop on the device, and a route that
             // names no device may be the device's. The listing by device holds each route that names the
-            // device. Each other route belongs to another device and stays, like a host route. A route with
-            // a program's annotation is read by none of its attributes: its next hops may hold one on the
-            // device, and the device it names may be a word of the annotation.
+            // device. Each other route belongs to another device and stays, like a host route.
             if complete {
                 let hop = route.hops.contains(&netdev);
                 match route.device {
-                    _ if hop || (route.annotated && route.nexthops > 0) => {
-                        return Err(EniError::Unverifiable("routes"));
-                    }
+                    _ if hop => return Err(EniError::Unverifiable("routes")),
                     None if route.hops.is_empty() => return Err(EniError::Unverifiable("routes")),
-                    Some(device) if device == netdev && !route.annotated => {}
+                    Some(device) if device == netdev => {}
                     _ => host_routes.push(route),
                 }
                 continue;
@@ -1224,15 +1222,14 @@ impl Host {
         };
         let mut keys: Vec<_> = admitted.iter().map(RouteWords::key).collect();
         keys.sort_unstable();
-        // The kernel removes a main-table route with the address its `src` names, on whatever device. The
-        // table a route with a program's annotation lists may be a word of the annotation.
+        // The kernel removes a main-table route with the address its `src` names, on whatever device.
         let mut locals: Vec<&str> = addresses
             .iter()
             .filter_map(|address| address.split(['/', ' ']).next())
             .collect();
         locals.sort_unstable();
         let held = |host: &RouteWords| {
-            (host.annotated || host.table.is_none())
+            host.table.is_none()
                 && host
                     .source
                     .is_some_and(|source| locals.binary_search(&source).is_ok())
@@ -1664,9 +1661,9 @@ fn priority(word: &str) -> bool {
 ///
 /// `Unverifiable("ip")` for output without the device's link line,
 /// `"routes"` for any other IPv6 route of the device, for a multipath route
-/// of the complete listing with a next hop on the device or with a
-/// program's annotation, and for a route
-/// there that names no device, and `"rules"` for a rule naming the device
+/// of the complete listing with a next hop on the device, for a route
+/// there that names no device and for one the reader marks as holding a
+/// program's annotation, and `"rules"` for a rule naming the device
 /// or its link-local address.
 fn ipv6_state<'o>(
     output: &'o str,
@@ -1680,10 +1677,9 @@ fn ipv6_state<'o>(
     for line in complete.lines().filter(|line| !line.trim().is_empty()) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let route = RouteWords::read(&words, false).ok_or(EniError::Unverifiable("routes"))?;
-        // A next hop on the device may be lost among the words of a program's annotation.
-        let hidden = route.annotated && route.nexthops > 0;
-        if route.hops.contains(&netdev)
-            || hidden
+        // No word behind a program's annotation can be told from the route's own.
+        if route.annotated
+            || route.hops.contains(&netdev)
             || (route.device.is_none() && route.hops.is_empty())
         {
             return Err(EniError::Unverifiable("routes"));
@@ -1899,10 +1895,11 @@ struct RouteWords<'r> {
     encap: bool,
     /// Whether an `encap` block names a program, behind `in`, `out`,
     /// `xmit` or `endpoint`. `ip` prints a program's annotation as it
-    /// stands, and one that holds spaces prints as several words, of which
-    /// the read takes the first as the name: each word behind it may be the
-    /// annotation's and read as an attribute of the route, its device,
-    /// table, metric and source among them.
+    /// stands, with its spaces and its newlines, and the read takes its
+    /// first word as the name: each word behind it may be the annotation's
+    /// and read as an attribute of the route, its device, table, metric,
+    /// source and next hops among them. A capture and a release's route
+    /// read refuse a route with this mark and rely on no other field of it.
     annotated: bool,
     /// The route's own preferred source address, `src`, which `ip` prints
     /// ahead of a multipath route's next hops. A `src` behind a `nexthop`
@@ -2216,15 +2213,13 @@ impl<'r> RouteWords<'r> {
     /// Whether a main-table `route replace` under `key` can write over this
     /// listed route. A route with an `encap` block matches under any type
     /// of service and table, because the block's options can stand in for
-    /// the route's own `tos` and `table` in the listing, and one with a
-    /// program's annotation under any metric as well, because the
-    /// annotation's words can stand in for the route's own `metric`.
+    /// the route's own `tos` and `table` in the listing.
     fn replaced_under(
         &self,
         (destination, tos, metric): (&str, Option<&str>, Option<&str>),
     ) -> bool {
         self.destination == destination
-            && (self.annotated || self.metric == metric)
+            && self.metric == metric
             && (self.encap || (self.table.is_none() && self.tos == tos))
     }
 
@@ -2238,8 +2233,8 @@ impl<'r> RouteWords<'r> {
     /// record's words and this listing's come from two `ip` processes a
     /// bind apart. A route with an `encap` block, listed or recorded,
     /// matches under any metric as well: the reader takes the names it
-    /// knows a block to hold, of a device, a table or a program, and a
-    /// program's annotation, or a word of a block the reader does not know,
+    /// knows a block to hold, of a device or a table, and a word of a block
+    /// the reader does not know
     /// can still read as the route's metric. A recorded type of service matches
     /// every listed one and none: `ip` lists a value by the name the host's
     /// table gives it, reads a name ahead of a number, and lists no word
@@ -2711,8 +2706,17 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// appended where it does not, and every other recorded route is replaced
 /// ([`verb`](Self::verb)).
 ///
-/// The read records nothing and applies none of the capture's admission
-/// rules: it refuses no state of the device. What it does not see, or
+/// The read records nothing, and of the capture's admission rules it
+/// applies one. `ip` prints the annotation of a program an `encap` block
+/// names as it stands, with its spaces and its newlines, so no word behind
+/// the program's name can be told from the route's own, and the read takes
+/// none: a route the reader marks as holding a program's annotation, in
+/// the ENI's own listing or in the complete listing, of any type and on
+/// any device, refuses the read. The release then fails at its `network`
+/// step with the record kept, on every run while that route stands: a host
+/// that holds a route with a program releases no ENI, as it binds none,
+/// until that route is gone. The read refuses no other state of the
+/// device. What it does not see, or
 /// restores otherwise than a host with no such route:
 ///
 /// - A route another device gains between this read and a route's command:
@@ -2780,9 +2784,9 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// - A route with an `encap` block. A route's own block prints behind its
 ///   destination, ahead of its type of service, gateway, device and what
 ///   follows, and a next hop's inside that hop. The reader takes the names
-///   it knows a block to hold, of a device, a table or a program. A
-///   block's `tos` and `table`, the `src` of a route's own block, a
-///   program's annotation and a word of a block the reader does not know
+///   it knows a block to hold, of a device or a table. A
+///   block's `tos` and `table`, the `src` of a route's own block
+///   and a word of a block the reader does not know
 ///   still read as the route's own, so such a route holds every key of its
 ///   destination and is no route of the ENI, whatever device it names.
 /// - A recorded type of service. `ip` lists a value by the name the host's
@@ -2893,7 +2897,8 @@ impl<'o> HostRoutes<'o> {
     /// the device's own routes, then the link lines, each led by its
     /// device's index, then the complete listing. A line of the device's
     /// own listing that a strict read refuses is no route a capture
-    /// records, and the read passes over it.
+    /// records, and the read passes over it unless the reader marks it as
+    /// holding a program's annotation.
     ///
     /// A route of the complete listing is the ENI's where it is of no
     /// device-less type, holds no `encap` block, and names the ENI's device
@@ -2909,7 +2914,9 @@ impl<'o> HostRoutes<'o> {
     /// # Errors
     ///
     /// `InvalidData` for a line of the complete listing that
-    /// [`RouteWords::read`] cannot read, for a second link line led by
+    /// [`RouteWords::read`] cannot read, for a route of either listing
+    /// that the reader marks as holding a program's annotation, for a
+    /// second link line led by
     /// `index`, for a line led by an index that names no device, and
     /// for a link line behind a route of the complete listing. `NotFound`
     /// when no link line is led by `index`, which leaves the ENI's routes
@@ -2994,13 +3001,27 @@ impl<'o> HostRoutes<'o> {
             listed.clear();
             listed.push(first);
             listed.extend(words);
+            // `ip` prints a program's annotation as it stands, so no word behind the reader's mark can be
+            // told from the route's own, and the read takes none: such a route refuses it, in either listing.
+            let annotated = || unreadable("a route with a program's annotation", line);
             if section == Section::Own {
-                own.extend(RouteWords::read(&listed, true).map(|route| route.words));
+                match RouteWords::read(&listed, true) {
+                    Some(route) => own.push(route.words),
+                    None if RouteWords::read(&listed, false)
+                        .is_some_and(|route| route.annotated) =>
+                    {
+                        return Err(annotated());
+                    }
+                    None => {}
+                }
                 continue;
             }
             section = Section::Complete;
             let route = RouteWords::read(&listed, false)
                 .ok_or_else(|| unreadable("a line of the complete listing", line))?;
+            if route.annotated {
+                return Err(annotated());
+            }
             // A route of a device-less type is no device's, whatever device its line names, and a route
             // with an `encap` block lists the block's words beside its own, some of which read as the
             // route's. A next hop that names no

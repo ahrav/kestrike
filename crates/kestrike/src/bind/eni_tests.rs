@@ -1098,11 +1098,14 @@ fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
     );
 }
 
-/// A multipath route of the complete IPv6 listing with a program's
-/// annotation refuses the capture: the annotation prints as it stands, and
-/// here its words `audit out` take the `dev` of a next hop on the device.
-/// A route of another device with that annotation and one next hop leaves
-/// the capture unchanged.
+/// A route of the complete IPv6 listing with a program's annotation
+/// refuses the capture, whatever its other words read as: the annotation
+/// prints as it stands. A multipath route, where the annotation's words
+/// `audit out` take the `dev` of a next hop on the device; a route of
+/// another device with that annotation and one next hop; and a route of a
+/// device-less type, which the kernel lists under the loopback device. The
+/// control, the route of another device with a tunnel encapsulation that
+/// names no program, leaves the capture unchanged.
 #[test]
 fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -1118,15 +1121,20 @@ fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
         );
     };
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
-    set("2001:db8:6::/64  encap bpf in audit out via fe80::1 dev d1 metric 1024 pref medium\n");
+    set("2001:db8:6::/64  encap mpls 100 via fe80::1 dev d1 metric 1024 pref medium\n");
     assert_eq!(fixture.host.net_state(&kernel, "ens6"), Ok(alone));
-    set(
+    for refused in [
         "2001:db8:6::/64 metric 1024 pref medium \\\tnexthop encap bpf in audit out dev ens6 weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n",
-    );
-    assert_eq!(
-        fixture.host.net_state(&kernel, "ens6"),
-        Err(EniError::Unverifiable("routes"))
-    );
+        "2001:db8:6::/64  encap bpf in audit out via fe80::1 dev d1 metric 1024 pref medium\n",
+        "blackhole 2001:db8:8::/64  encap bpf in policy dev lo metric 1024 pref medium\n",
+    ] {
+        set(refused);
+        assert_eq!(
+            fixture.host.net_state(&kernel, "ens6"),
+            Err(EniError::Unverifiable("routes")),
+            "{refused}"
+        );
+    }
 }
 
 /// The name behind `endpoint` of a `seg6local` block is a program's
@@ -1135,7 +1143,8 @@ fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
 /// of a next hop on the device, beside a next hop on another device: the
 /// multipath route refuses the capture, in the complete IPv6 listing and in
 /// the complete IPv4 listing. A route of another device with such a
-/// program and one next hop leaves the capture unchanged.
+/// program and one next hop refuses it as well, and the same route with a
+/// `seg6local` block that names no program leaves the capture unchanged.
 #[test]
 fn a_multipath_route_with_an_endpoint_program_s_annotation_refuses_the_capture() {
     const COMPLETE: [&str; 2] = [
@@ -1166,6 +1175,10 @@ fn a_multipath_route_with_an_endpoint_program_s_annotation_refuses_the_capture()
         [
             captured(
                 COMPLETE[0],
+                "2001:db8:7::/64  encap seg6local action End.DX6 nh6 fc00::1 dev d1 metric 1024 pref medium\n",
+            ),
+            captured(
+                COMPLETE[0],
                 "2001:db8:7::/64  encap seg6local action End.BPF endpoint audit dev d1 metric 1024 pref medium\n",
             ),
             captured(
@@ -1177,8 +1190,9 @@ fn a_multipath_route_with_an_endpoint_program_s_annotation_refuses_the_capture()
                 "10.70.0.0/16 \\\tnexthop encap seg6local action End.BPF endpoint audit oif dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1 \n",
             ),
         ],
-        [Ok(alone), refused.clone(), refused],
-        "(one next hop on another device, the IPv6 multipath route, the IPv4 multipath route)"
+        [Ok(alone), refused.clone(), refused.clone(), refused],
+        "(a block with no program, one next hop on another device, the IPv6 multipath route, the IPv4 \
+         multipath route)"
     );
 }
 
