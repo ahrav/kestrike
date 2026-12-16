@@ -573,8 +573,8 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL` in the Kani lane, whose batch loop hands `deadline` the count of seconds that `judge-kani record remaining` prints, and `kani-compare` hands `deadline` its `KANI_TOTAL` as written; `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, the probe's two waits of 10 seconds and the two waits of 10 seconds for the end file's create and for its write and close, `STATED`, in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. The end file: the Kani batch loop and `kani-compare` give `deadline` the words `--end` and the file, behind `--drain` in the batch loop, as `run` of the Rust module reads them; the tool makes the file ahead of the command's start and writes `exit <code>` or `signal <number>` with one line feed behind its reap (`stated` of the Rust module) and closes the file, the create on one thread and the write with the close, or the close alone of a run with no line, on another, each inside a wait of 10 seconds on the monotonic clock that ends in exit 125, and behind a wait that returns 137 the lane starts `lane-read killed` with the batch's or the arm's name and the file, which reads `signal 9` as the command's end, `exit 137` as the command's own exit, an empty or absent file and another line of `exit` or `signal` with a number of 0 to 255 as the supervisor's end, and every other content and a file it could not read as unknown. `Line` of `crates/kestrike-tools/src/tools/lane_supervise/end.rs` holds the line's form for both: `stated` writes the bytes its `text` gives, and the word reads them through its `read`, which accepts those bytes alone. The Kani lane removes `kani.end` and `kani-*.end` with the batch files at its start, and `compare-*` holds the arms' end files. The cases of `crates/kestrike-tools/tests/lane_supervise.rs` hold the tool's side, those of `crates/kestrike-tools/src/tools/lane_read/killed_tests.rs` each reading of the word, and those of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` and `kani/batches.rs` the lane's start of the word for two of them. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is a background group whose line `exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` names `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps exit with for the same signals; over a start each trap reads the status of the script's `wait` for the tool in `$?` and exits with 125 for the tool's 125, and the exit trap ends the script with 125 where its own wait for the tool returns 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
-| `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names. |
-| `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form and compares the numbers with the line the word `identity` of the same module prints and, for the last name `build` made, with the line `stat -c '%d %i'` prints. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
+| `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the four before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's seven names. |
+| `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form, requires each component of the path to be a plain name, and compares the numbers with the line the word `identity` of the same module prints for its working directory, for the parent of a last name it made and for PREFIX as configured. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
@@ -2945,8 +2945,8 @@ bash scripts/tool.sh native-install prefix PREFIX
 `crates/spdk-sys/native/install.sh build` starts `arm-part` and `prefix` ahead of its clone and stops
 at a nonzero exit with that exit code. The script starts each word of the tool without `BASH_ENV`, whose file a noninteractive Bash runs
 ahead of the launcher and could print ahead of the answer, and it stops ahead of the clone at an
-answer of another form than the word prints: a path that is not absolute or holds a byte outside
-`LISTED`, a PREFIX answer without its second line `directory DEVICE INODE` or `parent DEVICE INODE`
+answer of another form than the word prints: a path that is not absolute, holds a byte outside
+`LISTED` or holds a component that is empty, `.` or `..`, a PREFIX answer without its second line `directory DEVICE INODE` or `parent DEVICE INODE`
 in decimal digits, or a register answer that is neither empty nor one pair as `0x41 0xd84`. The script keeps
 the build's recipe and its pins, and the tool holds the reads of the build host and the start of
 each program that runs under the fixed list of variables: `build` starts `configure`, `make` and its compiler probe
@@ -2996,10 +2996,17 @@ directory it copies the install into. The rule:
   or `=` either.
 - A PREFIX that names an entry is judged by its resolved path alone: the path with each link, `.`, `..`
   and repeated slash resolved. That path is a directory that holds no entry, read through one open of
-  the directory, and that the real user can search and write (`access` with `W_OK | X_OK`). A link to
-  an empty directory and `empty/.` are admitted, and the word prints the directory's own path.
+  the directory, and that the real user can search and write (`access` with `W_OK | X_OK`). The real
+  user owns it, and its mode gives its group and others no write access, so no other account can add
+  an entry to it: the word refuses a directory of another owner with
+  `native-install: PATH belongs to user <owner>, and user <user> runs the build; the controlled build installs into a directory its own user owns and alone writes`,
+  and a directory of mode 0775, 0777 or 1777 with
+  `native-install: PATH has mode <mode>, which lets its group or others write it; the controlled build installs into a directory its own user owns and alone writes`.
+  A link to an empty directory and `empty/.` are admitted, and the word prints the directory's own path.
 - A PREFIX that names no entry ends in a plain name, neither empty nor `.` nor `..`, and its parent
-  resolves to a directory the real user can search and write. The word prints the resolved parent and
+  resolves to a directory the real user owns and can search and write, whose mode gives its group and
+  others no write access; a parent of another owner or of such a mode is refused with the same two
+  reasons behind `PREFIX names no entry, and its parent PATH`. The word prints the resolved parent and
   that name. A `..` behind a missing component, as `absent/../occupied`, is refused, since its parent
   does not resolve.
 - The kernel reaches one directory through one mount by PREFIX as spelled and by its resolved path,
@@ -3013,10 +3020,13 @@ directory it copies the install into. The rule:
   A `statx` the kernel or a filter refuses is a refusal of the PREFIX with that error, and so is
   an answer whose mask names no inode.
 - The kernel's walk of PREFIX stands at no name under `/proc` or `/dev/fd`, `PER_PROCESS` of
-  `prefix.rs`. The kernel resolves such a name for the process that asks: `/proc/self/cwd/p` names
-  one directory to the tool and another to `configure` and `make`, which start in the build's own
-  tree. The word follows PREFIX name by name and replaces each link by its text, so a link that
-  leads into `/proc`, as `/dev/stdin` does, is refused with the PREFIX that spells `/proc`:
+  `prefix.rs`, and at no entry of a procfs under another name, as a second mount or a bind mount of
+  `/proc` gives one. The kernel resolves such a name for the process that asks: `/proc/self/cwd/p`
+  names one directory to the tool and another to `configure` and `make`, which start in the build's
+  own tree. The word follows PREFIX name by name and replaces each link by its text, so a link that
+  leads into `/proc`, as `/dev/stdin` does, is refused with the PREFIX that spells `/proc`. At each
+  name it opens the entry itself (`O_PATH` with `O_NOFOLLOW`) and reads the file system the entry
+  stands on, so `<mount>/self/cwd/p` is refused at `<mount>` wherever a procfs is mounted:
   `native-install: PREFIX passes through <path>, a name the kernel resolves for each process on its own; name PREFIX by a path every process of the build resolves alike`.
 - A lookup that fails for another cause than a missing entry is a refusal that carries the error: a
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and
@@ -3025,9 +3035,10 @@ directory it copies the install into. The rule:
 `identity PATH` prints one line, `DEVICE INODE`, for the entry PATH resolves to through its
 links: the two decimal numbers of the second line of `prefix`, read through the same `statx`
 call. A PATH whose lookup fails exits 1 with `native-install: PATH cannot be looked up: <error>`.
-`build` starts the word for its working directory, as `identity .`, and for PREFIX as
-configured, and compares each line with the numbers `prefix` printed or, for the last name
-`build` made, with the line `stat -c '%d %i'` prints for that name.
+`build` starts the word for its working directory, as `identity .`, for the parent of the last
+name it made, as `identity ..`, and for PREFIX as configured, and compares each line with the
+numbers `prefix` printed or, for the last name `build` made, with the line the word prints for
+the working directory `build` entered. `record` starts it for PREFIX where `build` calls it.
 
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
@@ -3046,35 +3057,64 @@ Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends w
 PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file.
 
 `make install` writes into a stage under the build's own scratch tree (`DESTDIR`), where no link of
-PREFIX leads. `build` then enters the printed path with `cd -P` and requires the device and inode
+PREFIX leads. The script makes a relative `TMPDIR` absolute against its caller's working directory
+ahead of its first `cd`, so the tree, the stage and the scratch directories of `measure` and
+`record` stand where the caller named them. The path of the stage holds the word's first line, so
+`build` stops ahead of the clone at an answer with an empty component, `.` or `..`. `build` then
+enters the printed path with `cd -P` and requires the device and inode
 of its working directory to be the numbers the word printed: for `directory` the directory itself,
 and for `parent` the parent, in which `build` makes PREFIX's last name with `mkdir`, which fails on
-a name that stands, and enters it. From that working directory `build` requires that the directory
-still holds no entry and that PREFIX as configured names it, copies the stage into it
-(`cp -a`), requires once more that PREFIX names it, and writes `build-inputs.txt` and, once
-`measure` has read the whole install through the same working directory, `build.txt`. A
+a name that stands, and enters it as `./NAME`, so a last name of one dash is a name and not
+Bash's previous directory. `build` takes the made directory's numbers from the working directory
+it entered, and requires that this user owns that directory and that its parent is the judged
+one. From that working directory `build` requires that the directory
+still holds no entry, read with `find`, whose failed listing of a directory without read access is
+a refusal, and that PREFIX as configured names it. It copies the entries of the stage into it
+(`cp -a --remove-destination`), so PREFIX keeps its own mode and owner and a staged name that
+stands is replaced and never written through, requires once more that PREFIX names it, and writes
+`build-inputs.txt` and, once `measure` has read the whole install through the same working
+directory, `build.txt`. Each of the two files is written under a name `mktemp` makes beside its own
+and renamed over it, and `build` refuses an install whose `share` or `share/spdk-sys` is a link. A
 comparison that fails ahead of the copy stops the build with every directory as it stood, but for
 the empty last name `build` made for a PREFIX that named no entry. The comparison behind the copy
 stops it with the install in the judged directory and neither file written. The refusals are
 `install.sh: PATH is no longer the directory the build judged before its clone`,
+`install.sh: PATH cannot be listed, so the build cannot tell that it still holds no entry`,
 `install.sh: PATH holds an entry made after the build judged it empty`,
-`install.sh: PATH named no entry before the clone, and the build cannot make it` and
-`install.sh: PREFIX no longer names PATH, the directory the build judged before its clone`,
+`install.sh: PATH named no entry before the clone, and the build cannot make it`,
+`install.sh: PREFIX no longer names PATH, the directory the build judged before its clone` and
+`install.sh: PATH/share/spdk-sys stands behind a link of the install; build writes its two files into the install`,
 and, for a made last name that another entry replaced,
 `install.sh: PATH is no longer the directory the build made`.
 A link of PREFIX that changes during the build therefore moves no file of the install: the copy
 and the two files go to the directory the word judged or nowhere. `record`, the last step, reads
-the install by PREFIX as `pkg-config` names it and compares its measurement with `build.txt`.
+the install by PREFIX as `pkg-config` names it. Where `build` calls it, `record` gets the numbers
+of the directory `build` installed into and the `build.txt` of the build's scratch tree: it
+requires that PREFIX names that directory ahead of its first read and again ahead of its write,
+and that the install's `build.txt` holds the bytes this build wrote, and stops with
+`install.sh: PREFIX no longer names the directory the build installed into` or
+`install.sh: FILE holds other bytes than this build wrote`. It writes the new record under a name
+`mktemp` makes in `src/generated/` and renames it over the record, so a second hard link of the
+record keeps the old bytes.
+
+`build` copies the patches of `native/patches` into its scratch tree, applies that copy with
+`git apply` and takes the `Patches` digest of that copy. Behind `measure`, which reads the
+checkout's patches, it requires the `Patches` line of `build.txt` to be the digest of the copy,
+and stops with `install.sh: DIRECTORY holds other patches than the build applied` where a patch
+changed in between. `measure` exits 1, with no lineage on its standard output, where the patch
+directory cannot be listed, a patch cannot be hashed, `build-inputs.txt` or the configure text
+cannot be read, or the sort of the compilers' names fails.
 
 The word judges one reading of the file system, and `build` holds the directory of that reading
-by its device and inode from the copy on. An account that can write the parent of PREFIX can
-still rename the finished install; the route below gives a PREFIX under a directory of root a
-parent no other account writes. `access` answers for the real user and group. The byte list holds
+by its device and inode from the copy on. Those comparisons hold against a link or a name that
+changed by a caller's mistake; a process of the build's own user that changes one between two
+system calls of the build is inside the trust boundary, as
+[Who the controlled build trusts](#who-the-controlled-build-trusts) states. `access` answers for the real user and group. The byte list holds
 for the prefix; the `CONFIGURE_OPTION`s of `build` reach `configure` as the caller wrote them.
 
 `cleared -- COMMAND [ARGUMENT ...]` replaces the tool's process with COMMAND under an environment
 of a fixed list, `KEPT` of `crates/kestrike-tools/src/tools/native_install/cleared.rs`:
-`PATH`, `HOME`, `TMPDIR`, `CC`, `CFLAGS` and `LDFLAGS`, each with the value the tool's own
+`PATH`, `HOME`, `TMPDIR`, `PIP_CONFIG_FILE`, `CC`, `CFLAGS` and `LDFLAGS`, each with the value the tool's own
 environment holds and absent where it holds none. COMMAND runs in the caller's working directory
 on the caller's three streams, with SIGPIPE at its default action, and its exit code is the
 word's. The start is `exec_last` of `crates/kestrike-tools/src/process.rs`: for a bare COMMAND it
@@ -3090,15 +3130,30 @@ function of the caller reaches those programs: `DESTDIR`, `prefix`, `bindir`, `l
 configured prefix; `MAKEFLAGS`, `MFLAGS`, `GNUMAKEFLAGS`, `MAKEOVERRIDES`, `MAKEFILES`, `MAKE` and
 `MAKE_COMMAND`, which Make reads; `BASH_ENV`, whose file each Bash script of the build would run;
 and `CXX`, `CXXFLAGS`, `LD`, `TARGET_ARCHITECTURE` and `PKG_CONFIG_PATH`, which `build-inputs.txt`
-does not record. A build that needs another compiler names it through `CC`. The launcher and the
+does not record. A build that needs another compiler names it through `CC`. `PIP_CONFIG_FILE`
+is kept for one program: the `make install` of the pinned SPDK runs `pip install` for its Python
+package, whose build needs `hatchling`, and pip reads its index, a directory of wheels
+(`no-index` with `find-links`), a proxy and a certificate from the file that variable names,
+beside the user's own configuration under `HOME`. A host that reaches its wheels another way
+than the public index names it in such a file; `PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_NO_INDEX`
+and the proxy variables of the caller do not reach `make`. The variable reaches no archive and no
+header, so `build-inputs.txt` holds no line for it. The launcher and the
 tool run under the caller's environment without `BASH_ENV`, and `git`, `nproc` and the script's
 own commands under the caller's environment whole. `build` sets its umask to 022.
 `native/header-digest.sh` starts its compiler under `PATH`, `HOME` and `TMPDIR` alone, whoever
-starts the script, and the build script of `spdk-sys` starts the digest scripts under the same
-three, so `record`, `regenerate.sh` and a Cargo build read one digest of one install under any
-caller's `CPATH` or `BASH_ENV`. The script keeps each header the compiler names under
+starts the script, and the build script of `spdk-sys` starts the digest scripts and the `cc` of
+its shim and probe compiles under the same three, `KEPT` of `crates/spdk-sys/build.rs`. So
+`record`, `regenerate.sh` and a Cargo build read one digest of one install under any caller's
+`CPATH` or `BASH_ENV`, and the shim compiles against the headers that digest covers: GCC searches
+`CPATH` ahead of a `-I` that names a system directory, as `/usr/local/include`. `regenerate.sh`
+unsets `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`,
+`CCC_OVERRIDE_OPTIONS` and each `BINDGEN_EXTRA_CLANG_ARGS*` variable ahead of its `clang` and
+`bindgen` starts, holds each digest script's answer to its form (64 hexadecimal digits, 16 for
+the output's name) before it names a directory by one or writes one into a record, and writes
+the record under a fresh name beside the install records' directory and renames it. The header
+digest script keeps each header the compiler names under
 `includedir` as spelled or under its physical path, by the header's path below `includedir`, and
-stops with a message where the compiler names none. The install is the work of the pinned
+stops with a message where the compiler names none or where its `sort` of the names fails. The install is the work of the pinned
 `configure` and makefiles under the options and variables `build` gives them: the rule is no
 sandbox.
 
@@ -3112,11 +3167,16 @@ the line `arm-part` prints and the script's `LISTED` to the tool's. Its case of 
 line to the numbers of the second line of `prefix` and to the line `stat -c '%d %i'` prints, and
 its cases of `cleared` hold the variables, the arguments, the working directory, the streams and
 the action of SIGPIPE its command starts with, and the exit codes. Its case of a PREFIX through
-`/proc/<pid>/root` starts `unshare` for a process with a mount namespace of its own and is skipped
-with a line where the system gives the user none. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
+`/proc/<pid>/root` starts `unshare` for a process with a mount namespace of its own, and its case
+of a procfs under another mount point starts the binary in such a namespace behind
+`mount --rbind /proc`; each is skipped
+with a line where the system gives the user none. The unit cases of the owner and the mode set a
+directory's mode themselves; the cases that expect an accepted PREFIX take the mode the test
+process's umask gives a new directory, 0755 under the umask 022 of the lanes. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the two build cases of
 `crates/kestrike-tools/tests/rust_lane_native.rs`, start the tool through the launcher: they fail on a
-host without the pinned toolchain. The case of an answer of another form runs a copy of the script
+host without the pinned toolchain. The case of an answer of another form and the case of an entry
+made behind the emptiness check run a copy of the script
 under a stand-in launcher. The stand-ins of `configure` and `make` start under the tool's `KEPT`
 variables, so they find their case's directory through `TMPDIR` and list the variables they start
 under, and the case of the build script runs `build.rs` whole against the host's install. The first case of `select_tests.rs` to start `bash` starts the
@@ -3125,69 +3185,50 @@ ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
 refusal.
 
-### The route for a PREFIX under a directory of root
+### Who the controlled build trusts
 
-An absent PREFIX needs a parent its user can search and write. For a PREFIX under a directory of
-root, as `/opt`, the route is the four steps below, and each guide that names the route points here.
-No run of the four steps with root stands behind this text.
+One trust model holds for `build`, `record`, `measure` and the words of the tool. This section,
+[the CI guide](ci.md) at its two sites of a controlled build and the header of
+`crates/spdk-sys/native/install.sh` state it:
 
-1. The build's user is a provisioning account that runs no job of a runner. It has `rustup`, the
-   pinned stable toolchain and a checkout it can write, which no account that runs jobs can write:
-   the launcher writes `target/tools` there, and `record` writes the install record under
-   `crates/spdk-sys/src/generated/installs/`. Root checks the checkout for each account that runs
-   jobs: `sudo -u <account> test -w <checkout>` fails, and `find <checkout> ! -type l -perm /022`
-   prints nothing.
-2. Root reads the directories above PREFIX and then makes the directory for that user.
-   `namei -l <parent of PREFIX>` shows each directory from `/` to that parent, the target of each
-   link among them included, as root's with no write access for another user. A parent that fails
-   this reading gets no directory of this route: another account could put a link at PREFIX's name
-   ahead of root's `chown`. Then root runs `mkdir -m 0755 PREFIX && chown -h <user> PREFIX`.
-   `mkdir` fails on a name that stands, a link included, and `chown -h` changes the entry at that
-   name and never the target of a link, so root changes the owner of the directory this command
-   made and of no other entry. An empty PREFIX that the user can already write needs no step of
-   root where it is a directory the user owns and the directories above it pass the same reading.
-   PREFIX is a directory of its own, as `/opt/spdk-v25.05.1-x86-64-v2`. `/usr/local`, which root's
-   `PATH` and the loader search, is no PREFIX of this route: it holds other entries, `build`
-   refuses it as occupied, and [the simulation hosts guide](sim-hosts.md) gives the install under
-   it from the SPDK tree.
-3. That user runs `build`. `build` sets its umask to 022, so the install's directories and files
-   carry no write bit for the group or for others.
-4. Once `build` exits 0, its `record` step included, root takes the tree back. Root resolves the
-   install directory once, `real=$(realpath -e PREFIX)`, and gives every command of this step
-   `"$real"`: where PREFIX's last name is a link, a command on PREFIX changes or lists the link
-   alone. Root runs `chown -hR root:root "$real"`. `record`, `measure`, the build script of
-   `spdk-sys` and the lanes read PREFIX and write nothing under it. Before a registration takes
-   jobs, root checks that `find "$real" ! -user root` and `find "$real" ! -type l -perm /022` print
-   nothing, that `find "$real" -type l -exec realpath -e {} +` prints paths under `$real` alone,
-   that `namei -l PREFIX` shows each directory above the install, and above the target of each link
-   on the way, as root's with no write access for another user, and for each account that runs
-   jobs that `sudo -u <account> test -w PREFIX` and `sudo -u <account> test -w PREFIX/lib` fail
-   while `sudo -u <account> test -r PREFIX/lib/pkgconfig/libdpdk.pc` succeeds. Where a check
-   fails, no registration takes a job that reads PREFIX: root removes the tree
-   (`rm -rf --one-file-system "$real"`) and the route starts again at step 2.
+- The build runs as one user, into a PREFIX that user owns. The word `prefix` holds that: the
+  directory `build` installs into, or the parent of a PREFIX that names no entry, is the real
+  user's own with no write access for its group or for others. That user also owns the checkout,
+  where the launcher writes `target/tools` and `record` writes the install record under
+  `crates/spdk-sys/src/generated/installs/`, and the scratch directory `TMPDIR` names, where
+  `build` keeps its tree and its stage.
+- Root acts once, and only for a PREFIX whose parent is a directory of root, as `/opt`: where
+  PREFIX names no entry, root makes the empty directory owned by that user with
+  `install -d -o <user> -m 0755 PREFIX`. Every other step is that user's, and the install stays
+  that user's tree: root changes no owner under it, removes nothing and takes nothing back. A
+  PREFIX under a directory the user owns needs no act of root, since `build` makes its last
+  name.
+- Each process of the build's user is inside the trust boundary. Such a process can write
+  everything the build writes, so what it changes between two system calls of the build, a link
+  it retargets or a directory it renames, is outside what the checks hold. The rule of the word
+  `prefix`, the comparisons of `build` and the refusals of `record` keep a caller's mistake and
+  a caller's environment away from the install: an occupied or misspelled PREFIX, a PREFIX that
+  each process resolves on its own, a variable that sends the install elsewhere and a link of
+  PREFIX that names another directory by the time of the copy.
+- An install that an account that runs jobs must not write is made read-only for that account
+  by the operator, by the operator's own means, once `build` has exited 0. That act is the
+  operator's and stands outside `install.sh`, which reads no account and checks no owner. The
+  lanes link whatever stands at the path their workflow reads, and the committed records hold
+  no archive digest, so the operator's act is what keeps a job's account from rewriting an
+  archive. The same holds for an install made by hand from the SPDK tree, as
+  `crates/spdk-sys/src/lib.rs` gives the commands.
 
-The checks of step 4 hold for every install a registration reads under a directory of root,
-whoever made it and by which commands: an install made by hand from the SPDK tree, as
-`crates/spdk-sys/src/lib.rs` gives the commands, passes them before a registration takes jobs, as
-one of `build` does. An install that an account that runs jobs could write at some time is
-replaced by the branch below. Root's `chown` gives such a tree an owner and proves none of its
-bytes, and the committed records hold no archive digest that would.
+PREFIX is a directory of its own, as `/opt/spdk-v25.05.1-x86-64-v2`. Where it holds an entry,
+`build` refuses it as occupied and changes nothing: `build` takes nothing from an earlier
+install, and that tree stays its owner's to keep or remove. `/usr/local`, which root's `PATH`
+and the loader search, is no PREFIX of a controlled build: it holds other entries, `build`
+refuses it as occupied, and [the simulation hosts guide](sim-hosts.md) gives the install under
+it from the SPDK tree.
 
-Where PREFIX holds an entry, `mkdir` of step 2 fails, `build` refuses PREFIX as occupied, and
-neither changes the entry: `build` takes nothing from an earlier install. A replacement is built
-at the same path, since the record's header digest follows the prefix. Every registration that
-reads PREFIX takes no job, on this guest and on each that shares the install, and the jobs they
-run have ended. Root moves the old tree aside (`mv -T PREFIX PREFIX.replaced`, for a PREFIX of
-this route alone and never for a shared hierarchy such as `/usr/local`), and the route starts
-again at step 2; or the guest is replaced by a clean one. The registrations take jobs again once
-the checks of step 4 pass on the install at the path their workflows read, and root then removes
-the old tree (`rm -rf --one-file-system PREFIX.replaced`). Where the new build or a check fails,
-root removes the new tree and moves the old one back, and the registrations take jobs on it
-again once the checks of step 4 pass on it. An empty PREFIX that stands and that the user cannot
-write is removed with `rmdir PREFIX`, which fails on an occupied one, ahead of step 2. After a
-`build` that stopped in its `record` step, `install.sh record PREFIX` writes the lineage once the
-record's header digest equals the install's, in place of a second `build`; `regenerate.sh` reads
-the install it rewrites the record for through `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig`, a
-sanitized install included. `build` puts `build.txt` into the install once its measurement is
-whole, and `record` refuses an install without that file and one whose `Source` line names other
-commits than the script pins, so a `build` that stopped ahead of that file is built again.
+After a `build` that stopped in its `record` step, `install.sh record PREFIX` writes the lineage
+once the record's header digest equals the install's, in place of a second `build`;
+`regenerate.sh` reads the install it rewrites the record for through
+`SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig`, a sanitized install included. `build` puts
+`build.txt` into the install once its measurement is whole, and `record` refuses an install
+without that file and one whose `Source` line names other commits than the script pins, so a
+`build` that stopped ahead of that file is built again, into an empty PREFIX.

@@ -4,8 +4,8 @@
 //! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
 //! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
-//! inventory. A test checks that the documented route for a controlled build under root starts
-//! exclusively and returns to root.
+//! inventory. A test checks that the guides and the install script state one trust model for a
+//! controlled build.
 //!
 //! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
 //! of Unicode 13.0: [`DIGIT`], [`WORD`] and [`NAME`] hold the code points of that version, and [`SPACE`]
@@ -435,80 +435,111 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
 }
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive
-/// digest that would catch a rewritten archive. The tools guide therefore routes a build under a
-/// directory of root through a reading of the directories above PREFIX, a root step that creates
-/// the directory exclusively and changes the owner of that entry alone, and root's return of the
-/// resolved install directory with its checks, which hold for an install made by hand as well.
-/// The CI guide's two sites point at that route and repeat no command of root.
+/// digest that would catch a rewritten archive. The tools guide, the CI guide at its two sites and
+/// the script's header state one trust model for that build: one user who owns PREFIX, root's one
+/// command that makes the empty directory for that user, that user's processes inside the trust
+/// boundary, and the operator's act that makes an install read-only for an account that runs
+/// jobs. None of the three holds a command of root on a finished install.
 #[test]
-fn the_guides_route_a_controlled_build_under_root_through_an_exclusive_start_and_a_return_to_root()
-{
+fn the_guides_and_the_install_script_state_one_trust_model_for_a_controlled_build() {
     let tools = read("docs/agents/tools.md");
-    let (_, route) = tools
-        .split_once("### The route for a PREFIX under a directory of root\n")
-        .expect("the tools guide holds the route");
+    let (_, model) = tools
+        .split_once("### Who the controlled build trusts\n")
+        .expect("the tools guide holds the trust model");
     assert!(
-        !route.contains("\n## ") && !route.contains("\n### "),
-        "the route is the last part of the tool's section"
+        !model.contains("\n## ") && !model.contains("\n### "),
+        "the trust model is the last part of the tool's section"
     );
-    for step in [
-        "a provisioning account that runs no job of a runner",
-        "`sudo -u <account> test -w <checkout>` fails",
-        "`namei -l <parent of PREFIX>`",
-        "`mkdir -m 0755 PREFIX && chown -h <user> PREFIX`",
-        "`real=$(realpath -e PREFIX)`",
-        "`chown -hR root:root \"$real\"`",
-        "`find \"$real\" ! -user root`",
-        "`find \"$real\" ! -type l -perm /022`",
-        "`find \"$real\" -type l -exec realpath -e {} +`",
-        "`sudo -u <account> test -w PREFIX`",
-        "`sudo -u <account> test -w PREFIX/lib`",
-        "Where a check\n   fails, no registration takes a job that reads PREFIX",
+    for statement in [
+        "The build runs as one user, into a PREFIX that user owns.",
+        "Root acts once, and only for a PREFIX whose parent is a directory of root",
+        "`install -d -o <user> -m 0755 PREFIX`",
+        "root changes no owner under it, removes nothing and takes nothing back",
+        "Each process of the build's user is inside the trust boundary.",
+        "is outside what the checks hold",
+        "by the operator, by the operator's own means, once `build` has exited 0",
+        "stands outside `install.sh`",
         "an install made by hand from the SPDK tree",
-        "`build` refuses PREFIX as occupied",
-        "Every registration that\nreads PREFIX takes no job, on this guest and on each that shares the install",
-        "`mv -T PREFIX PREFIX.replaced`",
-        "`rm -rf --one-file-system PREFIX.replaced`",
+        "`build` refuses it as occupied and changes nothing",
         "`install.sh record PREFIX`",
         "`SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig`",
         "`/usr/local`",
     ] {
-        assert!(route.contains(step), "the route holds no {step}:\n{route}");
-    }
-    let ahead = route.find("`namei -l <parent of PREFIX>`");
-    let made = route.find("`mkdir -m 0755 PREFIX && chown -h <user> PREFIX`");
-    assert!(
-        ahead < made,
-        "the route reads the directories above PREFIX ahead of root's chown"
-    );
-    for command in [
-        "chown -hR root:root PREFIX",
-        "find PREFIX ",
-        "chown <user> PREFIX",
-    ] {
         assert!(
-            !route.contains(command),
-            "the route holds `{command}`, which acts on a link at PREFIX's last name or follows one"
+            model.contains(statement),
+            "the trust model holds no {statement}:\n{model}"
         );
     }
     let ci = read("docs/agents/ci.md");
-    let link = "(tools.md#the-route-for-a-prefix-under-a-directory-of-root)";
-    assert_eq!(ci.matches(link).count(), 2, "the CI guide's two sites");
-    assert!(
-        ci.contains("passes the checks of step 4 of that route before a registration takes jobs"),
-        "the CI guide holds an install made by hand to the route's checks"
-    );
-    for (name, guide) in [("tools.md", &tools), ("ci.md", &ci)] {
+    let link = "(tools.md#who-the-controlled-build-trusts)";
+    let sites: Vec<String> = ci
+        .split(link)
+        .skip(1)
+        .map(|rest| {
+            let end = ["\n\n", "\n- "]
+                .iter()
+                .filter_map(|mark| rest.find(mark))
+                .min()
+                .unwrap_or(rest.len());
+            rest[..end].split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    assert_eq!(sites.len(), 2, "the CI guide's two sites");
+    for (at, site) in sites.iter().enumerate() {
+        for statement in [
+            "into a PREFIX that user owns",
+            "`install -d -o <user> -m 0755 ",
+            "process of that user is inside the trust boundary",
+            "by the operator's own means",
+            "outside `install.sh`",
+        ] {
+            assert!(
+                site.contains(statement),
+                "site {at} of the CI guide holds no {statement}:\n{site}"
+            );
+        }
+    }
+    let script = read("crates/spdk-sys/native/install.sh");
+    let (header, _) = script
+        .split_once("\nset -euo pipefail\n")
+        .expect("the script's header ends at its first command");
+    let header = header.replace("\n# ", " ");
+    for statement in [
+        "`build` requires a PREFIX that its user owns and runs every step as that user.",
+        "run `install -d -o <user> -m 0755 PREFIX` as root before running `build`",
+        "processes running as the build user preserve the checked state between system calls",
+        "the operator makes PREFIX read-only for that account after `build` exits 0",
+    ] {
         assert!(
-            !guide.contains("install -d -o"),
-            "{name} hands a directory over with `install -d`, which changes the owner of one that stands"
+            header.contains(statement),
+            "the script's header holds no {statement}"
         );
     }
-    for command in ["chown -hR root:root", "chown <user>", "chown -h <user>"] {
-        assert!(
-            !ci.contains(command),
-            "ci.md repeats the route's `{command}`; the route alone holds root's commands"
-        );
+    let section = tools
+        .split_once("## The tool native-install\n")
+        .expect("the tools guide holds the tool's section")
+        .1;
+    for (name, text) in [
+        ("tools.md", section),
+        ("ci.md", sites[0].as_str()),
+        ("ci.md", sites[1].as_str()),
+        ("install.sh", header.as_str()),
+    ] {
+        for command in [
+            "chown",
+            "sudo -u",
+            "namei",
+            "realpath -e",
+            "rm -rf --one-file-system",
+            "PREFIX.replaced",
+            "provisioning account",
+            "step 4",
+        ] {
+            assert!(
+                !text.contains(command),
+                "{name} holds `{command}`, a step of root's route on a finished install"
+            );
+        }
     }
 }
 

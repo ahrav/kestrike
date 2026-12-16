@@ -1031,11 +1031,14 @@ when the step's test selection or the nightly pin changes.
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
   `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`
-  by [the route for a PREFIX under a directory of root](tools.md#the-route-for-a-prefix-under-a-directory-of-root):
-  a provisioning account that runs no job builds into the directory root made for it, root takes
-  the tree back once `build` exits 0, and the registration takes jobs once the checks of the
-  route's step 4 pass on the install. The route holds each command of root, and this guide repeats
-  none. `build` configures under the prefix as spelled, and the record's header digest was
+  under the trust model of
+  [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): the build runs as
+  one user, into a PREFIX that user owns; under `/opt`, a directory of root, root's one act is
+  `install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`, which makes the empty directory owned
+  by that user; each process of that user is inside the trust boundary; and an install that the
+  account of the runner's jobs must not write is made read-only for that account by the
+  operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
+  `build` configures under the prefix as spelled, and the record's header digest was
   taken from an install configured with that prefix, so the command names
   `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
@@ -5516,16 +5519,17 @@ jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
-`crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it follows
-[the route for a PREFIX under a directory of root](tools.md#the-route-for-a-prefix-under-a-directory-of-root):
-a provisioning account that runs no job builds into a directory of its own that root made for it,
-at the path the record's install was configured with, and root takes the tree back and checks that
-no account that runs jobs can write it before the registration takes jobs. An install under `/opt`
-made another way, by hand from the SPDK tree with the commands of `crates/spdk-sys/src/lib.rs`,
-passes the checks of step 4 of that route before a registration takes jobs, as root runs them on
-the install of a `build`: the lanes link whatever stands at that path, and the committed records
-hold no archive digest. The install under
-`/usr/local` is outside that route: `build` refuses `/usr/local`, which holds other entries, as
+`crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
+[Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
+build into a PREFIX that user owns, at the path the record's install was configured with; root's
+one act is to make that empty directory owned by the user
+(`install -d -o <user> -m 0755 PREFIX`); and each process of that user is inside the trust
+boundary. The lanes link whatever stands at that path, and the committed records hold no archive
+digest. Where an account that runs jobs must not write an install, the operator makes it
+read-only for that account by the operator's own means before a registration takes jobs,
+whether `build` made the install or the commands of `crates/spdk-sys/src/lib.rs` by hand; that
+act is the operator's and stands outside `install.sh`. The install under
+`/usr/local` is outside a controlled build: `build` refuses `/usr/local`, which holds other entries, as
 occupied, and that install is made from the SPDK tree as `crates/spdk-sys/src/lib.rs` describes.
 Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
