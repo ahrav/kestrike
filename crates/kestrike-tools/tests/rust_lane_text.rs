@@ -438,7 +438,11 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
 /// The fuzz host links one native install into each archive it builds, and the archive build checks the
 /// first patch alone. The host's guide therefore holds the comparison of the patch set between the
 /// install's revision and the checked-out one, over the directory the install script takes its patch set
-/// from.
+/// from. The command stands once in the guide, in the step that checks the revision out: behind the
+/// checkout and ahead of the archive build's command. That step states what each exit status asks for and
+/// what the comparison holds for. The step that builds the install states where each build of it starts,
+/// when the kept commit id is deleted and kept, and what a host without one does. The paragraph on
+/// following `main` names the comparison of the step that holds it.
 #[test]
 fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists() {
     let script = read("crates/spdk-sys/native/install.sh");
@@ -449,10 +453,74 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
     let guide = read("docs/agents/sim-hosts.md");
     let command =
         format!("   git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/{listed}\n");
-    assert!(
-        guide.contains(&command),
-        "docs/agents/sim-hosts.md holds no line `{}`",
+    assert_eq!(
+        guide.matches(&command).count(),
+        1,
+        "docs/agents/sim-hosts.md holds the line `{}` once",
         command.trim()
+    );
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, host) = guide
+        .split_once("\n## Fuzz host\n")
+        .expect("the guide holds the fuzz host's section");
+    let host = host
+        .split_once("\n## ")
+        .map_or(host, |(section, _)| section);
+    let (_, rest) = host
+        .split_once("\n2. Build and install the pinned native SPDK")
+        .expect("the section's step 2 builds the install");
+    let (install, rest) = rest
+        .split_once("\n3. As `fuzz`")
+        .expect("the section's step 3 follows its step 2");
+    let (archive, rest) = rest
+        .split_once("\n4. Install the unit")
+        .expect("the section's step 4 follows its step 3");
+    let (install, archive) = (flat(install), flat(archive));
+    let place = |mark: &str| {
+        archive
+            .find(mark)
+            .unwrap_or_else(|| panic!("step 3 of the fuzz host holds no {mark}:\n{archive}"))
+    };
+    let checkout = place("check out the revision to fuzz into `/data/fuzz-src`");
+    let compared = place(command.trim());
+    let built = place("campaign sim archive --output");
+    assert!(
+        checkout < compared && compared < built,
+        "step 3 holds the comparison behind its checkout and ahead of its archive build:\n{archive}"
+    );
+    for statement in [
+        "Exit status 0 means that the checked-out revision holds the install's patches.",
+        "On exit status 1, or where the host holds no commit id for its install, build and install \
+         the native SPDK again as step 2 states",
+        "Any other exit status means that Git could not compare the two revisions, and stops the \
+         build",
+        "It holds for a clean checkout, whose patch directory holds its tracked files alone, and \
+         for patches tracked as regular files",
+    ] {
+        assert!(
+            archive.contains(statement),
+            "step 3 of the fuzz host holds no {statement}:\n{archive}"
+        );
+    }
+    for statement in [
+        "Each build of the install starts from a fresh clone of the SPDK tree with its three \
+         submodules checked out anew",
+        "Take the patches from a clean checkout of the revision the first archive is built at",
+        "as the install's once `make install` has exited 0",
+        "A later build of the install deletes the kept id ahead of `make install`, its first \
+         write under `/usr/local`, and keeps the id of the revision whose patches it applied once \
+         `make install` has exited 0",
+        "A host that holds no commit id for its install builds and installs the native SPDK again",
+    ] {
+        assert!(
+            install.contains(statement),
+            "step 2 of the fuzz host holds no {statement}:\n{install}"
+        );
+    }
+    let following = "run step 3's comparison in the clean checkout of the new revision";
+    assert!(
+        flat(rest).contains(following),
+        "the fuzz host's paragraph on following `main` holds no {following}"
     );
 }
 
