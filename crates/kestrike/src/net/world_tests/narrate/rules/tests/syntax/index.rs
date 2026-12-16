@@ -518,6 +518,7 @@ fn macro_glob(tokens: &TokenStream) -> bool {
     false
 }
 
+/// Block macros can declare both modules and types.
 fn macro_modules(tokens: &TokenStream, names: &mut BTreeSet<String>) {
     let mut after_mod = false;
     for token in tokens.clone() {
@@ -527,7 +528,10 @@ fn macro_modules(tokens: &TokenStream, names: &mut BTreeSet<String>) {
                 if after_mod {
                     names.insert(word.clone());
                 }
-                after_mod = word == "mod";
+                after_mod = matches!(
+                    word.as_str(),
+                    "mod" | "struct" | "enum" | "union" | "trait" | "type"
+                );
             }
             TokenTree::Group(group) => {
                 macro_modules(&group.stream(), names);
@@ -2038,6 +2042,23 @@ impl<'ast> Visit<'ast> for Index {
             }
             self.macro_return(&node.mac);
             self.macro_tokens(&node.mac, true, None, false);
+            // A `let` of the input can rebind each local the input names
+            // from this statement on.
+            let mut words = BTreeSet::new();
+            collect_words(&node.mac.tokens, &mut words);
+            if words.contains("let") {
+                for word in words {
+                    if matches!(self.lookup(&word), Some(Binding::Rule(..))) {
+                        self.bind(
+                            &Ident::new(&word, node.mac.path.span()),
+                            Binding::rule(
+                                Value::Unknown("a block macro can rebind the rule"),
+                                false,
+                            ),
+                        );
+                    }
+                }
+            }
         } else {
             self.disabled_input(|declared| declared.visit_stmt_macro(node));
         }
@@ -2745,8 +2766,8 @@ impl Index {
                     }
                     // A macro expansion can use any rule-named identifier in
                     // its input as a constant name of the block, and any name
-                    // its input writes after `mod` or inside a `use` as a
-                    // module name of the block.
+                    // its input writes after `mod`, after a type keyword or
+                    // inside a `use` as a module or type name of the block.
                     let mut words = BTreeSet::new();
                     collect_words(&node.mac.tokens, &mut words);
                     for word in words {

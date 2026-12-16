@@ -5797,3 +5797,23 @@ fn the_source_read_ends_at_a_linked_root_or_a_directory_replaced_during_its_list
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&aside).unwrap();
 }
+
+/// A block macro can declare a type of each name its input writes after a
+/// type keyword and rebind each local its input names beside a `let`, so a
+/// helper path through such a type and a read of such a local fail the
+/// scan.
+#[test]
+fn a_block_macro_can_declare_a_type_or_rebind_a_local() {
+    let typed = "struct Checker;\nimpl Checker { fn send(rule: &'static str) { Failure::Violation(0, rule); } }\npub fn run() { build! { struct Checker; impl Checker { fn send(_: &'static str) {} } } Checker::send(\"decoy\"); }";
+    let report = ast_scan(typed);
+    assert!(!report.rules.contains("decoy"), "{report:?}");
+    assert_failure_contains(&report, "cannot resolve helper path");
+    let plain = "struct Checker;\nimpl Checker { fn send(rule: &'static str) { Failure::Violation(0, rule); } }\npub fn run() { Checker::send(\"kept\"); }";
+    assert_ast_rules(ast_scan(plain), &["kept"]);
+    let local = "pub fn run() { let rule = \"kept\"; shadow! { let rule = \"other\"; } Failure::Violation(0, rule); }";
+    let report = ast_scan(local);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_failure_contains(&report, "a block macro can rebind the rule");
+    let unrelated = "pub fn run() { let rule = \"kept\"; note! { let other = 1; } Failure::Violation(0, rule); }";
+    assert_ast_rules(ast_scan(unrelated), &["kept"]);
+}
