@@ -5492,3 +5492,114 @@ fn a_shared_or_lossy_source_path_fails_the_scan() {
         "{report:?}"
     );
 }
+
+fn assert_failure_contains(report: &syntax::Report, part: &str) {
+    assert!(
+        report.failures.iter().any(|failure| failure.contains(part)),
+        "{part}: {report:?}"
+    );
+}
+
+/// A block glob can bind the first segment of a relative path that no
+/// enclosing block declares, so a qualified read or call under it fails
+/// the scan.
+#[test]
+fn a_block_glob_leaves_a_qualified_first_segment_undetermined() {
+    let module = "mod labels { pub const RULE_TEXT: &str = \"decoy\"; }\nmod other { pub mod labels { pub const RULE_TEXT: &str = \"other\"; } }";
+    let glob = format!(
+        "{module}\npub fn run() {{ use other::*; Failure::Violation(0, labels::RULE_TEXT); }}"
+    );
+    let report = ast_scan(&glob);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(!report.failures.is_empty(), "{report:?}");
+    let plain = format!("{module}\npub fn run() {{ Failure::Violation(0, labels::RULE_TEXT); }}");
+    assert_ast_rules(ast_scan(&plain), &["decoy"]);
+    let helper = "struct S;\nimpl S { fn send(rule: &'static str) { Failure::Violation(0, rule); } }\nmod other { pub struct S; impl S { pub fn send(_: &str) {} } }";
+    let glob = format!("{helper}\npub fn run() {{ use other::*; S::send(\"decoy\"); }}");
+    let report = ast_scan(&glob);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_failure_contains(&report, "cannot resolve helper path");
+    let plain = format!("{helper}\npub fn run() {{ S::send(\"decoy\"); }}");
+    assert_ast_rules(ast_scan(&plain), &["decoy"]);
+}
+
+/// A nearer block glob can bind a name in place of an enclosing block's
+/// function, so a call or a value use through the name reports it.
+#[test]
+fn a_block_glob_over_a_block_function_reports_its_uses() {
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    for body in ["send(\"actual\");", "let relay = send; relay(\"actual\");"] {
+        let source = format!(
+            "{helper}\npub fn run() {{ fn send(_: &'static str) {{}} {{ use crate::*; {body} }} }}"
+        );
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{body}: {report:?}");
+        assert!(!report.failures.is_empty(), "{body}: {report:?}");
+    }
+    let plain =
+        format!("{helper}\npub fn run() {{ fn send(_: &'static str) {{}} {{ send(\"actual\"); }} }}");
+    assert_ast_rules(ast_scan(&plain), &[]);
+}
+
+/// A value use of a block function under an undecided `cfg`, or of a name
+/// a block import can rebind, reports at the use as a call does.
+#[test]
+fn a_value_use_of_a_rebindable_name_reports_it() {
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    let conditional = format!(
+        "{helper}\npub fn run() {{ #[cfg(feature = \"x\")] fn send(_: &'static str) {{}} let relay = send; relay(\"decoy\"); }}"
+    );
+    let report = ast_scan(&conditional);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_failure_contains(&report, "send may name a conditional item");
+    let imported = format!(
+        "{helper}\nmod other {{ pub fn send(_: &str) {{}} }}\npub fn run() {{ let send = |_: &'static str| {{}}; {{ use crate::send; let relay = send; relay(\"decoy\"); }} }}"
+    );
+    let report = ast_scan(&imported);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_failure_contains(&report, "send");
+}
+
+/// A call that an import decides reads the import's `cfg` and the
+/// helper's same-named rivals wherever the caller stands, and a bare call
+/// beside a rival of the helper's namespace fails the scan.
+#[test]
+fn a_call_beside_a_rival_or_a_conditional_import_fails_the_scan() {
+    let helpers = "mod helpers { #[cfg(unix)] fn send(rule: &'static str) { Failure::Violation(0, rule); } #[cfg(not(unix))] pub fn send(_: &'static str) {} }";
+    for (import, reason) in [
+        (
+            "#[cfg(not(unix))] use crate::helpers::send;",
+            Some("conditional import of send"),
+        ),
+        ("use crate::helpers::send;", Some("ambiguous helper path send")),
+    ] {
+        for body in ["send(\"decoy\");", "let relay = send; relay(\"decoy\");"] {
+            let source = format!(
+                "{helpers}\nmod caller {{ {import} pub fn run() {{ {body} }} }}"
+            );
+            let report = ast_fixture(&[("lib.rs", &source)], false).scan();
+            assert!(report.rules.is_empty(), "{import} {body}: {report:?}");
+            if let Some(reason) = reason {
+                assert_failure_contains(&report, reason);
+            }
+        }
+    }
+    let twins = "#[cfg(unix)] fn send(rule: &'static str) { Failure::Violation(0, rule); }\n#[cfg(not(unix))] fn send(_: &'static str) {}\npub fn run() { send(\"decoy\"); }";
+    let report = ast_scan(twins);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_failure_contains(&report, "ambiguous helper path send");
+}
+
+/// A qualified use of a module that imports the helper's name can reach
+/// the helper through that import, so the scan fails on it.
+#[test]
+fn a_qualified_use_through_an_import_of_the_helper_fails_the_scan() {
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    for body in ["self::send(\"decoy\");", "let relay = self::send; relay(\"decoy\");"] {
+        let source =
+            format!("{helper}\nmod child {{ use super::send; pub fn run() {{ {body} }} }}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{body}: {report:?}");
+        assert_failure_contains(&report, "cannot resolve helper path self::send");
+    }
+}

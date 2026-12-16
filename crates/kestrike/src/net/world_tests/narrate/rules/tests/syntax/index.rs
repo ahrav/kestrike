@@ -894,10 +894,29 @@ impl Index {
 
     /// A path whose first segment names an inline module of an enclosing
     /// block names that module's identity. An expression's single segment
-    /// is a value; an import's single segment can name the module.
+    /// is a value; an import's single segment can name the module. A block
+    /// glob can bind an ordinary first segment that no enclosing block
+    /// declares, so that segment stays undetermined.
     fn block_path(&self, mut parts: Vec<String>) -> Vec<String> {
         if parts.len() > 1 {
+            let declared = self
+                .scopes
+                .iter()
+                .any(|scope| scope.modules.contains_key(&parts[0]));
             parts = self.module_path(parts);
+            let ordinary = !matches!(
+                parts[0].as_str(),
+                "" | "crate" | "self" | "super" | "Self"
+            );
+            if !declared
+                && ordinary
+                && self
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.modules.contains_key("*"))
+            {
+                parts[0] = undetermined_module(&parts[0]);
+            }
         }
         parts
     }
@@ -1689,16 +1708,38 @@ impl<'ast> Visit<'ast> for Index {
         {
             self.push(expr.span(), Event::HistoryName(word.clone()));
         }
-        let local = match parts.as_slice() {
-            [single] => match self.lookup(single) {
-                None | Some(Binding::Undetermined(None, _)) => Some(None),
-                Some(Binding::Callable(id, _) | Binding::Undetermined(Some(id), _)) => {
-                    Some(Some(*id))
-                }
-                Some(Binding::Rule(..)) => None,
-            },
+        let binding = match parts.as_slice() {
+            [single] => self.lookup(single).cloned(),
+            _ => None,
+        };
+        // A value use through a name that a block import, a block macro or
+        // a nearer block glob can rebind also stands for the module's
+        // helper of the name.
+        let rebound = match (&binding, parts.as_slice()) {
+            (Some(Binding::Undetermined(Some(_), Hiding::Import | Hiding::MacroInput)), _) => {
+                true
+            }
+            (Some(Binding::Callable(..)), [single]) => self.glob_over_binding(single),
+            _ => false,
+        };
+        if let Some(Binding::Undetermined(_, Hiding::ConditionalItem)) = &binding {
+            self.error(
+                expr.span(),
+                format!("{} may name {}", parts[0], Hiding::ConditionalItem),
+            );
+        }
+        let local = match (parts.as_slice(), &binding) {
+            (_, Some(Binding::Undetermined(_, Hiding::ConditionalItem))) => None,
+            ([_], None | Some(Binding::Undetermined(None, _))) => Some(None),
+            ([_], Some(Binding::Callable(id, _) | Binding::Undetermined(Some(id), _))) => {
+                Some(Some(*id))
+            }
+            ([_], Some(Binding::Rule(..))) => None,
             _ => Some(None),
         };
+        if rebound {
+            self.push(expr.span(), Event::Reference(parts.clone(), None));
+        }
         if let Some(local) = local {
             self.push(expr.span(), Event::Reference(parts, local));
         }
@@ -1732,6 +1773,11 @@ impl<'ast> Visit<'ast> for Index {
                     None
                 };
                 let (local, undetermined) = match binding {
+                    // A nearer block glob can bind the name in place of an
+                    // enclosing block's callable.
+                    Some(Binding::Callable(id, _)) if self.glob_over_binding(&path[0]) => {
+                        (Some(*id), Some(Hiding::Import))
+                    }
                     Some(Binding::Callable(id, _)) => (Some(*id), None),
                     Some(Binding::Undetermined(id, hiding)) => (*id, Some(*hiding)),
                     _ => (None, None),

@@ -1189,7 +1189,19 @@ impl<'a> Solver<'a> {
                     );
                     continue;
                 }
-                if !method && in_group && self.corpus.conditional_import(file, site, last) {
+                if !method
+                    && self.corpus.conditional_import(file, site, last)
+                    && (in_group
+                        || self
+                            .corpus
+                            .imports(file, site, last, true, true)
+                            .any(|(at, source)| {
+                                source.split_last().is_some_and(|(imported, path)| {
+                                    imported == last
+                                        && self.corpus.qualify(file, at, path) == namespace
+                                })
+                            }))
+                {
                     self.error(file, site, &format!("conditional import of {last}"));
                     continue;
                 }
@@ -1204,7 +1216,7 @@ impl<'a> Solver<'a> {
                     // conditional or macro-written one leaves the call
                     // undetermined.
                     let site_group = self.corpus.group(file, &site.inline);
-                    let redeclared = if method || site_group == group {
+                    let redeclared = if method || !in_group || site_group == group {
                         None
                     } else {
                         self.corpus
@@ -1251,7 +1263,15 @@ impl<'a> Solver<'a> {
                             continue;
                         }
                     }
-                    in_group && redeclared.is_none() && (!function.associated || method)
+                    let reached =
+                        in_group && redeclared.is_none() && (!function.associated || method);
+                    // A non-method call can name another function with the
+                    // same name in the helper's namespace.
+                    if reached && ambiguous && !method {
+                        self.error(file, site, &format!("ambiguous helper path {last}"));
+                        continue;
+                    }
+                    reached
                 } else {
                     // An import of the called name decides which item the
                     // call names, so the call reaches the helper only
@@ -1268,6 +1288,10 @@ impl<'a> Solver<'a> {
                         });
                     if !through && in_group && !function.associated {
                         self.error(file, site, &format!("an import can rebind {last}"));
+                    }
+                    if through && ambiguous {
+                        self.error(file, site, &format!("ambiguous helper path {last}"));
+                        continue;
                     }
                     through
                 }
@@ -1307,6 +1331,19 @@ impl<'a> Solver<'a> {
                                 format!("cannot resolve helper path {}", path.join("::"))
                             };
                             self.error(file, site, &reason);
+                        } else if !function.method
+                            && self.corpus.same_root(file, owner)
+                            && target
+                                .as_ref()
+                                .is_some_and(|target| self.corpus.reexports(target, last))
+                        {
+                            // A module-scope import of `last` or `*` in the
+                            // target module can bind `last` to the helper.
+                            self.error(
+                                file,
+                                site,
+                                &format!("cannot resolve helper path {}", path.join("::")),
+                            );
                         } else if ordinary
                             && (aliases.is_empty() || aliases.iter().any(Option::is_none))
                             && target
