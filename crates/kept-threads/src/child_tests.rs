@@ -2,7 +2,7 @@
 //! every child it starts. The cases run `a_control_child` of this
 //! executable in a child, with the scenario its environment names.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -12,7 +12,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::launch::{CREATING, UNWRITTEN, Word, Written, piped, raw, send, status, waits};
@@ -6570,226 +6570,8 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
     });
 }
 
-/// `Clock` controls how the test executable's `clock_gettime` handles the
-/// calling thread's `CLOCK_MONOTONIC` reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Clock {
-    /// Each read reaches the next `clock_gettime` definition.
-    Read,
-    /// After `passes` eligible reads reach the next `clock_gettime`
-    /// definition, the next eligible read fails with `EPERM`. With
-    /// `created` clear, every read is eligible. With `created` set, a read
-    /// is eligible exactly when `bears()` returns `true` for that read.
-    Armed { passes: usize, created: bool },
-    /// The armed read failed. `child` is true when the process had a child
-    /// at that read.
-    Refused { child: bool },
-}
-
-thread_local! {
-    static CLOCK: Cell<Clock> = const { Cell::new(Clock::Read) };
-}
-
-/// `bears` returns `true` when the process has a child, running or exited.
-/// The wait leaves an exited child's record for a later wait.
-fn bears() -> bool {
-    // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
-    // bytes are a value of it.
-    let mut state: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `state` provides writable, aligned storage for one
-    // `siginfo_t` throughout the `waitid` call.
-    unsafe { libc::waitid(libc::P_ALL, 0, &raw mut state, options) == 0 }
-}
-
-type Reads = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
-
-/// The test executable exports this definition for calls that resolve
-/// `clock_gettime` through its symbol table. The read of `CLOCK_MONOTONIC`
-/// that the calling thread armed through [`refusing`] returns -1 with
-/// `errno` set to `EPERM` and writes no time. Every other read goes to the
-/// next `clock_gettime` definition in the dynamic linker's search order.
-///
-/// # Safety
-///
-/// `time` is valid for the write of one `timespec`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn clock_gettime(
-    clock: libc::clockid_t,
-    time: *mut libc::timespec,
-) -> libc::c_int {
-    static NEXT: OnceLock<Reads> = OnceLock::new();
-    if let Ok(Clock::Armed { passes, created }) = CLOCK.try_with(Cell::get)
-        && clock == libc::CLOCK_MONOTONIC
-    {
-        let child = bears();
-        let next = match passes.checked_sub(1) {
-            _ if created && !child => Clock::Armed { passes, created },
-            Some(passes) => Clock::Armed { passes, created },
-            None => Clock::Refused { child },
-        };
-        CLOCK.set(next);
-        if next == (Clock::Refused { child }) {
-            // SAFETY: `__errno_location` returns the address of the calling
-            // thread's `errno`, which lives as long as the thread.
-            unsafe { *libc::__errno_location() = libc::EPERM };
-            return -1;
-        }
-    }
-    let read = NEXT.get_or_init(|| {
-        // SAFETY: the symbol name is a NUL-terminated string, and
-        // `RTLD_NEXT` is a handle `dlsym` defines.
-        let found = unsafe { libc::dlsym(libc::RTLD_NEXT, c"clock_gettime".as_ptr()) };
-        assert!(
-            !found.is_null(),
-            "premise: an object loaded behind the executable defines `clock_gettime`"
-        );
-        // SAFETY: the resolved `clock_gettime` symbol must implement the C
-        // ABI and the parameter and return types in `Reads`.
-        unsafe { std::mem::transmute::<*mut libc::c_void, Reads>(found) }
-    });
-    // SAFETY: the caller guarantees that `time` is valid for the write of
-    // one `timespec`, and `clock` and `time` pass unchanged to the resolved
-    // function.
-    unsafe { read(clock, time) }
-}
-
-/// `refusing` sets the calling thread's state to [`Clock::Armed`] with
-/// `passes` and `created`, runs `act`, and sets the state to
-/// [`Clock::Read`]. It returns the result of `act` and the state `act`
-/// left: [`Clock::Refused`] when the armed read failed, or
-/// [`Clock::Armed`] when `act` returned before that read.
-fn refusing<T>(passes: usize, created: bool, act: impl FnOnce() -> T) -> (T, Clock) {
-    CLOCK.set(Clock::Armed { passes, created });
-    let done = act();
-    (done, CLOCK.replace(Clock::Read))
-}
-
-const UNREAD_CLOCK: &str =
-    "the launch's read of the monotonic clock failed: Operation not permitted (os error 1)";
-
-#[test]
-fn a_launch_whose_first_clock_read_behind_its_creation_fails_kills_and_reaps_its_child() {
-    let id = "child::tests::\
-              a_launch_whose_first_clock_read_behind_its_creation_fails_kills_and_reaps_its_child";
-    run(id, DEADLINE, || {
-        assert!(childless(), "premise: the case's process has no child");
-        let before = (open_descriptors(), signals_sent(), unreaped());
-        let (input, held) = io::pipe().expect("premise: the case makes a pipe");
-        let mut launch = Launch::of("/bin/sh");
-        launch.stdin(input);
-        let (launched, clock) = refusing(0, true, move || launch.spawn_within(DEADLINE));
-        assert_eq!(
-            clock,
-            Clock::Refused { child: true },
-            "premise: one clock read of the launch fails behind its creation"
-        );
-        let Err(error) = launched else {
-            panic!("a launch returned a child behind a clock read that failed");
-        };
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
-        assert!(error.to_string().ends_with(UNREAD_CLOCK), "{error}");
-        drop(held);
-        assert_eq!(
-            (open_descriptors(), signals_sent(), unreaped()),
-            (before.0, before.1 + 1, before.2),
-            "{error}"
-        );
-        assert!(
-            childless(),
-            "the launch left the child it killed unreaped: {error}"
-        );
-    });
-}
-
-#[test]
-fn a_launch_returns_the_error_of_whichever_clock_read_fails_and_leaves_no_child() {
-    let id = "child::tests::\
-              a_launch_returns_the_error_of_whichever_clock_read_fails_and_leaves_no_child";
-    run(id, DEADLINE, || {
-        assert!(childless(), "premise: the case's process has no child");
-        let mask = blocked_signals();
-        let (mut ahead, mut behind) = (0, 0);
-        for passes in 0.. {
-            let before = (open_descriptors(), signals_sent());
-            let (input, held) = io::pipe().expect("premise: the case makes a pipe");
-            let mut launch = Launch::of("/bin/sh");
-            launch.stdin(input);
-            let (launched, clock) = refusing(passes, false, move || launch.spawn_within(DEADLINE));
-            drop(held);
-            let Clock::Refused { child } = clock else {
-                let mut launched = launched.expect("a launch whose clock reads all pass failed");
-                let ended = launched.wait();
-                assert!(ended.is_ok_and(|status| status.success()));
-                break;
-            };
-            let Err(error) = launched else {
-                panic!("a launch returned a child behind its clock read {passes}, which failed");
-            };
-            assert_eq!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied,
-                "read {passes}: {error}"
-            );
-            assert!(
-                error.to_string().ends_with(UNREAD_CLOCK),
-                "read {passes}: {error}"
-            );
-            assert_eq!(
-                (
-                    open_descriptors(),
-                    signals_sent(),
-                    unreaped(),
-                    blocked_signals()
-                ),
-                (before.0, before.1 + u64::from(child), 0, mask.clone()),
-                "read {passes}: {error}"
-            );
-            assert!(
-                childless(),
-                "read {passes}: the launch left a child: {error}"
-            );
-            if child {
-                behind += 1;
-            } else {
-                ahead += 1;
-            }
-        }
-        assert!(
-            ahead > 0 && behind > 0,
-            "premise: a launch reads its clock ahead of its creation and behind it: {ahead} and \
-             {behind} reads"
-        );
-    });
-}
-
-#[test]
-fn a_cleanup_whose_clock_read_fails_kills_its_child_and_reaps_or_keeps_it() {
-    let id = "child::tests::a_cleanup_whose_clock_read_fails_kills_its_child_and_reaps_or_keeps_it";
-    run(id, DEADLINE, || {
-        for passes in 0..3 {
-            let child = control("stall");
-            let (pid, sent) = (child.id(), signals_sent());
-            let ((), clock) = refusing(passes, false, || drop(child));
-            assert!(
-                passes > 0 || clock == Clock::Refused { child: true },
-                "premise: the cleanup's first clock read fails: {clock:?}"
-            );
-            assert_eq!(signals_sent(), sent + 1, "read {passes}");
-            let kept = unreaped();
-            assert!(kept <= 1, "read {passes}: the list holds {kept} children");
-            if kept == 1 {
-                exits(pid);
-                reap_unreaped(None);
-            }
-            assert_eq!(unreaped(), 0, "read {passes}: child {pid} stays listed");
-            assert!(
-                childless(),
-                "read {passes}: the cleanup left child {pid} unreaped and unlisted"
-            );
-        }
-    });
-}
-
+#[cfg(all(target_env = "gnu", not(target_feature = "crt-static")))]
+#[path = "child_clock_tests.rs"]
+mod clock;
 #[path = "descriptor_tests.rs"]
 mod descriptor;

@@ -85,7 +85,12 @@ const SETUP: Duration = Duration::from_secs(60);
 /// once a poll has reported the child's descriptor.
 /// [`creating`] and [`Launched::reaped_by`] sleep at most `PACE` between
 /// two tries.
+/// [`retold`] requests a sleep of at most `PACE` between read attempts.
 const PACE: Duration = Duration::from_millis(10);
+
+/// Across failed clock reads, [`retold`] requests at most `UNCLOCKED`
+/// sleeps of `PACE` each.
+const UNCLOCKED: u128 = super::GRACE.as_millis() / PACE.as_millis();
 
 /// The directories a search for a slashless program name tries when the
 /// child's environment holds no `PATH`, as glibc's `execvp` does.
@@ -232,25 +237,27 @@ fn create(
         Ok(size) => size,
         Err(error) => return (Err(io::Error::other(error)), Ok(())),
     };
-    let early = || match until.left() {
-        Ok(left) if left.is_zero() => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!(
-                "the deadline passed ahead of the creation, and the launch created no child \
-                 inside {bound:?}"
-            ),
-        )),
-        left => left.map(drop),
+    let early = || -> io::Result<()> {
+        if until.left()?.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the deadline passed ahead of the creation, and the launch created no child \
+                     inside {bound:?}"
+                ),
+            ));
+        }
+        Ok(())
     };
-    if let Err(late) = early() {
-        return (Err(late), Ok(()));
+    if let Err(error) = early() {
+        return (Err(error), Ok(()));
     }
     let saved = match masked(Signals::MAX) {
         Ok(saved) => saved,
         Err(errno) => return (Err(call_error(errno)), Ok(())),
     };
-    if let Err(late) = early() {
-        return (Err(late), masked(saved).map(drop));
+    if let Err(error) = early() {
+        return (Err(error), masked(saved).map(drop));
     }
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
@@ -777,12 +784,12 @@ impl Launch {
     /// while `filled` reads the thread ID, `confirmed` handles a whole
     /// thread ID equal to the `clone3` result as it handles
     /// `Filled::Late`, with the clock error's kind in place of
-    /// `TimedOut`, and handles every other count as it handles a
-    /// `filled` error of the clock error's kind. If a clock read fails
-    /// while `filled` reads the setup report, `spawn` kills the child
-    /// through `Launched::abandoned` and returns the clock error. If a
-    /// clock read fails while `spawn` waits for a child that reported a
-    /// setup error, `spawn` kills the child and returns the setup error.
+    /// `TimedOut`.
+    /// When a complete `Filled::Untimed` thread ID differs from the `clone3` result, `confirmed` returns the refusal immediately.
+    /// If a clock read fails while `filled` reads the setup report, `spawn` calls `Launched::abandoned`.
+    /// `Launched::abandoned` kills the child, and `spawn` returns the clock error.
+    /// If a clock read fails in `Launched::ended_by` after a setup error, `spawn` kills the child.
+    /// `spawn` then returns the setup error.
     pub fn spawn(&mut self) -> io::Result<Launched> {
         self.spawn_within(SETUP)
     }
@@ -887,9 +894,8 @@ impl Launched {
                 Ok(None) => {}
                 Err(_) => return self.kept(),
             }
-            let left = match until.left() {
-                Ok(left) if !left.is_zero() => left,
-                _ => return self.killed(true),
+            let Some(left) = until.spare() else {
+                return self.killed(true);
             };
             if reported {
                 if paused(left.min(PACE)) {
@@ -949,11 +955,10 @@ impl Launched {
                 Ok(None) => {}
                 Err(_) => return false,
             }
-            let early = || until.left().is_ok_and(|left| !left.is_zero());
-            let paced = until
-                .left()
-                .is_ok_and(|left| !left.is_zero() && paused(left.min(PACE)));
-            if !paced || !early() {
+            let Some(left) = until.spare() else {
+                return false;
+            };
+            if !paused(left.min(PACE)) || until.spare().is_none() {
                 return false;
             }
         }
@@ -1232,29 +1237,35 @@ impl Moment {
         };
         // SAFETY: `time` provides writable storage for one `timespec`
         // throughout the `clock_gettime` call.
-        let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) };
-        let read = zero("clock_gettime", decoded(libc::c_long::from(read))).and_then(|()| {
-            let seconds = u64::try_from(time.tv_sec).ok();
-            let nanos = u32::try_from(time.tv_nsec).ok();
-            let nanos = nanos.filter(|nanos| *nanos < 1_000_000_000);
-            let read = seconds.zip(nanos);
-            read.map(|(seconds, nanos)| Self(Duration::new(seconds, nanos)))
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "`clock_gettime` returned 0 and left its time words at {} and {}",
-                            time.tv_sec, time.tv_nsec
-                        ),
-                    )
-                })
-        });
-        read.map_err(|error| {
+        let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) };
+        Self::read(result, &time).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("the launch's read of the monotonic clock failed: {error}"),
             )
         })
+    }
+
+    /// `result` and the output buffer `time` must come from the same `clock_gettime` call.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns the error of [`zero`] for the [`decoded`] `result`.
+    /// After [`zero`] succeeds, `read` returns `InvalidData` if `tv_sec` is negative or `tv_nsec` lies outside `0..1_000_000_000`.
+    fn read(result: libc::c_int, time: &libc::timespec) -> io::Result<Self> {
+        zero("clock_gettime", decoded(libc::c_long::from(result)))?;
+        match (u64::try_from(time.tv_sec), u32::try_from(time.tv_nsec)) {
+            (Ok(seconds), Ok(nanos)) if nanos < 1_000_000_000 => {
+                Ok(Self(Duration::new(seconds, nanos)))
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "`clock_gettime` returned 0 and left its time words at {} and {}",
+                    time.tv_sec, time.tv_nsec
+                ),
+            )),
+        }
     }
 
     fn after(self, time: Duration) -> Self {
@@ -1263,6 +1274,10 @@ impl Moment {
 
     fn left(self) -> io::Result<Duration> {
         Ok(self.0.saturating_sub(Self::now()?.0))
+    }
+
+    fn spare(self) -> Option<Duration> {
+        self.left().ok().filter(|left| !left.is_zero())
     }
 }
 
@@ -1378,11 +1393,12 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// read error's kind, and `descriptor` remains open with unchanged
 /// ownership.
 ///
-/// If [`filled`] returns [`Filled::Untimed`] with a whole thread ID equal
-/// to `pid`, `confirmed` handles the result as a late match, using the
-/// clock error's kind in place of `TimedOut`. `confirmed` handles every
-/// other [`Filled::Untimed`] as a [`filled`] error, using the clock error
-/// as the read error.
+/// [`filled`] can return [`Filled::Untimed`] with a whole thread ID.
+/// For a complete ID equal to `pid`, `confirmed` returns a late-match error with the clock error's kind.
+/// When a complete [`Filled::Untimed`] thread ID differs from `pid`, `confirmed` returns the refusal immediately.
+/// That refusal has the clock error's kind.
+/// `confirmed` handles a [`Filled::Untimed`] of fewer than four bytes as a [`filled`] error.
+/// [`retold`] then reads the bytes that the thread ID still lacks.
 fn confirmed(
     report: &mut File,
     pid: u32,
@@ -1432,6 +1448,16 @@ fn confirmed(
         unconfirmed.abandoned(failed)
     };
     let whole = u32::try_from(told) == Ok(pid);
+    let reread = |report: &mut File, count: usize, error: io::Error| {
+        let failed = refused(
+            error.kind(),
+            format!("and the read of its child's thread ID failed: {error}"),
+        );
+        match retold(report, until, thread, count).map(u32::try_from) {
+            Some(Ok(thread)) if thread == pid => abandoned(failed),
+            _ => failed,
+        }
+    };
     match read {
         Ok(Filled::Read(count)) if count == thread.len() && whole => {}
         Ok(Filled::Read(count)) if count == thread.len() => {
@@ -1460,23 +1486,20 @@ fn confirmed(
                 format!("and no child of it reported its thread ID inside {bound:?}"),
             ));
         }
-        Ok(Filled::Untimed(count, unread)) if count == thread.len() && whole => {
-            return Err(abandoned(refused(
-                unread.kind(),
-                format!("and a clock read behind its child's thread ID failed: {unread}"),
-            )));
+        Ok(Filled::Untimed(count, unread)) if count == thread.len() => {
+            let failed = if whole {
+                format!("and a clock read behind its child's thread ID failed: {unread}")
+            } else {
+                format!(
+                    "and its child reported the thread ID {told} ahead of a clock read that \
+                     failed: {unread}"
+                )
+            };
+            let failed = refused(unread.kind(), failed);
+            return Err(if whole { abandoned(failed) } else { failed });
         }
-        Ok(Filled::Untimed(_, error)) | Err(error) => {
-            let failed = refused(
-                error.kind(),
-                format!("and the read of its child's thread ID failed: {error}"),
-            );
-            let retold = retold(report, until).map(u32::try_from);
-            return Err(match retold {
-                Some(Ok(thread)) if thread == pid => abandoned(failed),
-                _ => failed,
-            });
-        }
+        Ok(Filled::Untimed(count, unread)) => return Err(reread(report, count, unread)),
+        Err(error) => return Err(reread(report, 0, error)),
     }
     // `named` propagates `ESRCH` and `EBADF` from `PIDFD_GET_INFO`. For all
     // remaining request errors, `named`
@@ -1510,17 +1533,25 @@ fn confirmed(
 /// native-endian thread ID. After a read that returns `WouldBlock` or
 /// `Interrupted`, `retold` sleeps at most [`PACE`] through [`paused`] and
 /// reads again.
+/// The caller passes the bytes it already read as the first `count` bytes of `thread`.
+/// On each of the first [`UNCLOCKED`] failures of `until.left()`, `retold` passes [`PACE`] to [`paused`].
 ///
 /// `retold` returns `None` when a read returns 0, more bytes than the
 /// room the read was offered, or an error other than `WouldBlock` and
-/// `Interrupted`. `retold` returns `None` if the clock check after
-/// `WouldBlock` or `Interrupted` fails or shows that `until` has arrived,
+/// `Interrupted`.
+/// `retold` returns `None` when the clock check after `WouldBlock` or `Interrupted` finds `until` reached.
+/// `retold` returns `None` when that clock check fails after [`UNCLOCKED`] earlier failed checks,
 /// if the
 /// sleep fails, if `F_SETFL` fails or returns a nonzero value, and if
 /// `F_GETFL` fails or returns flags with `O_NONBLOCK` clear. With
 /// `O_NONBLOCK` clear, a read can block past `until` if the child keeps
 /// the report open and empty.
-fn retold(report: &mut File, until: Moment) -> Option<libc::pid_t> {
+fn retold(
+    report: &mut File,
+    until: Moment,
+    mut thread: [u8; size_of::<libc::pid_t>()],
+    mut count: usize,
+) -> Option<libc::pid_t> {
     let nonblocking = Word::from(libc::O_NONBLOCK);
     // SAFETY: `fcntl` takes the descriptor, the command and the status
     // flags by value, and `report` keeps the descriptor open across the
@@ -1561,8 +1592,7 @@ fn retold(report: &mut File, until: Moment) -> Option<libc::pid_t> {
     if !flags.is_ok_and(|flags| flags & nonblocking != 0) {
         return None;
     }
-    let mut thread = [0_u8; size_of::<libc::pid_t>()];
-    let mut count = 0;
+    let mut unclocked = UNCLOCKED;
     loop {
         let room = thread.get_mut(count..).unwrap_or_default();
         let offered = room.len();
@@ -1580,8 +1610,15 @@ fn retold(report: &mut File, until: Moment) -> Option<libc::pid_t> {
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ) =>
             {
-                let left = until.left().ok().filter(|left| !left.is_zero());
-                if !left.is_some_and(|left| paused(left.min(PACE))) {
+                let wait = match until.left() {
+                    Ok(left) if left.is_zero() => return None,
+                    Ok(left) => left.min(PACE),
+                    Err(_) => {
+                        unclocked = unclocked.checked_sub(1)?;
+                        PACE
+                    }
+                };
+                if !paused(wait) {
                     return None;
                 }
             }
@@ -1826,6 +1863,7 @@ unsafe fn called(number: libc::c_long, words: [Word; 6]) -> Result<libc::c_long,
 
 /// `result` follows the `syscall` and `clock_gettime` convention: -1
 /// signals failure, and `errno` identifies the error.
+/// `decoded` reads the calling thread's `errno`, so the caller passes the result of that thread's latest C library call.
 fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int> {
     if result >= 0 {
         return Ok(result);

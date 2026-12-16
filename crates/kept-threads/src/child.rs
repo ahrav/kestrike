@@ -29,8 +29,9 @@
 //! launch owns the descriptor and then reads the child's setup report. A
 //! failed launch takes ownership only to kill the child before
 //! the launch returns its error. That kill reaps the child or keeps it in
-//! the module's list of unreaped children. The cleanup happens in two
+//! the module's list of unreaped children. The cleanup happens in three
 //! cases: the launch reads the complete thread ID after the 60 seconds,
+//! the launch reads the complete thread ID and then encounters a clock read failure,
 //! or the launch's poll
 //! or read of the report fails and a second read of the report returns
 //! the thread ID. During confirmation and cleanup, a descriptor
@@ -470,6 +471,7 @@ impl ExactChild {
     /// returns [`Outcome::Unreaped`] after draining both pipes. If `paused`
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
+    /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.
     ///
     /// # Panics
     ///
