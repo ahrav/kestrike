@@ -1,0 +1,159 @@
+//! The second judgment starts a judge after every catalog record passes the shape rule.
+
+use std::path::{Path, PathBuf};
+
+use super::{Checkout, Rejudges};
+use crate::json::{self, Text, Value};
+use crate::paths::tests::Scratch;
+use crate::verify_receipts::credit::Refused;
+use crate::verify_receipts::quint_cases::Runner;
+use crate::verify_receipts::rejudge::{Expectation, recredit};
+use crate::verify_receipts::starts::Starts;
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn record(id: &str, job: &str, tests: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": {tests}, "controls": [], "reference": "r"}}"#
+    )
+}
+
+fn again(records: &str) -> Vec<Refused> {
+    let top = checkout();
+    let evidence = Scratch::new("verify-receipts-rejudges");
+    let inventory = json::parse(r#"{"qualified": {"fuzz": {"rows": []}}}"#).unwrap();
+    let judges = Rejudges {
+        checkout: Ok(Checkout {
+            top: &top,
+            quint: Runner::new(Starts::own(&top)),
+            catalog: json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap(),
+            inventory: inventory.clone(),
+            fuzz: vec![Text::from("fuzz")],
+            qualified: Vec::new(),
+        }),
+        starts: Starts::own(&top),
+    };
+    let [revision, run, attempt] = ["r1", "77", "2"].map(Text::from);
+    let expected = Expectation {
+        top: &top,
+        inventory: &inventory,
+        revision: &revision,
+        run: &run,
+        attempt: &attempt,
+    };
+    let Value::Object(saved) = json::parse(r#"{"job": "fuzz", "module": null}"#).unwrap() else {
+        panic!("no receipt");
+    };
+    recredit(&judges, &expected, &saved, &evidence.0).expect("the lane is judged again")
+}
+
+fn second(records: &str) -> Vec<String> {
+    again(records)
+        .iter()
+        .map(|refused| format!("{} {}", refused.code, json::line(&refused.record)))
+        .collect()
+}
+
+#[test]
+fn the_second_judgment_holds_each_catalog_record_to_the_shape_rule_ahead_of_every_judge() {
+    // The fuzz lane's record names no test and no control, which the rule admits for a fuzz
+    // lane. The empty evidence derives a skipped run, so credit refuses the lane on its own.
+    let fuzz = record("R1", "fuzz", "[]");
+    let credit = second(&format!("[{fuzz}]"));
+    assert!(credit.contains(&"skipped null".to_owned()), "{credit:?}");
+    for refused in &credit {
+        assert!(
+            !refused.starts_with("malformed-record") && !refused.starts_with("uncovered-lane"),
+            "{credit:?}"
+        );
+    }
+    let tested = record("R3", "campaigns", r#"["a::one"]"#);
+    assert_eq!(second(&format!("[{fuzz}, {tested}]")), credit);
+    let bare = record("R2", "campaigns", "[]");
+    assert_eq!(
+        second(&format!("[{fuzz}, {bare}]")),
+        [r#"malformed-record "R2""#]
+    );
+    assert_eq!(
+        second(&format!(r#"[{fuzz}, "a text", {{"id": "R4"}}, {bare}]"#)),
+        [
+            "malformed-record 1",
+            r#"malformed-record "R4""#,
+            r#"malformed-record "R2""#
+        ]
+    );
+    assert_eq!(
+        second(r#"{"x": 1, "y": 2}"#),
+        ["malformed-record 0", "malformed-record 1"]
+    );
+    // A `records` member that is no list, object or text cannot be read.
+    assert_eq!(second("null"), ["unbound-input null"]);
+}
+
+#[test]
+fn the_second_judgment_lists_a_hundred_malformed_records_and_counts_the_rest_in_one_refusal() {
+    let places = |count: usize| -> Vec<String> {
+        let listed = (0..count.min(100)).map(|place| format!("malformed-record {place}"));
+        let rest = (count > 100).then(|| "malformed-record null".to_owned());
+        listed.chain(rest).collect()
+    };
+    let rest = |refusals: &[Refused]| refusals.last().map(|last| json::line(&last.reason));
+    let counted = |more: usize| {
+        let words = "100 malformed records are listed; the catalog's shape rule fails";
+        Some(format!(r#""{words} {more} more""#))
+    };
+
+    let refusals = again(&format!(r#""{}""#, "é".repeat(100_000)));
+    assert_eq!(refusals.len(), 101);
+    assert_eq!(
+        second(&format!(r#""{}""#, "é".repeat(100_000))),
+        places(100_000)
+    );
+    assert_eq!(rest(&refusals), counted(99_900));
+
+    let items = |count: usize| format!("[{}]", vec![r#""an item""#; count].join(", "));
+    let refusals = again(&items(101));
+    assert_eq!(second(&items(101)), places(101));
+    assert_eq!(rest(&refusals), counted(1));
+    let refusals = again(&items(100));
+    assert_eq!(second(&items(100)), places(100));
+    assert_ne!(rest(&refusals), counted(0));
+}
+
+#[test]
+fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_most() {
+    const NEEDS: &str = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    let text = |words: String| Value::String(Text::from(words));
+    let cut = |more: usize| {
+        let words = "the record is named by the first 256 characters of its id, which holds";
+        text(format!("{NEEDS}; {words} {more} more"))
+    };
+    let judged = |id: &str| -> (Value, Value, usize) {
+        let mut refusals = again(&format!(r#"[{{"id": {id}}}]"#));
+        assert_eq!(refusals.len(), 1);
+        let refused = refusals.remove(0);
+        let reply = json::line(&refused.row()).len();
+        (refused.record, refused.reason, reply)
+    };
+    let quoted = |count: usize| format!(r#""{}""#, "é".repeat(count));
+
+    let (record, reason, reply) = judged(&quoted(12_000_000));
+    assert!(reply < 4096, "a reply of {reply} bytes");
+    assert_eq!(record, text("é".repeat(256)));
+    assert_eq!(reason, cut(11_999_744));
+
+    let (record, reason, _) = judged(&quoted(257));
+    assert_eq!(record, text("é".repeat(256)));
+    assert_eq!(reason, cut(1));
+    let (record, reason, _) = judged(&quoted(256));
+    assert_eq!(record, text("é".repeat(256)));
+    assert_eq!(reason, text(NEEDS.to_owned()));
+
+    let list = format!("[{}]", vec!["0"; 1000].join(", "));
+    let line = json::line(&json::parse(&list).unwrap());
+    let (record, reason, _) = judged(&list);
+    assert_eq!(record, text(line.chars().take(256).collect()));
+    assert_eq!(reason, cut(line.chars().count() - 256));
+}
