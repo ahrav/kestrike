@@ -294,6 +294,7 @@ impl<'a> Solver<'a> {
         let group = self.corpus.group(file, &site.inline);
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
+        let mut guarded = Vec::new();
         for (other, at, event) in self.corpus.events() {
             match event {
                 Event::Const {
@@ -304,6 +305,9 @@ impl<'a> Solver<'a> {
                 } if declared == name => {
                     let target = self.corpus.group(other, &at.inline);
                     if path.len() == 1 || path_group_matches(&group, path, &target) {
+                        if self.corpus.guarded(other) {
+                            guarded.push((other, at));
+                        }
                         let rank = if target == group {
                             0
                         } else if group.starts_with(&target) {
@@ -326,13 +330,16 @@ impl<'a> Solver<'a> {
         let here = (0, false);
         let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
             && matches.get(1).is_none_or(|(rank, _)| *rank != here);
-        if !selected_here && !hidden.is_empty() {
+        if !selected_here && !(hidden.is_empty() && guarded.is_empty()) {
             for (other, at, macro_name) in hidden {
                 self.error(
                     other,
                     at,
                     &format!("opaque {macro_name} can declare rule constant {name}"),
                 );
+            }
+            for (other, at) in guarded {
+                self.error(other, at, GUARDED);
             }
             return;
         }

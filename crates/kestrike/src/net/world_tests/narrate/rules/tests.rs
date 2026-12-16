@@ -572,6 +572,8 @@ fn a_macro_constant_at_file_level_or_in_a_block_module_leaves_the_file_constant_
 /// `inner` invokes an enclosing block macro that can declare `RULE_TEXT`. The scanner also
 /// rejects the rule in `leaf.rs`, a child module of `inner`, in `inner.rs` when `parent.rs`
 /// declares `inner`, and in `inner.rs` when a block nested in the macro's block declares it.
+/// A sink of the declaring file that reads a constant of `inner.rs` fails at that constant, and
+/// the scanner credits the same sink with `"inner"` in the `plain` fixture.
 #[test]
 fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
     let guarded = "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n#[path = \"inner.rs\"]\nmod inner;\n}";
@@ -634,6 +636,26 @@ fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
     let child =
         "const RULE_TEXT: &str = \"inner\";\nfn run() {\nFailure::Violation(0, RULE_TEXT);\n}";
     let report = ast_fixture(&[("lib.rs", top), ("inner.rs", child)], false).scan();
+    assert_eq!(report.rules, [String::from("inner")].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+    let define = "macro_rules! define { ($m:ident, $c:ident) => { macro_rules! $m { () => { pub const $c: &str = \"hidden\"; }; } }; }";
+    let reader = format!(
+        "{define}\nfn caller() {{\ndefine!(hide, RULE_TEXT);\n#[path = \"inner.rs\"]\nmod inner;\nFailure::Violation(0, inner::RULE_TEXT);\n}}"
+    );
+    let gated = "#[cfg(unix)]\nhide!();\n#[cfg(not(unix))]\npub const RULE_TEXT: &str = \"inner\";";
+    for files in [
+        [("lib.rs", reader.as_str()), ("inner.rs", gated)],
+        [("inner.rs", gated), ("lib.rs", reader.as_str())],
+    ] {
+        let report = ast_fixture(&files, false).scan();
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(
+            report.failures,
+            ["inner.rs:4:11: an enclosing block's macro can declare constants of this module"]
+        );
+    }
+    let plain = "fn caller() {\n#[path = \"inner.rs\"]\nmod inner;\nFailure::Violation(0, inner::RULE_TEXT);\n}";
+    let report = ast_fixture(&[("lib.rs", plain), ("inner.rs", gated)], false).scan();
     assert_eq!(report.rules, [String::from("inner")].into());
     assert!(report.failures.is_empty(), "{report:?}");
 }
