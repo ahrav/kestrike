@@ -1927,7 +1927,7 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
         drop(child);
         assert_eq!(unreaped(), 1, "premise: the cleanup lists its child");
         let traced = Word::from(libc::pid_t::try_from(pid).unwrap());
-        let ptrace = |request: libc::c_uint| {
+        let ptrace = |request| {
             // SAFETY: each request of the case takes the process ID by
             // value. `PTRACE_SEIZE` requires a zero address and takes zero
             // as an empty option mask. `PTRACE_INTERRUPT` ignores both
@@ -2790,6 +2790,31 @@ fn value(val: i64) -> libc::seccomp_notif_resp {
     }
 }
 
+/// `Thread::this` captures the calling thread's `pthread_t` so another
+/// thread in the process can signal the captured thread through
+/// [`Thread::interrupt`].
+#[derive(Clone, Copy)]
+struct Thread(libc::pthread_t);
+
+// SAFETY: a `pthread_t` names its thread to every thread of the process,
+// and each of them may pass it to `pthread_kill`.
+unsafe impl Send for Thread {}
+
+impl Thread {
+    fn this() -> Self {
+        // SAFETY: any thread may call `pthread_self` to obtain its own ID.
+        Self(unsafe { libc::pthread_self() })
+    }
+
+    /// # Safety
+    ///
+    /// The captured thread is live through the call.
+    unsafe fn interrupt(self) -> libc::c_int {
+        // SAFETY: the caller keeps the thread of `self.0` live.
+        unsafe { libc::pthread_kill(self.0, libc::SIGUSR1) }
+    }
+}
+
 /// A response that fails the reported call with `errno`.
 fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
@@ -3257,8 +3282,7 @@ fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
         );
         assert_eq!((answered, errno), (-1, Some(libc::ENOSYS)));
 
-        // SAFETY: any thread may call `pthread_self` to obtain its own ID.
-        let this = unsafe { libc::pthread_self() };
+        let this = Thread::this();
         let holder = answering(
             id,
             listened(libc::SYS_getpgid),
@@ -3267,7 +3291,7 @@ fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
             move |_| {
                 // SAFETY: this case's thread joins the holder, so `this`
                 // names a live thread through `pthread_kill`.
-                let sent = unsafe { libc::pthread_kill(this, libc::SIGUSR1) };
+                let sent = unsafe { this.interrupt() };
                 if sent != 0 {
                     return Err(format!("the signal is refused: {sent}"));
                 }
@@ -3696,8 +3720,7 @@ fn interrupting(
     Arc<AtomicBool>,
     std::thread::JoinHandle<Result<usize, String>>,
 ) {
-    // SAFETY: any thread may call `pthread_self` to obtain its own ID.
-    let target = unsafe { libc::pthread_self() };
+    let target = Thread::this();
     let thread = caller();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
@@ -3721,7 +3744,7 @@ fn interrupting(
             }
             // SAFETY: the case's thread joins this one, so `target` names
             // a live thread through `pthread_kill`.
-            let refused = unsafe { libc::pthread_kill(target, libc::SIGUSR1) };
+            let refused = unsafe { target.interrupt() };
             if refused != 0 {
                 return Err(format!("the signal is refused: {refused}"));
             }

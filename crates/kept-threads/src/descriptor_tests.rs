@@ -596,72 +596,114 @@ fn a_premise_file_whose_open_answers_a_number_that_names_no_descriptor_is_refuse
 fn a_premise_file_whose_f_getfd_answers_a_value_below_the_error_range_is_refused() {
     let id = "child::tests::descriptor::a_premise_file_whose_f_getfd_answers_a_value_below_the_error_range_is_refused";
     run(id, DEADLINE, || {
-        let status = fs::File::open("/proc/thread-self/status").unwrap();
-        let count = || {
-            let mut text = String::new();
-            (&status).rewind().unwrap();
-            (&status).read_to_string(&mut text).unwrap();
-            let counted = text
-                .lines()
-                .find_map(|line| line.strip_prefix("Seccomp_filters:"));
-            counted.and_then(|counted| counted.trim().parse::<usize>().ok())
-        };
-        // The test thread starts the `answers` thread before installing the
-        // filter, so the `answers` thread keeps its original filters.
-        let (give, take) = std::sync::mpsc::channel::<OwnedFd>();
-        let answers = std::thread::spawn(move || {
-            let listener = take
-                .recv_timeout(DEADLINE)
-                .map_err(|error| format!("{id}: no listener reaches the answers: {error}"))?;
-            let get_fd = u64::try_from(libc::F_GETFD).unwrap();
-            let answered = answering(id, listener, libc::SYS_fcntl, 1, move |notice| {
-                if notice.data.args[1] != get_fd {
-                    return Err(format!("the `fcntl` command is {}", notice.data.args[1]));
-                }
-                Ok(Some(value(-5000)))
+        let (read, answered) = std::thread::scope(|scope| {
+            let (give, take) = std::sync::mpsc::channel::<OwnedFd>();
+            // The scope starts the `answers` thread before the case thread
+            // installs the filter, so the `answers` thread keeps its
+            // original filters.
+            let answers = scope.spawn(move || {
+                let listener = take
+                    .recv_timeout(DEADLINE)
+                    .map_err(|error| format!("{id}: no listener reaches the answers: {error}"))?;
+                let get_fd = u64::try_from(libc::F_GETFD).unwrap();
+                let answered = answering(id, listener, libc::SYS_fcntl, 1, move |notice| {
+                    if notice.data.args[1] != get_fd {
+                        return Err(format!("the `fcntl` command is {}", notice.data.args[1]));
+                    }
+                    Ok(Some(value(-5000)))
+                });
+                answered.join().unwrap()
             });
-            answered.join().unwrap()
+            let case = scope.spawn(move || {
+                let status = fs::File::open("/proc/thread-self/status").unwrap();
+                let count = || {
+                    let mut text = String::new();
+                    (&status).rewind().unwrap();
+                    (&status).read_to_string(&mut text).unwrap();
+                    let counted = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Seccomp_filters:"));
+                    counted.and_then(|counted| counted.trim().parse::<usize>().ok())
+                };
+                let mut filter = [
+                    statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+                    libc::sock_filter {
+                        jf: 1,
+                        ..statement(
+                            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                            u32::try_from(libc::SYS_fcntl).unwrap(),
+                        )
+                    },
+                    statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+                    statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+                ];
+                let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER
+                    | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+                let before = count();
+                let number = RawFd::try_from(installed(&mut filter, flags)).unwrap();
+                let added = count();
+                let names = fs::read_link(format!("/proc/thread-self/fd/{number}"));
+                assert!(
+                    before
+                        .and_then(|before| before.checked_add(1))
+                        .is_some_and(|after| Some(after) == added)
+                        && names
+                            .as_ref()
+                            .is_ok_and(|names| names.as_os_str() == "anon_inode:seccomp notify"),
+                    "{NO_LISTENER}: {before:?} filters before, {added:?} after, and {number} names {names:?}"
+                );
+                // SAFETY: `number` names the seccomp listener that the `seccomp`
+                // call above created with the one filter it added, and `listener`
+                // takes sole ownership of that descriptor.
+                let listener = unsafe { OwnedFd::from_raw_fd(number) };
+                give.send(listener).unwrap();
+                premise_file(Path::new(OVERFLOW), 16)
+            });
+            joined(case, answers)
         });
-        let mut filter = [
-            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
-            libc::sock_filter {
-                jf: 1,
-                ..statement(
-                    libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-                    u32::try_from(libc::SYS_fcntl).unwrap(),
-                )
-            },
-            statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
-            statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-        ];
-        let flags =
-            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
-        let before = count();
-        let number = RawFd::try_from(installed(&mut filter, flags)).unwrap();
-        let added = count();
-        let names = fs::read_link(format!("/proc/thread-self/fd/{number}"));
-        assert!(
-            before
-                .and_then(|before| before.checked_add(1))
-                .is_some_and(|after| Some(after) == added)
-                && names
-                    .as_ref()
-                    .is_ok_and(|names| names.as_os_str() == "anon_inode:seccomp notify"),
-            "{NO_LISTENER}: {before:?} filters before, {added:?} after, and {number} names {names:?}"
-        );
-        // SAFETY: `number` names the seccomp listener that the `seccomp`
-        // call above created with the one filter it added, and `listener`
-        // takes sole ownership of that descriptor.
-        let listener = unsafe { OwnedFd::from_raw_fd(number) };
-        give.send(listener).unwrap();
-        let read = premise_file(Path::new(OVERFLOW), 16);
-        assert_eq!(answers.join().unwrap(), Ok(()));
+        assert_eq!(answered, Ok(()));
         let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
         assert!(
             read.as_ref()
                 .is_err_and(|told| told.starts_with(&refused) && told.contains("names no open")),
             "{read:?}"
         );
+    });
+}
+
+fn joined<C, A>(
+    case: std::thread::ScopedJoinHandle<'_, C>,
+    answers: std::thread::ScopedJoinHandle<'_, A>,
+) -> (C, A) {
+    match (case.join(), answers.join()) {
+        (Ok(case), Ok(answers)) => (case, answers),
+        (Err(panic), _) | (_, Err(panic)) => std::panic::resume_unwind(panic),
+    }
+}
+
+#[test]
+fn a_premise_file_s_refusals_leave_the_count_of_open_descriptors_as_it_stood() {
+    let id = "child::tests::descriptor::a_premise_file_s_refusals_leave_the_count_of_open_descriptors_as_it_stood";
+    run(id, DEADLINE, || {
+        let open = || fs::read_dir("/proc/self/fd").map(Iterator::count);
+        let executable = std::env::current_exe().expect("premise: the test executable has a path");
+        let refusals = [
+            (Path::new("/proc/self"), 16, "a directory"),
+            (executable.as_path(), 16, "a regular file outside procfs"),
+            (Path::new(OVERFLOW), 1, "a procfs file past its limit"),
+            (
+                Path::new("/proc/self/no-such-entry"),
+                16,
+                "a path with no entry",
+            ),
+        ];
+        let before = open().expect("premise: the case lists its descriptors");
+        for (path, limit, kind) in refusals {
+            let read = premise_file(path, limit);
+            let after = open().expect("premise: the case lists its descriptors");
+            assert!(read.is_err(), "premise: {kind} is refused: {read:?}");
+            assert_eq!(after, before, "the refusal of {kind} closes what it opened");
+        }
     });
 }
 
@@ -1663,14 +1705,13 @@ fn a_bounded_read_repeats_an_interrupted_call() {
         let installed =
             unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
         assert_eq!(installed, 0, "premise: the case installs a handler");
-        // SAFETY: Any thread may call `pthread_self` to obtain its own ID.
-        let reader = unsafe { libc::pthread_self() };
+        let reader = Thread::this();
         let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             // SAFETY: The calling thread joins `writer`, so `reader`
             // remains valid through `pthread_kill`.
-            let sent = unsafe { libc::pthread_kill(reader, libc::SIGUSR1) };
+            let sent = unsafe { reader.interrupt() };
             std::thread::sleep(Duration::from_millis(300));
             write.write_all(b"whole").unwrap();
             sent
