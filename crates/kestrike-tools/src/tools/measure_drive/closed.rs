@@ -42,7 +42,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             while flights.len() < concurrency {
                 let mut start_us = self.now();
                 let waiting = kept.take();
-                let again = waiting.as_ref().map(|fill| fill.request);
+                let again = waiting.as_ref().map(Fill::request);
                 let Some(request) = again.or_else(|| next(at, start_us)) else {
                     break;
                 };

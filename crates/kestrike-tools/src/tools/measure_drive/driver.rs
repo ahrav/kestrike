@@ -101,10 +101,18 @@ pub(super) type Flights<'t> = BTreeMap<u64, Flight<'t>>;
 
 /// A fill with its content, the metadata's bytes ahead of the body's. The bytes stay with the
 /// request they were generated for, from the generation until the client admits the PUT, so no
-/// offer pairs a request with another's content.
+/// offer pairs a request with another's content. Both fields are private: a sibling file reads
+/// the request and sets neither.
 pub(super) struct Fill<'t> {
-    pub(super) request: &'t Request,
+    request: &'t Request,
     content: Vec<u8>,
+}
+
+impl<'t> Fill<'t> {
+    /// The request the fill's content was generated for.
+    pub(super) fn request(&self) -> &'t Request {
+        self.request
+    }
 }
 
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
