@@ -60,11 +60,10 @@ fn write(quint: &OsStr, output: &Path, jobs: &str) -> std::process::Output {
     )
 }
 
-/// An empty `PATH` names the job's trace directory, which holds no `q`. The start fails there,
-/// the `q` of the writer's directory stays unstarted and no trace is published.
-#[cfg(target_os = "linux")]
+/// With an empty `PATH`, the writer resolves a bare `q` relative to the job's trace directory.
 #[test]
 fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
+    const FIRST: &str = "run_capRefusesSecond";
     let scratch = Scratch::new();
     let output = scratch.0.join("out");
     write_script(
@@ -90,15 +89,28 @@ fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
         .unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&refused.stderr),
-        "standbys_fixtures: run_capRefusesSecond: Quint did not start: No such file or directory (os error 2)\n"
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let start = format!("standbys_fixtures: {FIRST}: Quint did not start: ");
+    assert!(stderr.starts_with(&start), "{stderr}");
+    assert!(
+        !stderr.contains("ran-local-q"),
+        "the writer's own q ran: {stderr}"
     );
-    let entries: Vec<_> = fs::read_dir(&output)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(entries, ["run_capRefusesSecond"]);
+    assert!(
+        !output.join(format!("{FIRST}.itf.json")).exists(),
+        "the writer published a trace"
+    );
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            stderr,
+            format!("{start}No such file or directory (os error 2)\n")
+        );
+        let entries: Vec<_> = fs::read_dir(&output)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [FIRST]);
+    }
 }
 
 const STAND_IN: &str = r#"#!/bin/sh

@@ -653,27 +653,27 @@ fn loss_writer_replay_rejects_a_false_refusal_identity() {
     );
 }
 
-#[cfg(target_os = "linux")]
+fn loss_run(output: &Path) -> String {
+    let result = Command::new(BINARY)
+        .arg(top())
+        .args([TOOL, "--quint", "missing-quint", "--jobs", "1", "--output"])
+        .arg(output)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    String::from_utf8(result.stderr).unwrap()
+}
+
 #[test]
-fn loss_writer_refuses_a_trace_destination_before_lookup() {
+fn loss_writer_refuses_an_occupied_output_ahead_of_its_jobs() {
     let scratch = Scratch::beneath(scratch_root());
     let old = scratch.0.join("run_host_loss.itf.json");
     let before = b"keep these bytes\n";
     fs::write(&old, before).unwrap();
-    let run = || {
-        let result = Command::new(BINARY)
-            .arg(top())
-            .args([TOOL, "--quint", "missing-quint", "--jobs", "1", "--output"])
-            .arg(&scratch.0)
-            .env("PATH", "")
-            .output()
-            .unwrap();
-        assert_eq!(result.status.code(), Some(1));
-        assert!(result.stdout.is_empty());
-        String::from_utf8(result.stderr).unwrap()
-    };
     assert_eq!(
-        run(),
+        loss_run(&scratch.0),
         format!(
             "{TOOL}: {}: the output directory holds entries\n",
             scratch.0.display()
@@ -681,18 +681,29 @@ fn loss_writer_refuses_a_trace_destination_before_lookup() {
     );
     assert_eq!(listed(&scratch.0).unwrap(), std::slice::from_ref(&old));
     assert_eq!(fs::read(&old).unwrap(), before);
-    fs::remove_file(old).unwrap();
-    assert_eq!(
-        run(),
-        format!(
-            "{TOOL}: run_host_loss: Quint did not start: No such file or directory (os error 2)\n"
-        )
+}
+
+#[test]
+fn loss_writer_publishes_no_trace_when_its_quint_does_not_start() {
+    let scratch = Scratch::beneath(scratch_root());
+    let stderr = loss_run(&scratch.0);
+    let start = format!("{TOOL}: run_host_loss: Quint did not start: ");
+    assert!(stderr.starts_with(&start), "{stderr}");
+    assert!(
+        !scratch.0.join("run_host_loss.itf.json").exists(),
+        "the writer published a trace"
     );
-    assert_eq!(
-        listed(&scratch.0).unwrap(),
-        [scratch.0.join("run_host_loss")]
-    );
-    assert!(scratch.0.join("run_host_loss").is_dir());
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            stderr,
+            format!("{start}No such file or directory (os error 2)\n")
+        );
+        assert_eq!(
+            listed(&scratch.0).unwrap(),
+            [scratch.0.join("run_host_loss")]
+        );
+        assert!(scratch.0.join("run_host_loss").is_dir());
+    }
 }
 
 #[test]
