@@ -9,6 +9,10 @@
 //! `chaos-receipt-replay`, `suite-with-selection` and `quint-check` install these handlers, and
 //! `red-green` installs handlers of its own that record into the same value. Each of these tools
 //! reads the record between its own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! The tools `tla-check`, `reproduce-test`, `lane-supervise` and `chaos-run-scenario` also install these handlers and read the record between their own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! While a child runs, `tla_check::run::Java::observe` checks the record after each successful child poll.
+//! `lane-supervise` passes a record-reading predicate to its own poll while waiting for the command's launch and exit. Its post-exit drain passes the same predicate for the grace period between TERM and KILL.
+//! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause.
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
 //! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
@@ -53,8 +57,8 @@
 //! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
 //! Quint program of `fixtures::quint`, the startup probes of `quint_check`, the `java` of `tla_check`,
 //! the programs of the GenMC, Quint, TLC, RC11 and Verus identity checks and the `cargo` of `plants::roots`.
-//! It tries the same candidate paths in the same order by one start of the standard library each,
-//! so a program is found by one spelling of its path behind a hook and through `spawned`, on
+//! `spawned` searches [`candidates`] in order under the caller's [`Overlong`] rule. The per-candidate search attempts one standard-library spawn per path reached. The hook path attempts one spawn; the child calls `execve` for each path it reaches under the same rule.
+//! The [`exec_last`] hook uses [`Overlong::Refused`]. With that rule, the hook and `spawned` try the same candidate path spellings on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
@@ -505,8 +509,8 @@ pub(crate) enum Overlong {
 /// Python try `program` alone: the kernel reads both against the child's working directory, as
 /// it reads every relative candidate, and they name one file. Every candidate of a searched
 /// program so holds a `/`, and a start that names its file by the candidate searches nothing
-/// more. An entry of `PATH_MAX` bytes or more ahead of the last is refused, where glibc tries
-/// `program` alone in the working directory; such an entry ends the list where it is the last,
+/// more. Under [`Overlong::Refused`], `candidates` refuses nonfinal entries of at least `PATH_MAX` bytes.
+/// For such an entry, glibc 2.34 tries `program` alone in the working directory. An overlong final entry ends the list,
 /// as in glibc. The list includes paths regardless of whether they exist.
 ///
 /// [`Overlong::Refused`] rejects a nonfinal `PATH` entry of `PATH_MAX` bytes or more. A final
@@ -528,6 +532,7 @@ pub(crate) enum Overlong {
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`]. The [`OVERLONG`] error applies under
 /// [`Overlong::Refused`].
+/// Under [`Overlong::Skipped`], `candidates` returns `ENAMETOOLONG` for a searched `program` if every search path entry is at least `PATH_MAX` bytes long.
 pub(crate) fn candidates(
     program: &OsStr,
     path: Option<&OsStr>,
@@ -735,8 +740,8 @@ impl Image {
 /// 2.34's `execvp` continues, the search passes on to the next candidate. Any other error ends
 /// the search at its candidate. A search that runs out of candidates fails with `EACCES` if any
 /// attempt returned `EACCES`, and with the last candidate's error otherwise; a search with an
-/// empty candidate list, which a sole overlong entry gives, fails with `ENOENT`. The rule is the
-/// same on every C library: musl's `execvp` continues after `ENOENT`, `ENOTDIR` and `EACCES`
+/// empty candidate list fails with `ENOENT`. Under [`Overlong::Refused`], a sole overlong entry gives an empty list. `tried` applies its pass-on rule on every
+/// C library: musl's `execvp` continues after `ENOENT`, `ENOTDIR` and `EACCES`
 /// alone, so under musl a search passes on after `ESTALE`, `ENODEV` and `ETIMEDOUT` where that
 /// library's own search ends.
 ///
@@ -821,14 +826,14 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 ///
 /// An empty program fails with `ENOENT` before any command is built, which is the kernel's
 /// answer for an empty path: the library would start a name without a `/` by a search of its own
-/// behind a `fork`. A search path whose one entry is overlong gives no candidate and fails with
-/// `ENOENT` behind the settings and the checks of this function; the library's refusal of a NUL
-/// byte in an argument occurs at startup; the empty search returns `ENOENT` first. On the hook
-/// path, that search path also fails with `ENOENT`.
+/// behind a `fork`.
+/// After this function applies its settings and checks, the per-candidate search returns `ENOENT` for an empty list, even if an argument contains a NUL byte.
+/// On the hook path the library's startup checks and the child's setup run first, and the hook's empty search then fails with `ENOENT`.
 ///
 /// [`candidates`] applies `overlong` to the list for both the per-candidate search and the hook
-/// path. The `ENOENT` of a search path whose one entry is overlong is the result under
-/// [`Overlong::Refused`].
+/// path.
+/// Under [`Overlong::Skipped`], if every search path entry is overlong, [`candidates`] returns `ENAMETOOLONG` before either backend calls `set`.
+/// The hook path uses the caller's `overlong` policy; [`exec_last`] uses [`Overlong::Refused`].
 ///
 /// `spawned` calls `set` once on each candidate's command, ahead of its start. On a host where
 /// `spawnable` returns `false` for a command with a working directory, it first calls `set` once
@@ -846,6 +851,7 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 /// it returns an error of kind `Other` with [`SIGCHLD_IGNORED`] where SIGCHLD is ignored, and
 /// the errors of [`exec_last`]. It returns the
 /// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
+/// `spawned` returns [`candidates`] errors before the hook path starts. Errors raised during the [`exec_last`] hook propagate through the hook path.
 pub(crate) fn spawned(
     program: &OsStr,
     environ: &Environ,
