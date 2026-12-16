@@ -5745,3 +5745,50 @@ fn a_forwarded_rule_reads_its_producer() {
         assert_failure_contains(&report, "cannot establish that rule holds a rule of binding_rule");
     }
 }
+
+/// The source read ends at a linked source root, and at a directory moved
+/// out from under its name while the walk read its entries.
+#[test]
+fn the_source_read_ends_at_a_linked_root_or_a_directory_replaced_during_its_listing() {
+    use crate::oracle::guard_tests::TYPED;
+    use std::path::Path;
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "narrate-sources", 0o700);
+    let aside = crate::scratch::own_dir(&std::env::temp_dir(), "narrate-sources-aside", 0o700);
+    let src = dir.join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("kept.rs"), "fn a(){}").unwrap();
+    std::os::unix::fs::symlink(&src, dir.join("linked")).unwrap();
+    let linked = std::panic::catch_unwind(|| syntax::read_within(&dir.join("linked")));
+    let message = linked.unwrap_err();
+    assert!(
+        message
+            .downcast_ref::<String>()
+            .unwrap()
+            .ends_with("linked: a symbolic link")
+    );
+    assert_eq!(
+        syntax::read_within(&src),
+        [("kept.rs".to_owned(), "fn a(){}".to_owned())]
+    );
+    std::fs::remove_file(src.join("kept.rs")).unwrap();
+    std::fs::create_dir(src.join("inner")).unwrap();
+    std::fs::write(src.join("inner/child.rs"), "fn b(){}").unwrap();
+    let (moved, held) = (src.clone(), aside.join("old"));
+    TYPED.set(Some(Box::new(move |_: &Path| {
+        TYPED.set(Some(Box::new(move |_: &Path| {
+            let inner = moved.join("inner");
+            std::fs::rename(&inner, &held).unwrap();
+            std::fs::create_dir(&inner).unwrap();
+            std::fs::rename(held.join("child.rs"), inner.join("child.rs")).unwrap();
+        })));
+    })));
+    let replaced = std::panic::catch_unwind(|| syntax::read_within(&src));
+    assert!(TYPED.take().is_none());
+    let message = replaced.unwrap_err();
+    assert_eq!(
+        message.downcast_ref::<String>().unwrap(),
+        "inner: replaced during its listing"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&aside).unwrap();
+}

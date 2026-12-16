@@ -13,4 +13,4 @@ mod sources;
 
 use facts::*;
 pub(super) use resolve::{Corpus, Report};
-pub(super) use sources::read;
+pub(super) use sources::{read, read_within};
