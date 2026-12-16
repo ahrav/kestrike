@@ -8,6 +8,9 @@
 //!   fencing covers every FILL and INVALIDATE the tenure admits.
 //! - ONE-ATTACH: an incarnation attaches its volume once and reaches `Live` only through the bootstrap of that
 //!   attach.
+//! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver and the table
+//!   depth before [`Volume::attach`]. A refusal yields [`Exit::Fault`] and returns the driver in
+//!   [`Custody::Driver`], with the storage unattached.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -268,9 +271,10 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///
 /// # Errors
 ///
-/// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when [`Volume::attach`], the
-/// facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A refused attach and an
-/// issued facade return the driver and leave the storage's facade and attach untouched.
+/// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when `HostGate::admit`,
+/// [`Volume::attach`], the facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A
+/// refused shape, a refused attach and an issued facade return the driver and leave the storage's facade and
+/// attach untouched.
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -647,7 +651,7 @@ where
 ///
 /// As [`start_up`].
 pub(crate) fn start_up_with_nonce<'s, 'a, 'm, P, D, T>(
-    _gate: &HostGate,
+    gate: &HostGate,
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
@@ -692,6 +696,12 @@ where
     if storage.is_issued() {
         return Err(fault(
             "storage: the facade is already issued".to_owned(),
+            Custody::Driver { disk, transport },
+        ));
+    }
+    if let Err(refused) = gate.admit(storage, arena, &disk, depth) {
+        return Err(fault(
+            format!("attach shape: {refused:?}"),
             Custody::Driver { disk, transport },
         ));
     }
