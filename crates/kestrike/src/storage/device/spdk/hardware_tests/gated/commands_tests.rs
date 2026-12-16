@@ -1089,6 +1089,33 @@ fn the_reader_takes_a_successor_s_peer_variables_under_either_arm_and_the_gated_
         );
         let fixture = exercise.supported_under(Composition::Fixture);
         assert_eq!(fixture, Ok(()), "{word}: the fixture owner's successor");
+        let event_alone = super::super::cell::exercise::Exercise {
+            peer: None,
+            ..exercise.clone()
+        };
+        let peer_alone = super::super::cell::exercise::Exercise {
+            event: Event::Plain,
+            ..exercise.clone()
+        };
+        for (half, one) in [
+            ("the event alone", event_alone),
+            ("a peer alone", peer_alone),
+        ] {
+            for named in [None, Some(false), Some(true)] {
+                assert_eq!(
+                    one.supported_under(Composition::Cache { named }),
+                    Err(GATED_SUCCESSOR.to_owned()),
+                    "{word}: {half}, {named:?}"
+                );
+            }
+            assert_eq!(
+                super::commands::carried(&one, &"00".repeat(32)),
+                Err(GATED_SUCCESSOR.to_owned()),
+                "{word}: {half}"
+            );
+            let fixture = one.supported_under(Composition::Fixture);
+            assert_eq!(fixture, Ok(()), "{word}: {half}");
+        }
     }
 }
 
