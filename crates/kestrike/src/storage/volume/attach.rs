@@ -189,6 +189,8 @@ pub struct TickReport {
 /// It is the storage's one payload path: [`WritableFill::receive`](super::super::WritableFill::receive) writes a fill's record through its write sets, [`Volume::read`] reads a hit's object under its [`ExtentLease`], and [`Volume::read_key`] reads it under its lookup's right.
 /// Its `_borrows` field keeps the storage and the arena borrowed until the volume drops.
 ///
+/// `layout_tests` checks that each designated field fits wholly within its assigned cache line for both tested command table sizes.
+///
 /// A volume cannot leave its thread or be shared:
 ///
 /// ```compile_fail,E0277
@@ -233,71 +235,30 @@ pub struct TickReport {
 ///     let _ = storage.finalize(&mut WorkBudget::new(1));
 /// }
 /// ```
+#[repr(C, align(64))]
 pub struct Volume<'s, 'a, P: Platform, D: Disk> {
-    /// Owner-thread window, token, joined evidence and Report custody.
-    pub(super) authority: super::authority::ServingAuthority,
     pub(super) storage: &'s Storage<P>,
+    /// A lower bound on the deadlines of the records outside the ready set: every `Stage::Reading` record, every read waiting for a grant, every member of the waiting set and every record whose submit unwound; a tick at or past it visits every live record.
+    pub(super) next_deadline: u64,
     /// The storage's pool descriptor, immutable for the storage's life; every read and write command takes its device range from [`PoolDescriptor::device_range`].
     pub(super) descriptor: &'s PoolDescriptor,
-    pub(super) journal_words: &'s JournalWords,
-    pub(super) arena: &'a BufferArena<P>,
-    pub(super) table: CommandTable<'a, D>,
-    pub(super) crc: Crc32c,
-    /// The tenure's session the bootstrap wrote, which every payload record header this volume writes carries; zero until both RESET roots are persisted or the warm bootstrap commits allocation readiness, which writes no root.
-    pub(super) session: u64,
-    pub(super) metadata: Metadata<'a>,
-    /// The recovery report as the attach records it.
-    pub(super) recovery: super::report::Recorder,
-    /// The volume's recovery I/O share, the one owner of its accounting.
-    pub(super) recovery_io: super::super::recovery::IoShare,
-    /// The volume's budget: exactly the warm envelope attach charged to the caller's engine budget, and empty for a cold
-    /// attach. A warm bootstrap's reader estimate and install allocations are charged to it and stay charged for the
-    /// volume's life.
-    pub(super) budget: EngineBudget,
-    pub(super) record: ValidRecordConfig,
-    pub(super) tick: TickConfig,
     /// The most whole record-aligned windows one read command carries: `min(read-response buffer length, max_transfer) / chunk_len`.
     pub(super) read_windows: u32,
-    /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
-    pub(super) write_max: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
     pub(super) max_units: u32,
     /// Bytes of the largest admissible local header.
     pub(super) header_max: u32,
-    pub(super) reads: Records<ReadRecord<'a>>,
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
     /// Table slots of the read share no read command holds: `read_commands` less the read commands the table holds under a mapped token, from an accepted submit to its applied terminal.
     /// It is zero exactly while reads hold every command of the share, so [`share_full`](Self::share_full) reads this one field.
     pub(super) read_free: u32,
-    /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
-    pub(super) read_ahead: u8,
-    /// The write share: table slots the fills' writes may hold whatever the metadata commands claim, `depth - read_commands - metadata_commands` minus the driver's reservation share. The writes also hold each metadata slot no metadata command claims, as [`write_room`](Self::write_room) counts.
-    pub(super) write_commands: u32,
-    /// Write commands charged against the write share and the unclaimed metadata slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
-    pub(super) write_held: u32,
-    /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
-    pub(super) write_ends: u64,
-    /// The ready set contains read slots whose operations have tick work.
-    /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
-    pub(super) ready: SlotSet,
-    /// The read slots of an open volume whose operation holds a kept grant and whose last submit was [`Submission::Busy`] or [`Submission::Deferred`], or which a tick left waiting with no submit: a `Stage::Next` read, outside the ready set with its deadline under `next_deadline`, or a read whose command ahead found no room, which may also be in the ready set while it verifies.
-    /// The set marks the members that wait for a command of the read share, and a read's first submit and a grant's submit, and in the tick's scan a kept grant's next command and a hand-off's command ahead, wait behind the marked members alone; a member whose last submit found the share with room and waits for its sequence locator, a response buffer, the table or the device queue carries no mark until a tick, or a terminals call about to take terminals, finds every command of the share held.
-    pub(super) waiting: WaitingSet,
-    /// Each read slot's copy of its header's chunk table, `max_chunks` entries per slot.
-    pub(super) crcs: Box<[u32]>,
-    /// Each read-response buffer's row of the verified checksums of the windows its chunk spans, `read_windows` entries per buffer, written when the chunk is handed off and read through [`chunk_crcs`](Self::chunk_crcs) while the chunk lives.
-    pub(super) window_crcs: Box<[u32]>,
-    pub(super) writes: Records<WriteRecord<'s>>,
-    /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
-    pub(super) tokens: Box<[Option<Mapped>]>,
-    /// Terminals taken from the table and not yet applied, at most `terminal_burst`.
-    pub(super) scratch: Vec<Terminal<'a>>,
-    pub(super) report: VolumeReport,
-    /// The physical-clock provider attach took, read by a publication made a millisecond or more of the monotonic clock after the latest reading's sample.
-    pub(super) clock: Clock,
+    /// A scan starts at `cursor`; each tick that serves, one with at least two spare output slots, a live read and work to do, advances `cursor` by one to rotate access to the budget, and every other tick leaves it.
+    pub(super) cursor: u32,
+    /// The tick's waiting pass starts at `waiting_cursor`, which moves to the slot after each read the pass submits and stays on every other call, so the pass reaches every member of the waiting set within one round of it.
+    pub(super) waiting_cursor: u32,
     pub(super) closed: bool,
     /// Sticky once the table's admission was seen `Lost` or a driver call unwound; each tick and each `close` latch it first, because a proven stop moves the table's admission from `Lost` to `Stopped`.
     pub(super) lost: bool,
@@ -305,24 +266,66 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) armed: Cell<bool>,
     /// Set once the table proved a stop and delivered every record, or `close` reported `Quiesced`: no command can touch host memory again.
     pub(super) quiesced: bool,
+    /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
+    pub(super) read_ahead: u8,
+    pub(super) reads: Records<ReadRecord<'a>>,
+    /// The tenure's session the bootstrap wrote, which every payload record header this volume writes carries; zero until both RESET roots are persisted or the warm bootstrap commits allocation readiness, which writes no root.
+    pub(super) session: u64,
+    pub(super) tick: TickConfig,
+    /// Terminals taken from the table and not yet applied, at most `terminal_burst`.
+    pub(super) scratch: Vec<Terminal<'a>>,
+    /// The ready set contains read slots whose operations have tick work.
+    /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
+    pub(super) ready: SlotSet,
+    /// The read slots of an open volume whose operation holds a kept grant and whose last submit was [`Submission::Busy`] or [`Submission::Deferred`], or which a tick left waiting with no submit: a `Stage::Next` read, outside the ready set with its deadline under `next_deadline`, or a read whose command ahead found no room, which may also be in the ready set while it verifies.
+    /// The set marks the members that wait for a command of the read share, and a read's first submit and a grant's submit, and in the tick's scan a kept grant's next command and a hand-off's command ahead, wait behind the marked members alone; a member whose last submit found the share with room and waits for its sequence locator, a response buffer, the table or the device queue carries no mark until a tick, or a terminals call about to take terminals, finds every command of the share held.
+    pub(super) waiting: WaitingSet,
+    /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
+    pub(super) tokens: Box<[Option<Mapped>]>,
+    pub(super) crc: Crc32c,
+    /// Each read slot's copy of its header's chunk table, `max_chunks` entries per slot.
+    pub(super) crcs: Box<[u32]>,
+    /// Each read-response buffer's row of the verified checksums of the windows its chunk spans, `read_windows` entries per buffer, written when the chunk is handed off and read through [`chunk_crcs`](Self::chunk_crcs) while the chunk lives.
+    pub(super) window_crcs: Box<[u32]>,
+    pub(super) record: ValidRecordConfig,
+    /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
+    pub(super) write_ends: u64,
+    pub(super) journal_words: &'s JournalWords,
+    /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
+    pub(super) write_max: u32,
+    /// The write share: table slots the fills' writes may hold whatever the metadata commands claim, `depth - read_commands - metadata_commands` minus the driver's reservation share. The writes also hold each metadata slot no metadata command claims, as [`write_room`](Self::write_room) counts.
+    pub(super) write_commands: u32,
+    /// Write commands charged against the write share and the unclaimed metadata slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
+    pub(super) write_held: u32,
     /// Write submits whose driver call unwound, each still counted in its set's `outstanding` until the first tick after the proven stop with every taken terminal applied, or `release`.
     pub(super) unwound_writes: u32,
+    /// Owner-thread window, token, joined evidence and Report custody.
+    pub(super) authority: super::authority::ServingAuthority,
+    pub(super) report: VolumeReport,
+    /// The recovery report as the attach records it.
+    pub(super) recovery: super::report::Recorder,
+    pub(super) metadata: Metadata<'a>,
+    pub(super) table: CommandTable<'a, D>,
+    /// The volume's recovery I/O share, the one owner of its accounting.
+    pub(super) recovery_io: super::super::recovery::IoShare,
+    /// The physical-clock provider attach took, read by a publication made a millisecond or more of the monotonic clock after the latest reading's sample.
+    pub(super) clock: Clock,
+    pub(super) writes: Records<WriteRecord<'s>>,
+    pub(super) arena: &'a BufferArena<P>,
+    /// The volume's budget: exactly the warm envelope attach charged to the caller's engine budget, and empty for a cold
+    /// attach. A warm bootstrap's reader estimate and install allocations are charged to it and stay charged for the
+    /// volume's life.
+    pub(super) budget: EngineBudget,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
     #[cfg(test)]
     pub(super) bound: Vec<(CommandToken, Bound)>,
-    #[cfg(test)]
-    pub(super) bound_overflow: bool,
     /// Every read identity the volume minted, in order, within the room reserved at attach; each is minted before its read's first fallible submit, and `minted_overflow` marks one past the room.
     #[cfg(test)]
     pub(super) minted: Vec<(u32, u64)>,
     #[cfg(test)]
+    pub(super) bound_overflow: bool,
+    #[cfg(test)]
     pub(super) minted_overflow: bool,
-    /// A scan starts at `cursor`; each tick that serves, one with at least two spare output slots, a live read and work to do, advances `cursor` by one to rotate access to the budget, and every other tick leaves it.
-    pub(super) cursor: u32,
-    /// The tick's waiting pass starts at `waiting_cursor`, which moves to the slot after each read the pass submits and stays on every other call, so the pass reaches every member of the waiting set within one round of it.
-    pub(super) waiting_cursor: u32,
-    /// A lower bound on the deadlines of the records outside the ready set: every `Stage::Reading` record, every read waiting for a grant, every member of the waiting set and every record whose submit unwound; a tick at or past it visits every live record.
-    pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
 }

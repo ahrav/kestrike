@@ -113,6 +113,8 @@ mod helpers_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod lost_volume_tests;
