@@ -5,17 +5,20 @@
 use std::io::Write;
 
 use super::client::Client;
-use super::driver::{Flight, Flights, Run, Stop};
+use super::driver::{Fill, Flight, Flights, Run, Stop};
 use super::samples::{Op, Phase, Row};
 use super::tape::Request;
 
 impl<C: Client, W: Write> Run<'_, C, W> {
     /// Runs the requests `next(at, now_us)` for `at` from 0, in that order, until `next` gives
     /// none and no request is in flight. The load puts each request's content and the other loops
-    /// GET it. A request the client answers `busy` is offered again on the next turn, a fill with
-    /// the content it was first offered with. Row `at` of `rows` is request `at`, with
-    /// `intended_us` and `attempted_us` equal to its `start_us`. A fill's `start_us` is read
-    /// behind the generation of its content.
+    /// GET it. A request the client answers `busy` is offered again on the next turn; a fill is
+    /// kept with its content and offered again as it stands, so `next` is not asked for it a
+    /// second time. Row `at` of `rows` is request `at`, with `intended_us` and `attempted_us`
+    /// equal to its `start_us`; a read-back sets no row. A fill's `start_us` is read behind the
+    /// generation of its content.
+    /// In the saturation `next` gives no request once the phase's span has passed, so a GET the
+    /// client answered `busy` in the span's last turn is not offered again.
     ///
     /// # Errors
     ///
@@ -33,25 +36,28 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         };
         let mut flights = Flights::new();
         let mut at = 0;
-        // The content of the fill the client answered `busy`, kept for that fill's next offer.
-        let mut kept = None;
+        // The fill the client answered `busy`, kept with its content for its next offer.
+        let mut kept: Option<Fill<'t>> = None;
         loop {
             while flights.len() < concurrency {
                 let mut start_us = self.now();
-                let Some(request) = next(at, start_us) else {
+                let waiting = kept.take();
+                let again = waiting.as_ref().map(|fill| fill.request);
+                let Some(request) = again.or_else(|| next(at, start_us)) else {
                     break;
                 };
                 let token = match op {
                     Op::Get => self.get(request),
                     Op::Fill => {
-                        let content = kept.take().unwrap_or_else(|| self.content(request));
+                        let fill = waiting.unwrap_or_else(|| self.fill(request));
                         start_us = self.now();
-                        let token = self.put(request, &content);
-                        match token {
-                            Some(_) => self.spare(content),
-                            None => kept = Some(content),
+                        match self.put(fill) {
+                            Ok(token) => Some(token),
+                            Err(fill) => {
+                                kept = Some(fill);
+                                None
+                            }
                         }
-                        token
                     }
                 };
                 let Some(token) = token else {
@@ -68,7 +74,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
                 flights.insert(token, flight);
                 at += 1;
             }
-            if flights.is_empty() && next(at, self.now()).is_none() {
+            if flights.is_empty() && kept.is_none() && next(at, self.now()).is_none() {
                 return Ok(());
             }
             self.turn(phase, &mut flights, rows)?;

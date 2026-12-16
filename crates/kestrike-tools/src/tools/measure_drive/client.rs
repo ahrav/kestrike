@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 /// nothing of the request, so the driver may give the call's token to a later call.
 ///
 /// `Busy` names a lack of room that a later turn clears: the driver offers the call again at
-/// every turn until it is admitted. A client that cannot serve a request admits it and hands it
-/// over as `Refused` or `Failed`, or the run does not end.
+/// every turn until it is admitted, for as long as its phase offers calls. A client that cannot
+/// serve a request admits it and hands it over as `Refused` or `Failed`, or the run does not end.
+/// The saturation offers no call once its span has passed, so a GET answered `Busy` in the span's
+/// last turn is not offered again, and the phase ends behind the requests the client had admitted.
 #[must_use = "a call answered busy left the client with nothing of the request"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
@@ -61,10 +63,15 @@ pub trait Client {
 
     /// One monotonic clock, in microseconds, read at the call: the driver stamps a request with
     /// the reading it takes, so a time the client saved at an earlier turn is no reading. The
-    /// clock goes on while the driver takes turns with no request in flight, or a request whose
-    /// time has not come never comes due and a saturation never ends.
+    /// clock goes on as the driver takes turns, with requests in flight or with none: a steady
+    /// request comes due and a saturation's span ends by this clock alone, and a saturation keeps
+    /// requests in flight until its span has passed, so a clock that stands while requests are in
+    /// flight never ends it. Two readings may be equal. The clock leaves room below the top of
+    /// its range for the run: the driver stops ahead of a phase whose last intended send, or the
+    /// end of whose span, is a time the clock cannot read.
     fn now_us(&self) -> u64;
 
-    /// The client's wall clock, in microseconds since the Unix epoch.
+    /// The client's wall clock, in microseconds since the Unix epoch, read at the call: the
+    /// driver reads it once, as the run starts, for the instant at which the sample clock reads 0.
     fn unix_us(&self) -> u64;
 }

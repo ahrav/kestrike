@@ -7,6 +7,7 @@ use super::{client, command, content, drive, samples, tape};
 mod command_tests;
 mod generation_tests;
 mod readers_tests;
+mod retry_tests;
 mod samples_tests;
 mod seal_tests;
 mod span_tests;

@@ -1,8 +1,9 @@
 //! What a run leaves on its client. A run that closes leaves it no request, since the driver ends a
-//! phase when every admitted request has been decided. A run that stops makes no call behind the
-//! turn of its stop and leaves the client with the requests it had admitted and not yet decided,
-//! so that client serves no later run: a run's tokens count from 0, and a decision of the stopped
-//! run names no request of the later one.
+//! phase when every admitted request has been decided. A run that stops offers no request and
+//! takes no turn behind the turn of its stop, and leaves the client with the requests it had
+//! admitted and not yet decided,
+//! so that client serves no later run: a run's tokens count from 0, so a decision of the stopped
+//! run reaches the later one under a token that names another request of it, or none in flight.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,15 +23,26 @@ struct Keeping {
     kept: Option<Decided>,
     /// The tokens admitted and not yet handed over.
     admitted: BTreeSet<u64>,
-    /// The count of the driver's calls, and that count in the turn that handed the changed hit
-    /// over.
+    /// The count of the driver's offers and turns, and that count in the turn that handed the
+    /// changed hit over.
     calls: usize,
     changed_at: Option<usize>,
 }
 
+/// The driver's calls a client of these cases takes: some ten times those of the three runs of
+/// the case. A driver that does not end its run fails the case at this count in place of hanging
+/// it.
+const CALLS: usize = 200_000;
+
 impl Keeping {
-    fn admit(&mut self, token: u64) {
+    /// Counts one call of the driver against [`CALLS`].
+    fn called(&mut self) {
         self.calls += 1;
+        assert!(self.calls <= CALLS, "the driver made {CALLS} calls");
+    }
+
+    fn admit(&mut self, token: u64) {
+        self.called();
         let fresh = self.admitted.insert(token);
         assert!(fresh, "two admitted requests share token {token}");
     }
@@ -49,7 +61,7 @@ impl Client for Keeping {
     }
 
     fn poll(&mut self, decided: &mut Vec<Decided>) {
-        self.calls += 1;
+        self.called();
         let mut fresh = Vec::new();
         self.inner.poll(&mut fresh);
         if !self.keeps {
@@ -102,13 +114,14 @@ fn a_run_that_closes_leaves_its_client_no_request_and_one_that_stops_leaves_thos
         matches!(stopped, Err(Stop::Failed { phase, .. }) if phase == steady),
         "{stopped:?}"
     );
-    // The driver made no call behind the turn of its stop, and the client holds the one request
-    // it had admitted and not yet decided.
+    // The driver offered nothing and took no turn behind the turn of its stop, and the client
+    // holds the one request it had admitted and not yet decided.
     assert_eq!(Some(client.calls), client.changed_at);
     let held = client.first_get.expect("the run admitted a GET");
     assert_eq!(client.admitted, BTreeSet::from([held]));
-    // A later run on that client counts its tokens from 0 again, so the decision the client still
-    // holds names no request of it: the run stops in the turn that hands the decision over.
+    // A later run on that client counts its tokens from 0 again. Its load has the tokens 0 to 2
+    // in flight where the client hands the kept decision over, which names none of them: the run
+    // stops in that turn.
     client.keeps = false;
     let later = drive(&mut client, &tape, &mut Vec::new());
     let breach = "a decision names no request in flight";
