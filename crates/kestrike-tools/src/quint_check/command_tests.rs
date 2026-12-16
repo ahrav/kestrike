@@ -163,6 +163,38 @@ fn made_run<'r>(
     }
 }
 
+/// Each row's Git stand-in expects `git -C <source> rev-parse HEAD` and
+/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` gives each stand-in a
+/// prologue that logs the tool's Git arguments to `words` and passes on the arguments the
+/// stand-in expects.
+fn head_read(standin: &str, words: &Path) -> String {
+    let body = standin
+        .strip_prefix("#!/bin/sh\n")
+        .expect("a stand-in is a script of /bin/sh");
+    let read = HEAD_READ.replace("{words}", &shell_word(words));
+    format!("#!/bin/sh\n{read}\n{body}")
+}
+
+const HEAD_READ: &str = concat!(
+    "if [ \"$#\" -eq 6 ] && [ \"$1 $3 $4 $5 $6\" = \"-C show-ref --verify --hash HEAD\" ]; then ",
+    "printf '%s\\n' \"$*\" >> {words}; set -- -C \"$2/quint\" rev-parse HEAD; ",
+    "elif [ \"$#\" -eq 5 ] && [ \"$1 $3 $4 $5\" = \"-C status --porcelain --untracked-files=no\" ]; ",
+    "then printf '%s\\n' \"$*\" >> {words}; set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
+);
+
+const GIT_WORDS: &str = "git-words";
+
+fn git_reads(top: &Path) -> [String; 2] {
+    let top = paths::resolve(top).unwrap();
+    [
+        format!("-C {} show-ref --verify --hash HEAD\n", top.display()),
+        format!(
+            "-C {} status --porcelain --untracked-files=no\n",
+            top.display()
+        ),
+    ]
+}
+
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
@@ -173,7 +205,7 @@ fn private_dir(path: &Path) {
 ///
 /// `placed` reports the first key that [`paths::plain`] rejects, checking `standins` before
 /// `entries`. `scratch` is unchanged.
-fn placed(scratch: &Path, row: &Value) -> Result<(), String> {
+fn placed(scratch: &Path, words: &Path, row: &Value) -> Result<(), String> {
     let standins = object(member(row, "standins"));
     let entries = object(member(row, "entries"));
     for (kind, keys) in [("stand-in", standins), ("entry", entries)] {
@@ -185,7 +217,10 @@ fn placed(scratch: &Path, row: &Value) -> Result<(), String> {
     private_dir(&scratch.join("bin"));
     for (path, standin) in standins.iter() {
         let standin = text(standin).replace("{scratch}", &shell_word(scratch));
-        script(&scratch.join(path.to_str().unwrap()), &standin);
+        script(
+            &scratch.join(path.to_str().unwrap()),
+            &head_read(&standin, words),
+        );
     }
     for (path, entry) in entries.iter() {
         let path = scratch.join(path.to_str().unwrap());
@@ -200,7 +235,7 @@ fn placed(scratch: &Path, row: &Value) -> Result<(), String> {
 fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
     let scratch = Scratch::new("quint-command");
     let top = Scratch::new("quint-command-top");
-    placed(&scratch.0, row)
+    placed(&scratch.0, &top.0.join(GIT_WORDS), row)
         .unwrap_or_else(|refusal| panic!("{}: {refusal}", text(member(row, "name"))));
     private_dir(&top.0.join("quint"));
     let mut model = String::new();
@@ -299,10 +334,12 @@ fn ran_within(row: &Value, bound: Duration) -> Ran {
 
 fn masked(ran: &Ran, bytes: &[u8]) -> String {
     let source = paths::resolve(&ran.top.0.join("quint")).unwrap();
+    let top = paths::resolve(&ran.top.0).unwrap();
     let written = String::from_utf8(bytes.to_vec()).expect("the entry writes UTF-8");
     let written = written
         .replace(scratch_text(&ran.scratch), "{scratch}")
-        .replace(source.to_str().unwrap(), "{source}");
+        .replace(source.to_str().unwrap(), "{source}")
+        .replace(top.to_str().unwrap(), "{top}");
     RANDOM
         .replace_all(&written, "kestrike-quint-{random}")
         .into_owned()
@@ -347,7 +384,8 @@ fn line(name: &str) -> &'static str {
         }
         "java-exits-1" => "java -version returned exit status 1",
         "no-git-on-the-path" => {
-            "git -C {source} rev-parse HEAD did not start: No such file or directory (os error 2)"
+            "git -C {top} show-ref --verify --hash HEAD did not start: No such file or directory \
+             (os error 2)"
         }
         "quint-version-that-is-no-utf-8" => {
             "the output of {scratch}/quint --version is no UTF-8: invalid utf-8 sequence of 1 bytes \
@@ -460,6 +498,7 @@ fn holds(name: &str) -> Ran {
         Value::Null => None,
         results => Some(text(results).to_owned()),
     };
+    let written = results.is_some();
     if differs("java-streams") {
         let results = results.unwrap();
         let swapped = results.replace(r#""runtime": "out\nerr\n""#, r#""runtime": "err\nout\n""#);
@@ -470,6 +509,15 @@ fn holds(name: &str) -> Ran {
         assert_eq!(Some(swapped), recorded_results, "{name}: results.json");
     } else {
         assert_eq!(results, recorded_results, "{name}: results.json");
+    }
+    let started = fs::read_to_string(ran.top.0.join(GIT_WORDS)).unwrap_or_default();
+    let reads = git_reads(&ran.top.0);
+    let both = reads.concat();
+    if written {
+        assert_eq!(started, both, "{name}: the words of the tool's Git reads");
+    } else {
+        let part = started.is_empty() || started == reads[0] || started == both;
+        assert!(part, "{name}: the words of the tool's Git reads: {started}");
     }
     ran
 }
@@ -646,7 +694,7 @@ fn a_failed_start_ends_with_exit_1_and_no_record() {
     hold_each(FAILED_STARTS);
     let noted = with_standin("quint", "#!/bin/sh\necho 'a note' >&2\nexit 3\n");
     let git = "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0; /bin/rm \"$0\" ;;\nesac\n";
-    let status = "git -C {source} status --porcelain --untracked-files=no did not start: No such \
+    let status = "git -C {top} status --porcelain --untracked-files=no did not start: No such \
                   file or directory (os error 2)";
     for (row, stderr) in [
         (
@@ -854,10 +902,10 @@ fn refused_with(ran: Ran, refusal: &str) {
 }
 
 fn status_of(top: &Path) -> String {
-    let source = paths::resolve(&top.join("quint")).unwrap();
+    let top = paths::resolve(top).unwrap();
     format!(
         "git -C {} status --porcelain --untracked-files=no",
-        source.display()
+        top.display()
     )
 }
 
@@ -908,10 +956,10 @@ fn a_top_that_the_core_worktree_of_the_repository_above_names_ends_with_exit_1_a
             .trim_end(),
         named
     );
-    let source = paths::resolve(&top.join("quint")).unwrap();
+    let resolved = paths::resolve(&top).unwrap();
     let refusal = format!(
-        "git -C {} rev-parse HEAD returned exit status 128",
-        source.display()
+        "git -C {} show-ref --verify --hash HEAD returned exit status 128",
+        resolved.display()
     );
     refused_with(hosted.ran(row, &top), &refusal);
 }
@@ -943,7 +991,54 @@ fn the_record_reads_the_top_s_repository_under_the_repository_variables_of_anoth
     assert_eq!(texts(record.get("dirty").unwrap()), [""; 0]);
 }
 
+/// Starting in `quint`, Git finds `quint/.git` before `top/.git`.
+#[test]
+fn the_record_reads_the_top_s_repository_beside_one_nested_at_the_model_directory() {
+    let row = row("git-reads-the-source");
+    let hosted = Hosted::new(row);
+    let top = hosted.top.0.clone();
+    let head = hosted.committed();
+    let nested = top.join("quint");
+    hosted.git(&nested, &["init", "--quiet", "--template="]);
+    hosted.git(
+        &nested,
+        &["commit", "--quiet", "--allow-empty", "-m", "nested"],
+    );
+    let inner = hosted.git(&nested, &["rev-parse", "HEAD"]);
+    assert_ne!(inner.trim_end(), head);
+    let ran = hosted.ran(row, &top);
+    assert_eq!(ran.exit, 0, "{}", String::from_utf8_lossy(&ran.stderr));
+    let record = record(&ran);
+    assert_eq!(text(record.get("revision").unwrap()), head);
+    assert_eq!(texts(record.get("dirty").unwrap()), [""; 0]);
+}
+
 const FAILING_GIT: &[&str] = &["a-failing-git"];
+
+/// Git's revision lookup resolves `HEAD` to `refs/tags/HEAD` while HEAD is unborn.
+#[test]
+fn an_unborn_head_ends_with_exit_1_and_no_record_beside_a_tag_named_head() {
+    let row = row("git-reads-the-source");
+    for tagged in [false, true] {
+        let hosted = Hosted::new(row);
+        let top = hosted.top.0.clone();
+        let head = hosted.committed();
+        if tagged {
+            hosted.git(&top, &["update-ref", "refs/tags/HEAD", &head]);
+        }
+        hosted.git(&top, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+        if tagged {
+            let looked_up = hosted.git(&top, &["rev-parse", "--verify", "HEAD"]);
+            assert_eq!(looked_up.trim_end(), head);
+        }
+        let resolved = paths::resolve(&top).unwrap();
+        let refusal = format!(
+            "git -C {} show-ref --verify --hash HEAD returned exit status 128",
+            resolved.display()
+        );
+        refused_with(hosted.ran(row, &top), &refusal);
+    }
+}
 
 #[test]
 fn a_failing_git_ends_with_exit_1_and_no_record_where_the_script_left_the_revision_empty() {
@@ -1168,6 +1263,7 @@ fn a_recorded_key_that_leaves_the_scratch_directory_is_refused_before_a_file_is_
     private_dir(&scratch);
     let escaped = parent.0.join("escaped");
     let absolute = escaped.to_str().unwrap();
+    let words = parent.0.join(GIT_WORDS);
     let members = [
         ("standins", "stand-in", Value::String("#!/bin/sh\n".into())),
         ("entries", "entry", Value::String("kept\n".into())),
@@ -1178,7 +1274,7 @@ fn a_recorded_key_that_leaves_the_scratch_directory_is_refused_before_a_file_is_
             (absolute, "is absolute"),
             ("../escaped", "holds a .. component"),
         ] {
-            let found = placed(&scratch, &keyed(recorded, of, key, value.clone()));
+            let found = placed(&scratch, &words, &keyed(recorded, of, key, value.clone()));
             assert_eq!(
                 (found, tree(&parent.0)),
                 (
@@ -1188,7 +1284,7 @@ fn a_recorded_key_that_leaves_the_scratch_directory_is_refused_before_a_file_is_
             );
         }
     }
-    assert_eq!(placed(&scratch, recorded), Ok(()));
+    assert_eq!(placed(&scratch, &words, recorded), Ok(()));
     let written = [
         "scratch/",
         "scratch/bin/",
