@@ -1026,10 +1026,11 @@ pub(super) fn misses(
 
 /// The invalidation in flight behind the pattern's ledger rows, which excuses a miss of its key.
 ///
-/// The idle record rules out the invalidation only when the last `interrupted` entry identifies the writer of
-/// the preceding ledger row. A record is idle with no `ask`, no `in_flight` and an `acked` equal to the count
-/// of its session's ledger rows. Every other record, and an absent one, leaves the invalidation in flight:
-/// the owner may have applied it behind its last acknowledgment.
+/// An idle record rules the invalidation out: the record of the interrupted start, the latest or an older one,
+/// whose session wrote the pattern's last ledger row. A record is idle with no `ask`, no `in_flight` and an
+/// `acked` equal to the count of its session's ledger rows: a hold's record, written on the turn the owner
+/// parked, behind which that owner took no act. Every other record, and an absent one, leaves the invalidation
+/// in flight: the owner may have applied it behind its last acknowledgment.
 pub(super) fn in_flight(
     pattern: &Pattern,
     ledger: &Ledger,
@@ -1039,7 +1040,7 @@ pub(super) fn in_flight(
     let rows = pattern.steps().position(|step| step == act)?;
     let last = rows.checked_sub(1).and_then(|last| ledger.lines.get(last));
     let writer = last.map(|line| line.session);
-    let parked = interrupted.last().is_some_and(|start| {
+    let parked = interrupted.iter().any(|start| {
         let acted = |line: &&Line| Some(line.session) == start.session;
         let written = ledger.lines.iter().filter(acted).count() as u64;
         let idle = |record: &Record| {

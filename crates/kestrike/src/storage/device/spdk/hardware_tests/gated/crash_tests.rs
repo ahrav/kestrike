@@ -1581,6 +1581,24 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
         (flown, (0, 1)),
         "the hold of a session that wrote none of the pattern's rows: the miss passes"
     );
+    let writer = Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed(payload, None)),
+        record: Some(hold(acked, Value::Null)),
+    };
+    let later = Interrupted {
+        ordinal: 2,
+        session: Some(SESSION + (1 << 32)),
+        armed: None,
+        record: None,
+    };
+    assert_eq!(
+        super::crash::in_flight(&acts, &ledger, &[writer, later]),
+        None,
+        "the hold's record of the start that wrote the pattern's rows rules the invalidation out behind a \
+         later interruption too"
+    );
 }
 
 #[test]
