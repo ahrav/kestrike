@@ -108,7 +108,7 @@ pub(crate) struct Captured {
     pub(crate) spans: Vec<Spanned>,
     pub(crate) units: u32,
     pub(crate) pace_us: u64,
-    /// The microseconds of the poll that encoded the cut: from that poll's clock reading to the clock's first reading behind it.
+    /// The microseconds of the poll that encoded the cut, between two readings of the tenure's clock: the last one ahead of that poll and the first one behind it, which a capture span's loop takes directly behind the device's poll, ahead of its settle and its next starts.
     pub(crate) encode_us: Option<u64>,
     /// The pass ran to its end with its cut proven intact.
     pub(crate) intact: bool,
