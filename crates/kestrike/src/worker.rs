@@ -5734,7 +5734,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     /// The scaled churn run's seeds each pass on every larger
     /// geometry, one engine each, with each geometry's occupancy, reserve
-    /// and fragmentation witnesses; it prints its report lines.
+    /// and fragmentation witnesses and its write custody across a failed
+    /// terminal; it prints its report lines.
     #[ignore = "scaled churn of 12 seeds on each larger geometry at 409,600 actions each; the long-run lane runs it with --ignored"]
     fn every_larger_geometry_passes_on_one_engine_each() -> Result<(), String> {
         for line in geometries(SCALED_RUN)? {

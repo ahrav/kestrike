@@ -6,6 +6,11 @@
 //! step with an errno, shorten a write, or kill the thread, before the
 //! call takes effect.
 //!
+//! The script can override the scan bound [`scan_bound`], the
+//! status-change time [`changed`], the free-space pair [`space`] returns,
+//! and a resource's soft and hard limits [`limit`], and it can simulate an
+//! oversized buffer for each listing [`overlong_listing`].
+//!
 //! [`call`] and [`write`] retry a call that fails with `EINTR` and no other
 //! error. [`last`] never retries. It runs `close`, which on Linux releases
 //! the descriptor even when it reports `EINTR`, and `poll`, whose callers
@@ -109,6 +114,23 @@ pub(crate) fn changed(measured: (i64, i64)) -> (i64, i64) {
         SCRIPT.with(|cell| cell.borrow().as_ref().and_then(|script| script.changed))
     {
         return value;
+    }
+    measured
+}
+
+/// `limit` returns the soft and hard limits that this thread's test script
+/// sets for `_resource`, or `measured` where the script sets none.
+#[inline(always)]
+pub(crate) fn limit(_resource: u64, measured: (u64, u64)) -> (u64, u64) {
+    #[cfg(test)]
+    if let Some(pair) = SCRIPT.with(|cell| {
+        cell.borrow().as_ref().and_then(|script| {
+            let mut pairs = script.limits.iter();
+            let found = pairs.find(|&&(scripted, _)| scripted == _resource);
+            found.map(|&(_, pair)| pair)
+        })
+    }) {
+        return pair;
     }
     measured
 }
@@ -225,6 +247,9 @@ pub(crate) struct Script {
     /// The status-change time [`changed`] returns in place of the
     /// measured one.
     pub(crate) changed: Option<(i64, i64)>,
+    /// The soft and hard limits [`limit`] returns for each listed resource
+    /// in place of the measured pair.
+    pub(crate) limits: Vec<(u64, (u64, u64))>,
     /// Simulates an oversized buffer for each listing, whose actual
     /// buffer keeps its size.
     pub(crate) overlong_listing: bool,

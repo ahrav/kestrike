@@ -86,7 +86,7 @@ fn calls(cell: &Cell) -> usize {
 }
 
 /// The attach requests the world received for `volume`, whatever the reply.
-fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
+pub(super) fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
     let calls = cell.attach_calls();
     calls.iter().filter(|(sent, _)| *sent == volume).count()
 }

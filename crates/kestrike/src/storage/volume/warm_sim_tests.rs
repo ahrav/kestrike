@@ -453,6 +453,15 @@ pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
     }
 }
 
+/// The suffix record of `entry`'s invalidation.
+pub(crate) fn invalidation_of(entry: &CaptureEntry) -> SuffixRecord {
+    use super::super::super::recovery::delta::{Cause, Record, identity_of};
+    Record::Remove {
+        identity: identity_of(entry),
+        cause: Cause::Invalidate,
+    }
+}
+
 pub(crate) fn expiry_of(entry: &CaptureEntry) -> SuffixRecord {
     use super::super::super::recovery::delta::{Cause, Record, identity_of};
     Record::Remove {
