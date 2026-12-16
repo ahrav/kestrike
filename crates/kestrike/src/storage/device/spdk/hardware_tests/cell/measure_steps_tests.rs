@@ -11,12 +11,12 @@ use super::commands_tests::listed as entries;
 use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
-    Admitted, Advance, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by, admitted,
-    admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared,
-    closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
-    handed_back, load_of, mark, mark_written, marked, node_entry, node_serial, outside_run,
-    persisted, persisted_by, pinned, placed, published, published_admitted, read_label,
-    read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
+    Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
+    admitted, admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind,
+    claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
+    finished, handed_back, load_of, mark, mark_written, marked, node_entry, node_serial,
+    outside_run, persisted, persisted_by, pinned, placed, published, published_admitted,
+    read_label, read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
     shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{
@@ -995,9 +995,9 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let other = OwnerLock::acquire(dir).unwrap();
-    let admitted = state_of(&other).ok();
+    let claim = Claim::of(&other).unwrap();
     let samples = Some(SAMPLES);
-    let (unlocked, unwritten) = published_admitted(dir, admitted, &mut None, samples);
+    let (unlocked, unwritten) = published_admitted(dir, &claim, &mut None, samples);
     assert!(unlocked.is_none() && unwritten.is_none());
     assert!(!dir.join("cell-samples").exists());
     let digest = published(&other, SAMPLES);
@@ -1007,7 +1007,7 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     std::fs::remove_file(dir.join("cell-samples")).unwrap();
     let taken = |(lock, digest): (Option<OwnerLock>, Option<String>)| lock.zip(digest);
     let written = freed(|| {
-        let published = published_admitted(dir, admitted, &mut None, samples);
+        let published = published_admitted(dir, &claim, &mut None, samples);
         taken(published).ok_or("the owner lock".to_owned())
     });
     let (lock, digest) = written.unwrap();
@@ -1162,10 +1162,12 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
     let scratch = Scratch::new();
     let dir = scratch.path();
     killed(dir, &line);
+    let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
+    let written = identity_of(&named);
     assert_eq!(next(dir), unresolved(), "the killed claim");
     assert_eq!(entries(dir), both, "both names stay");
-    let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
-    assert_eq!(identity_of(&named), identity_of(&mark), "one file");
+    assert_eq!(identity_of(&named), written, "the killed claim's file");
+    assert_eq!(identity_of(&mark), written, "one file");
     assert_eq!(held(dir).as_deref(), Some(line.as_str()));
 
     let scratch = Scratch::new();
@@ -1212,8 +1214,13 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
     state::TAKING.set(Some(Box::new(removing)));
     let ended = catch_unwind(AssertUnwindSafe(|| claimed(dir, &line)));
     assert_eq!(killed_at(ended), "killed ahead of the mark's removal");
+    let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
+    let written = identity_of(&named);
     assert_eq!(next(dir), unresolved(), "a claim killed behind its verdict");
     assert_eq!(entries(dir), both);
+    assert_eq!(identity_of(&named), written, "the claim's file");
+    assert_eq!(identity_of(&mark), written, "one file");
+    assert_eq!(held(dir).as_deref(), Some(line.as_str()));
 
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -2482,8 +2489,8 @@ fn a_seal_without_the_owner_lock_leaves_another_commands_record_and_prints_exit_
     std::fs::write(&record, theirs).unwrap();
     let other = freed(|| OwnerLock::acquire(dir).map_err(|_| "the owner lock".to_owned()));
     let other = other.unwrap();
-    let admitted = state_of(&other).ok();
-    let (sealing, digest) = published_admitted(dir, admitted, &mut None, Some(SAMPLES));
+    let claim = Claim::of(&other).unwrap();
+    let (sealing, digest) = published_admitted(dir, &claim, &mut None, Some(SAMPLES));
     assert!(sealing.is_none() && digest.is_none());
     let unlocked = sealed(&inputs, end.clone(), sealing.is_some());
     assert_eq!((unlocked.exit, unlocked.measures.len()), (1, 0));
@@ -3471,6 +3478,8 @@ fn an_identity_replaced_behind_the_rollback_s_check_refuses_the_run_though_its_r
         let other = std::fs::read_to_string(&named).ok();
         assert_eq!(other.as_deref(), Some("another\n"), "the other entry");
         assert_eq!(Some(identity_of(&named)), planted.get(), "by its inode");
+        let left = ["bind.lock", "cell-identity", "cell-record", "cell-samples"];
+        assert_eq!(entries(dir), left, "no mark and no aside entry stay");
     }
 }
 
@@ -3557,7 +3566,11 @@ fn refused_beside_another_identity(scene: &str) {
         let held = state::read(dir, name).unwrap();
         assert_eq!(held.as_deref(), Some(bytes), "{scene}: {name} survives");
     }
-    let read = |path: &Path| std::fs::read_to_string(path).ok();
+    let read = |path: &Path| match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{scene}: {}: {error}", path.display()),
+    };
     let (stands, taken, moved) = match scene {
         "unlinked" => (Some("another\n"), None, None),
         "retaken" => (Some("a third\n"), Some("another\n"), None),
@@ -3577,7 +3590,114 @@ fn refused_beside_another_identity(scene: &str) {
             "{scene}: by inode"
         );
     }
-    assert!(!dir.join("cell-identity.tmp").exists(), "{scene}: the mark");
+    let unreturned = scene != "unlinked";
+    let mark = dir.join("cell-identity.tmp").exists();
+    assert_eq!(mark, unreturned, "{scene}: the mark stays unless resolved");
+}
+
+#[test]
+fn another_identity_that_arrives_inside_the_rollback_s_sync_refuses_the_run_and_retires_nothing() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    super::owner_tests::private(&dir);
+    let (inputs, user) = (inputs(&dir), owner(&dir));
+    let standing = [("cell-record", "a record\n"), ("cell-samples", "samples\n")];
+    for (name, bytes) in standing {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let named = dir.join("cell-identity");
+    let synced = Cell::new(0);
+    let arriving = |_: &Path| -> io::Result<()> {
+        synced.set(synced.get() + 1);
+        if synced.get() == 2 {
+            std::fs::write(&named, "another\n").unwrap();
+        }
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let claim = |state: &Path, line: &str| {
+        super::measure::claimed_by(state, line, super::ledger::linked, arriving)
+    };
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let refused = admit_by(&inputs.base(), user, fresh, claim)
+        .map(|admitted| admitted.left)
+        .unwrap_err();
+    assert_eq!(
+        synced.get(),
+        2,
+        "premise: it arrived inside the second sync"
+    );
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_STATE: cell-identity was linked and unsynced, ")
+            && refused.ends_with("; another entry stands at its name"),
+        "{refused}"
+    );
+    for (name, bytes) in standing {
+        let held = state::read(&dir, name).unwrap();
+        assert_eq!(held.as_deref(), Some(bytes), "{name} survives");
+    }
+    let other = std::fs::read_to_string(&named).ok();
+    assert_eq!(other.as_deref(), Some("another\n"), "the other identity");
+    let left = ["bind.lock", "cell-identity", "cell-record", "cell-samples"];
+    assert_eq!(entries(&dir), left, "the resolved claim's mark is removed");
+}
+
+#[test]
+fn an_unproven_rollback_beside_an_unread_identity_refuses_the_run_keeps_its_mark_and_retires_nothing()
+ {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    super::owner_tests::private(&dir);
+    let (inputs, user) = (inputs(&dir), owner(&dir));
+    if user == 0 {
+        return eprintln!("not run: this user reads a directory of mode 000");
+    }
+    let standing = [("cell-record", "a record\n"), ("cell-samples", "samples\n")];
+    for (name, bytes) in standing {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let mode = |bits: u32| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    let synced = Cell::new(0);
+    let unsynced = |_: &Path| -> io::Result<()> {
+        synced.set(synced.get() + 1);
+        if synced.get() == 2 {
+            mode(0o000);
+        }
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let closing = |state: &Path, line: &str| {
+        super::measure::claimed_by(state, line, super::ledger::linked, unsynced)
+    };
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let admitted = admit_by(&inputs.base(), user, fresh, closing).map(|admitted| admitted.left);
+    mode(0o700);
+    assert_eq!(
+        synced.get(),
+        2,
+        "premise: the rollback's sync closed the directory"
+    );
+    let refused = admitted.unwrap_err();
+    let unread = "its removal is unproven: ";
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_STATE: cell-identity was linked and unsynced, ")
+            && refused.contains(unread)
+            && refused.contains("; the entry at its name is unread: "),
+        "{refused}"
+    );
+    for (name, bytes) in standing {
+        let held = state::read(&dir, name).unwrap();
+        assert_eq!(held.as_deref(), Some(bytes), "{name} survives");
+    }
+    let left = [
+        "bind.lock",
+        "cell-identity.tmp",
+        "cell-record",
+        "cell-samples",
+    ];
+    assert_eq!(entries(&dir), left, "the mark stays");
 }
 
 #[test]
@@ -3739,20 +3859,20 @@ fn a_cut_measure_seals_unlocked_where_its_state_path_names_another_directory_tha
     };
     let Admitted { device, lock, left } = admit_by(&inputs.base(), user, moving, claimed).unwrap();
     assert_eq!(Err(Unclaimed::Left(left.clone().unwrap())), unresolved());
-    let admitted = state_of(&lock).ok();
-    assert_eq!(admitted, Some(identity_of(&aside)), "the renamed directory");
     let saved = Inputs {
         state: lock.0.state_dir().to_owned(),
         ..inputs.clone()
     };
     let (cut, standing) = begun(&super::binding::held_state(&lock), &device, left).unwrap_err();
     assert!(cut.starts_with("identity-unsynced: "), "{cut}");
+    let claim = Claim::of(&lock).unwrap();
+    assert_eq!(claim.dir(), identity_of(&aside), "the renamed directory");
     drop(lock);
     let kept: Vec<_> = (theirs.iter())
         .map(|(name, _)| identity_of(&path.join(name)))
         .collect();
 
-    let sealing = resealed(&saved.state, admitted, &mut None);
+    let sealing = resealed(&saved.state, &claim, &mut None);
     assert!(
         sealing.is_none(),
         "the saved path names another directory than the admitted one"
@@ -3781,7 +3901,7 @@ fn a_cut_measure_seals_unlocked_where_its_state_path_names_another_directory_tha
     }
     assert_eq!(entries(&path).len(), theirs.len(), "and no lock file");
 
-    let sealing = resealed(&aside, admitted, &mut None);
+    let sealing = resealed(&aside, &claim, &mut None);
     assert!(
         sealing.is_some(),
         "the admitted directory under its new path"
@@ -3794,23 +3914,23 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     let scratch = Scratch::new();
     let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
     super::owner_tests::private(&path);
-    let lock = OwnerLock::acquire(&path).unwrap();
-    let admitted = state_of(&lock).ok();
-    assert_eq!(admitted, Some(identity_of(&path)), "the locked directory");
-    drop(lock);
+    let claimed_under = |lock: OwnerLock| Claim::of(&lock).unwrap();
+    let claim = claimed_under(OwnerLock::acquire(&path).unwrap());
+    assert_eq!(claim.dir(), identity_of(&path), "the locked directory");
     let stored = |dir: &Path| state::read(dir, "cell-samples").unwrap();
 
-    let (sealing, digest) = published_admitted(&path, admitted, &mut None, None);
+    let (sealing, digest) = published_admitted(&path, &claim, &mut None, None);
     assert!(sealing.is_some(), "a cut run keeps the lock for its record");
     assert_eq!((digest, stored(&path)), (None, None), "a cut run");
     drop(sealing);
 
-    let (sealing, digest) = published_admitted(&path, admitted, &mut None, Some(SAMPLES));
+    let (sealing, digest) = published_admitted(&path, &claim, &mut None, Some(SAMPLES));
     assert!(sealing.is_some(), "the lock taken again is kept");
     assert_eq!(digest, Some(sha256_of(SAMPLES.as_bytes())));
     assert_eq!(stored(&path).as_deref(), Some(SAMPLES));
     drop(sealing);
     let first = identity_of(&path.join("cell-samples"));
+    let claim = claimed_under(OwnerLock::acquire(&path).unwrap());
 
     std::fs::rename(&path, &aside).unwrap();
     super::owner_tests::private(&path);
@@ -3826,7 +3946,7 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
         assert_eq!(admitted_samples, first, "{what}: its inode");
     };
     let later = Some("later samples\n");
-    let (sealing, digest) = published_admitted(&path, admitted, &mut None, later);
+    let (sealing, digest) = published_admitted(&path, &claim, &mut None, later);
     assert!(
         sealing.is_none() && digest.is_none(),
         "the path names another directory than the admitted one: {digest:?}"
@@ -3834,21 +3954,8 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     unchanged("another directory at the path");
     assert_eq!(entries(&path), ["cell-samples"], "and no lock file");
 
-    let (sealing, digest) = published_admitted(&aside, None, &mut None, later);
-    assert!(
-        sealing.is_none() && digest.is_none(),
-        "an admitted directory whose identity is unread: {digest:?}"
-    );
-    unchanged("an unread identity");
-    let unlocked = scratch.path().join("unlocked");
-    super::owner_tests::private(&unlocked);
-    let (sealing, digest) = published_admitted(&unlocked, None, &mut None, later);
-    assert!(sealing.is_none() && digest.is_none(), "{digest:?}");
-    let none: [&str; 0] = [];
-    assert_eq!(entries(&unlocked), none, "an unread identity takes no lock");
-
     let mut custody = Some(OwnerLock::acquire(&aside).unwrap());
-    let (sealing, digest) = published_admitted(&path, admitted, &mut custody, later);
+    let (sealing, digest) = published_admitted(&path, &claim, &mut custody, later);
     assert!(
         sealing.is_some() && custody.is_none(),
         "the custody lock on the admitted directory seals"
@@ -3867,8 +3974,9 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
         "        Ok(admitted) => admitted,\n",
         "        Err(reason) => return usage(&reason),\n",
         "    };\n",
-        "    let admitted_dir = match state_of(&lock) {\n",
-        "        Ok(dir) => dir,\n",
+        "    let began = begun(&binding::held_state(&lock), &device, left);\n",
+        "    let claim = match Claim::of(&lock) {\n",
+        "        Ok(claim) => claim,\n",
         "        Err(error) => {\n",
         "            let unread = format!(\"its directory is unread: {:?}\", error.kind());\n",
         "            return usage(&format!(\"KESTRIKE_CELL_STATE: the owner lock: {unread}\"));\n",
@@ -3878,21 +3986,23 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     assert!(command.contains(read), "{command}");
     let sealed = concat!(
         "    let text = ran.as_ref().ok().map(|ran| ran.samples.text());\n",
-        "    let (sealing, copy) = published_pinned(&inputs.state, Some(admitted_dir), &mut custody, text);\n",
-        "    let digest = copy.as_ref().map(|copy| copy.sha256().to_owned());\n",
+        "    let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);\n",
+        "    let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());\n",
         "    provenance.samples_sha256 = digest;\n",
     );
     assert!(command.contains(sealed), "{command}");
     let judged = concat!(
-        "            let samples = copy.as_ref().ok_or(UNPUBLISHED)?.path();\n",
+        "            let samples = copy.as_ref().map_err(Clone::clone)?.path();\n",
         "            binding::state_held(sealing.as_ref(), &inputs.state)?;\n",
         "            let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;\n",
     );
     assert!(command.contains(judged), "{command}");
     for (call, count) in [
-        ("admitted_dir", 3),
-        ("admitted: admitted_dir,", 1),
-        ("state_of(", 1),
+        ("admitted: claim.dir(),", 1),
+        ("begun(", 1),
+        ("Claim::of(", 1),
+        ("&claim", 1),
+        ("state_of(", 0),
         ("published_pinned(", 1),
         ("published_admitted(", 0),
         ("published(", 0),
@@ -3915,7 +4025,7 @@ fn a_custody_lock_on_another_directory_than_the_admitted_one_publishes_no_sample
     let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
     super::owner_tests::private(&path);
     let lock = OwnerLock::acquire(&path).unwrap();
-    let admitted = state_of(&lock).ok();
+    let claim = Claim::of(&lock).unwrap();
     drop(lock);
     std::fs::rename(&path, &aside).unwrap();
     super::owner_tests::private(&path);
@@ -3926,7 +4036,12 @@ fn a_custody_lock_on_another_directory_than_the_admitted_one_publishes_no_sample
     let held_by =
         |custody: &Option<OwnerLock>| custody.as_ref().and_then(|lock| state_of(lock).ok());
     assert_eq!(held_by(&custody), Some(identity_of(&path)), "premise");
-    assert_ne!(held_by(&custody), admitted, "premise: another directory");
+    assert_eq!(
+        claim.dir(),
+        identity_of(&aside),
+        "premise: the admitted one"
+    );
+    assert_ne!(held_by(&custody), Some(claim.dir()), "premise: another");
 
     let later = Some("later samples\n");
     let unpublished = |what: &str| {
@@ -3936,15 +4051,13 @@ fn a_custody_lock_on_another_directory_than_the_admitted_one_publishes_no_sample
         assert!(!aside.join("cell-samples").exists(), "{what}: the admitted");
         assert!(OwnerLock::acquire(&path).is_err(), "{what}: custody holds");
     };
-    for (what, admitted) in [("another directory", admitted), ("unread", None)] {
-        let (sealing, digest) = published_admitted(&path, admitted, &mut custody, later);
-        assert!(
-            sealing.is_none() && digest.is_none(),
-            "a custody lock, the admitted identity {what}: {digest:?}"
-        );
-        assert_eq!(held_by(&custody), Some(identity_of(&path)), "{what}");
-        unpublished(what);
-    }
+    let (sealing, digest) = published_admitted(&path, &claim, &mut custody, later);
+    assert!(
+        sealing.is_none() && digest.is_none(),
+        "a custody lock on another directory than the admitted one: {digest:?}"
+    );
+    assert_eq!(held_by(&custody), Some(identity_of(&path)), "it stays held");
+    unpublished("another directory");
 }
 
 #[test]
@@ -4012,8 +4125,9 @@ fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_sta
         "While cell-identity.tmp holds a command's line under a second link, at cell-identity or at the ",
         "cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that ",
         "run, cycle, size and device that reaches the mark is cut as identity-unsynced, until the cell's pass ",
-        "that empties the state directory, or the operator on the rig at rest, removes the mark and the entry of ",
-        "its inode number at one of those two names. A cell-identity of another inode number stays. Where a ",
+        "that empties the state directory, or the operator on the rig at rest, removes the entry of the mark's ",
+        "device and inode number at one of those two names and then the mark. A cell-identity of another device ",
+        "or inode number stays. Where a ",
         "mappings record of this boot stands in the state directory, the operator removes the mark alone and ",
         "leaves cell-identity: a command that finds a bound volume and no identity record refuses the state ",
         "directory with exit 2. The next command that goes on to claim or admit removes a mark with one link.",
@@ -4548,19 +4662,20 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
-        "admitted: admitted_dir,",
+        "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
         "gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut())",
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
         "*generated = generator(&ran.samples, buffer, seed, clock);",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
-        "published_pinned(&inputs.state, Some(admitted_dir), &mut custody, text)",
+        "published_pinned(",
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
         "let judging = (&inputs, tools);",
-        "let samples = copy.as_ref().ok_or(UNPUBLISHED)?.path();",
+        "let samples = copy.as_ref().map_err(Clone::clone)?.path();",
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",
+        "    let locked = sealing.is_some();\n    drop(copy);\n",
         "let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);",
         "    drop(tools);\n    drop(targets);\n    exit",
     ];
@@ -5525,14 +5640,14 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
 }
 
 #[test]
-fn a_lock_taken_again_on_a_directory_that_took_the_state_path_behind_its_read_is_released_and_seals_nothing()
+fn a_directory_that_takes_the_state_path_ahead_of_the_seal_s_lock_gains_no_lock_file_and_no_samples()
  {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
     super::owner_tests::private(&path);
     let lock = OwnerLock::acquire(&path).unwrap();
-    let admitted = state_of(&lock).ok();
+    let claim = Claim::of(&lock).unwrap();
     drop(lock);
     let (from, to) = (path.clone(), aside.clone());
     let re_point = move || {
@@ -5541,28 +5656,65 @@ fn a_lock_taken_again_on_a_directory_that_took_the_state_path_behind_its_read_is
         std::fs::write(from.join("cell-samples"), "another run's samples\n").unwrap();
     };
     super::measure::REACQUIRING.set(Some(Box::new(re_point)));
-    let (sealing, digest) = published_admitted(&path, admitted, &mut None, Some(SAMPLES));
+    let (sealing, digest) = published_admitted(&path, &claim, &mut None, Some(SAMPLES));
     let unreached = super::measure::REACQUIRING.take().is_some();
     assert!(
         !unreached,
-        "premise: the path was re-pointed behind its read"
+        "premise: the path was re-pointed ahead of the lock"
     );
     assert!(
         sealing.is_none() && digest.is_none(),
-        "the lock taken again holds another directory: {digest:?}"
+        "the state path names another directory: {digest:?}"
     );
     let held = state::read(&path, "cell-samples").unwrap();
     assert_eq!(held.as_deref(), Some("another run's samples\n"));
     assert_eq!(
         entries(&path),
-        ["bind.lock", "cell-samples"],
-        "the released lock's file stays"
+        ["cell-samples"],
+        "the directory at the path gains no lock file"
     );
+    assert_eq!(
+        entries(&aside),
+        ["bind.lock"],
+        "the admitted directory holds its own lock file and no samples"
+    );
+    drop(OwnerLock::acquire(&aside).expect("the admitted directory's lock is released"));
+}
+
+#[test]
+fn a_claim_keeps_the_admitted_directory_open_and_seals_in_no_directory_made_behind_its_removal() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let path = scratch.path().join("state");
+    super::owner_tests::private(&path);
+    let lock = OwnerLock::acquire(&path).unwrap();
+    let claim = Claim::of(&lock).unwrap();
+    drop(lock);
+    let admitted = claim.dir();
+    assert_eq!(admitted, identity_of(&path), "the admitted directory");
+    let open_on = |place: (u64, u64)| {
+        let numbered = std::fs::read_dir("/proc/thread-self/fd").unwrap();
+        let of = |entry: io::Result<std::fs::DirEntry>| std::fs::metadata(entry.ok()?.path()).ok();
+        (numbered.filter_map(of)).any(|meta| (meta.dev(), meta.ino()) == place)
+    };
+    assert!(open_on(admitted), "a descriptor of the admitted directory");
+    std::fs::remove_file(path.join("bind.lock")).unwrap();
+    std::fs::remove_dir(&path).unwrap();
     assert!(
-        !aside.join("cell-samples").exists(),
-        "the admitted directory"
+        open_on(admitted),
+        "the claim keeps the removed directory, so its numbers are in use"
     );
-    drop(OwnerLock::acquire(&path).expect("the lock taken again is released"));
+    super::owner_tests::private(&path);
+    assert_ne!(identity_of(&path), admitted, "a directory made behind it");
+    let (sealing, digest) = published_admitted(&path, &claim, &mut None, Some(SAMPLES));
+    assert!(
+        sealing.is_none() && digest.is_none(),
+        "the admitted directory is gone: {digest:?}"
+    );
+    let none: [&str; 0] = [];
+    assert_eq!(entries(&path), none, "no lock file and no samples");
+    drop(claim);
+    assert!(!open_on(admitted), "the descriptor ends with the claim");
 }
 
 struct Bindless<'h> {
@@ -5773,12 +5925,11 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     let state = scratch.path().join("state");
     super::owner_tests::private(&state);
     let inputs = inputs(&state);
-    let lock = OwnerLock::acquire(&state).unwrap();
-    let admitted = state_of(&lock).ok();
-    drop(lock);
+    let claimed_under = |lock: OwnerLock| Claim::of(&lock).unwrap();
+    let claim = claimed_under(OwnerLock::acquire(&state).unwrap());
     let stored = |dir: &Path| state::read(dir, "cell-samples").unwrap();
 
-    let (sealing, copy) = published_pinned(&state, admitted, &mut None, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&state, &claim, &mut None, Some(SAMPLES));
     let copy = copy.expect("the published samples' copy");
     assert!(sealing.is_some(), "the lock taken again seals");
     assert_eq!(copy.sha256(), sha256_of(SAMPLES.as_bytes()));
@@ -5819,23 +5970,26 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     );
     let _quiet = super::binding::spawn_quiet();
 
-    let (sealing, copy) = published_pinned(&state, admitted, &mut None, None);
-    assert!(sealing.is_some() && copy.is_none(), "a cut run has no copy");
+    std::fs::remove_file(&named).unwrap();
+    let claim = claimed_under(OwnerLock::acquire(&state).unwrap());
+    let unpublished = Some("the samples file was not published".to_owned());
+    let (sealing, copy) = published_pinned(&state, &claim, &mut None, None);
+    assert!(sealing.is_some(), "a cut run seals");
+    assert_eq!(copy.err(), unpublished, "a cut run has no copy");
     drop(sealing);
     let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-    let publish = || published_pinned(&state, admitted, &mut None, Some(SAMPLES));
+    let publish = || published_pinned(&state, &claim, &mut None, Some(SAMPLES));
     let ((sealing, copy), reached) =
         super::owner_tests::scripted(vec![failed], Box::new(|_| {}), publish);
     assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
-    assert!(
-        sealing.is_some() && copy.is_none(),
-        "an unsynced publication has no copy"
-    );
+    assert!(sealing.is_some(), "an unsynced publication keeps its lock");
+    assert_eq!(copy.err(), unpublished, "and has no copy");
     assert_eq!(stored(&state), None, "and no samples file");
     drop(sealing);
     let absent = scratch.path().join("absent");
-    let (sealing, copy) = published_pinned(&absent, admitted, &mut None, Some(SAMPLES));
-    assert!(sealing.is_none() && copy.is_none(), "an unlocked seal");
+    let (sealing, copy) = published_pinned(&absent, &claim, &mut None, Some(SAMPLES));
+    assert!(sealing.is_none(), "an unlocked seal");
+    assert_eq!(copy.err(), unpublished, "an unlocked seal has no copy");
 }
 
 #[test]
@@ -5848,14 +6002,14 @@ fn the_stop_mark_behind_an_unproven_stop_is_written_in_the_directory_the_custody
     super::owner_tests::private(&path);
     let inputs = inputs(&path);
     let lock = OwnerLock::acquire(&path).unwrap();
-    let admitted = state_of(&lock).ok();
+    let claim = Claim::of(&lock).unwrap();
     drop(lock);
     std::fs::rename(&path, &aside).unwrap();
     super::owner_tests::private(&path);
     let mut custody = Some(OwnerLock::acquire(&path).unwrap());
-    let (sealing, copy) = published_pinned(&path, admitted, &mut custody, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&path, &claim, &mut custody, Some(SAMPLES));
     assert!(
-        sealing.is_none() && copy.is_none() && custody.is_some(),
+        sealing.is_none() && copy.is_err() && custody.is_some(),
         "the custody lock holds another directory than the admitted one"
     );
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
@@ -5920,4 +6074,242 @@ fn a_tenure_s_early_mark_its_cleanup_and_its_stop_mark_stay_in_the_directory_its
     assert_eq!(stopped.as_deref(), Some(boot.as_bytes()), "the stop mark");
     assert_eq!(entries(&path), none, "the directory at the path");
     drop(lock);
+}
+
+const THEIR_CUT: &str = "the other command's cut";
+
+fn sealed_by_another_command(inputs: &Inputs, serial: &str) {
+    use super::measure::sealing_inputs;
+    let probe = |_: &OwnerLock| {
+        let serial = serial.to_owned();
+        Ok(Device {
+            serial,
+            ..device(inputs, Binding::Bind)
+        })
+    };
+    let user = owner(&inputs.state);
+    let Admitted { device, lock, left } = admit_by(&inputs.base(), user, probe, claimed).unwrap();
+    assert_eq!(left, None, "the other command's claim");
+    begun(&super::binding::held_state(&lock), &device, left).unwrap();
+    let claim = Claim::of(&lock).unwrap();
+    drop(lock);
+    let samples = Some("the other command's samples\n");
+    let (sealing, digest) = published_admitted(&inputs.state, &claim, &mut None, samples);
+    assert!(sealing.is_some() && digest.is_some(), "it publishes");
+    let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let cut = Err(THEIR_CUT.to_owned());
+    let end = ended((inputs, "ebs"), cut, released(), unjudged, provenance());
+    let sealed_in = sealing_inputs(inputs, sealing.as_ref());
+    assert_eq!(finished(&sealed_in, end, true, &mut Vec::new()), 1);
+}
+
+fn kept_in(dir: &Path, names: &[&str]) -> Vec<((u64, u64), Vec<u8>)> {
+    let kept = |name: &&str| {
+        let named = dir.join(name);
+        (identity_of(&named), std::fs::read(&named).unwrap())
+    };
+    names.iter().map(kept).collect()
+}
+
+#[test]
+fn a_cut_measure_seals_unlocked_where_another_run_claimed_its_directory_behind_its_admission_lock()
+{
+    use super::measure::{claimed_by, resealed, sealing_inputs};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let path = scratch.path().join("state");
+    super::owner_tests::private(&path);
+    let inputs = inputs(&path);
+    let user = owner(&path);
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    let unsynced = |state: &Path, line: &str| {
+        let failed = |_: &Path| Err(io::Error::from_raw_os_error(libc::EIO));
+        claimed_by(state, line, super::ledger::linked, failed)
+    };
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let Admitted { device, lock, left } = admit_by(&inputs.base(), user, fresh, unsynced).unwrap();
+    let (cut, standing) = begun(&super::binding::held_state(&lock), &device, left).unwrap_err();
+    let unproven = cut.starts_with("identity-unsynced: ") && cut.contains("removal is unproven");
+    assert!(unproven, "{cut}");
+    let mark = path.join("cell-identity.tmp");
+    assert_eq!(
+        entries(&path),
+        ["bind.lock", "cell-identity.tmp"],
+        "premise"
+    );
+    let links = std::fs::metadata(&mark).unwrap().nlink();
+    assert_eq!(links, 1, "premise: the mark of an unlinked identity");
+    let claim = Claim::of(&lock).unwrap();
+    let saved = Inputs {
+        state: lock.0.state_dir().to_owned(),
+        ..inputs.clone()
+    };
+    drop(lock);
+
+    sealed_by_another_command(&inputs, "vol0abd");
+    let theirs = ["cell-identity", "cell-record", "cell-samples"];
+    let kept = kept_in(&path, &theirs);
+    assert_eq!(
+        kept[0].1,
+        other.as_bytes(),
+        "premise: the other run's claim"
+    );
+    assert!(!mark.exists(), "premise: its admission removed the mark");
+
+    let sealing = resealed(&saved.state, &claim, &mut None);
+    assert!(sealing.is_none(), "another run claimed the directory");
+    let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let unreleased = handed_back(standing, |_| panic!("a release ran"));
+    let end = ended(
+        (&saved, "ebs"),
+        Err(cut),
+        unreleased,
+        unjudged,
+        provenance(),
+    );
+    let sealed_in = sealing_inputs(&saved, sealing.as_ref());
+    let mut out = Vec::new();
+    assert_eq!(finished(&sealed_in, end, sealing.is_some(), &mut out), 1);
+    let printed = String::from_utf8(out).unwrap();
+    assert!(
+        printed.contains("\nRECORD ") && printed.contains("\"unsynced\":"),
+        "{printed}"
+    );
+    assert_eq!(kept_in(&path, &theirs), kept, "the other run's entries");
+    drop(OwnerLock::acquire(&path).expect("the lock of the comparison is released"));
+}
+
+type Parting = fn(&Device, OwnerLock, &Inputs, &Path) -> (String, Standing);
+
+fn parted_late(device: &Device, lock: OwnerLock, _: &Inputs, _: &Path) -> (String, Standing) {
+    super::measure::timely(&mut || Some(20), 20, device, lock).unwrap_err()
+}
+
+fn parted_unapproved(device: &Device, lock: OwnerLock, _: &Inputs, _: &Path) -> (String, Standing) {
+    let unread = Err("unread".to_owned());
+    let refused = super::measure::approved(&unread, device.step).map(drop);
+    drop(lock);
+    refused.unwrap_err()
+}
+
+fn parted_unbound(
+    device: &Device,
+    lock: OwnerLock,
+    inputs: &Inputs,
+    root: &Path,
+) -> (String, Standing) {
+    use super::binding::{BOOT, Binder, INSTANCE};
+    let binder = Binder::new(made_host(root, INSTANCE, BOOT), inputs.state.clone());
+    let manifest = Record::sample().manifest();
+    let mut now = || Some(0);
+    let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    super::measure::bind(device, &manifest, &binder, lock, clock, &inputs.base()).unwrap_err()
+}
+
+#[test]
+fn a_measure_refused_behind_its_admission_seals_unlocked_where_another_command_sealed_in_between() {
+    use super::measure::{resealed, sealing_inputs};
+    let _quiet = super::binding::spawn_quiet();
+    let partings: [(&str, Parting); 3] = [
+        ("the limit", parted_late),
+        ("the manifest", parted_unapproved),
+        ("the bind", parted_unbound),
+    ];
+    let gaps: [(&str, Option<(&str, bool)>); 3] = [
+        ("no other command", None),
+        ("a command of the same line", Some(("vol0abc", false))),
+        (
+            "another line in the emptied directory",
+            Some(("vol0abd", true)),
+        ),
+    ];
+    let theirs = ["cell-identity", "cell-record", "cell-samples"];
+    for (site, parting) in partings {
+        for (gap, other) in gaps {
+            let scratch = Scratch::new();
+            let path = scratch.path().join("state");
+            super::owner_tests::private(&path);
+            let inputs = inputs(&path);
+            let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+            let Admitted { device, lock, left } =
+                admit_by(&inputs.base(), owner(&path), fresh, claimed).unwrap();
+            begun(&super::binding::held_state(&lock), &device, left).unwrap();
+            let claim = Claim::of(&lock).unwrap();
+            let (why, standing) = parting(&device, lock, &inputs, scratch.path());
+            let free = OwnerLock::acquire(&path).is_ok();
+            assert!(free, "{site}: premise: the admission lock is released");
+            let kept = other.map(|(serial, emptied)| {
+                if emptied {
+                    std::fs::remove_file(path.join("cell-identity")).unwrap();
+                }
+                sealed_by_another_command(&inputs, serial);
+                kept_in(&path, &theirs)
+            });
+
+            let sealing = resealed(&inputs.state, &claim, &mut None);
+            assert_eq!(sealing.is_some(), kept.is_none(), "{site}, {gap}");
+            let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+            let unreleased = handed_back(standing, |_| panic!("a release ran"));
+            let cut = Err(why.clone());
+            let end = ended((&inputs, "ebs"), cut, unreleased, unjudged, provenance());
+            let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+            let mut out = Vec::new();
+            let exit = finished(&sealed_in, end, sealing.is_some(), &mut out);
+            assert_eq!(exit, 1, "{site}, {gap}");
+            let record = std::fs::read_to_string(path.join("cell-record")).unwrap();
+            match kept {
+                Some(kept) => {
+                    assert_eq!(kept_in(&path, &theirs), kept, "{site}, {gap}");
+                    assert!(record.contains(THEIR_CUT), "{site}, {gap}: {record}");
+                }
+                None => assert!(record.contains(&why), "{site}, {gap}: {record}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sync_error_behind_a_completed_unlink_reads_left_whatever_it_carries() {
+    let errno = io::Error::from_raw_os_error;
+    let another = || state::another(Path::new("state"), "cell-identity");
+    assert!(state::replaced(&another()), "premise");
+    let mut syncs = vec![Err(another()), Err(errno(libc::EIO))];
+    let synced = claim_kind(Ok(()), || syncs.pop().expect("two syncs"), || Ok(()));
+    let Err(Unclaimed::Left(why)) = &synced else {
+        panic!("{synced:?}");
+    };
+    assert!(why.contains("its removal is unproven"), "{why}");
+    assert!(syncs.is_empty(), "both syncs ran");
+
+    let mut syncs = vec![Err(errno(libc::EIO))];
+    let unlinked = claim_kind(Ok(()), || syncs.pop().expect("one sync"), || Err(another()));
+    let stands = "another entry stands at its name";
+    assert!(
+        matches!(&unlinked, Err(Unclaimed::Refused(why)) if why.contains(stands)),
+        "{unlinked:?}"
+    );
+}
+
+#[test]
+fn a_refused_sealed_copy_publishes_no_samples_and_names_its_error_s_kind() {
+    use super::measure::{guarded, published_pinned_by};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let path = scratch.path().join("state");
+    super::owner_tests::private(&path);
+    let lock = OwnerLock::acquire(&path).unwrap();
+    let claim = Claim::of(&lock).unwrap();
+    drop(lock);
+    let refused = |_: &[u8]| Err(io::Error::from_raw_os_error(libc::ENOMEM));
+    let (sealing, copy) = published_pinned_by(&path, &claim, &mut None, Some(SAMPLES), refused);
+    assert!(sealing.is_some(), "the record keeps its lock");
+    let why = copy.err().expect("a refused copy");
+    assert_eq!(
+        why,
+        "the samples file was not published: its sealed copy: OutOfMemory"
+    );
+    assert_eq!(entries(&path), ["bind.lock"], "no publication was tried");
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unjudged = guarded(Err(why.clone()), unstarted, &mut || Some(0), 10);
+    assert_eq!(unjudged, Err(Unjudged { why, late: false }));
 }

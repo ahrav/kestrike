@@ -302,11 +302,11 @@ or a reboot, ends it.
 While cell-identity.tmp holds a command's line under a second link, at cell-identity or at the
 cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that run, cycle,
 size and device that reaches the mark is cut as identity-unsynced, until the cell's pass that empties the state
-directory, or the operator on the rig at rest, removes the mark and the entry of its inode number at one of those
-two names. A cell-identity of another inode number stays. Where a mappings record of this boot stands in the state
-directory, the operator removes the mark alone and leaves cell-identity: a command that finds a bound volume and
-no identity record refuses the state directory with exit 2. The next command that goes
-on to claim or admit removes a mark with one link.";
+directory, or the operator on the rig at rest, removes the entry of the mark's device and inode number at one of
+those two names and then the mark. A cell-identity of another device or inode number stays. Where a mappings
+record of this boot stands in the state directory, the operator removes the mark alone and leaves cell-identity:
+a command that finds a bound volume and no identity record refuses the state directory with exit 2. The next
+command that goes on to claim or admit removes a mark with one link.";
 
 pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
