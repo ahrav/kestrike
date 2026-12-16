@@ -130,7 +130,7 @@ mod metadata_submit_clock_tests;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
-pub(crate) use metadata::{PLANT, Plant};
+pub(crate) use metadata::{Forwarded, PLANT, Plant};
 #[cfg(test)]
 mod no_room_order_tests;
 mod open;
