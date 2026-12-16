@@ -530,7 +530,11 @@ fn refused_early(tree: &Tree, row: &str, output: &Output, line: &str) {
 }
 
 fn built_with(tree: &Tree, caller: &[(&str, &str)], rustc: &str, wrapper: &str) {
-    let pinned = format!("{PIN}-{HOST}");
+    built_with_pin(tree, PIN, caller, rustc, wrapper);
+}
+
+fn built_with_pin(tree: &Tree, pin: &str, caller: &[(&str, &str)], rustc: &str, wrapper: &str) {
+    let pinned = format!("{pin}-{HOST}");
     let mut expected: BTreeMap<String, String> = caller
         .iter()
         .filter(|(name, _)| LISTED.contains(name))
@@ -875,23 +879,40 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
             "{locale}: a letter of two bytes"
         );
     }
-    let rows: [(&str, &[u8], bool); 9] = [
-        ("a plain pin", PIN.as_bytes(), false),
-        ("a pin with U+2003", "1.99\u{2003}.0".as_bytes(), false),
-        ("a pin with a byte that is no UTF-8", b"1.99\xff.0", false),
-        ("a pin with a tab", b"1.99\t.0", false),
-        ("a pin with a DEL byte", b"1.99\x7f.0", false),
-        ("a pin with a space", b"1.99 .0", false),
-        ("a pin with the byte 0x1f", b"1.99\x1f.0", false),
-        ("a pin with the byte 0x80", b"1.99\x80.0", false),
+    let rows: [(&str, &[u8], bool, bool); 10] = [
+        ("a plain pin", PIN.as_bytes(), false, true),
+        (
+            "a pin of each byte a pin's value holds",
+            GRAPHIC.as_bytes(),
+            false,
+            true,
+        ),
+        (
+            "a pin with U+2003",
+            "1.99\u{2003}.0".as_bytes(),
+            false,
+            false,
+        ),
+        (
+            "a pin with a byte that is no UTF-8",
+            b"1.99\xff.0",
+            false,
+            false,
+        ),
+        ("a pin with a tab", b"1.99\t.0", false, false),
+        ("a pin with a DEL byte", b"1.99\x7f.0", false, false),
+        ("a pin with a space", b"1.99 .0", false, false),
+        ("a pin with the byte 0x1f", b"1.99\x1f.0", false, false),
+        ("a pin with the byte 0x80", b"1.99\x80.0", false, false),
         (
             "a pin with U+212A under nocasematch",
             "1.99\u{212a}.0".as_bytes(),
             true,
+            false,
         ),
     ];
     let (mut taken, mut expected) = (Vec::new(), Vec::new());
-    for (row, pin, folds) in rows {
+    for (row, pin, folds, accepts) in rows {
         let workflow = [
             &b"name: checks\nenv:\n  STABLE: \""[..],
             pin,
@@ -910,15 +931,14 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
                 false
             }
         };
-        assert_eq!(
-            hashed,
-            pin == PIN.as_bytes(),
-            "{row}: the projection's verdict"
-        );
+        assert_eq!(hashed, accepts, "{row}: the projection's verdict");
         for (locale, _) in locales {
             let case = format!("{row} under {locale}");
             let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
             fs::write(tree.workflow(), &workflow).expect("the row's workflow is written");
+            if accepts {
+                tree.answer("list", Some(&format!("{}-{HOST} (default)\n", text(pin))));
+            }
             let file = tree.at("startup.sh").display().to_string();
             let mark = tree.at("folds");
             let mut caller = vec![("LC_ALL", locale)];
@@ -951,7 +971,7 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
                         "{case}"
                     );
                     let rustc = tree.at("toolchain/bin/rustc").display().to_string();
-                    built_with(&tree, &caller, &rustc, WRAPPER);
+                    built_with_pin(&tree, text(pin), &caller, &rustc, WRAPPER);
                     rustup_ran_under(&tree, &case, locale);
                     Taken::Builds
                 }
@@ -995,8 +1015,9 @@ fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
             true,
         ),
     ];
-    let pins: [(&str, &str, bool); 2] = [
+    let pins: [(&str, &str, bool); 3] = [
         ("the plain pin", PIN, true),
+        ("a pin of each byte a pin's value holds", GRAPHIC, true),
         ("a pin with U+212A", "1.99\u{212a}.0", false),
     ];
     for (state, commands, attributes, folds) in states {
@@ -1006,6 +1027,9 @@ fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
                 let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
                 fs::write(tree.workflow(), workflow_text("\n").replace(PIN, pin))
                     .expect("the row's workflow is written");
+                if builds {
+                    tree.answer("list", Some(&format!("{pin}-{HOST} (default)\n")));
+                }
                 let file = tree.at("startup.sh").display().to_string();
                 let mark = tree.at("state");
                 let startup = format!(
@@ -1034,11 +1058,11 @@ fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
                     ran(&case, &output, 2);
                     assert_eq!(
                         tree.take_log(),
-                        tree.resolved(PIN, ("unset", "unset"), 2),
+                        tree.resolved(pin, ("unset", "unset"), 2),
                         "{case}"
                     );
                     let rustc = tree.at("toolchain/bin/rustc").display().to_string();
-                    built_with(&tree, &caller, &rustc, WRAPPER);
+                    built_with_pin(&tree, pin, &caller, &rustc, WRAPPER);
                     rustup_ran_under(&tree, &case, locale);
                 } else {
                     let line = format!(
@@ -2731,18 +2755,85 @@ fn a_caller_s_function_or_alias_of_a_start_word_changes_no_start() {
     assert!(!tree.at("marks").exists(), "a refusal: a planted word ran");
 }
 
+/// `START` lists the exact-match commands for runs that start the binary or return `failed`. Bash 4.4 and
+/// 5.2 give these texts in `BASH_COMMAND`; the two releases differ on the `\launch` command, which
+/// [`ran_the_start_s_commands_alone`] matches by its two ends.
+const START: [&str; 30] = [
+    "[[ ${1-} == --build ]]",
+    "((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4)))",
+    "[[ -f /usr/bin/env && -x /usr/bin/env ]]",
+    "[[ -f /bin/bash && -x /bin/bash ]]",
+    "[[ -r /proc/self/cmdline ]]",
+    "[[ -r /proc/self/environ ]]",
+    "[[ ${1-} != --build ]]",
+    "[[ :$SHELLOPTS: == *:posix:* || -R POSIXLY_CORRECT || -n ${POSIXLY_CORRECT+x} ]]",
+    "POSIXLY_CORRECT=1",
+    "[[ :$SHELLOPTS: == *:posix:* ]]",
+    "\\unset -n entry fields saved",
+    "\\unset -v entry fields saved",
+    "[[ -e /proc/self/fd/2 && ! /proc/self/fd/2 -ef /proc/self/fd/1 ]]",
+    "\\exec {saved}>&2 2> /dev/null",
+    "fields=()",
+    "for entry in PATH HOME CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
+     LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM",
+    "[[ -R $entry || -z ${!entry+x} || ${!entry@a} != *x* || ${!entry@a} == *[aA]* ]]",
+    "fields+=(\"$entry=${!entry}\")",
+    "[[ ${1-} == --fresh-build ]]",
+    "\\exec -c /usr/bin/env -i \"${fields[@]}\" /bin/bash --noprofile --norc -- \"${BASH_SOURCE[0]}\" --build \
+     \"$saved\" < /dev/null",
+    "\\exec -c /usr/bin/env -i \"${fields[@]}\" /bin/bash --noprofile --norc -- \"${BASH_SOURCE[0]}\" --build \
+     \"$saved\" \"${2-}\" < /dev/null",
+    "[[ :$SHELLOPTS: != *:posix:* && ! -R POSIXLY_CORRECT && -z ${POSIXLY_CORRECT+x} ]]",
+    "\\export -n POSIXLY_CORRECT",
+    "[[ $1 != no-clean-shell ]]",
+    "[[ $1 != failed ]]",
+    "\\exit 127",
+    "[[ $1 == /*/target/tools/*/debug/kestrike-tools && $1 != *'\n'* && :$SHELLOPTS: == *:posix:* ]]",
+    "[[ ${2-} == --fresh-build ]]",
+    "\\exec \"$1\" \"${1%/target/tools/*/debug/kestrike-tools}\" \"${@:2}\"",
+    "\\exec \"$3/${1##*/target/tools/}\" \"${1%/target/tools/*/debug/kestrike-tools}\" \"${@:4}\"",
+];
+
+/// The startup-file DEBUG trap appends `BASH_COMMAND` followed by a newline to `traced` and writes it to
+/// `commands` followed by a NUL byte, so a multi-line command stays one field.
+fn tracing(tree: &Tree) -> String {
+    format!(
+        "set -T\ntrap 'echo \"$BASH_COMMAND\" >> \"{traced}\"; \
+         builtin printf \"%s\\0\" \"$BASH_COMMAND\" >> \"{commands}\"' DEBUG\n",
+        traced = tree.at("traced").display(),
+        commands = tree.at("commands").display()
+    )
+}
+
+fn ran_the_start_s_commands_alone(tree: &Tree, row: &str) {
+    let fields = records(tree, row, "commands");
+    fs::write(tree.at("commands"), "").expect("the record is emptied");
+    assert!(
+        fields
+            .iter()
+            .any(|command| command.starts_with("\\exec -c /usr/bin/env -i")),
+        "{row}: the trap recorded the start: {fields:?}"
+    );
+    for command in &fields {
+        let launch = command.starts_with("\\launch \"$(") && command.ends_with(")\" \"$@\"");
+        assert!(
+            launch || START.contains(&command.as_str()),
+            "{row}: the caller's shell ran a command outside the start's own: {command}"
+        );
+    }
+}
+
 #[test]
 fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let marks = tree.at("marks").display().to_string();
-    let traced = tree.at("traced").display().to_string();
     let startup = format!(
         "echo read >> '{root}/read'\n\
          mapfile() {{ echo 'function mapfile' >> '{marks}'; return 1; }}\n\
          printf() {{ echo 'function printf' >> '{marks}'; command printf '%s' '{PIN}'; }}\n\
-         set -T\n\
-         trap 'echo \"$BASH_COMMAND\" >> \"{traced}\"' DEBUG\n",
-        root = tree.root.display()
+         {trace}",
+        root = tree.root.display(),
+        trace = tracing(&tree)
     );
     fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
     let file = tree.at("startup.sh").display().to_string();
@@ -2773,6 +2864,7 @@ fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
     for step in ["mapfile", "chunks"] {
         assert!(!trace.contains(step), "the trap traced {step}: {trace}");
     }
+    ran_the_start_s_commands_alone(&tree, "the startup file");
 
     fs::write(
         tree.workflow(),
@@ -2786,77 +2878,62 @@ fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
     );
     refused_early(&tree, "a pin with U+2003", &output, &line);
     assert!(!tree.at("marks").exists(), "a planted function ran");
+    ran_the_start_s_commands_alone(&tree, "a pin with U+2003");
 }
 
 #[test]
 fn the_build_s_shell_starts_ahead_of_every_step_of_the_preparation() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
-    let traced = tree.at("traced").display().to_string();
-    let commands = tree.at("commands").display().to_string();
-    let startup = format!(
-        "set -T\ntrap 'echo \"$BASH_COMMAND\" >> \"{traced}\"; \
-         printf \"%s\\0\" \"$BASH_COMMAND\" >> \"{commands}\"' DEBUG\n"
-    );
-    fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+    fs::write(tree.at("startup.sh"), tracing(&tree)).expect("the startup file is written");
     let file = tree.at("startup.sh").display().to_string();
     symlink(tree.launcher(), tree.at("tool-link.sh")).expect("the link is made");
-    let output = tree.start(
-        &tree.at("tool-link.sh"),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &[("BASH_ENV", file.as_str())],
-        &["x"],
-    );
-    ran("the trace", &output, 1);
-    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 1));
-    let trace = fs::read_to_string(tree.at("traced")).expect("the trace reads");
-    assert!(
-        trace
-            .lines()
-            .any(|line| line.starts_with("\\exec -c /usr/bin/env -i")),
-        "{trace}"
-    );
-    for step in [
-        "declare -p",
-        "readlink",
-        "cd -P",
-        "rustup",
-        "STABLE",
-        "mapfile",
-        "$cargo",
-        "$rustc",
-        "prepare",
-    ] {
-        assert!(
-            !trace.contains(step),
-            "the caller's shell ran {step}: {trace}"
-        );
-    }
-    let own = [
-        "[[ ",
-        "((",
-        "for entry in ",
-        "\\launch ",
-        "\\unset -n entry fields saved",
-        "\\unset -v entry fields saved",
-        "\\exec ",
-        "\\export -n POSIXLY_CORRECT",
-        "POSIXLY_CORRECT=1",
-        "fields=()",
-        "fields+=(\"$entry=${!entry}\")",
+    let fresh = tree.at("fresh");
+    fs::create_dir(&fresh).expect("the directory is made");
+    let fresh = fresh.display().to_string();
+    let calls: [(&str, Vec<&str>); 2] = [
+        ("a shared build", vec!["x"]),
+        ("a fresh build", vec!["--fresh-build", &fresh, "x"]),
     ];
-    let commands = fs::read(tree.at("commands")).expect("the commands read");
-    let commands: Vec<&str> = commands
-        .split(|&byte| byte == 0)
-        .filter(|command| !command.is_empty())
-        .map(text)
-        .collect();
-    assert!(commands.len() > own.len(), "{commands:?}");
-    for command in commands {
-        assert!(
-            own.iter().any(|start| command.starts_with(start)),
-            "the caller's shell ran a command outside the start's own: {command}"
+    for (build, (row, args)) in (1..).zip(calls) {
+        let output = tree.start(
+            &tree.at("tool-link.sh"),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("BASH_ENV", file.as_str())],
+            &args,
         );
+        ran(row, &output, build);
+        let log = if args.len() == 1 {
+            tree.resolved(PIN, ("unset", "unset"), build)
+        } else {
+            resolved_fresh(&tree, &fresh, build)
+        };
+        assert_eq!(tree.take_log(), log, "{row}");
+        let trace = fs::read_to_string(tree.at("traced")).expect("the trace reads");
+        fs::write(tree.at("traced"), "").expect("the trace is emptied");
+        assert!(
+            trace
+                .lines()
+                .any(|line| line.starts_with("\\exec -c /usr/bin/env -i")),
+            "{row}: {trace}"
+        );
+        for step in [
+            "declare -p",
+            "readlink",
+            "cd -P",
+            "rustup",
+            "STABLE",
+            "mapfile",
+            "$cargo",
+            "$rustc",
+            "prepare",
+        ] {
+            assert!(
+                !trace.contains(step),
+                "{row}: the caller's shell ran {step}: {trace}"
+            );
+        }
+        ran_the_start_s_commands_alone(&tree, row);
     }
 }
 
