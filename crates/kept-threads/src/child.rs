@@ -38,6 +38,7 @@
 //! that the kernel's `PIDFD_GET_INFO` request names as another process
 //! stays open and unowned, as does a descriptor for which that request
 //! fails with `ESRCH` or `EBADF`, or through which a second wait fails.
+//! If a clock read fails before the thread ID is complete, the launch rereads the report.
 //! If the launch's read of the report
 //! ends, times
 //! out or fails with an incomplete thread ID, the descriptor also stays

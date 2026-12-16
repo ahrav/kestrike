@@ -868,7 +868,7 @@ impl Launch {
                 io::ErrorKind::TimedOut,
                 format!("the child executed no program inside {bound:?}"),
             ))),
-            Ok(Filled::Untimed(_, error)) | Err(error) => Err(launched.abandoned(error)),
+            Ok(Filled::Untimed(_, error)) | Err((_, error)) => Err(launched.abandoned(error)),
         }
     }
 }
@@ -1159,7 +1159,13 @@ enum Filled {
 /// `failed_past("read", &error)` for a read error. If the clock read
 /// following a poll or read error fails, `filled` returns the original
 /// error, including `Interrupted`.
-fn filled(report: &mut File, words: &mut [u8], until: Moment, queued: bool) -> io::Result<Filled> {
+/// Each `Err` pairs the error with `count`, the bytes that `filled` read before the failed poll or read.
+fn filled(
+    report: &mut File,
+    words: &mut [u8],
+    until: Moment,
+    queued: bool,
+) -> Result<Filled, (usize, io::Error)> {
     let mut count = 0;
     while count < words.len() {
         let left = match until.left() {
@@ -1178,9 +1184,9 @@ fn filled(report: &mut File, words: &mut [u8], until: Moment, queued: bool) -> i
         let (ready, late) = match (ready, late) {
             (Ok(ready), Ok(late)) => (ready, late),
             (Ok(_), Err(unread)) => return Ok(Filled::Untimed(count, unread)),
-            (Err(error), Ok(true)) => return Err(failed_past("poll", &error)),
+            (Err(error), Ok(true)) => return Err((count, failed_past("poll", &error))),
             (Err(error), Ok(false)) if error.kind() == io::ErrorKind::Interrupted => continue,
-            (Err(error), _) => return Err(error),
+            (Err(error), _) => return Err((count, error)),
         };
         if !ready || (late && !queued) {
             if late {
@@ -1209,9 +1215,9 @@ fn filled(report: &mut File, words: &mut [u8], until: Moment, queued: bool) -> i
             }
             (Ok(0), Ok(false)) => break,
             (Ok(read), Ok(false)) => count = count.saturating_add(read),
-            (Err(error), Ok(true)) => return Err(failed_past("read", &error)),
+            (Err(error), Ok(true)) => return Err((count, failed_past("read", &error))),
             (Err(error), Ok(false)) if error.kind() == io::ErrorKind::Interrupted => {}
-            (Err(error), _) => return Err(error),
+            (Err(error), _) => return Err((count, error)),
         }
     }
     Ok(Filled::Read(count))
@@ -1498,8 +1504,9 @@ fn confirmed(
             let failed = refused(unread.kind(), failed);
             return Err(if whole { abandoned(failed) } else { failed });
         }
-        Ok(Filled::Untimed(count, unread)) => return Err(reread(report, count, unread)),
-        Err(error) => return Err(reread(report, 0, error)),
+        Ok(Filled::Untimed(count, error)) | Err((count, error)) => {
+            return Err(reread(report, count, error));
+        }
     }
     // `named` propagates `ESRCH` and `EBADF` from `PIDFD_GET_INFO`. For all
     // remaining request errors, `named`

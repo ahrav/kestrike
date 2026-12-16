@@ -668,17 +668,8 @@ fn a_launch_whose_clock_read_fails_behind_another_thread_id_reads_the_report_no_
     });
 }
 
-/// A listener takes the child's thread ID out of the report at the
-/// launching thread's first read of it and answers that read with the
-/// ID's first two bytes, and the clock read behind that read fails. The
-/// listener answers the launch's next read, of two bytes, with the other
-/// two. The launch completes the thread ID from the bytes it holds, kills
-/// and reaps its child and returns the clock's error.
-#[test]
-fn a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_holds() {
-    let id = "child::tests::clock::\
-              a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_holds";
-    run(id, DEADLINE, || {
+fn completes_the_bytes_it_holds(id: &'static str, polls: bool) {
+    run(id, DEADLINE, move || {
         let before = (open_descriptors(), signals_sent(), unreaped());
         let this = caller().cast_unsigned();
         let whole = size_of::<libc::pid_t>();
@@ -690,13 +681,26 @@ fn a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_hol
             }]
         };
         let (frame, suffix) = (sized(whole), sized(rest));
-        let filter = reporting(&[(libc::SYS_read, &frame), (libc::SYS_read, &suffix)]);
+        let filter = reporting(&[
+            (libc::SYS_read, &frame),
+            (libc::SYS_read, &suffix),
+            (libc::SYS_ppoll, &[]),
+        ]);
         let answers = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
         let counted = Arc::clone(&answers);
         let mut told = [0_u8; size_of::<libc::pid_t>()];
+        let mut polled = 0;
         let attended = attending_after(id, filter, move |notice| {
             if notice.pid != this {
                 return Ok(continued());
+            }
+            if libc::c_long::from(notice.data.nr) == libc::SYS_ppoll {
+                polled += 1;
+                return Ok(if polls && polled == 2 {
+                    failure(libc::EPERM)
+                } else {
+                    continued()
+                });
             }
             let [frames, suffixes] = &*counted;
             let room = notice.data.args[1] as usize as *mut u8;
@@ -731,18 +735,25 @@ fn a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_hol
         let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
         let mut launch = Launch::of("cat");
         launch.stdin(input);
-        let (launched, clock) = refusing(armed(2, true), move || launch.spawn_within(DEADLINE));
+        let passes = if polls { usize::MAX } else { 2 };
+        let (launched, clock) =
+            refusing(armed(passes, true), move || launch.spawn_within(DEADLINE));
         drop(writer);
         assert_eq!(
-            clock,
-            taken(true),
-            "premise: the clock read behind the thread ID's first read fails"
+            matches!(clock, Clock::Armed { .. }),
+            polls,
+            "premise: the clock read behind the thread ID's first read fails, or none: {clock:?}"
         );
         let Err(error) = launched else {
-            panic!("a launch returned a child behind a clock read that failed");
+            panic!("a launch returned a child behind a thread ID's read that failed");
         };
         let told = error.to_string();
-        let failed = format!("and the read of its child's thread ID failed: {UNREAD_CLOCK}");
+        let cause = if polls {
+            io::Error::from_raw_os_error(libc::EPERM).to_string()
+        } else {
+            UNREAD_CLOCK.to_owned()
+        };
+        let failed = format!("and the read of its child's thread ID failed: {cause}");
         assert!(
             error.kind() == io::ErrorKind::PermissionDenied && told.ends_with(&failed),
             "{told}"
@@ -751,7 +762,7 @@ fn a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_hol
         assert_eq!(
             answers.each_ref().map(|count| count.load(Ordering::SeqCst)),
             [1, 1],
-            "premise: the launch reads a whole thread ID once and its last two bytes once"
+            "the launch reads a whole thread ID once and then the two bytes it lacks once"
         );
         assert_eq!(
             (open_descriptors(), signals_sent(), unreaped()),
@@ -760,6 +771,30 @@ fn a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_hol
         );
         assert!(childless(), "the launch left its child unreaped: {told}");
     });
+}
+
+/// A listener takes the child's thread ID out of the report at the
+/// launching thread's first read of it and answers that read with the
+/// ID's first two bytes, and the clock read behind that read fails. The
+/// listener answers the launch's next read, of two bytes, with the other
+/// two. The launch completes the thread ID from the bytes it holds, kills
+/// and reaps its child and returns the clock's error.
+#[test]
+fn a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_holds() {
+    completes_the_bytes_it_holds(
+        "child::tests::clock::\
+         a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_holds",
+        false,
+    );
+}
+
+#[test]
+fn a_launch_whose_poll_fails_inside_a_thread_id_completes_the_bytes_it_holds() {
+    completes_the_bytes_it_holds(
+        "child::tests::clock::\
+         a_launch_whose_poll_fails_inside_a_thread_id_completes_the_bytes_it_holds",
+        true,
+    );
 }
 
 /// A listener holds the child's write of its thread ID until two clock
