@@ -164,16 +164,22 @@ impl Pattern {
 
     pub(crate) fn matches(&mut self, mut bytes: &[u8]) -> bool {
         let mut equal = true;
-        while !bytes.is_empty() {
-            if self.used == self.word.len() {
-                self.word = self.stream.next_u64().to_le_bytes();
-                self.used = 0;
-            }
+        if self.used < self.word.len() {
             let take = (self.word.len() - self.used).min(bytes.len());
             let (head, rest) = bytes.split_at(take);
             equal &= head == &self.word[self.used..self.used + take];
             self.used += take;
             bytes = rest;
+        }
+        // Little-endian decoding keeps whole-word comparisons consistent with the byte order in `self.word`.
+        let (words, tail) = bytes.as_chunks::<8>();
+        for word in words {
+            equal &= u64::from_le_bytes(*word) == self.stream.next_u64();
+        }
+        if !tail.is_empty() {
+            self.word = self.stream.next_u64().to_le_bytes();
+            self.used = tail.len();
+            equal &= tail == &self.word[..tail.len()];
         }
         equal
     }

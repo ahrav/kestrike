@@ -25,6 +25,7 @@ mod measure_tests;
 pub(super) mod merge;
 mod merge_tests;
 pub(super) mod ops;
+mod outside_probe_tests;
 pub(super) mod owner;
 mod owner_tests;
 pub(super) mod pattern;

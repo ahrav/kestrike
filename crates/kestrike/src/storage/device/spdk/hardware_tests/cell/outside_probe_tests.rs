@@ -1,0 +1,809 @@
+//! The probe counts the device commands and the device round trips of a hit and a fill of each `ebs` object class, and times the owner loop against a device that completes every command at the next tick, under the cell's composition and under shape records.
+
+use std::num::NonZeroUsize;
+use std::time::Instant;
+
+use super::measure::PATTERN_BYTES;
+use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
+use super::owner::{Shape, Storages, open};
+use super::owner_tests::Scratch;
+use super::shape::Record;
+use super::sim::Sim;
+use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
+use crate::storage::device::sim::{Captured, SimControl, Stage};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::seeded::SplitMix64;
+use crate::storage::{CommandToken, Operation};
+
+const SEED: u64 = 6;
+
+/// The four records of `verification/measurement/targets/workload-ebs.json`.
+fn classes() -> Vec<Class> {
+    let class = |body, metadata| Class { metadata, body };
+    vec![
+        class(8192, 48),
+        class(15743, 48),
+        class(241_011, 48),
+        class(8076, 0),
+    ]
+}
+
+fn shaped(keys: u64, record: Option<&str>) -> Shape {
+    let classes = classes();
+    let mean: u64 = classes
+        .iter()
+        .map(|class| class.staged() as u64)
+        .sum::<u64>()
+        / 4;
+    Shape {
+        // The population fills about 60 percent of the span, as the workload's does.
+        bytes: ((keys * mean * 10 / 6) + (64 << 20)).next_multiple_of(1 << 20),
+        keys,
+        classes,
+        concurrency: 8,
+        record: record.map(|text| Record::parse(text.as_bytes()).expect("a shape record")),
+        cpus: None,
+    }
+}
+
+fn request(op: Op, key: u64) -> Request {
+    Request {
+        op,
+        key,
+        version: 1,
+        class: (key % 4) as usize,
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Counted {
+    rounds: u32,
+    most_outstanding: usize,
+    reads: u32,
+    read_bytes: u64,
+    writes: u32,
+    write_bytes: u64,
+}
+
+fn shapes() -> Vec<(&'static str, Option<&'static str>)> {
+    vec![
+        ("cell", None),
+        (
+            "ahead7",
+            Some(
+                r#"{"read_ops":8,"read_commands":32,"read_ahead":7,"buffer_bytes":16384,"table_depth":64,"metadata_commands":1}"#,
+            ),
+        ),
+        (
+            "buf128k",
+            Some(
+                r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":131072,"table_depth":16,"metadata_commands":1}"#,
+            ),
+        ),
+        (
+            "buf128k-ahead1",
+            Some(
+                r#"{"read_ops":8,"read_commands":16,"read_ahead":1,"buffer_bytes":131072,"table_depth":32,"metadata_commands":1}"#,
+            ),
+        ),
+        (
+            "buf256k",
+            Some(
+                r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1}"#,
+            ),
+        ),
+    ]
+}
+
+fn one(ops: &mut impl Ops, control: &SimControl, id: u64, request: Request) -> (Outcome, Counted) {
+    control.clear_capture();
+    let mut ended = Vec::new();
+    let mut counted = Counted::default();
+    ended.extend(ops.start(id, request).map(|outcome| (id, outcome)));
+    while ended.is_empty() {
+        counted.rounds += 1;
+        counted.most_outstanding = counted.most_outstanding.max(control.outstanding());
+        assert!(counted.rounds < 65536, "{request:?}");
+        ops.poll();
+        ops.settle(&mut ended);
+    }
+    let capture = control.capture();
+    assert!(!capture.overflow);
+    for event in capture.events {
+        if let Captured::Submitted {
+            operation, device, ..
+        } = event
+        {
+            let len = device.end() - device.start();
+            match operation {
+                Operation::Read => {
+                    counted.reads += 1;
+                    counted.read_bytes += len;
+                }
+                Operation::Write => {
+                    counted.writes += 1;
+                    counted.write_bytes += len;
+                }
+            }
+        }
+    }
+    (ended[0].1, counted)
+}
+
+/// One operation runs alone on the device. The case prints its commands by kind and its device round trips: a step is one device tick, which completes every outstanding command, and one volume poll.
+#[test]
+#[ignore = "outside probe: prints counts"]
+fn outside_probe_counts_commands_and_round_trips() {
+    for (name, record) in shapes() {
+        let shape = shaped(64, record);
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let control = rig.control().cloned().expect("an attached disk");
+        let classes = shape.classes.clone();
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        for key in 0..8u64 {
+            let (outcome, counted) = one(&mut ops, &control, key, request(Op::Fill, key));
+            assert_eq!(outcome, Outcome::Acked);
+            let class = classes[(key % 4) as usize];
+            println!(
+                "PROBE shape={name} op=fill class={} body={} {counted:?}",
+                key % 4,
+                class.body
+            );
+        }
+        for key in 0..8u64 {
+            let (outcome, counted) = one(&mut ops, &control, 100 + key, request(Op::Get, key));
+            assert_eq!(outcome, Outcome::Hit);
+            let class = classes[(key % 4) as usize];
+            println!(
+                "PROBE shape={name} op=get class={} body={} {counted:?}",
+                key % 4,
+                class.body
+            );
+        }
+    }
+}
+
+fn bounds(phase: &'static str, filling: bool) -> Bounds {
+    Bounds {
+        concurrency: NonZeroUsize::new(8).expect("eight"),
+        cut_us: u64::MAX,
+        cut: "limit",
+        phase,
+        filling,
+        ends: Ends::AtPoll,
+    }
+}
+
+/// The owner loop runs the load and a closed loop of hits at the workload's concurrency against the simulated device, under a wall clock. The device completes every command at the next tick, so the rates hold the loop's processor time and the device model's copies.
+#[test]
+#[ignore = "outside probe: prints rates"]
+fn outside_probe_times_the_owner_loop_with_no_device_latency() {
+    let keys: u64 = std::env::var("OUTSIDE_PROBE_KEYS")
+        .ok()
+        .and_then(|keys| keys.parse().ok())
+        .unwrap_or(2000);
+    let seconds: u64 = std::env::var("OUTSIDE_PROBE_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(3);
+    let only = std::env::var("OUTSIDE_PROBE_SHAPE").ok();
+    for (name, record) in shapes() {
+        if only.as_deref().is_some_and(|only| only != name) {
+            continue;
+        }
+        let shape = shaped(keys, record);
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let control = rig.control().cloned().expect("an attached disk");
+        let classes = shape.classes.clone();
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        let origin = Instant::now();
+        let mut clock = move || Some(origin.elapsed().as_micros() as u64);
+        let row = |op, key| Row {
+            offset_us: None,
+            request: request(op, key),
+        };
+        let load: Vec<Row> = (0..keys).map(|key| row(Op::Fill, key)).collect();
+        let mut filled = (0u64, 0u64);
+        let begin = clock().expect("a reading");
+        let writes = control.accepted(Operation::Write);
+        let end = run(
+            &mut ops,
+            &mut clock,
+            (&load, &classes),
+            Mode::Closed,
+            bounds("load", true),
+            &mut |sample: Sample| {
+                assert_eq!(sample.outcome, Outcome::Acked);
+                filled = (filled.0 + 1, filled.1 + sample.bytes);
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let span = (end - begin) as f64 / 1e6;
+        println!(
+            "PROBE shape={name} phase=load fills={} bytes={} span_s={span:.3} fills_per_s={:.0} bytes_per_s={:.0} device_writes={}",
+            filled.0,
+            filled.1,
+            filled.0 as f64 / span,
+            filled.1 as f64 / span,
+            control.accepted(Operation::Write) - writes,
+        );
+        // The hits take the keys in a fixed scattered order: 7919 is coprime to every population used here.
+        let hits: Vec<Row> = (0..keys)
+            .map(|at| row(Op::Get, (at * 7919) % keys))
+            .collect();
+        let mut by_class = [(0u64, 0u64, 0u64); 4];
+        let begin = clock().expect("a reading");
+        let reads = control.accepted(Operation::Read);
+        let until_us = begin + seconds * 1_000_000;
+        let end = run(
+            &mut ops,
+            &mut clock,
+            (&hits, &classes),
+            Mode::Cycle { until_us },
+            bounds("saturation", false),
+            &mut |sample: Sample| {
+                assert_eq!(sample.outcome, Outcome::Hit);
+                let class = &mut by_class[(sample.key % 4) as usize];
+                *class = (
+                    class.0 + 1,
+                    class.1 + sample.bytes,
+                    class.2 + (sample.end_us - sample.start_us),
+                );
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let span = (end - begin) as f64 / 1e6;
+        let (count, bytes) = by_class
+            .iter()
+            .fold((0, 0), |sum, class| (sum.0 + class.0, sum.1 + class.1));
+        println!(
+            "PROBE shape={name} phase=saturation hits={count} bytes={bytes} span_s={span:.3} hits_per_s={:.0} bytes_per_s={:.0} device_reads={}",
+            count as f64 / span,
+            bytes as f64 / span,
+            control.accepted(Operation::Read) - reads,
+        );
+        for (class, (count, bytes, us)) in by_class.iter().enumerate() {
+            println!(
+                "PROBE shape={name} phase=saturation class={class} hits={count} bytes={bytes} mean_us={:.1}",
+                *us as f64 / (*count).max(1) as f64
+            );
+        }
+    }
+}
+
+/// A compare of the pattern's bytes by slices: each piece of at most eight bytes compares as a slice against the stream's word, and a word-wise compare is timed beside it.
+struct Slicewise {
+    stream: SplitMix64,
+    word: [u8; 8],
+    used: usize,
+}
+
+impl Slicewise {
+    fn new(seed: u64, key: u64, version: u64) -> Self {
+        let first = SplitMix64::new(seed).next_u64();
+        let second = SplitMix64::new(first ^ key).next_u64();
+        Self {
+            stream: SplitMix64::new(SplitMix64::new(second ^ version).next_u64()),
+            word: [0; 8],
+            used: 8,
+        }
+    }
+
+    fn matches(&mut self, mut bytes: &[u8]) -> bool {
+        let mut equal = true;
+        while !bytes.is_empty() {
+            if self.used == self.word.len() {
+                self.word = self.stream.next_u64().to_le_bytes();
+                self.used = 0;
+            }
+            let take = (self.word.len() - self.used).min(bytes.len());
+            let (head, rest) = bytes.split_at(take);
+            equal &= head == &self.word[self.used..self.used + take];
+            self.used += take;
+            bytes = rest;
+        }
+        equal
+    }
+}
+
+/// The record's generator figure in both forms: 67,108,864 pattern bytes compared in pieces of 16,384 bytes between two readings of a wall clock, as `measure::generated` compares them.
+#[test]
+#[ignore = "outside probe: prints times"]
+fn outside_probe_times_the_pattern_compare_in_both_forms() {
+    let bytes = content(SEED, 0, 1, PATTERN_BYTES);
+    for run in 0..5 {
+        let mut slicewise = std::hint::black_box(Slicewise::new(SEED, 0, 1));
+        let begin = Instant::now();
+        let mut matched = true;
+        for piece in bytes.chunks(16_384) {
+            matched &= slicewise.matches(piece);
+        }
+        let slice_us = begin.elapsed().as_micros();
+        assert!(std::hint::black_box(matched));
+        let mut pattern = std::hint::black_box(Pattern::new(SEED, 0, 1));
+        let begin = Instant::now();
+        let mut matched = true;
+        for piece in bytes.chunks(16_384) {
+            matched &= pattern.matches(piece);
+        }
+        let word_us = begin.elapsed().as_micros();
+        assert!(std::hint::black_box(matched));
+        println!(
+            "PROBE run={run} pattern_bytes={PATTERN_BYTES} slicewise_pattern_us={slice_us} wordwise_pattern_us={word_us}"
+        );
+    }
+}
+
+/// A device's time for one command, in microseconds: `base_us + bytes / bytes_per_us`, scaled by a lognormal draw of spread `sigma`.
+#[derive(Debug, Clone, Copy)]
+struct Term {
+    base_us: f64,
+    bytes_per_us: f64,
+    sigma: f64,
+}
+
+struct Draws(SplitMix64);
+
+impl Draws {
+    fn unit(&mut self) -> f64 {
+        ((self.0.next_u64() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    fn lognormal(&mut self, sigma: f64) -> f64 {
+        if sigma == 0.0 {
+            return 1.0;
+        }
+        let (first, second) = (self.unit(), self.unit());
+        let normal = (-2.0 * first.ln()).sqrt() * (std::f64::consts::TAU * second).cos();
+        (sigma * normal - sigma * sigma / 2.0).exp()
+    }
+}
+
+/// [`Ops`] under the simulated device's clock: each accepted command is due its device time after its submit, and a poll moves the clock to the next due command or by `quantum_us`, whichever is sooner.
+struct Clocked<'c, O> {
+    ops: O,
+    control: &'c SimControl,
+    read: Term,
+    write: Term,
+    draws: Draws,
+    quantum_us: u64,
+    /// The owner loop's processor time for a read command that arrived, in nanoseconds: a byte of the poll's work, a command, and a byte of the settle's compare. The clock moves by the first two ahead of the poll that takes the command's completion, by half of the third ahead of the settle that grants the read its next command and by the other half behind it, as a command of two chunks is granted behind its first chunk's compare.
+    loop_ns: (f64, f64, f64),
+    owed_ns: f64,
+    compare_ns: f64,
+    flying: Vec<(CommandToken, u64)>,
+    /// The device starts at most this many commands a second, reads and writes together, out of a bucket that holds `burst` starts; 0 sets no bound, and a burst of 1 spaces every start `1 / cap` seconds behind the one before it.
+    cap: f64,
+    burst: f64,
+    free_us: f64,
+}
+
+impl<O: Ops> Clocked<'_, O> {
+    fn spend(&mut self) {
+        let whole_us = (self.owed_ns / 1e3).floor();
+        if whole_us >= 1.0 {
+            self.owed_ns -= whole_us * 1e3;
+            self.control
+                .advance_to(self.control.now() + whole_us as u64);
+        }
+    }
+
+    fn delay_new(&mut self) {
+        let capture = self.control.capture();
+        assert!(!capture.overflow);
+        let now = self.control.now();
+        for event in capture.events {
+            if let Captured::Submitted {
+                token,
+                operation,
+                device,
+                ..
+            } = event
+            {
+                let term = match operation {
+                    Operation::Read => self.read,
+                    Operation::Write => self.write,
+                };
+                let bytes = (device.end() - device.start()) as f64;
+                let scale = self.draws.lognormal(term.sigma);
+                let took = (term.base_us + bytes / term.bytes_per_us) * scale;
+                let mut begin = now as f64;
+                if self.cap > 0.0 {
+                    let gap = 1e6 / self.cap;
+                    begin = begin.max(self.free_us - (self.burst - 1.0) * gap);
+                    self.free_us = self.free_us.max(now as f64) + gap;
+                }
+                let due = (begin + took).round() as u64;
+                self.control.delay(token, due.max(now + 1));
+                if operation == Operation::Read {
+                    self.flying.push((token, bytes as u64));
+                }
+            }
+        }
+        self.control.clear_capture();
+    }
+}
+
+impl<O: Ops> Ops for Clocked<'_, O> {
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        let outcome = self.ops.start(id, request);
+        self.delay_new();
+        outcome
+    }
+
+    fn poll(&mut self) {
+        let now = self.control.now();
+        if self.control.ready(Stage::Post).is_empty() {
+            let step = now.saturating_add(self.quantum_us);
+            let due = self.control.next_due().map_or(step, |due| due.min(step));
+            self.control.advance_to(due.max(now));
+        }
+        // The poll's work on the arrived commands precedes its submits, so the clock moves ahead of the poll; a command that falls due meanwhile is taken by the same poll and charged in the same way.
+        loop {
+            let mut fresh = false;
+            for token in self.control.ready(Stage::Post) {
+                if let Some(at) = self.flying.iter().position(|(flying, _)| *flying == token) {
+                    let (_, bytes) = self.flying.swap_remove(at);
+                    self.owed_ns += bytes as f64 * self.loop_ns.0 + self.loop_ns.1;
+                    self.compare_ns += bytes as f64 * self.loop_ns.2;
+                    fresh = true;
+                }
+            }
+            let before = self.control.now();
+            self.spend();
+            if !fresh || self.control.now() == before {
+                break;
+            }
+        }
+        self.ops.poll();
+        self.delay_new();
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.ops.failed()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let half = self.compare_ns / 2.0;
+        self.compare_ns = 0.0;
+        self.owed_ns += half;
+        self.spend();
+        self.ops.settle(ended);
+        self.delay_new();
+        self.owed_ns += half;
+        self.spend();
+    }
+}
+
+fn quantile(values: &mut [u64], share: f64) -> f64 {
+    values.sort_unstable();
+    match values.is_empty() {
+        true => f64::NAN,
+        false => values[((share * values.len() as f64) as usize).min(values.len() - 1)] as f64,
+    }
+}
+
+fn term(name: &str, default: Term) -> Term {
+    let parsed = std::env::var(name).ok().and_then(|text| {
+        let parts: Vec<f64> = text
+            .split(',')
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        (parts.len() == 3).then(|| Term {
+            base_us: parts[0],
+            bytes_per_us: parts[1],
+            sigma: parts[2],
+        })
+    });
+    parsed.unwrap_or(default)
+}
+
+fn number(name: &str, default: u64) -> u64 {
+    let read = std::env::var(name).ok().and_then(|text| text.parse().ok());
+    read.unwrap_or(default)
+}
+
+/// The load, the steady tape and the saturation of a measured run through the cell's read and write paths, under the simulated device's clock. The device terms come from `OUTSIDE_PROBE_READ` and `OUTSIDE_PROBE_WRITE` (`base_us,bytes_per_us,sigma`); the owner loop takes no time on this clock.
+#[test]
+#[ignore = "outside probe: prints rows"]
+fn outside_probe_runs_the_phases_under_a_device_clock() {
+    let population = number("OUTSIDE_PROBE_KEYS", 4000);
+    let rate = number("OUTSIDE_PROBE_RATE", 1200);
+    let steady_s = number("OUTSIDE_PROBE_STEADY_S", 20);
+    let saturation_s = number("OUTSIDE_PROBE_SECONDS", 10);
+    let read = term(
+        "OUTSIDE_PROBE_READ",
+        Term {
+            base_us: 280.0,
+            bytes_per_us: 200.0,
+            sigma: 0.12,
+        },
+    );
+    let write = term(
+        "OUTSIDE_PROBE_WRITE",
+        Term {
+            base_us: 450.0,
+            bytes_per_us: 200.0,
+            sigma: 0.12,
+        },
+    );
+    let loop_ns = std::env::var("OUTSIDE_PROBE_LOOP_NS")
+        .ok()
+        .and_then(|text| {
+            let parts: Vec<f64> = text
+                .split(',')
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            (parts.len() == 3).then(|| (parts[0], parts[1], parts[2]))
+        });
+    let loop_ns: (f64, f64, f64) = loop_ns.unwrap_or((0.0, 0.0, 0.0));
+    let only = std::env::var("OUTSIDE_PROBE_SHAPE").ok();
+    for (name, record) in shapes() {
+        if only.as_deref().is_some_and(|only| only != name) {
+            continue;
+        }
+        let requests = rate * steady_s;
+        let shape = shaped(population + requests / 10, record);
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let control = rig.control().cloned().expect("an attached disk");
+        let classes = shape.classes.clone();
+        let local = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        control.clear_capture();
+        let mut ops = Clocked {
+            ops: local,
+            control: &control,
+            read,
+            write,
+            draws: Draws(SplitMix64::new(SEED)),
+            quantum_us: 1,
+            loop_ns,
+            owed_ns: 0.0,
+            compare_ns: 0.0,
+            flying: Vec::new(),
+            cap: number("OUTSIDE_PROBE_CAP", 0) as f64,
+            burst: number("OUTSIDE_PROBE_BURST", 1).max(1) as f64,
+            free_us: 0.0,
+        };
+        let mut clock = || Some(control.now());
+        let row = |op, key, offset_us| Row {
+            offset_us,
+            request: request(op, key),
+        };
+        let load: Vec<Row> = (0..population)
+            .map(|key| row(Op::Fill, key, None))
+            .collect();
+        let mut filled = 0u64;
+        let begin = control.now();
+        let end = run(
+            &mut ops,
+            &mut clock,
+            (&load, &classes),
+            Mode::Closed,
+            bounds("load", true),
+            &mut |sample: Sample| {
+                assert_eq!(sample.outcome, Outcome::Acked);
+                filled += sample.bytes;
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let fill_throughput = filled as f64 / ((end - begin) as f64 / 1e6);
+        let mut draws = SplitMix64::new(SEED + 1);
+        let mut misses = 0;
+        let steady: Vec<Row> = (0..requests)
+            .map(|at| {
+                let offset_us = Some(at * 1_000_000 / rate);
+                let draw = draws.next_u64();
+                match draw.is_multiple_of(20) {
+                    true => {
+                        misses += 1;
+                        row(Op::Get, population + misses - 1, offset_us)
+                    }
+                    false => row(Op::Get, (draw >> 8) % population, offset_us),
+                }
+            })
+            .collect();
+        let (mut hits, mut large, mut fills) = (Vec::new(), Vec::new(), Vec::new());
+        let begin_us = control.now();
+        let until_us = Some(begin_us + steady_s * 1_000_000);
+        run(
+            &mut ops,
+            &mut clock,
+            (&steady, &classes),
+            Mode::Open { begin_us, until_us },
+            bounds("steady", false),
+            &mut |sample: Sample| {
+                let took = sample.end_us - sample.intended_us;
+                match (sample.op, sample.outcome) {
+                    (Op::Get, Outcome::Hit) => {
+                        hits.push(took);
+                        if sample.key % 4 == 2 {
+                            large.push(took);
+                        }
+                    }
+                    (Op::Fill, Outcome::Acked) => fills.push(took),
+                    (Op::Get, Outcome::Miss) => {}
+                    other => panic!("{other:?}"),
+                }
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let ms = |values: &mut [u64], share| quantile(values, share) / 1e3;
+        let scattered: Vec<Row> = (0..population)
+            .map(|at| row(Op::Get, (at * 7919) % population, None))
+            .collect();
+        let mut hit_bytes = 0u64;
+        let begin = control.now();
+        let until_us = begin + saturation_s * 1_000_000;
+        let end = run(
+            &mut ops,
+            &mut clock,
+            (&scattered, &classes),
+            Mode::Cycle { until_us },
+            bounds("saturation", false),
+            &mut |sample: Sample| {
+                assert_eq!(sample.outcome, Outcome::Hit);
+                hit_bytes += sample.bytes;
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let hit_throughput = hit_bytes as f64 / ((end - begin) as f64 / 1e6);
+        println!(
+            "PROBE shape={name} read={read:?} write={write:?} loop_ns={loop_ns:?} cap={} burst={} rate={rate} hits={} fills={} hit_p50_ms={:.3} hit_p90_ms={:.3} hit_p99_ms={:.3} hit_large_p99_ms={:.3} fill_p99_ms={:.3} hit_throughput={hit_throughput:.0} fill_throughput={fill_throughput:.0}",
+            number("OUTSIDE_PROBE_CAP", 0),
+            number("OUTSIDE_PROBE_BURST", 1),
+            hits.len(),
+            fills.len(),
+            ms(&mut hits, 0.5),
+            ms(&mut hits, 0.9),
+            ms(&mut hits, 0.99),
+            ms(&mut large, 0.99),
+            ms(&mut fills, 0.99),
+        );
+    }
+}
+
+/// The load's device writes in submit order: how many begin where the write submitted before them ended, and how many begin at the end of one of the last eight distinct runs, the closed loop's concurrency.
+#[test]
+#[ignore = "outside probe: prints the write order"]
+fn outside_probe_prints_the_order_of_the_loads_writes() {
+    let keys = number("OUTSIDE_PROBE_KEYS", 800);
+    for (name, record) in shapes() {
+        let shape = shaped(keys, record);
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let control = rig.control().cloned().expect("an attached disk");
+        let classes = shape.classes.clone();
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        control.clear_capture();
+        let origin = Instant::now();
+        let mut clock = move || Some(origin.elapsed().as_micros() as u64);
+        let load: Vec<Row> = (0..keys)
+            .map(|key| Row {
+                offset_us: None,
+                request: request(Op::Fill, key),
+            })
+            .collect();
+        run(
+            &mut ops,
+            &mut clock,
+            (&load, &classes),
+            Mode::Closed,
+            bounds("load", true),
+            &mut |sample: Sample| {
+                assert_eq!(sample.outcome, Outcome::Acked);
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let capture = control.capture();
+        assert!(!capture.overflow, "the capture holds every write");
+        let writes: Vec<(u64, u64)> = capture
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Captured::Submitted {
+                    operation: Operation::Write,
+                    device,
+                    ..
+                } => Some((device.start(), device.end())),
+                _ => None,
+            })
+            .collect();
+        let follows = writes
+            .windows(2)
+            .filter(|pair| pair[1].0 == pair[0].1)
+            .count();
+        let mut tails: Vec<u64> = Vec::new();
+        let (mut continued, mut runs) = (0, 0);
+        for &(start, end) in &writes {
+            match tails.iter().position(|&tail| tail == start) {
+                Some(at) => {
+                    continued += 1;
+                    tails.remove(at);
+                }
+                None => runs += 1,
+            }
+            tails.push(end);
+            if tails.len() > 8 {
+                tails.remove(0);
+            }
+        }
+        let ascending = writes
+            .windows(2)
+            .filter(|pair| pair[1].0 >= pair[0].0)
+            .count();
+        let (low, high) = writes.iter().fold((u64::MAX, 0), |span, &(start, end)| {
+            (span.0.min(start), span.1.max(end))
+        });
+        let bytes: u64 = writes.iter().map(|&(start, end)| end - start).sum();
+        println!(
+            "PROBE shape={name} load_writes={} bytes={bytes} span={low}..{high} follows_previous={follows} continues_one_of_eight={continued} runs={runs} ascending_steps={ascending}",
+            writes.len()
+        );
+        for (at, &(start, end)) in writes.iter().take(24).enumerate() {
+            println!(
+                "PROBE shape={name} write {at}: start={start} len={}",
+                end - start
+            );
+        }
+    }
+}
+
+/// The word-wise compare and the slice-wise compare give one answer for every split of a 41-byte pattern into three pieces and every changed byte of it, and that answer is whether the bytes are the pattern's.
+#[test]
+fn outside_probe_both_compares_agree_on_every_split_and_changed_byte() {
+    let bytes = content(SEED, 3, 1, 41);
+    for first in 0..=bytes.len() {
+        for second in first..=bytes.len() {
+            for changed in (0..bytes.len()).map(Some).chain([None]) {
+                let mut probe = bytes.clone();
+                if let Some(at) = changed {
+                    probe[at] ^= 0x40;
+                }
+                let pieces = [&probe[..first], &probe[first..second], &probe[second..]];
+                let mut pattern = Pattern::new(SEED, 3, 1);
+                let mut slicewise = Slicewise::new(SEED, 3, 1);
+                let by_words = pieces
+                    .iter()
+                    .fold(true, |all, piece| all & pattern.matches(piece));
+                let by_slices = pieces
+                    .iter()
+                    .fold(true, |all, piece| all & slicewise.matches(piece));
+                assert_eq!(by_words, by_slices, "{first} {second} {changed:?}");
+                assert_eq!(by_words, changed.is_none(), "{first} {second} {changed:?}");
+            }
+        }
+    }
+}
