@@ -80,23 +80,47 @@ pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBu
     }
 }
 
+/// The count of the rows a span sampled. `completed` counts every row: each get, whatever answered it, and each fill. Of the rows that are a get, `hits` counts those answered with a hit, `refused` those the cache refused and `failed` those that ended in an error. A get that missed and the fill it queued are rows of `completed` alone, so `hits` and no other member is the count of the hits a judge measures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Counted {
+    pub(crate) completed: u64,
+    pub(crate) hits: u64,
+    pub(crate) refused: u64,
+    pub(crate) failed: u64,
+}
+
+impl Counted {
+    /// Counts one sampled row: an operation `op` that ended with `outcome`.
+    pub(crate) fn row(&mut self, op: Op, outcome: Outcome) {
+        self.completed += 1;
+        match (op, outcome) {
+            (Op::Get, Outcome::Hit) => self.hits += 1,
+            (Op::Get, Outcome::Refused) => self.refused += 1,
+            (Op::Get, Outcome::Error) => self.failed += 1,
+            _ => {}
+        }
+    }
+}
+
 /// One capture span as the tenure closed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Spanned {
     pub(crate) phase: &'static str,
+    /// The span's microseconds on the tenure's clock: from the span's opening reading, which stands ahead of the pass's open of the span, to the end the timed loop returned.
     pub(crate) length_us: u64,
     pub(crate) flight: Flight,
-    /// The requests the span completed: the rows it sampled.
-    pub(crate) completed: u64,
-    /// The serving thread's processor microseconds between the span's opening reading and its closing one, where the thread's processor clock could be read at both.
+    /// The rows the span sampled, counted where the timed loop hands each one over. A capture span is cut at its first get that misses, so the rows of a span that closed are gets alone.
+    pub(crate) rows: Counted,
+    /// The serving thread's processor microseconds between two reads of that thread's processor clock that bracket the span's timed loop: the first directly behind the pass's open of the span, and the second directly behind the loop's return, ahead of the pass's close of the span. Neither read is a reading of the tenure's clock: the first lies behind the reading `length_us` runs from, and the second behind the end it runs to. `None` where the processor clock could not be read at both.
     pub(crate) cpu_us: Option<u64>,
 }
 
 impl Spanned {
-    /// Whether the pass stood in flight for [`SHARE_PERCENT`] of the span or more and released for none of it.
+    /// Whether the pass stood in flight for [`SHARE_PERCENT`] of the span or more and released for none of it. A span of no length holds no share: it is not held.
     pub(crate) fn held(&self) -> bool {
         let share = u128::from(self.flight.in_flight_us) * 100;
-        self.flight.released_us == 0
+        self.length_us > 0
+            && self.flight.released_us == 0
             && share >= u128::from(self.length_us) * u128::from(SHARE_PERCENT)
     }
 }
@@ -279,14 +303,14 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         })
     }
 
-    /// Runs `rows` through the timed loop over `rig` and returns the span's end with the count of rows it sampled. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue. A cut span writes the rows it staged ahead of its cut.
+    /// Runs `rows` through the timed loop over `rig` and returns the span's end with the count of the rows it sampled. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue. A cut span writes the rows it staged ahead of its cut.
     fn timed<'a, G: Rig<'a>>(
         &mut self,
         rig: &mut G,
         tenure: &mut Tenure<'_, 'a, G::Disk>,
         (rows, mode): (&[Row], Mode),
         phase: &'static str,
-    ) -> Result<(u64, u64), Cut> {
+    ) -> Result<(u64, Counted), Cut> {
         let (plan, seed) = (self.plan, self.tape.header().seed);
         let classes = &plan.shape.classes;
         let mut ops = Local::new(rig, tenure, seed, classes).ok_or_else(|| Cut::new("reader"))?;
@@ -299,15 +323,15 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             filling: load,
             ends: Ends::AtPoll,
         };
-        let (samples, mut sampled) = (&mut self.left.samples, 0u64);
+        let (samples, mut sampled) = (&mut self.left.samples, Counted::default());
         let mut take = |sample: Sample| match (load, sample.op, sample.outcome) {
             (true, ..) => Ok(()),
             (false, Op::Get, Outcome::Miss) => Err(Cut::new(format!(
                 "{phase}: the get of key {} missed, and a capture span sends no fill",
                 sample.key
             ))),
-            (false, ..) => {
-                sampled += 1;
+            (false, op, outcome) => {
+                sampled.row(op, outcome);
                 samples.take(sample)
             }
         };
@@ -393,7 +417,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         Ok(())
     }
 
-    /// One capture span: the timed loop over the paced rig, between the pass's open and close of the span. Returns the span's end.
+    /// One capture span: the timed loop over the paced rig, between the pass's open and close of the span. The serving thread's processor clock is read directly behind that open and directly behind the loop's return, so the two reads bracket the timed loop and none stands inside it. Returns the span's end.
     fn spanned<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -409,7 +433,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             pass,
             read_us: self.read_us,
         };
-        let (end_us, completed) = self.timed(&mut paced, tenure, rows, phase)?;
+        let (end_us, sampled) = self.timed(&mut paced, tenure, rows, phase)?;
         let cpu_us = (cpu_begin.zip(thread_cpu_us())).map(|(begin, end)| end.saturating_sub(begin));
         let flight = pass.borrow_mut().close(end_us);
         self.left.samples.end(end_us)?;
@@ -417,7 +441,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             phase,
             length_us: end_us.saturating_sub(begin_us),
             flight,
-            completed,
+            rows: sampled,
             cpu_us,
         });
         Ok(end_us)

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::super::cell::json;
 use super::super::cell::record::{Ended, membered};
 use super::pass::GAP_S;
-use super::tenure::{Captured, SHARE_PERCENT};
+use super::tenure::{Captured, Counted, SHARE_PERCENT};
 
 pub(crate) const SUFFIX: &str = "-capture";
 
@@ -103,28 +103,50 @@ pub(crate) fn clipped(text: &str) -> &str {
     text
 }
 
-/// The arm "none"'s saturation span for `RECORD`: the requests it completed, its microseconds, and the serving thread's processor microseconds inside it, where two readings of that thread's processor clock lie inside the span.
+/// The serving thread's processor time between two readings, with the interval of the run's clock between the same two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Windowed {
+    /// The microseconds of the thread's processor clock between the two readings.
+    pub(crate) cpu_us: u64,
+    /// The microseconds of the run's clock between the same two readings.
+    pub(crate) window_us: u64,
+}
+
+/// The arm "none"'s saturation span for `RECORD`: the count of the rows it sampled, its microseconds, and the serving thread's processor microseconds with the interval of the run's clock they were read over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Saturated {
-    pub(crate) completed: u64,
+    /// The count of the span's rows in the five phases' samples, between the span's opening line and its closing one. `completed` holds each get that missed and the fill it queued; `hits` is the gets answered with a hit.
+    pub(crate) rows: Counted,
+    /// The span's microseconds, from its opening reading to its closing one in the five phases' samples.
     pub(crate) length_us: u64,
-    pub(crate) cpu_us: Option<u64>,
-    /// The grain of the run's clock at which the processor clock was read.
+    /// The processor time between the first and the last reading inside the span at which the thread's processor clock was read, and the interval of the run's clock between those two readings; `None` where fewer than two such readings lie inside the span. `RECORD` states the two as `cpu_us` and `cpu_window_us`, both null together. The processor clock is read only where the five phases read their own clock, so the interval can lie short of `length_us` by more than the grain at either end: a reader pairs `cpu_us` with `cpu_window_us` and never with `length_us`.
+    pub(crate) cpu: Option<Windowed>,
+    /// The least spacing, on the run's clock, between two readings of the processor clock that were kept: the grain the reading was taken at. It bounds neither end of the interval above.
     pub(crate) cpu_grain_us: u64,
+}
+
+/// The four counts of `rows` as the members `completed`, `hits`, `refused` and `failed` of `stated`, an object of `RECORD`.
+fn counted(mut stated: Value, rows: Counted) -> Value {
+    stated["completed"] = rows.completed.into();
+    stated["hits"] = rows.hits.into();
+    stated["refused"] = rows.refused.into();
+    stated["failed"] = rows.failed.into();
+    stated
 }
 
 impl Saturated {
     fn json(&self) -> Value {
-        json!({
-            "completed": self.completed,
+        let stated = json!({
             "length_us": self.length_us,
-            "cpu_us": self.cpu_us,
+            "cpu_us": self.cpu.map(|cpu| cpu.cpu_us),
+            "cpu_window_us": self.cpu.map(|cpu| cpu.window_us),
             "cpu_grain_us": self.cpu_grain_us,
-        })
+        });
+        counted(stated, self.rows)
     }
 }
 
-/// The capture arm's member of `RECORD`: the digest of its samples file, its open, each span's length with the microseconds the pass stood in flight and released, the requests the span completed and the serving thread's processor microseconds between its two readings, the pass's units and pace and the microseconds of the poll that encoded its cut, the working values, and what kept its lines back: the tenure's or the pass's cut, or the judge's refusal. `rate` is the workload's open-loop rate.
+/// The capture arm's member of `RECORD`: the digest of its samples file, its open, each span's length with the microseconds the pass stood in flight and released, the rows the span sampled as `completed` with the gets among them answered with a hit, refused and failed as `hits`, `refused` and `failed`, and `cpu_us`, the serving thread's processor microseconds between the two reads that bracket the span's timed loop (the doc of the span's `cpu_us` names them), the pass's units and pace and the microseconds of the poll that encoded its cut, the working values, and what kept its lines back: the tenure's or the pass's cut, or the judge's refusal. `rate` is the workload's open-loop rate.
 pub(crate) fn record(
     captured: &Captured,
     samples_sha256: Option<&str>,
@@ -133,14 +155,14 @@ pub(crate) fn record(
 ) -> Value {
     let spans: Vec<Value> = (captured.spans.iter())
         .map(|span| {
-            json!({
+            let stated = json!({
                 "phase": span.phase,
                 "length_us": span.length_us,
                 "in_flight_us": span.flight.in_flight_us,
                 "released_us": span.flight.released_us,
-                "completed": span.completed,
                 "cpu_us": span.cpu_us,
-            })
+            });
+            counted(stated, span.rows)
         })
         .collect();
     json!({
@@ -175,7 +197,7 @@ pub(crate) fn none_withheld(ended: &Ended) -> Option<&'static str> {
     Some(stated.unwrap_or(if ended.exit == 0 { "lines" } else { "exit" }))
 }
 
-/// Why the capture arm printed no line, as one word; `None` where its lines were printed. `unrun` is a run with no capture tenure, `cut` a tenure or a pass that ended early, `pass` a pass that did not end intact, `samples` a samples file with a phase open or not published, `share` the 95 percent rule, `judge` a refusal of the capture samples' judge, `lines` a judge that printed none of the arm's measures, and `run` a run whose arm "none" has no verdict.
+/// Why the capture arm printed no line, as one word; `None` where its lines were printed. `unrun` is a run with no capture tenure, `cut` a tenure or a pass that ended early, `pass` a pass that did not end intact, `samples` a samples file with a phase open or not published, `share` the 95 percent rule, which a span of no length does not meet, `judge` a refusal of the capture samples' judge, `lines` a judge that printed none of the arm's measures, and `run` a run whose arm "none" has no verdict.
 pub(crate) fn capture_withheld(
     capture: Option<(&Captured, Option<&str>)>,
     judged: Option<&Result<Vec<String>, String>>,
@@ -206,7 +228,7 @@ fn line_value(lines: &[String], kind: &str, measure: &str) -> Value {
     lines.iter().find_map(value).unwrap_or(Value::Null)
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why, `first_recovered_hit` and `refill_time` hold the values of the arm "none"'s judge lines of those names, or null, and `saturation` holds the arm "none"'s saturation span, or null.
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. `first_recovered_hit` and `refill_time` hold the values of the arm "none"'s judge lines of those names, read from the lines in `ended.measures`, or null where the judge printed none. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,

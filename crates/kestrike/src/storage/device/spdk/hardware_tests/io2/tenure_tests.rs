@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::cell::binding::{self, OwnerLock, Records};
-use super::super::cell::ops::{Class, TRIES, budget, key_bytes};
+use super::super::cell::ops::{Class, Op, Outcome, TRIES, budget, key_bytes};
 use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
@@ -17,7 +17,7 @@ use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
-    Arm, Captured, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, captured, held_form,
+    Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, captured, held_form,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -411,6 +411,7 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
 
     let spanned = |phase: &'static str, span: &Phase, cpu_us: Option<u64>| {
         let length_us = span.end_us - span.begin_us;
+        let sampled = span.rows.len() as u64;
         Spanned {
             phase,
             length_us,
@@ -418,7 +419,12 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
                 in_flight_us: length_us,
                 released_us: 0,
             },
-            completed: span.rows.len() as u64,
+            rows: Counted {
+                completed: sampled,
+                hits: sampled,
+                refused: 0,
+                failed: 0,
+            },
             cpu_us,
         }
     };
@@ -1254,28 +1260,81 @@ fn the_held_form_leads_through_the_lock_s_descriptor_to_the_directory_it_holds()
     assert_eq!(entries(dir.path()), kept, "the held directory");
 }
 
-/// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it.
+/// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it, and a span of no length holds no share: it is not held, where a span of one microsecond with the pass in flight for that microsecond and released for none is.
 #[test]
 fn a_span_holds_at_95_percent_in_flight_and_no_released_time() {
-    let span = |in_flight_us: u64, released_us: u64| Spanned {
+    let sized = |length_us: u64, in_flight_us: u64, released_us: u64| Spanned {
         phase: "steady",
-        length_us: 1_000_000,
+        length_us,
         flight: Flight {
             in_flight_us,
             released_us,
         },
-        completed: 0,
+        rows: Counted::default(),
         cpu_us: None,
     };
+    let span = |in_flight_us: u64, released_us: u64| sized(1_000_000, in_flight_us, released_us);
     assert_eq!(SHARE_PERCENT, 95);
     assert!(span(1_000_000, 0).held() && span(950_000, 0).held());
     assert!(!span(949_999, 0).held() && !span(0, 0).held());
     assert!(!span(1_000_000, 1).held() && !span(950_000, 50_000).held());
-    let empty = Spanned {
-        length_us: 0,
-        ..span(0, 0)
+    assert!(!sized(0, 0, 0).held(), "a span of no length is not held");
+    assert!(
+        sized(1, 1, 0).held(),
+        "a span of one microsecond, in flight for it and released for none"
+    );
+    assert!(!sized(1, 0, 0).held() && !sized(1, 1, 1).held());
+}
+
+/// A capture tenure that ran whole and intact, one of whose spans has no length, does not stand: the arm's lines are withheld by the share rule. The same tenure with that span one microsecond long, in flight for it and released for none, stands.
+#[test]
+fn a_capture_span_of_no_length_stands_the_capture_arm_down() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut ran = played(&plan, &dir).0;
+    assert!(ran.stands(), "premise: a tenure that stands");
+    let whole = ran.spans[0];
+    let flown = |in_flight_us| Flight {
+        in_flight_us,
+        released_us: 0,
     };
-    assert!(empty.held(), "a span of no length holds its share");
+    (ran.spans[0].length_us, ran.spans[0].flight) = (0, flown(0));
+    assert!(ran.cut.is_none() && ran.intact && ran.samples.whole());
+    assert!(!ran.stands(), "a span of no length");
+    (ran.spans[0].length_us, ran.spans[0].flight) = (1, flown(1));
+    assert!(ran.stands(), "a span of one microsecond held whole");
+    ran.spans[0] = whole;
+    assert!(ran.stands());
+}
+
+/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed. A get that missed and the fill it queued, whatever answered the fill, are rows of `completed` alone.
+#[test]
+fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
+    let mut rows = Counted::default();
+    let sampled = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Error),
+    ];
+    for (op, outcome) in sampled {
+        rows.row(op, outcome);
+    }
+    let counted = Counted {
+        completed: 5,
+        hits: 1,
+        refused: 1,
+        failed: 1,
+    };
+    assert_eq!(rows, counted);
+    for outcome in [Outcome::Refused, Outcome::Error] {
+        rows.row(Op::Fill, outcome);
+    }
+    let fills = Counted {
+        completed: 7,
+        ..counted
+    };
+    assert_eq!(rows, fills, "a fill refused or failed is no get");
 }
 
 /// A reading at the run's limit inside a span cuts the tenure with `limit` and stops it; a plan with no slot cuts it ahead of its zeroing.

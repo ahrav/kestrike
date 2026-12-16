@@ -2,15 +2,16 @@
 
 use serde_json::{Value, json};
 
+use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::Cut;
 use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::pass::{Flight, GAP_S};
 use super::relay::{
-    CAPTURED, Copies, NONE, SUFFIX, Saturated, amended, capture_withheld, copies, none_withheld,
-    record, renamed,
+    CAPTURED, Copies, NONE, SUFFIX, Saturated, Windowed, amended, capture_withheld, copies,
+    none_withheld, record, renamed,
 };
-use super::tenure::{Captured, SHARE_PERCENT, Spanned};
+use super::tenure::{Captured, Counted, SHARE_PERCENT, Spanned};
 
 const TARGETS: &str = r#"{
  "kind": "io2",
@@ -190,7 +191,7 @@ fn the_capture_lines_are_the_three_measures_renamed_and_nothing_else() {
     );
 }
 
-/// A capture tenure of two spans; the pass stood released for the saturation's last `released_us` microseconds.
+/// A capture tenure of two spans; the pass stood released for the saturation's last `released_us` microseconds. Each span sampled a row for each 20 microseconds: all hits but two gets refused and one that failed.
 fn spanned(cut: Option<&str>, released_us: u64) -> Captured {
     let span = |phase: &'static str, length_us: u64, released_us: u64| Spanned {
         phase,
@@ -199,7 +200,12 @@ fn spanned(cut: Option<&str>, released_us: u64) -> Captured {
             in_flight_us: length_us - released_us,
             released_us,
         },
-        completed: length_us / 20,
+        rows: Counted {
+            completed: length_us / 20,
+            hits: length_us / 20 - 3,
+            refused: 2,
+            failed: 1,
+        },
         cpu_us: Some(length_us - 7),
     };
     Captured {
@@ -235,7 +241,7 @@ fn ended(exit: i32, measures: &[&str]) -> Ended {
     }
 }
 
-/// The capture arm's record states the samples digest, the open, each span's length with the microseconds in flight and released, the requests it completed and the serving thread's processor microseconds, the pass's units, pace and the microseconds of the poll that encoded its cut, the working values and what kept the lines back.
+/// The capture arm's record states the samples digest, the open, each span's length with the microseconds in flight and released, the rows it sampled with the gets among them answered with a hit, refused and failed, and the serving thread's processor microseconds, the pass's units, pace and the microseconds of the poll that encoded its cut, the working values and what kept the lines back.
 #[test]
 fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
     let stated = record(&captured(None), Some("5a"), None, 1200);
@@ -245,11 +251,13 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
         "spans": [
             {
                 "phase": "steady", "length_us": 300_000_100u64, "in_flight_us": 300_000_100u64,
-                "released_us": 0, "completed": 15_000_005, "cpu_us": 300_000_093u64,
+                "released_us": 0, "completed": 15_000_005, "hits": 15_000_002, "refused": 2,
+                "failed": 1, "cpu_us": 300_000_093u64,
             },
             {
                 "phase": "saturation", "length_us": 60_000_000, "in_flight_us": 59_999_000,
-                "released_us": 1000, "completed": 3_000_000, "cpu_us": 59_999_993,
+                "released_us": 1000, "completed": 3_000_000, "hits": 2_999_997, "refused": 2,
+                "failed": 1, "cpu_us": 59_999_993,
             },
         ],
         "pass": {"units": 14_636, "pace_us": 26_647, "encode_us": 41_000, "intact": true},
@@ -411,6 +419,19 @@ fn each_arm_s_withheld_word_names_what_kept_its_lines_back() {
         capture_withheld(arm(&released), Some(&lines), 0),
         Some("share")
     );
+    let mut empty = held();
+    (empty.spans[0].length_us, empty.spans[0].flight.in_flight_us) = (0, 0);
+    assert_eq!(
+        capture_withheld(arm(&empty), Some(&lines), 0),
+        Some("share"),
+        "a span of no length"
+    );
+    (empty.spans[0].length_us, empty.spans[0].flight.in_flight_us) = (1, 1);
+    assert_eq!(
+        capture_withheld(arm(&empty), Some(&lines), 0),
+        None,
+        "a span of one microsecond, in flight for it and released for none"
+    );
     let refused = Err("measure-judge exited 3".to_owned());
     assert_eq!(
         capture_withheld(arm(&whole), Some(&refused), 0),
@@ -425,7 +446,7 @@ fn each_arm_s_withheld_word_names_what_kept_its_lines_back() {
     assert_eq!(capture_withheld(arm(&whole), None, 0), Some("run"));
 }
 
-/// The record states the run's first recovered hit and its refill time as the arm "none"'s judge lines give them, null where the judge printed no such line, and the arm "none"'s saturation span as it was handed, or null.
+/// The record states the run's first recovered hit and its refill time as the arm "none"'s judge lines give them, null where the judge printed no such line, and the arm "none"'s saturation span as it was handed, or null: the count of its rows, its length, and its processor time with the interval that time was read over, both null where the span holds none.
 #[test]
 fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_saturation() {
     let member = ", \"members\": {\"warm_install_run\": 16}}";
@@ -441,29 +462,43 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
     ];
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     let saturation = Saturated {
-        completed: 2_400_000,
+        rows: Counted {
+            completed: 2_400_000,
+            hits: 2_399_000,
+            refused: 40,
+            failed: 2,
+        },
         length_us: 60_000_500,
-        cpu_us: Some(59_980_000),
+        cpu: Some(Windowed {
+            cpu_us: 59_980_000,
+            window_us: 59_990_000,
+        }),
         cpu_grain_us: 10_000,
     };
     let stated = amended(ended(0, &lines), None, None, (Some(saturation), 1200, 16));
     assert_eq!(stated.record["first_recovered_hit"], json!(60.25));
     assert_eq!(stated.record["refill_time"], json!(412.5));
     let span = json!({
-        "completed": 2_400_000, "length_us": 60_000_500, "cpu_us": 59_980_000,
+        "completed": 2_400_000, "hits": 2_399_000, "refused": 40, "failed": 2,
+        "length_us": 60_000_500, "cpu_us": 59_980_000, "cpu_window_us": 59_990_000,
         "cpu_grain_us": 10_000,
     });
     assert_eq!(stated.record["saturation"], span);
     let unread = Saturated {
-        cpu_us: None,
+        cpu: None,
         ..saturation
     };
     let stated = amended(ended(0, &lines), None, None, (Some(unread), 1200, 16));
     let span = &stated.record["saturation"];
     assert_eq!(
-        (&span["cpu_us"], &span["cpu_grain_us"], &span["completed"]),
-        (&Value::Null, &json!(10_000), &json!(2_400_000)),
-        "a span with fewer than two readings inside states null and its grain"
+        (&span["cpu_us"], &span["cpu_window_us"]),
+        (&Value::Null, &Value::Null),
+        "a span with fewer than two readings inside states null for both"
+    );
+    assert_eq!(
+        (&span["cpu_grain_us"], &span["completed"], &span["hits"]),
+        (&json!(10_000), &json!(2_400_000), &json!(2_399_000)),
+        "and its grain and its rows"
     );
 
     let other = amended(ended(0, &lines[..1]), None, None, (None, 1200, 16));
@@ -479,5 +514,39 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
         foreign.record["first_recovered_hit"],
         Value::Null,
         "another kind's line"
+    );
+}
+
+/// A capture span's member of `RECORD` states every row the span sampled as `completed` and, of them, the gets answered with a hit, refused and failed as `hits`, `refused` and `failed`. The span here holds a hit, a miss with the fill it queues, a get that was refused and one that failed, counted as the tenure's timed loop counts each row it hands over: `completed` counts all five and `hits` one. In a run the tenure cuts a capture span at its first miss, so the miss and its fill stand here for the count's rule and for no row of a span that closed.
+#[test]
+fn a_capture_span_states_every_row_it_sampled_as_completed_and_its_hit_alone_as_hits() {
+    let mut rows = Counted::default();
+    let sampled = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Error),
+    ];
+    for (op, outcome) in sampled {
+        rows.row(op, outcome);
+    }
+    let mut tenure = held();
+    tenure.spans[1].rows = rows;
+    let stated = record(&tenure, Some("5a"), None, 1200);
+    let span = &stated["spans"][1];
+    assert_eq!(span["phase"], "saturation");
+    let counts = (
+        &span["completed"],
+        &span["hits"],
+        &span["refused"],
+        &span["failed"],
+    );
+    assert_eq!(counts, (&json!(5), &json!(1), &json!(1), &json!(1)));
+    let steady = &stated["spans"][0];
+    assert_eq!(
+        (&steady["completed"], &steady["hits"]),
+        (&json!(15_000_005), &json!(15_000_002)),
+        "the other span keeps its own count"
     );
 }

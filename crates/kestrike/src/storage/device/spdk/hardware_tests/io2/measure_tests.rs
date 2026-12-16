@@ -8,11 +8,14 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::{Device, Kind, Standing, Steps, approved, clock_us, published};
+use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::{Opened, cpus_of};
 use super::super::cell::phases::{Plan, Ran, five_phases};
 use super::super::cell::record::{Binding, Ended, Provenance, Released};
+use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
+use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
@@ -21,8 +24,8 @@ use super::measure::{
     reread, resealed, reserved, reserved_input, retired_earlier, saturated, shed_capture, stale,
     standing_of, stepped, targets_read,
 };
-use super::relay::{CAPTURED, SUFFIX, Saturated, copies};
-use super::tenure::Captured;
+use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
+use super::tenure::{Captured, Counted};
 use super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, clocked, hooked, plan, played};
 use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
@@ -384,6 +387,71 @@ fn a_run_with_no_targets_file_judges_both_samples_files_with_none() {
         [handed("cell-samples"), handed(CAPTURE_SAMPLES)]
     );
     assert!(!run.state.path().join("seen").exists());
+}
+
+/// Writes a stand-in for the tools at `inputs.top` that prints as the judge does: a line of `lines` for each measure where it is handed no targets file, and where it is handed one, the lines of the measures whose row that file holds.
+fn judge_by_rows(inputs: &Inputs, lines: &[&str]) {
+    let held = inputs.state.join("judge.out");
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(&held, text).unwrap();
+    let held = quoted(&held);
+    let script = r#"#!/bin/sh
+q='"'
+targets=
+while [ $# -gt 1 ]; do
+  case "$1" in --targets) targets="$2";; esac
+  shift
+done
+rows=
+if [ -n "$targets" ]; then rows=$(cat "$targets"); fi
+while IFS= read -r line; do
+  id=${line#*${q}target${q}: ${q}}
+  id=${id%%${q}*}
+  case "$targets:$rows" in
+    :*|*"$q$id$q"*) printf '%s\n' "$line";;
+  esac
+done < JUDGE_OUT
+"#;
+    std::fs::write(&inputs.top, script.replace("JUDGE_OUT", &held)).unwrap();
+}
+
+/// A run with a targets file states null for `first_recovered_hit` and `refill_time`: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, also where the file itself holds a row of each, so its judge prints no line of them. A run with no targets file, whose judge printed the two lines, states the value of each.
+#[test]
+fn a_run_with_a_targets_file_states_null_for_both_recovery_figures_and_one_with_none_both() {
+    let run = Run::new(None);
+    let lines = [
+        NONE_LINES[0],
+        r#"MEASURE {"target": "made.first-recovered-hit", "value": 60.250000, "low": 60.250000, "high": 60.250000}"#,
+        r#"MEASURE {"target": "made.refill-time", "value": 412.500000, "low": 412.500000, "high": 412.500000}"#,
+    ];
+    let figures = |ended: &Ended| {
+        let record = &ended.record;
+        (
+            record["first_recovered_hit"].clone(),
+            record["refill_time"].clone(),
+        )
+    };
+
+    let candidate = inputs(run.state.path(), true);
+    let recovery = ",\n {\"id\": \"made.first-recovered-hit\", \"value\": 90},\n {\"id\": \"made.refill-time\", \"value\": 600}\n]}";
+    let ten = TARGETS.replace("\n]}", recovery);
+    assert!(ten.contains("made.refill-time") && candidate.class == "candidate");
+    std::fs::write(candidate.targets.as_ref().unwrap(), &ten).unwrap();
+    judge_by_rows(&candidate, &lines);
+    let ended = run.ended(&candidate, Ok(&run.none), false);
+    assert_eq!(
+        (ended.exit, &ended.measures),
+        (0, &membered(&lines[..1])),
+        "the line of the one measure among the lines whose row the copy holds"
+    );
+    assert_eq!(figures(&ended), (Value::Null, Value::Null));
+
+    let baseline = inputs(run.state.path(), false);
+    assert!(baseline.targets.is_none());
+    judge_by_rows(&baseline, &lines);
+    let ended = run.ended(&baseline, Ok(&run.none), false);
+    assert_eq!((ended.exit, &ended.measures), (0, &membered(&lines)));
+    assert_eq!(figures(&ended), (json!(60.25), json!(412.5)));
 }
 
 /// A pass that ended early stands the capture arm down: the run prints every line of the arm "none" and no line of the capture arm, the capture samples are not judged, and `RECORD` states the spans and what ended the pass.
@@ -908,8 +976,9 @@ fn the_metered_clock_reads_the_processor_clock_once_a_grain_and_sums_inside_a_sp
         4,
         "at 3,500, 13,500, 23,500 and 33,500 microseconds"
     );
-    assert_eq!(metered.between(3_500, 33_500), Some(27_000));
-    assert_eq!(metered.between(3_501, 33_499), Some(9_000));
+    let windowed = |cpu_us, window_us| Some(Windowed { cpu_us, window_us });
+    assert_eq!(metered.between(3_500, 33_500), windowed(27_000, 30_000));
+    assert_eq!(metered.between(3_501, 33_499), windowed(9_000, 10_000));
     assert_eq!(
         metered.between(13_500, 23_499),
         None,
@@ -939,7 +1008,11 @@ fn a_refused_reservation_ends_the_metered_clock_s_keeping_and_no_reading() {
     let mut metered = Metered::over(clock, processor);
     let kept: Vec<u64> = (0..3).map(|_| metered.reading().unwrap()).collect();
     assert_eq!(kept, [10_000, 20_000, 30_000]);
-    assert_eq!(metered.between(10_000, 30_000), Some(14_000));
+    let whole = Some(Windowed {
+        cpu_us: 14_000,
+        window_us: 20_000,
+    });
+    assert_eq!(metered.between(10_000, 30_000), whole);
     assert_eq!(metered.reading_by(|_| false), Some(40_000), "the refusal");
     let behind: Vec<u64> = (0..3).map(|_| metered.reading().unwrap()).collect();
     assert_eq!(
@@ -952,13 +1025,13 @@ fn a_refused_reservation_ends_the_metered_clock_s_keeping_and_no_reading() {
     assert_eq!(metered.between(0, u64::MAX), None);
 }
 
-/// The arm "none"'s saturation span states the rows the span sampled, the span's microseconds by its two readings, and the processor time it is handed for those two readings; samples with no closed saturation span state none.
+/// The arm "none"'s saturation span states the count of the rows the span sampled, the span's microseconds by its two readings, and the processor time with its window that it is handed for those two readings; samples with no closed saturation span state none.
 #[test]
 fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_processor_time() {
     let none = five(&Dir::new());
     let text = none.samples.text();
     let mut inside = false;
-    let mut rows = 0u64;
+    let mut rows = Counted::default();
     let mut readings = Vec::new();
     for line in text.lines().skip(1) {
         let value: Value = serde_json::from_str(line).unwrap();
@@ -966,29 +1039,37 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
             inside = value.get("begin_us").is_some();
             readings.extend(value["begin_us"].as_u64().or(value["end_us"].as_u64()));
         } else if inside && value.is_array() {
-            rows += 1;
+            rows.completed += 1;
+            let get = value[3] == "get";
+            rows.hits += u64::from(get && value[6] == "hit");
+            rows.refused += u64::from(get && value[6] == "refused");
+            rows.failed += u64::from(get && value[6] == "error");
         }
     }
     let [begin_us, end_us] = readings[..] else {
         panic!("{readings:?}");
     };
-    assert!(rows > 0 && end_us > begin_us);
+    assert!(rows.hits > 0 && rows.completed >= rows.hits && end_us > begin_us);
     let handed = Cell::new((0, 0));
+    let window = Windowed {
+        cpu_us: 31,
+        window_us: 47,
+    };
     let span = saturated(&none.samples, |begin, end| {
         handed.set((begin, end));
-        Some(31)
+        Some(window)
     });
     let stated = Saturated {
-        completed: rows,
+        rows,
         length_us: end_us - begin_us,
-        cpu_us: Some(31),
+        cpu: Some(window),
         cpu_grain_us: CPU_GRAIN_US,
     };
     assert_eq!(span, Some(stated));
     assert_eq!(handed.get(), (begin_us, end_us));
     let unread = saturated(&none.samples, |_, _| None);
     let null = Saturated {
-        cpu_us: None,
+        cpu: None,
         ..stated
     };
     assert_eq!(
@@ -1003,7 +1084,154 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
     };
     let (cut, _) = played(&limited, &Dir::new());
     assert!(cut.cut.is_some(), "premise: a tenure cut inside its steady");
-    assert_eq!(saturated(&cut.samples, |_, _| Some(1)), None);
+    assert_eq!(saturated(&cut.samples, |_, _| Some(window)), None);
+}
+
+/// `samples` with one closed saturation span behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as the cell's writer writes them.
+fn saturation_behind(
+    mut samples: Samples,
+    (begin_us, end_us): (u64, u64),
+    rows: &[(Op, Outcome)],
+) -> Samples {
+    samples.begin("saturation", begin_us, None).unwrap();
+    for (key, &(op, outcome)) in rows.iter().enumerate() {
+        let row = Sample {
+            intended_us: begin_us,
+            start_us: begin_us,
+            end_us,
+            op,
+            key: key as u64,
+            bytes: 4096,
+            outcome,
+        };
+        samples.take(row).unwrap();
+    }
+    samples.end(end_us).unwrap();
+    samples
+}
+
+/// Samples that hold one closed saturation span and nothing ahead of it.
+fn saturation(begin_us: u64, end_us: u64, rows: &[(Op, Outcome)]) -> Samples {
+    saturation_behind(Samples::bounded(FILE_LIMIT), (begin_us, end_us), rows)
+}
+
+/// The member `saturation` of a run's record for `span`.
+fn recorded(span: Option<Saturated>) -> Value {
+    let ended = Ended {
+        exit: 0,
+        measures: Vec::new(),
+        record: json!({"kind": "made"}),
+    };
+    amended(ended, None, None, (span, 3, 16)).record["saturation"].clone()
+}
+
+/// The member `saturation` of a run whose five phases read their clock at each of `readings` and whose saturation span ran from `begin_us` to `end_us`. The serving thread's processor clock gains 4,000 microseconds between two reads of it.
+fn metered_saturation(readings: &[u64], (begin_us, end_us): (u64, u64)) -> Value {
+    let (mut left, spent) = (readings.iter().copied(), Cell::new(0u64));
+    let processor = || {
+        spent.set(spent.get() + 4_000);
+        Some(spent.get())
+    };
+    let mut metered = Metered::over(|| left.next(), processor);
+    for &at in readings {
+        assert_eq!(metered.reading(), Some(at));
+    }
+    let samples = saturation(begin_us, end_us, &[]);
+    recorded(saturated(&samples, |begin, end| {
+        metered.between(begin, end)
+    }))
+}
+
+/// Two kept readings inside a span give both figures: the processor microseconds between them as `cpu_us` and the microseconds of the run's clock between the same two as `cpu_window_us`.
+#[test]
+fn two_kept_readings_inside_a_span_state_its_processor_time_and_the_window_between_them() {
+    let stated = metered_saturation(&[0, 10_000, 20_000, 30_000], (10_000, 20_000));
+    let figures = (
+        &stated["cpu_us"],
+        &stated["cpu_window_us"],
+        &stated["length_us"],
+    );
+    assert_eq!(figures, (&json!(4_000), &json!(10_000), &json!(10_000)));
+    assert_eq!(stated["cpu_grain_us"], json!(CPU_GRAIN_US));
+}
+
+/// One kept reading inside a span gives null for both figures: the readings at 14,000 and 18,000 lie closer than the grain behind the one kept at 10,000, so the span from 12,000 holds the reading kept at 20,000 alone.
+#[test]
+fn one_kept_reading_inside_a_span_states_null_for_its_processor_time_and_its_window() {
+    let readings = [0, 10_000, 14_000, 18_000, 20_000];
+    let stated = metered_saturation(&readings, (12_000, 20_000));
+    assert_eq!(
+        (&stated["cpu_us"], &stated["cpu_window_us"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        (&stated["length_us"], &stated["cpu_grain_us"]),
+        (&json!(8_000), &json!(CPU_GRAIN_US))
+    );
+}
+
+/// A span whose first kept reading lies later than the grain behind its begin states a window shorter than the span by that much. The phases read their clock at 5,000, the span's begin, which is closer than the grain behind the reading kept at 0 and so is not kept, and next at 50,000: the window runs from there to 70,000, 45,000 microseconds short of the span, and the processor time is of that window.
+#[test]
+fn a_first_kept_reading_later_than_the_grain_behind_a_span_s_begin_shortens_its_window_by_that() {
+    let readings = [0, 5_000, 50_000, 60_000, 70_000];
+    let (begin_us, end_us) = (5_000, 70_000);
+    let stated = metered_saturation(&readings, (begin_us, end_us));
+    let (first_kept, last_kept) = (50_000, 70_000);
+    assert!(first_kept - begin_us > CPU_GRAIN_US);
+    let window = stated["cpu_window_us"].as_u64().unwrap();
+    let length = stated["length_us"].as_u64().unwrap();
+    assert_eq!(
+        (window, length),
+        (last_kept - first_kept, end_us - begin_us)
+    );
+    assert_eq!(length - window, first_kept - begin_us);
+    assert_eq!(stated["cpu_us"], json!(8_000), "two reads behind the first");
+}
+
+/// The arm "none"'s saturation span states every row it sampled as `completed`, and of them the get answered with a hit as `hits`: a span that holds a hit, a miss with the fill it queued, a get that was refused and one that failed counts five rows and one hit, with the refused get and the failed one apart. The rows of the span ahead of it count in neither.
+#[test]
+fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits() {
+    let sampled = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Error),
+    ];
+    let mut steady = Samples::bounded(FILE_LIMIT);
+    steady.begin("steady", 1_000, None).unwrap();
+    for key in 0..2 {
+        let hit = Sample {
+            intended_us: 1_000,
+            start_us: 1_000,
+            end_us: 2_000,
+            op: Op::Get,
+            key,
+            bytes: 4096,
+            outcome: Outcome::Hit,
+        };
+        steady.take(hit).unwrap();
+    }
+    steady.end(2_000).unwrap();
+    let samples = saturation_behind(steady, (7_000, 9_000), &sampled);
+    let rows = samples.text().lines().filter(|line| line.starts_with('['));
+    assert_eq!(rows.count(), 7, "two rows of the steady and five behind");
+    let span = saturated(&samples, |_, _| None).unwrap();
+    let counted = Counted {
+        completed: 5,
+        hits: 1,
+        refused: 1,
+        failed: 1,
+    };
+    assert_eq!((span.rows, span.length_us), (counted, 2_000));
+    let stated = recorded(Some(span));
+    let counts = (
+        &stated["completed"],
+        &stated["hits"],
+        &stated["refused"],
+        &stated["failed"],
+    );
+    assert_eq!(counts, (&json!(5), &json!(1), &json!(1), &json!(1)));
 }
 
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.

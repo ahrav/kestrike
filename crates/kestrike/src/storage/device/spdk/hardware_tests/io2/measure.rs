@@ -14,6 +14,7 @@ use super::super::cell::measure::{
     generator, guarded, handed_back, handed_serial, held_to, inside, load_of, mark_written, parted,
     queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged, timely,
 };
+use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{Ran, gated};
 use super::super::cell::record::{
     Binding, Ended, LOAD_SOURCE, Provenance, Released, SAMPLES, ended,
@@ -25,9 +26,9 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::relay::{CAPTURED, SUFFIX, Saturated, amended, copies, renamed};
+use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies, renamed};
 use super::stand::{Volume, tenured};
-use super::tenure::{Captured, captured, thread_cpu_us};
+use super::tenure::{Captured, Counted, captured, thread_cpu_us};
 use crate::storage::warm_cycle;
 
 /// The name of the capture tenure's samples file in the state directory.
@@ -56,14 +57,28 @@ behind its target's name, where that judge exited 0. With a targets file each ju
 that holds the rows its arm measures and no other: for the arm none the rows of those three measures, of
 fill-latency-p99 and of fill-throughput as they stand, and for the arm capture the rows of those three with
 -capture behind them, with the suffix taken off.
-RECORD's capture states the capture samples' digest, the tenure's open, each span's length with the
-microseconds in flight and released, the requests it completed and the serving thread's processor microseconds,
-the pass's units and pace and the microseconds of the poll that encoded its cut, and what kept the lines back:
-the tenure's or the pass's cut and the capture judge's refusal, each null where there was none.
-RECORD's arms states for each arm whether its lines were printed and, where not, one word of why;
-first_recovered_hit and refill_time are the values of the arm none's lines of those names, or null; saturation
-states the arm none's saturation span: the requests completed, its microseconds, and the serving thread's
-processor microseconds between the readings inside it at which that clock was read, one each 10 ms.";
+RECORD's capture states the capture samples' digest, the tenure's open, and each span: length_us, from the
+span's opening reading to its end, with the microseconds the pass stood in flight and released; completed,
+the rows the span sampled, and of them hits, refused and failed, the gets answered with a hit, refused and
+failed; and cpu_us, the serving thread's processor microseconds between two reads of that thread's processor
+clock that bracket the span's timed loop, the first behind the pass's open of the span, which follows the
+span's opening reading, and the second behind the loop's return. A span of no length holds no share, and the
+arm's lines are then withheld with the word share. capture also states the pass's units and pace and the
+microseconds of the poll that encoded its cut, and what kept the lines back: the tenure's or the pass's cut and
+the capture judge's refusal, each null where there was none.
+RECORD's arms states for each arm whether its lines were printed and, where not, one word of why.
+first_recovered_hit and refill_time are the values of the arm none's lines of those names, or null where its
+judge printed none: a run with a targets file states null for both, since the arm none's copy of that file
+holds no row of either measure.
+RECORD's saturation states the arm none's saturation span: completed, the rows the span sampled, which hold
+each get that missed and the fill it queued; hits, refused and failed, the gets among those rows answered with
+a hit, refused and failed; length_us, the span's microseconds; and cpu_us with cpu_window_us, the serving
+thread's processor microseconds and the microseconds of the run's clock between the first and the last reading
+inside the span at which that thread's processor clock was read. That clock is read only where the five
+phases read their own, and no closer than cpu_grain_us, 10 ms, behind the reading kept before, so the grain is
+the least spacing between two such readings and the window can lie short of the span by more than the grain:
+pair cpu_us with cpu_window_us and never with length_us. Both are null where fewer than two such readings lie
+inside the span.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
@@ -414,10 +429,10 @@ fn capture_lines(
     ))
 }
 
-/// The grain, in microseconds of the run's clock, at which the five phases' clock also reads the serving thread's processor clock.
+/// The grain, in microseconds of the run's clock, at which the five phases' clock also reads the serving thread's processor clock: the least spacing between two readings it keeps.
 pub(super) const CPU_GRAIN_US: u64 = 10_000;
 
-/// The run's clock for the five phases, with the serving thread's processor time beside it. The five phases read their clock on the thread that polls their rig, and their spans are the cell's own, with no call of this module at a span's two readings. So a reading that lies [`CPU_GRAIN_US`] or more behind the last kept one also reads `cpu`, that thread's processor clock, and the pair is kept: one more call each grain, and none on the other readings. The pairs are kept in memory reserved fallibly: a refused reservation ends the keeping, every later reading is handed on unchanged, and no span states a processor time then.
+/// The run's clock for the five phases, with the serving thread's processor time beside it. The five phases read their clock on the thread that polls their rig, and their spans are the cell's own, with no call of this module at a span's two readings. So a reading that lies [`CPU_GRAIN_US`] or more behind the last kept one also reads `cpu`, that thread's processor clock, and the pair is kept: one more call each grain, and none on the other readings. A pair is kept only at a reading the phases make, so two kept readings can lie any time above the grain apart. The pairs are kept in memory reserved fallibly: a refused reservation ends the keeping, every later reading is handed on unchanged, and no span states a processor time then.
 pub(super) struct Metered<C, P> {
     clock: C,
     cpu: P,
@@ -462,36 +477,63 @@ impl<C: FnMut() -> Option<u64>, P: FnMut() -> Option<u64>> Metered<C, P> {
         Some(at)
     }
 
-    /// The processor microseconds between the first and the last kept reading inside `begin_us..=end_us`; `None` where fewer than two lie inside it, or where a pair was dropped for want of memory.
-    pub(super) fn between(&self, begin_us: u64, end_us: u64) -> Option<u64> {
+    /// The processor microseconds between the first and the last kept reading inside `begin_us..=end_us`, with the microseconds of the run's clock between those same two readings; `None` where fewer than two lie inside it, or where a pair was dropped for want of memory. The window is the interval the processor time is of. The grain bounds neither of its ends: the first kept reading inside can lie more than a grain behind `begin_us`, and the last more than a grain ahead of `end_us`, so the window can lie short of the span by more than the grain.
+    pub(super) fn between(&self, begin_us: u64, end_us: u64) -> Option<Windowed> {
         if self.short {
             return None;
         }
         let inside = |(at, _): &&(u64, u64)| (begin_us..=end_us).contains(at);
         let first = self.kept.iter().find(inside)?;
         let last = self.kept.iter().rev().find(inside)?;
-        (first.0 < last.0).then(|| last.1.saturating_sub(first.1))
+        (first.0 < last.0).then(|| Windowed {
+            cpu_us: last.1.saturating_sub(first.1),
+            window_us: last.0 - first.0,
+        })
     }
 }
 
-/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the rows the span sampled, which are the requests it completed, and its microseconds. `None` where the samples hold no closed saturation span.
+/// The operation and the outcome of one row of a samples text, by the cell's own words for each; `None` for a line whose fourth and seventh fields are no such words.
+fn row_of(line: &str) -> Option<(Op, Outcome)> {
+    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    fn quoted(field: &str) -> Option<&str> {
+        field.strip_prefix('"')?.strip_suffix('"')
+    }
+    let mut fields = line.strip_prefix('[')?.strip_suffix(']')?.split(',');
+    let (op, outcome) = (quoted(fields.nth(3)?)?, quoted(fields.nth(2)?)?);
+    let op = [Op::Get, Op::Fill, Op::Invalidate]
+        .into_iter()
+        .find(|known| known.word() == op)?;
+    let outcome = [Hit, Miss, Acked, Refused, Error]
+        .into_iter()
+        .find(|known| known.word() == outcome)?;
+    Some((op, outcome))
+}
+
+/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the count of the rows the span sampled, read from the rows between the span's opening line and its closing one, and its microseconds. A line there that names no operation and outcome of the cell's is a row of `completed` alone. `None` where the samples hold no closed saturation span.
 pub(super) fn saturated(
     samples: &Samples,
-    cpu_between: impl FnOnce(u64, u64) -> Option<u64>,
+    cpu_between: impl FnOnce(u64, u64) -> Option<Windowed>,
 ) -> Option<Saturated> {
     let span = samples.spanned("saturation")?;
     let (open, close) = (
         "{\"phase\":\"saturation\",\"begin_us\":",
         "{\"phase\":\"saturation\",\"end_us\":",
     );
-    let rows = (samples.text().lines())
+    let sampled = (samples.text().lines())
         .skip_while(|line| !line.starts_with(open))
         .skip(1)
         .take_while(|line| !line.starts_with(close));
+    let mut rows = Counted::default();
+    for line in sampled {
+        match row_of(line) {
+            Some((op, outcome)) => rows.row(op, outcome),
+            None => rows.completed += 1,
+        }
+    }
     Some(Saturated {
-        completed: rows.count() as u64,
+        rows,
         length_us: span.end_us.saturating_sub(span.begin_us),
-        cpu_us: cpu_between(span.begin_us, span.end_us),
+        cpu: cpu_between(span.begin_us, span.end_us),
         cpu_grain_us: CPU_GRAIN_US,
     })
 }
