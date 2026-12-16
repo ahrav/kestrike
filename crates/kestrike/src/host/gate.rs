@@ -8,6 +8,7 @@ use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Sto
 ///
 /// ```
 /// fn admitted(_: &kestrike::host::HostGate) {}
+/// assert_eq!(size_of::<kestrike::host::HostGate>(), 0);
 /// ```
 ///
 /// Outside the crate, each construction below fails to compile:
