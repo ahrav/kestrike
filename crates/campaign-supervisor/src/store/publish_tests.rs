@@ -2320,11 +2320,11 @@ fn a_held_directory_s_calls_act_on_a_link_at_a_name_and_leave_what_it_names() {
     let list = name("list");
     assert_eq!(
         (
-            held.trim(&list).map_err(code),
-            held.append(&list, b"ours\n").map_err(code)
+            held.trim(&list, 64).map_err(code),
+            held.list(&list).map(drop).map_err(code)
         ),
         (Err(Some(libc::ELOOP)), Err(Some(libc::ELOOP))),
-        "the trim and the append of a list whose name holds a link"
+        "the trim and the open of a list whose name holds a link"
     );
     let within = held
         .subdirectory(OsStr::new("sub"))
@@ -2450,9 +2450,10 @@ fn a_held_list_is_trimmed_and_appended_beneath_its_directory() {
     let case = Case::new();
     let held = super::HeldDir::open(&case.state).expect("the directory opens");
     let (list, path) = (name("list"), case.state.join("list"));
-    held.trim(&list).expect("the trim of a vacant name");
+    let append = |bytes: &[u8]| held.list(&list)?.append(bytes);
+    held.trim(&list, 64).expect("the trim of a vacant name");
     assert!(!path.exists(), "a trim makes no file");
-    let (appended, created) = scripted([], || held.append(&list, b"first\n"));
+    let (appended, created) = scripted([], || append(b"first\n"));
     appended
         .expect("the append returns")
         .expect("the append that creates the list");
@@ -2463,9 +2464,9 @@ fn a_held_list_is_trimmed_and_appended_beneath_its_directory() {
     let mut cut = fs::OpenOptions::new().append(true).open(&path);
     let written = cut.as_mut().map(|cut| cut.write_all(b"a cut rec"));
     assert!(matches!(written, Ok(Ok(()))), "premise: a partial record");
-    held.trim(&list).expect("the trim of a partial record");
+    held.trim(&list, 64).expect("the trim of a partial record");
     assert_eq!(fs::read(&path).ok().as_deref(), Some(b"first\n".as_slice()));
-    let (appended, joined) = scripted([], || held.append(&list, b"second\n"));
+    let (appended, joined) = scripted([], || append(b"second\n"));
     appended
         .expect("the append returns")
         .expect("the append to a list that holds a record");
@@ -2478,7 +2479,7 @@ fn a_held_list_is_trimmed_and_appended_beneath_its_directory() {
     );
     let synced = joined.iter().position(|step| *step == Step::Sync);
     let fault = (synced.expect("the file's sync"), Outcome::Errno(libc::EIO));
-    let (failed, _) = scripted([fault], || held.append(&list, b"third\n"));
+    let (failed, _) = scripted([fault], || append(b"third\n"));
     assert_eq!(
         failed.map(|failed| failed.map_err(|error| error.raw_os_error())),
         Some(Err(Some(libc::EIO))),

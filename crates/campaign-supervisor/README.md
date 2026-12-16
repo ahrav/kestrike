@@ -95,6 +95,13 @@ which is outside the scope.
 A sweep is the way to explore: it runs seeds for as long as you let it and
 writes nothing for a run that passes.
 
+Cargo reads the workspace root's `Cargo.lock`, the committed one in a clean
+checkout, and `--locked` fails where that file is missing or the manifests
+need a change to it. The remedy is the commit's tracked lock
+(`git restore --source=HEAD --staged --worktree Cargo.lock`, which discards
+an edit of the file in the index and in the working tree) or a change that
+updates it.
+
 ```sh
 cargo build --locked --release -p campaign-supervisor
 export PATH="$PWD/target/release:$PATH"
@@ -1223,6 +1230,8 @@ ROOT/fuzz.json        next run, the last run started and its build, control
                       counts, alarm, each key's count, failed merges in a row
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
+ROOT/corpus.intake/   corpus files intake took out for a comparison, and the
+                      copies of a failing input until the workers end
 ROOT/corpus.swap      from a merge's swap, a restore of corpus.old/, a
                       start's removals until they settle, or a start
                       that ended with exit 4 behind its reads: the
@@ -1235,8 +1244,9 @@ ROOT/runs/N/          seeds/, wK/, wK.stderr, merge/, merge.stderr, merge.txt,
 ```
 
 A run holds the root's directory open from its claim. Failure intake
-opens `failures/`, `corpus/`, `corpus.new/`, a run's directory and a
-worker's directory each by its name in the directory that holds it, and
+opens `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/`, a run's
+directory and a worker's directory each by its name in the directory
+that holds it, and
 reads, lists, writes and removes their entries through the directories it
 opened. A symlink at one of those names ends the run with exit 4 at the
 intake that opens it, with the worker's files kept and nothing read or
@@ -1492,9 +1502,20 @@ stop before or during the rerun, or a failure of another build's run).
 `revision`, `toolchain`, `cargo`, `environment`, `dirty` and `untracked`,
 and both argument lists; the record of a failure that another build's
 run left omits those six build fields. A repeat of a key raises its count in
-`fuzz.json` and adds no line. After intake, each corpus file with the
-failing input's bytes is removed, since it would end every worker that
-loads it. Triage a finding as
+`fuzz.json` and adds no line. A corpus file with the failing input's
+bytes would end every worker that loads it, so intake takes it out of
+the corpus. It opens the corpus once and moves each of its files of the
+input's length into a directory of its own making under
+`corpus.intake/`, where the file keeps its name, compares it there, and
+moves a file with other bytes back. A running worker can still hold a
+copy of the input open and write to it, so the copies stay in
+`corpus.intake/` until the run's workers have ended. The run then
+compares each again, removes one that still holds the failing input's
+bytes and moves one with other bytes back into the corpus it came from.
+A file that a killed run left in `corpus.intake/` goes back into
+`corpus/` under its name at the next intake that removes a failing
+input. Where `corpus/` holds a file of that name, that intake ends the
+run with exit 4 and names both files, and both stay. Triage a finding as
 [the simulation guide](../../docs/agents/simulation.md#triage-a-fuzz-finding)
 says.
 
@@ -1517,7 +1538,13 @@ it holds every finding and the missed control's `control/`.
 
 ## Run a supervised campaign
 
-Set up the paths once:
+Set up the paths once. As in the sweep's setup, Cargo reads the workspace
+root's `Cargo.lock`, the committed one in a clean checkout, and `--locked`
+fails where that file is missing or the manifests need a change to it; the
+remedy is the commit's tracked lock
+(`git restore --source=HEAD --staged --worktree Cargo.lock`, which discards
+an edit of the file in the index and in the working tree) or a change that
+updates it.
 
 ```sh
 cargo build --locked --release -p campaign-supervisor -p campaign-monitor
@@ -1531,10 +1558,13 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    the worker binary, toolchain, lockfile and revision. The build pins the
    `Cargo.lock` that stands at the workspace root and resolves none of its
    own: where that path holds no file, or a link whose target is absent, it
-   names the path and exits 3, and the remedy is to restore the tracked
+   names the path, cut to its first 256 characters and `...` where it is
+   longer, and exits 3, and the remedy is to restore the tracked
    `Cargo.lock` where the tree's commit tracks it, as commits from
    `c60699f84` on do, or otherwise to put in place the lockfile of the build
-   this archive is compared with.
+   this archive is compared with. A nonzero Cargo exit returns
+   `Error::Build`, exit 3, unless the closing signal check ends the build
+   first.
 
    ```sh
    campaign sim archive --output "$ARCHIVE"

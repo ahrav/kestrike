@@ -57,7 +57,6 @@ impl From<&Metadata> for Identity {
 pub struct Opened {
     pub(super) file: File,
     identity: Identity,
-    mode: u32,
 }
 
 impl Opened {
@@ -73,12 +72,7 @@ impl Opened {
             return Err(Unreadable::NotRegular);
         }
         let identity = Identity::from(&status);
-        let mode = status.mode() & 0o7777;
-        Ok(Self {
-            file,
-            identity,
-            mode,
-        })
+        Ok(Self { file, identity })
     }
 
     /// The identity the file had when it was opened.
@@ -90,11 +84,6 @@ impl Opened {
         self.identity.size
     }
 
-    /// The file's permission bits when it was opened.
-    pub fn mode(&self) -> u32 {
-        self.mode
-    }
-
     /// Fills `buffer` with the file's bytes from `offset`.
     ///
     /// # Errors
@@ -104,14 +93,37 @@ impl Opened {
         step::call(Step::Read, || self.file.read_exact_at(buffer, offset))
     }
 
+    /// Takes the file's shared `flock`, which the guard holds until it
+    /// drops, and tries again for at most `wait` while another open holds
+    /// the exclusive one, as a [`super::ListFile`] does from its open to
+    /// its drop. Bytes read under the guard therefore hold no record of
+    /// an append that its sync can still fail and its rollback remove.
+    ///
+    /// # Errors
+    ///
+    /// `ResourceBusy` when the exclusive lock outlasts `wait`; any other
+    /// failed lock call.
+    pub fn shared(&self, wait: std::time::Duration) -> io::Result<Shared<'_>> {
+        super::unbusied(wait, || match self.file.try_lock_shared() {
+            Ok(()) => Ok(Shared(&self.file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(io::ErrorKind::ResourceBusy.into()),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        })
+    }
+
+    pub(crate) fn unwritten(&self) -> io::Result<bool> {
+        let status = step::call(Step::Stat, || self.file.metadata())?;
+        let modified = (status.mtime(), status.mtime_nsec());
+        Ok(status.size() == self.identity.size && modified == self.identity.modified)
+    }
+
     /// The file's permission bits now, read from its descriptor.
     ///
     /// # Errors
     ///
     /// Returns the OS error if the status query fails.
     pub fn current_mode(&self) -> io::Result<u32> {
-        let status = step::call(Step::Stat, || self.file.metadata())?;
-        Ok(status.mode() & 0o7777)
+        mode_of(&self.file)
     }
 
     /// Pins the file for starts, with its descriptor numbered above
@@ -134,6 +146,18 @@ impl Opened {
 impl io::Read for Opened {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         step::call(Step::Read, || self.file.read(buffer))
+    }
+}
+
+/// The shared `flock` [`Opened::shared`] took. Its drop unlocks the file
+/// for every copy of the descriptor, so the lock ends with the guard
+/// while a forked child still holds a copy.
+#[derive(Debug)]
+pub struct Shared<'a>(&'a File);
+
+impl Drop for Shared<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -166,7 +190,11 @@ impl Pinned {
     /// `current_mode` reports the pinned file's permission bits even after
     /// another file replaces it at its original path.
     pub(crate) fn current_mode(&self) -> io::Result<u32> {
-        let status = step::call(Step::Stat, || self.file.metadata())?;
-        Ok(status.mode() & 0o7777)
+        mode_of(&self.file)
     }
+}
+
+fn mode_of(file: &File) -> io::Result<u32> {
+    let status = step::call(Step::Stat, || file.metadata())?;
+    Ok(status.mode() & 0o7777)
 }
