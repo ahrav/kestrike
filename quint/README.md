@@ -2236,9 +2236,10 @@ entries the scans emitted joined by the replay with the side list `complete`
 took, and the host's own join of a cut lies outside the replay. At the three
 `crash` and three `load` steps no storage stands: the replay compares the
 decoded checkpoint, and at `load` the guard's verdict and the entries it
-admits. A mismatch names the trace, the state's index and the component. A
-model entry's insertion step stands, in every set that holds the entry,
-against the step word its publication gave its slot, zero ahead of one. A
+admits. A mismatch names the trace, the state's index and the component.
+Wherever the replay compares an entry by value, its insertion step stands
+against the slot word read just after publication for that model id, or
+against zero where no word is recorded. A
 resident slot's tables must hold the entry its reservation took. A value
 outside the model's own domains agrees with nothing: an entry of the live,
 bound and retiring sets whose slot is none of the three or which a second of

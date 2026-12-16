@@ -28,9 +28,10 @@
 //! # What is compared
 //!
 //! A model unit stands for the extent its `bind` reserved, and a model entry for the checkpoint entry of its
-//! reservation, which names the slot, the key, the incarnation its reservation took and that extent; the entry's
-//! insertion step stands for the step word its publication gave the slot, zero ahead of one, in every set that
-//! holds the entry. While the storage stands, at the initial state and after each of the 37 steps that are
+//! reservation, which names the slot, the key, the incarnation its reservation took and that extent; wherever
+//! the replay compares an entry by value, its insertion step stands against the slot word read just after
+//! publication for that model id, or against zero where no word is recorded. While the storage stands, at the
+//! initial state and after each of the 37 steps that are
 //! neither a `crash` nor a `load`, each state is compared on: the live, bound and retiring entries by slot, as
 //! the slot's state, incarnation and step word, and for a resident slot as the entry its tables hold, which is
 //! its reservation's; the free units, as the allocator's free set through the unit map and its total;
