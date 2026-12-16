@@ -124,6 +124,9 @@ thread_local! {
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
     /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
+    /// For the gated owner's last incarnation on this thread, `PARKED` pairs the park's exit (`None` if the
+    /// incarnation ran no park) with the status in the link's cell when the incarnation returned.
+    pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -1590,6 +1593,7 @@ where
     });
     let incarnation::Ending {
         exit,
+        left,
         open: outcome,
         fallback,
         unpublished,
@@ -1601,6 +1605,7 @@ where
         Incarnated::Waits { .. } => return Err(clocked(Ending::clean("Recovery::Waits"))),
         Incarnated::Ended(ending) => ending,
     };
+    PARKED.set(Some((left, link.status.take())));
     let released = match released {
         incarnation::Stopped::Custody(released) => released,
         incarnation::Stopped::Nothing(_) => Ok(()),

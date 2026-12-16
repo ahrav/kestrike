@@ -1252,6 +1252,44 @@ fn an_unproven_stop_the_rig_reports_or_a_refused_start_marks_reads_unproven() {
 }
 
 #[test]
+fn a_driver_start_that_failed_unproven_behind_the_bump_runs_no_park_and_publishes_no_parked_status()
+{
+    use crate::failover::report::Phase;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    rig.driver_refused = Some(Refused {
+        unproven: true,
+        ..Refused::new("driver-start")
+    });
+    assert_eq!(super::owner::PARKED.take(), None, "premise");
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        shard_record(&setup).attempts,
+        1,
+        "premise: the start failed behind the fresh sequence's bump"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (
+            Opened::Refused,
+            "driver-start",
+            &Stopped::Unproven("driver-start".to_owned())
+        ),
+        "{tenured:?}"
+    );
+    let (left, last) = super::owner::PARKED
+        .take()
+        .expect("an incarnation that ended");
+    assert_eq!(
+        (left, last.map(|status| status.phase)),
+        (None, Some(Phase::Starting)),
+        "no park ran behind the unproven stop, and the link's cell holds the Starting status"
+    );
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
+#[test]
 fn limits_below_the_deadline_floor_are_refused_bounds_ahead_of_every_store_write() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
