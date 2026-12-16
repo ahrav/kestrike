@@ -1897,7 +1897,10 @@ struct RouteWords<'r> {
     /// and read as an attribute of the route, its device, table, metric and
     /// source among them.
     annotated: bool,
-    /// The preferred source address, `src`.
+    /// The route's own preferred source address, `src`, which `ip` prints
+    /// ahead of a multipath route's next hops. A `src` behind a `nexthop`
+    /// word is the source a tunnel block of that next hop names, and is no
+    /// source of the route.
     source: Option<&'r str>,
     /// Whether the route goes through a nexthop object, `nhid N`, and the
     /// device a listing that is not by device names with `dev`.
@@ -2102,7 +2105,10 @@ impl<'r> RouteWords<'r> {
                     if strict && source.parse::<Ipv4Addr>().is_err() {
                         return None;
                     }
-                    route.source = Some(source);
+                    // Behind a `nexthop` the word is a tunnel block's, inside that next hop.
+                    if !multipath {
+                        route.source = Some(source);
+                    }
                 }
                 "metric" => {
                     let metric = *words.next()?;

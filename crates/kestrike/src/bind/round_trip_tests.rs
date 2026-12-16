@@ -1488,6 +1488,27 @@ fn a_route_with_a_program_s_annotation_is_read_by_none_of_its_attributes() {
     assert_eq!(admitted.map(bound), [true; 3], "{admitted:#?}");
 }
 
+/// A multipath route's own `src` prints ahead of its next hops, and a
+/// tunnel block inside a next hop names a source of its own. The route's
+/// preferred source is its own `src` alone. The kernel removes a
+/// main-table route of other devices with the address its own `src` names,
+/// so such a route refuses the bind whatever source a next hop's block
+/// names; a route whose only `src` is a next hop's block's stays when the
+/// ENI leaves, and admits the bind though that source is the ENI's address.
+#[test]
+fn a_tunnel_s_source_inside_a_next_hop_is_not_the_route_s_preferred_source() {
+    let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 metric 5 \n");
+    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let own = "10.50.0.0/16 src 10.0.1.5 \\\tnexthop encap ip id 5 src 10.1.1.5 dst 192.0.2.1 ttl 0 tos 0 via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
+    let block = "10.50.0.0/16 \\\tnexthop encap ip id 5 src 10.0.1.5 dst 192.0.2.1 ttl 0 tos 0 via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
+    assert_eq!(
+        [bound(own), bound(block)],
+        [false, true],
+        "(the route's own source is the ENI's address beside a next hop's block that names another, a \
+         next hop's block alone names the ENI's address)"
+    );
+}
+
 /// A route through a gateway binds only when release replays a route to the
 /// gateway first. The kernel takes a gateway that is one of the device's
 /// addresses, or that a unicast route of the device with no type of service
