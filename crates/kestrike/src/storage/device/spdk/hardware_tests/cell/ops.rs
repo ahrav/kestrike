@@ -162,18 +162,22 @@ impl Pattern {
         }
     }
 
-    pub(crate) fn matches(&mut self, mut bytes: &[u8]) -> bool {
-        let mut equal = true;
-        while !bytes.is_empty() {
-            if self.used == self.word.len() {
-                self.word = self.stream.next_u64().to_le_bytes();
-                self.used = 0;
-            }
-            let take = (self.word.len() - self.used).min(bytes.len());
-            let (head, rest) = bytes.split_at(take);
-            equal &= head == &self.word[self.used..self.used + take];
-            self.used += take;
-            bytes = rest;
+    /// Whether `bytes` equal the pattern's next `bytes.len()` bytes. A call consumes those pattern bytes whether or not they match, so successive calls compare successive pieces of one object.
+    pub(crate) fn matches(&mut self, bytes: &[u8]) -> bool {
+        let take = (self.word.len() - self.used).min(bytes.len());
+        let (head, rest) = bytes.split_at(take);
+        let mut equal = head == &self.word[self.used..self.used + take];
+        self.used += take;
+        let (words, tail) = rest.as_chunks::<8>();
+        let mut different = 0;
+        for word in words {
+            different |= u64::from_le_bytes(*word) ^ self.stream.next_u64();
+        }
+        equal &= different == 0;
+        if !tail.is_empty() {
+            self.word = self.stream.next_u64().to_le_bytes();
+            self.used = tail.len();
+            equal &= tail == &self.word[..self.used];
         }
         equal
     }

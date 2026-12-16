@@ -1197,21 +1197,23 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
-/// `Pattern::matches` accepts the bytes of `content` in pieces of any size, across word boundaries, and rejects a piece with one changed byte.
+/// `Pattern::matches` accepts the bytes of `content` in pieces of any size, across word boundaries. With one byte changed, at each offset in turn, it refuses the piece that holds the changed byte and accepts every other piece, the pieces behind the refused one included.
 #[test]
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     let bytes = content(6, 3, 1, 61);
-    for size in [1, 3, 7, 8, 9, 13, 61] {
+    for size in [1, 3, 7, 8, 9, 13, 16, 24, 61] {
         let mut pattern = Pattern::new(6, 3, 1);
         let pieces = bytes.chunks(size);
         assert!(pieces.fold(true, |all, piece| all & pattern.matches(piece)));
-        for at in [0, 8, 37, 60] {
+        for at in 0..bytes.len() {
             let mut changed = bytes.clone();
             changed[at] ^= 1;
             let mut pattern = Pattern::new(6, 3, 1);
-            let pieces = changed.chunks(size);
-            let equal = pieces.fold(true, |all, piece| all & pattern.matches(piece));
-            assert!(!equal, "{size} {at}");
+            let pieces = changed.chunks(size).enumerate();
+            let refused: Vec<usize> = pieces
+                .filter_map(|(piece, bytes)| (!pattern.matches(bytes)).then_some(piece))
+                .collect();
+            assert_eq!(refused, [at / size], "{size} {at}");
         }
     }
     assert!(!Pattern::new(6, 3, 2).matches(&bytes));
