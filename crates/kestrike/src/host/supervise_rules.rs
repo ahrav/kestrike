@@ -3,11 +3,13 @@
 //! events a caller sent and the outputs it was given, and nothing of a core's state, so it judges any stepper of
 //! the protocol: the core in its cases, a planted core in their controls, and the core under the model checker.
 //! The cases plant a core that breaks each rule and the judge names that rule, which is what a pass of the core
-//! under the same judge rests on.
+//! under the same judge rests on. The judge reads a child as running from its start to the end that names its
+//! incarnation, so a stepper that takes an end of another incarnation for the running child's breaks rule 4 where
+//! it answers that end with a publish try, and rule 1 at the start behind it.
 //!
 //! What the judge leaves to the cases that state exact outputs: that a tick at or past a backoff's end starts the
-//! next incarnation, which backoff between the first value and the cap a streak asks for, and the label a start
-//! carries.
+//! next incarnation, which backoff between the first value and the cap a streak asks for, the label a start
+//! carries, and that the exit behind a forwarded stop request answers the end that names that child.
 
 use super::link::{ENDINGS, Incarnation};
 use super::supervise::{Event, Output, Policy};
@@ -27,7 +29,7 @@ pub(super) const LABELS: [Option<Ended>; ENDINGS.len() + 1] = {
     labels
 };
 
-/// Rule 1: no start while an incarnation runs.
+/// Rule 1: no start while an incarnation runs, from its start to the end that names it.
 pub(super) const ONE_AT_A_TIME: &str = "one incarnation of a volume at a time";
 /// Rule 2: a start's incarnation is `Incarnation::next` of the last start's and the tick's time.
 pub(super) const INCREASE: &str = "incarnations increase";
@@ -58,7 +60,7 @@ pub(super) struct Judge {
     tries: u32,
     /// The incarnation of the last start, and before any the one the core was built with.
     last: Option<Incarnation>,
-    /// Whether a started incarnation has not ended.
+    /// Whether the last started incarnation has had no end that names it.
     running: bool,
     /// The time of the tick the last start answered.
     started_us: u64,
@@ -102,14 +104,16 @@ impl Judge {
     ) -> Result<(), &'static str> {
         // An end of the running child and an answer to the pending try each owe the run its next step toward
         // the backoff: a publish try or the wake. A publish try may answer that end where it names an unpublished
-        // status of the ended incarnation, and a refused try, and neither once a stop was requested.
+        // status of the ended incarnation, and a refused try, and neither once a stop was requested. An end that
+        // names another incarnation than the running child's is no end of that child.
         let (mut owed, mut tryable) = (false, false);
         match event {
             Event::End {
+                incarnation,
                 now_us,
                 unpublished,
                 ..
-            } if self.running => {
+            } if self.running && Some(incarnation) == self.last => {
                 self.running = false;
                 self.ended_us = Some(now_us.max(self.started_us));
                 self.tried = 0;

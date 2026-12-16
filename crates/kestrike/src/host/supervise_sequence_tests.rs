@@ -88,11 +88,15 @@ impl Model {
                 None
             }
             Event::End {
+                incarnation: ended,
                 now_us,
                 label,
                 unpublished,
             } => {
-                let (incarnation, started_us, served) = self.child.take()?;
+                // An end that names another incarnation than the child's is not that child's.
+                let (incarnation, started_us, served) =
+                    self.child.filter(|child| child.0 == ended)?;
+                self.child = None;
                 if self.stop == Stop::Forwarded {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
@@ -157,23 +161,28 @@ impl Model {
         }
     }
 
-    /// The state a core that agrees with the model stands in.
+    /// The state a core that agrees with the model stands in. A stop request stands forwarded only while the
+    /// child it was forwarded to runs, since that child's end exits.
     fn state(&self) -> State {
         match (self.stop, self.child, self.handing, self.due) {
             (Stop::Done, ..) => State::Stopped,
-            (Stop::Forwarded, ..) => State::Stopping,
+            (Stop::Forwarded, Some((incarnation, ..)), ..) => State::Stopping { incarnation },
             (Stop::Unasked, Some((incarnation, started_us, served)), ..) => State::Running {
                 incarnation,
                 started_us,
                 served,
             },
-            (Stop::Unasked, None, Some((incarnation, tried)), due) => State::HandingOver {
-                incarnation,
-                tries_left: self.terms.tries - tried,
-                until_us: due.flatten(),
-            },
-            (Stop::Unasked, None, None, Some(until_us)) => State::Backoff { until_us },
-            (Stop::Unasked, None, None, None) => State::Idle,
+            (Stop::Unasked | Stop::Forwarded, None, Some((incarnation, tried)), due) => {
+                State::HandingOver {
+                    incarnation,
+                    tries_left: self.terms.tries - tried,
+                    until_us: due.flatten(),
+                }
+            }
+            (Stop::Unasked | Stop::Forwarded, None, None, Some(until_us)) => {
+                State::Backoff { until_us }
+            }
+            (Stop::Unasked | Stop::Forwarded, None, None, None) => State::Idle,
         }
     }
 
@@ -206,8 +215,9 @@ impl Model {
             },
             22..30 => {
                 let label = LABELS[rng.below(LABELS.len() as u64) as usize];
+                let of = named(rng, running).get();
                 let unpublished = (rng.below(2) == 0).then(|| named(rng, running).get());
-                end(*now_us, label, unpublished)
+                end(of, *now_us, label, unpublished)
             }
             30..39 => published(named(rng, pending).get(), rng.below(3) == 0),
             _ => Event::Stop,
@@ -225,6 +235,39 @@ fn named(rng: &mut SplitMix64, live: Option<Incarnation>) -> Incarnation {
 
 /// The text of a run whose core departs from the model with no rule broken.
 const MODEL: &str = "the core agrees with its reference model";
+
+/// A core, sound or planted, under the judge and beside the reference model.
+struct Modelled {
+    subject: Subject,
+    judge: Judge,
+    model: Model,
+}
+
+impl Modelled {
+    /// A run from an idle core built behind `last`.
+    fn new(plant: Option<Plant>, last: Option<Incarnation>) -> Self {
+        let core = Core::new(policy(), last);
+        Self {
+            subject: Subject { core, plant },
+            judge: Judge::new(&policy(), last),
+            model: Model::new(last),
+        }
+    }
+
+    /// Steps the core, judges the step and compares the core's output and state with the model's.
+    ///
+    /// # Errors
+    ///
+    /// The rule the step breaks, or [`MODEL`] for a step the judge passes and the model answers otherwise.
+    fn step(&mut self, event: Event) -> Result<Option<Output>, &'static str> {
+        let output = self.subject.step(event);
+        self.judge.judge(event, output)?;
+        if output != self.model.step(event) || !self.model.agrees(&self.subject.core) {
+            return Err(MODEL);
+        }
+        Ok(output)
+    }
+}
 
 /// What the runs of one call reached: each pair of state and event a step met, and the counts of the steps
 /// the rules turn on.
@@ -249,24 +292,15 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
         let mut rng = SplitMix64::new(seed);
         // Odd seeds build the core behind a last incarnation, at or ahead of the clock's first readings.
         let last = (seed % 2 == 1).then(|| inc(1 + rng.below(10 * S)));
-        let core = Core::new(policy(), last);
-        let mut subject = Subject { core, plant };
-        let mut judge = Judge::new(&policy(), last);
-        let mut model = Model::new(last);
+        let mut run = Modelled::new(plant, last);
         let mut now_us = rng.below(3 * S);
         for at in 0..1 + rng.below(EVENTS_MAX) {
-            let event = model.draw(&mut rng, &mut now_us);
-            let before = subject.core.state;
+            let event = run.model.draw(&mut rng, &mut now_us);
+            let before = run.subject.core.state;
             reached.pairs[before.row()][event.column()] = true;
-            let output = subject.step(event);
-            judge
-                .judge(event, output)
-                .map_err(|rule| (rule, seed, at))?;
-            if output != model.step(event) || !model.agrees(&subject.core) {
-                return Err((MODEL, seed, at));
-            }
+            let output = run.step(event).map_err(|rule| (rule, seed, at))?;
             let closed = matches!(before, State::HandingOver { .. })
-                && matches!(subject.core.state, State::Backoff { .. });
+                && matches!(run.subject.core.state, State::Backoff { .. });
             let accepted = matches!(event, Event::Published { accepted: true, .. });
             reached.published += u32::from(closed && accepted);
             reached.abandoned += u32::from(closed && !accepted);
@@ -313,7 +347,7 @@ fn no_tick_starts_an_incarnation_while_one_runs_or_its_hand_over_is_pending() {
         assert_eq!(run.step(tick(now_us)), Ok(None), "running at {now_us}");
     }
     assert_eq!(
-        run.step(end(5 * S, held, Some(3 * S))),
+        run.step(end(3 * S, 5 * S, held, Some(3 * S))),
         Ok(Some(Output::Publish {
             incarnation: inc(3 * S)
         }))
@@ -341,6 +375,67 @@ fn control_a_core_that_starts_beside_a_running_incarnation_fails_one_at_a_time()
     assert_eq!(judged(None, None, &script), Ok(()));
 }
 
+/// Rule 1 over a late end: the end of the first incarnation, sent again while the second runs, changes nothing,
+/// with a final status and without one. The second incarnation runs on: no tick starts another beside it, its
+/// `Serving` status is noted, and its own end starts the backoff of an incarnation that served. Behind a
+/// forwarded stop request the first incarnation's end exits nothing, and the second's own end exits. The judge
+/// passes every step and the reference model agrees after each.
+#[test]
+fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_running() {
+    let fault = Some(Ended::Fault);
+    let second = State::Running {
+        incarnation: inc(5 * S),
+        started_us: 5 * S,
+        served: false,
+    };
+    for stops in [false, true] {
+        let mut run = Modelled::new(None, None);
+        assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+        assert_eq!(run.step(end(3 * S, 4 * S, fault, None)), Ok(wake(5 * S)));
+        assert_eq!(run.step(tick(5 * S)), Ok(start(5 * S, fault)));
+        assert_eq!(run.step(end(3 * S, 6 * S, fault, None)), Ok(None));
+        assert_eq!(run.step(end(3 * S, 6 * S, None, Some(3 * S))), Ok(None));
+        assert_eq!(run.subject.core.state, second);
+        assert_eq!(run.step(tick(900 * S)), Ok(None));
+        if stops {
+            assert_eq!(run.step(Event::Stop), Ok(Some(Output::Forward)));
+            assert_eq!(run.step(end(3 * S, 901 * S, fault, None)), Ok(None));
+            let own = end(5 * S, 902 * S, Some(Ended::Stopped), None);
+            assert_eq!(run.step(own), Ok(Some(Output::Exit)));
+            continue;
+        }
+        let serving = Event::Status {
+            incarnation: inc(5 * S),
+            phase: Phase::Serving,
+        };
+        assert_eq!(run.step(serving), Ok(None));
+        assert_eq!(
+            run.step(end(5 * S, 901 * S, fault, None)),
+            Ok(wake(902 * S))
+        );
+        assert_eq!(run.step(tick(902 * S)), Ok(start(902 * S, fault)));
+    }
+}
+
+/// Control of the reference model's rule for an end: the planted core `AnyEnd` takes the first incarnation's
+/// end, sent again while the second runs, for the second's. The judge passes that step, whose wake breaks no
+/// rule by itself, and the model, which drops the end, refuses it. Over the generated runs the judge refuses
+/// that core first, at an end that names another incarnation beside the running child's unpublished status,
+/// which that core answers with a publish try.
+#[test]
+fn control_a_core_that_takes_an_end_sent_again_fails_the_reference_model() {
+    let fault = Some(Ended::Fault);
+    let mut run = Modelled::new(Some(Plant::AnyEnd), None);
+    assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+    assert_eq!(run.step(end(3 * S, 4 * S, fault, None)), Ok(wake(5 * S)));
+    assert_eq!(run.step(tick(5 * S)), Ok(start(5 * S, fault)));
+    assert_eq!(
+        run.step(end(3 * S, 6 * S, fault, None)),
+        Err("the core agrees with its reference model")
+    );
+    assert_eq!(broken(Plant::AnyEnd), Err("hand-over precedes Starting"));
+}
+
 /// Rule 2: each start carries the clock's reading where that is ahead of the last incarnation and the number
 /// after the last incarnation where it is not, from a core with no last incarnation and from one built behind
 /// incarnation 50 s, so the incarnations of a run increase.
@@ -359,11 +454,11 @@ fn each_start_carries_the_next_incarnation_of_the_last_one_and_the_tick() {
         let mut run = Run::new(None, last);
         let [first, second, third, fourth] = incarnations;
         assert_eq!(run.step(tick(3 * S)), Ok(start(first, None)));
-        assert_eq!(run.step(end(4 * S, fault, None)), Ok(wake(5 * S)));
+        assert_eq!(run.step(end(first, 4 * S, fault, None)), Ok(wake(5 * S)));
         assert_eq!(run.step(tick(5 * S)), Ok(start(second, fault)));
-        assert_eq!(run.step(end(5 * S, fault, None)), Ok(wake(7 * S)));
+        assert_eq!(run.step(end(second, 5 * S, fault, None)), Ok(wake(7 * S)));
         assert_eq!(run.step(tick(7 * S)), Ok(start(third, fault)));
-        assert_eq!(run.step(end(8 * S, fault, None)), Ok(wake(12 * S)));
+        assert_eq!(run.step(end(third, 8 * S, fault, None)), Ok(wake(12 * S)));
         assert_eq!(run.step(tick(60 * S)), Ok(start(fourth, fault)));
         assert!(incarnations.is_sorted_by(|a, b| a < b));
     }
@@ -374,7 +469,7 @@ fn each_start_carries_the_next_incarnation_of_the_last_one_and_the_tick() {
 #[test]
 fn control_a_core_that_returns_the_last_incarnation_fails_incarnations_increase() {
     assert_eq!(broken(Plant::SameIncarnation), Err("incarnations increase"));
-    let script = [tick(3 * S), end(4 * S, None, None), tick(5 * S)];
+    let script = [tick(3 * S), end(3 * S, 4 * S, None, None), tick(5 * S)];
     assert_eq!(
         judged(Some(Plant::SameIncarnation), None, &script),
         Err("incarnations increase")
@@ -395,7 +490,7 @@ fn a_hand_over_makes_at_most_the_policy_s_tries_and_ends_before_the_next_start()
     for accepts in [Some(1), Some(2), Some(3), None] {
         let mut run = Run::new(None, None);
         assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
-        assert_eq!(run.step(end(5 * S, held, Some(3 * S))), Ok(publish));
+        assert_eq!(run.step(end(3 * S, 5 * S, held, Some(3 * S))), Ok(publish));
         for attempt in 1..=3 {
             let at = format!("try {attempt} of {accepts:?}");
             assert_eq!(run.step(tick(900 * S)), Ok(None), "{at}");
@@ -422,7 +517,11 @@ fn control_a_core_that_starts_with_a_hand_over_pending_fails_hand_over_precedes_
         Err("hand-over precedes Starting")
     );
     let held = Some(Ended::Held);
-    let pending = [tick(3 * S), end(5 * S, held, Some(3 * S)), tick(900 * S)];
+    let pending = [
+        tick(3 * S),
+        end(3 * S, 5 * S, held, Some(3 * S)),
+        tick(900 * S),
+    ];
     assert_eq!(
         judged(Some(Plant::OverHandOver), None, &pending),
         Err("hand-over precedes Starting")
@@ -438,7 +537,7 @@ fn control_a_core_that_never_abandons_a_hand_over_fails_publish_tries_are_bounde
     assert_eq!(broken(Plant::Unbounded), Err("publish tries are bounded"));
     let refused = [
         tick(3 * S),
-        end(5 * S, Some(Ended::Held), Some(3 * S)),
+        end(3 * S, 5 * S, Some(Ended::Held), Some(3 * S)),
         published(3 * S, false),
         published(3 * S, false),
         published(3 * S, false),

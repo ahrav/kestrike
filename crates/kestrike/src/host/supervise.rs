@@ -12,11 +12,13 @@
 //!   zero ticks again until a start answers.
 //! - [`Event::Status`] for each status its child publishes, every one of them ahead of that child's end.
 //! - One end for each [`Output::Start`], once that child has ended, given to the core through
-//!   [`Unpublished::end`] with the clock's reading the caller takes once it has read that end. The end does not
-//!   say which child ended, so the core takes it for the running child's: a caller reads each end from that
-//!   child's own descriptor and sends it once. A start the caller could not carry out is answered with an end at
-//!   that time, under the label that start carried and with no status, so the volume's last exit label stands
-//!   for the start behind it.
+//!   [`Unpublished::end`] with the incarnation that start carried and the clock's reading the caller takes once
+//!   it has read that end. The core takes an end only where it names the child its state holds: an end that
+//!   names another incarnation, the end of an earlier child sent again behind the next start among them,
+//!   changes nothing. That the child an end names has ended is the caller's word: a caller reads each end from
+//!   that child's own descriptor. A start the caller could not carry out is answered with the end of that
+//!   start's incarnation at that time, under the label that start carried and with no status, so the volume's
+//!   last exit label stands for the start behind it.
 //! - [`Event::Published`] with the cell's answer to each [`Output::Publish`], once and ahead of any event but a
 //!   stop request. An answer names its hand-over by the incarnation and not the try within it, so a second answer
 //!   to one try is read as the answer to the next. The keeper hands a status out for every publish of the core it
@@ -28,9 +30,9 @@
 //!
 //! The core reads two fields of a status, its incarnation and its phase, and holds no status. [`Unpublished`] is
 //! where a caller holds one: it gives each end to the core, keeps the final status the ended child returned
-//! unpublished where the core takes that end as in place, and hands the status out for an [`Output::Publish`] that
-//! names the same incarnation and for no other. Every value of the protocol is then a few words that a step
-//! copies: the core allocates nothing.
+//! unpublished where the end names the child the core's state holds, and hands the status out for an
+//! [`Output::Publish`] that names the same incarnation and for no other. Every value of the protocol is then a
+//! few words that a step copies: the core allocates nothing.
 //!
 //! Invariants:
 //!
@@ -54,11 +56,12 @@
 //!   exits at that child's end, with no publish try of the final status that child returned, or exits at once
 //!   when no child runs, abandoning a pending hand-over. The caller that takes the exit ends the holder of the
 //!   volume's status cell, so no status waits for a reader.
-//! - EVERY-END-RESTARTS: every end of a child starts a backoff, whatever its exit label: a stop the child took by
-//!   itself, a held end, a fault and a death by signal alike. Only a stop request ends the core.
-//! - STALE-DROPPED: a status of an incarnation other than the running one changes nothing, an unpublished final
-//!   status of another incarnation is not handed over, and an answer to a publish try that is not pending is
-//!   ignored. The incarnation is the token that tells a late event.
+//! - EVERY-END-RESTARTS: the end of the running child starts a backoff, whatever its exit label: a stop the
+//!   child took by itself, a held end, a fault and a death by signal alike. Only a stop request ends the core.
+//! - STALE-DROPPED: a status of an incarnation other than the running one changes nothing, and neither does an
+//!   end that names another incarnation than the child the state holds, running or stopping; an unpublished
+//!   final status of another incarnation than the ended one is not handed over, and an answer to a publish try
+//!   that is not pending is ignored. The incarnation is the token that tells a late event.
 //! - GRACE-SUM: a [`Policy`] exists only for terms whose run-behind bound, cap and start bound sum to at most
 //!   [`RESTART_GRACE_US`], or beside a [`Wait`] that names the wait past the grace and its effect (HOST-HEALTH of
 //!   [`super::agent`]). The sum bounds the time from an ended incarnation's last status to its successor's first
@@ -229,13 +232,22 @@ pub enum State {
         /// the clock ends.
         until_us: Option<u64>,
     },
-    /// A stop was requested while an incarnation runs, and was forwarded to it.
-    Stopping,
+    /// A stop was requested while `incarnation` runs, and was forwarded to it.
+    Stopping { incarnation: Incarnation },
     /// The supervision is over.
     Stopped,
 }
 
 impl State {
+    /// The incarnation of the child the state holds: the running one, and the one a stop request was forwarded
+    /// to. An end is in place exactly where it names this incarnation.
+    const fn child(&self) -> Option<Incarnation> {
+        match *self {
+            Self::Running { incarnation, .. } | Self::Stopping { incarnation } => Some(incarnation),
+            Self::Idle | Self::HandingOver { .. } | Self::Backoff { .. } | Self::Stopped => None,
+        }
+    }
+
     /// The state's row of [`TABLE`].
     const fn row(&self) -> usize {
         match self {
@@ -243,7 +255,7 @@ impl State {
             Self::Running { .. } => RUNNING,
             Self::HandingOver { .. } => HANDING_OVER,
             Self::Backoff { .. } => BACKOFF,
-            Self::Stopping => STOPPING,
+            Self::Stopping { .. } => STOPPING,
             Self::Stopped => STOPPED,
         }
     }
@@ -259,9 +271,11 @@ pub enum Event {
         incarnation: Incarnation,
         phase: Phase,
     },
-    /// The child ended, and the caller's clock read `now_us` once it had read that end; [`Unpublished::end`]
-    /// builds it.
+    /// The child started as `incarnation` ended, and the caller's clock read `now_us` once it had read that
+    /// end; [`Unpublished::end`] builds it.
     End {
+        /// The incarnation the ended child's [`Output::Start`] carried.
+        incarnation: Incarnation,
         now_us: u64,
         /// The label of the child's exit, and `None` for a death by signal. An end that answers a start the
         /// caller could not carry out carries the label that start carried.
@@ -327,8 +341,9 @@ pub enum Output {
 /// The final status the last ended child returned unpublished, kept for the core's caller. A caller gives each
 /// end of a child to its core through [`Unpublished::end`] and takes the status of each [`Output::Publish`] from
 /// [`Unpublished::status`], so the rule that a publish try carries the status of the incarnation its output
-/// names, and no other, has one body for every caller. One keeper serves one core, and so one volume: the end of
-/// another volume's child must not reach it, and nothing in the keeper refuses one.
+/// names, and no other, has one body for every caller. One keeper serves one core, and so one volume: it tells
+/// ends apart by their incarnation alone, as its core does, so the end of another volume's child must not reach
+/// it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Unpublished(Option<Box<Status>>);
 
@@ -338,25 +353,27 @@ impl Unpublished {
         Self(None)
     }
 
-    /// Gives `core` the end of its child at `now_us` under `label` and returns the core's answer. Where the end
-    /// is in place in the core's state, the keeper takes the final status the child returned unpublished, or
-    /// none, in place of the one it held. An end that is out of place changes nothing: the core keeps its state,
-    /// the keeper keeps the status it held, which a pending hand-over still publishes, and the status given with
-    /// that end is dropped.
+    /// Gives `core` the end, at `now_us` under `label`, of the child it started as `incarnation`, and returns
+    /// the core's answer. Where the end names the child the core's state holds, the keeper takes the final
+    /// status the child returned unpublished, or none, in place of the one it held. Any other end changes
+    /// nothing: the core keeps its state, the keeper keeps the status it held, which a pending hand-over still
+    /// publishes, and the status given with that end is dropped.
     #[must_use = "the output is the only word of what the caller is to do"]
     pub fn end(
         &mut self,
         core: &mut Core,
+        incarnation: Incarnation,
         now_us: u64,
         label: Option<Ended>,
         unpublished: Option<Box<Status>>,
     ) -> Option<Output> {
         let event = Event::End {
+            incarnation,
             now_us,
             label,
             unpublished: unpublished.as_deref().map(|status| status.incarnation),
         };
-        if core.takes(&event) {
+        if core.state.child() == Some(incarnation) {
             self.0 = unpublished;
         }
         core.step(event)
@@ -382,13 +399,14 @@ enum Arm {
     Start,
     /// A status while an incarnation runs: note a `Serving` status of that incarnation.
     Note,
-    /// The running child's end: open the hand-over of its final status, or the backoff.
+    /// The end of the child the state holds: the exit behind a forwarded stop request, and otherwise the
+    /// hand-over of its final status, or the backoff.
     End,
     /// The answer to a publish try: close the hand-over, or try again.
     Settle,
     /// A stop request while an incarnation runs: forward it.
     Forward,
-    /// The stop request's end: exit.
+    /// A stop request while no child runs: exit.
     Quit,
 }
 
@@ -421,26 +439,29 @@ const TABLE: [[Arm; EVENTS]; STATES] = {
         [Keep,  Note, End,  Keep,   Forward], // Running
         [Keep,  Keep, Keep, Settle, Quit],    // HandingOver
         [Start, Keep, Keep, Keep,   Quit],    // Backoff
-        [Keep,  Keep, Quit, Keep,   Keep],    // Stopping
+        [Keep,  Keep, End,  Keep,   Keep],    // Stopping
         [Keep,  Keep, Keep, Keep,   Keep],    // Stopped
     ]
 };
 
-// Each arm that reads a state's fields stands only in that state's row, and each that reads an event's fields
-// only in that event's column, so the branch an arm keeps for any other state or event is never taken. The
-// forwarded stop stands only where a child runs.
+// Each arm stands only in the column of the event it reads and in the rows of the states it acts in: a start
+// where no child runs and no hand-over is pending, an end where the state holds a child, a forwarded stop where
+// one runs, and the exit a stop request asks for where none does. So the branch an arm keeps for any other state
+// or event is never taken.
 const _: () = {
     let mut row = 0;
     while row < STATES {
         let mut column = 0;
         while column < EVENTS {
             assert!(match TABLE[row][column] {
-                Arm::Keep | Arm::Quit => true,
+                Arm::Keep => true,
                 Arm::Start => column == TICK && (row == IDLE || row == BACKOFF),
                 Arm::Note => column == STATUS && row == RUNNING,
-                Arm::End => column == END && row == RUNNING,
+                Arm::End => column == END && (row == RUNNING || row == STOPPING),
                 Arm::Settle => column == PUBLISHED && row == HANDING_OVER,
                 Arm::Forward => column == STOP && row == RUNNING,
+                Arm::Quit =>
+                    column == STOP && (row == IDLE || row == HANDING_OVER || row == BACKOFF),
             });
             column += 1;
         }
@@ -451,7 +472,8 @@ const _: () = {
 /// The supervision of one volume's owner incarnations: the state, and beside it the last incarnation the core
 /// assigned, the count of consecutive incarnations that ended without publishing `Serving`, and the exit label
 /// of the last end. One core serves one volume: it tells statuses and ends apart by their incarnation alone, so
-/// a status or an end of another volume's incarnation must not reach it, and nothing in the core refuses one.
+/// a status or an end of another volume's child must not reach it: one that names the incarnation of this
+/// volume's child is taken for that child's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Core {
     policy: Policy,
@@ -495,12 +517,6 @@ impl Core {
         self.ended
     }
 
-    /// Whether `event` is in place in the core's state: whether the transition table lists for the pair an arm
-    /// other than the one that keeps the state. A step of an event that is out of place changes nothing.
-    const fn takes(&self, event: &Event) -> bool {
-        !matches!(TABLE[self.state.row()][event.column()], Arm::Keep)
-    }
-
     /// Takes one event and returns what the caller does for it. The arm is the one the transition table lists
     /// for the state and the event (TABLE).
     #[must_use = "the output is the only word of what the caller is to do"]
@@ -514,11 +530,12 @@ impl Core {
             (
                 Arm::End,
                 Event::End {
+                    incarnation,
                     now_us,
                     label,
                     unpublished,
                 },
-            ) => self.end(now_us, label, unpublished),
+            ) => self.end(incarnation, now_us, label, unpublished),
             (
                 Arm::Settle,
                 Event::Published {
@@ -526,10 +543,7 @@ impl Core {
                     accepted,
                 },
             ) => self.settle(incarnation, accepted),
-            (Arm::Forward, _) => {
-                self.state = State::Stopping;
-                Some(Output::Forward)
-            }
+            (Arm::Forward, _) => self.forward(),
             (Arm::Quit, _) => {
                 self.state = State::Stopped;
                 Some(Output::Exit)
@@ -553,7 +567,7 @@ impl Core {
             // The table's placement check keeps this arm out of these states' rows.
             State::Running { .. }
             | State::HandingOver { .. }
-            | State::Stopping
+            | State::Stopping { .. }
             | State::Stopped => return None,
         }
         let incarnation = Incarnation::next(self.last, now_us)?;
@@ -592,25 +606,35 @@ impl Core {
         }
     }
 
-    /// Ends the running incarnation: records its exit label, resets the streak behind an incarnation that
-    /// published `Serving` and counts any other, and sets the backoff's end from the end's time, or from the
-    /// tick that started the incarnation where the end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final
-    /// status the child returned unpublished gets its first publish try (HAND-OVER-FIRST); one that carries
-    /// another incarnation is not handed over (STALE-DROPPED).
+    /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
+    /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
+    /// the exit label, resets the streak behind an incarnation that published `Serving` and counts any other,
+    /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
+    /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
+    /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
+    /// (STALE-DROPPED).
     fn end(
         &mut self,
+        ended: Incarnation,
         now_us: u64,
         label: Option<Ended>,
         unpublished: Option<Incarnation>,
     ) -> Option<Output> {
-        let State::Running {
-            incarnation,
-            started_us,
-            served,
-        } = self.state
-        else {
-            // The table's placement check keeps this arm in the row of a running incarnation.
+        if self.state.child() != Some(ended) {
             return None;
+        }
+        let (started_us, served) = match self.state {
+            State::Running {
+                started_us, served, ..
+            } => (started_us, served),
+            State::Stopping { .. } => {
+                self.state = State::Stopped;
+                return Some(Output::Exit);
+            }
+            // No other state holds a child for an end to name.
+            State::Idle | State::HandingOver { .. } | State::Backoff { .. } | State::Stopped => {
+                return None;
+            }
         };
         self.streak = if served {
             0
@@ -621,16 +645,16 @@ impl Core {
         let until_us = now_us
             .max(started_us)
             .checked_add(self.policy.backoff_us(self.streak));
-        if unpublished != Some(incarnation) {
+        if unpublished != Some(ended) {
             return self.back_off(until_us);
         }
         self.state = State::HandingOver {
-            incarnation,
+            incarnation: ended,
             // A policy holds one publish try or more (`PolicyError::NoTry`), and this output is the first.
             tries_left: self.policy.terms.tries - 1,
             until_us,
         };
-        Some(Output::Publish { incarnation })
+        Some(Output::Publish { incarnation: ended })
     }
 
     /// Closes the hand-over on an accepted try and on the last refused one, and asks for the next try
@@ -661,6 +685,16 @@ impl Core {
     fn back_off(&mut self, until_us: Option<u64>) -> Option<Output> {
         self.state = State::Backoff { until_us };
         until_us.map(|at_us| Output::Wake { at_us })
+    }
+
+    /// Forwards a stop request to the running incarnation, whose end the core then waits for (STOP-IS-FINAL).
+    fn forward(&mut self) -> Option<Output> {
+        let State::Running { incarnation, .. } = self.state else {
+            // The table's placement check keeps this arm in the row of a running incarnation.
+            return None;
+        };
+        self.state = State::Stopping { incarnation };
+        Some(Output::Forward)
     }
 }
 

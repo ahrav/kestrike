@@ -29,8 +29,8 @@ fn publish(of: u64) -> Option<Output> {
 }
 
 /// A keeper holds nothing before any end. It gives the end of a child that returned its final status
-/// unpublished to the core as the event of that time, label and status's incarnation, and then hands the
-/// status out for that incarnation and for no other.
+/// unpublished to the core as the event of that child's incarnation, that time, that label and the status's
+/// incarnation, and then hands the status out for that incarnation and for no other.
 #[test]
 fn a_publish_for_the_kept_incarnation_gets_the_status_and_one_for_another_gets_none() {
     let mut core = Core::new(policy(), None);
@@ -39,9 +39,9 @@ fn a_publish_for_the_kept_incarnation_gets_the_status_and_one_for_another_gets_n
     assert_eq!(core.step(tick(7)), start(7, None));
     let label = Some(Ended::Held);
     let mut stated = core.clone();
-    assert_eq!(stated.step(end(5 * S, label, Some(7))), publish(7));
+    assert_eq!(stated.step(end(7, 5 * S, label, Some(7))), publish(7));
     assert_eq!(
-        keeper.end(&mut core, 5 * S, label, Some(held(7))),
+        keeper.end(&mut core, inc(7), 5 * S, label, Some(held(7))),
         publish(7)
     );
     assert_eq!(core, stated);
@@ -61,13 +61,13 @@ fn a_new_end_replaces_the_kept_status() {
     assert_eq!(core.step(tick(7)), start(7, None));
     let label = Some(Ended::Held);
     assert_eq!(
-        keeper.end(&mut core, 5 * S, label, Some(held(7))),
+        keeper.end(&mut core, inc(7), 5 * S, label, Some(held(7))),
         publish(7)
     );
     assert_eq!(core.step(published(7, true)), wake(6 * S));
     assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
     assert_eq!(
-        keeper.end(&mut core, 9 * S, label, Some(held(6 * S))),
+        keeper.end(&mut core, inc(6 * S), 9 * S, label, Some(held(6 * S))),
         publish(6 * S)
     );
     assert_eq!(keeper.status(inc(7)), None);
@@ -83,13 +83,16 @@ fn an_end_with_no_status_leaves_none() {
     assert_eq!(core.step(tick(7)), start(7, None));
     let held_end = Some(Ended::Held);
     assert_eq!(
-        keeper.end(&mut core, 5 * S, held_end, Some(held(7))),
+        keeper.end(&mut core, inc(7), 5 * S, held_end, Some(held(7))),
         publish(7)
     );
     assert_eq!(core.step(published(7, true)), wake(6 * S));
     assert_eq!(core.step(tick(6 * S)), start(6 * S, held_end));
     let label = Some(Ended::Stopped);
-    assert_eq!(keeper.end(&mut core, 9 * S, label, None), wake(11 * S));
+    assert_eq!(
+        keeper.end(&mut core, inc(6 * S), 9 * S, label, None),
+        wake(11 * S)
+    );
     assert_eq!(keeper.status(inc(7)), None);
     assert_eq!(keeper, Unpublished::new());
 }
@@ -105,14 +108,17 @@ fn an_end_out_of_place_during_a_hand_over_leaves_the_kept_status_and_the_hand_ov
     assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
     let label = Some(Ended::Held);
     assert_eq!(
-        keeper.end(&mut core, 5 * S, label, Some(held(3 * S))),
+        keeper.end(&mut core, inc(3 * S), 5 * S, label, Some(held(3 * S))),
         publish(3 * S)
     );
     let pending = core.clone();
-    assert_eq!(keeper.end(&mut core, 5 * S + 1, None, None), None);
+    assert_eq!(
+        keeper.end(&mut core, inc(3 * S), 5 * S + 1, None, None),
+        None
+    );
     let fault = Some(Ended::Fault);
     assert_eq!(
-        keeper.end(&mut core, 5 * S + 2, fault, Some(held(9 * S))),
+        keeper.end(&mut core, inc(9 * S), 5 * S + 2, fault, Some(held(9 * S))),
         None
     );
     assert_eq!(core, pending);
@@ -122,8 +128,41 @@ fn an_end_out_of_place_during_a_hand_over_leaves_the_kept_status_and_the_hand_ov
     assert_eq!(keeper.status(inc(3 * S)), Some(&*held(3 * S)));
     assert_eq!(core.step(published(3 * S, true)), wake(6 * S));
     let closed = core.clone();
-    assert_eq!(keeper.end(&mut core, 5 * S + 3, None, None), None);
+    assert_eq!(
+        keeper.end(&mut core, inc(3 * S), 5 * S + 3, None, None),
+        None
+    );
     assert_eq!(core, closed);
     assert_eq!(keeper.status(inc(3 * S)), Some(&*held(3 * S)));
     assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
+}
+
+/// The end of an earlier incarnation, given again while the next child runs, leaves the core and the keeper
+/// as they were, with a status and without one: the child runs on, and its own end hands over its own status.
+#[test]
+fn an_end_of_another_incarnation_while_a_child_runs_leaves_the_child_and_the_kept_status() {
+    let mut core = Core::new(policy(), None);
+    let mut keeper = Unpublished::new();
+    assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
+    let label = Some(Ended::Held);
+    assert_eq!(
+        keeper.end(&mut core, inc(3 * S), 5 * S, label, Some(held(3 * S))),
+        publish(3 * S)
+    );
+    assert_eq!(core.step(published(3 * S, true)), wake(6 * S));
+    assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
+    let (running, kept) = (core.clone(), keeper.clone());
+    assert_eq!(keeper.end(&mut core, inc(3 * S), 7 * S, None, None), None);
+    assert_eq!(
+        keeper.end(&mut core, inc(3 * S), 7 * S, label, Some(held(9 * S))),
+        None
+    );
+    assert_eq!((&core, &keeper), (&running, &kept));
+    assert_eq!(keeper.status(inc(3 * S)), Some(&*held(3 * S)));
+    assert_eq!(
+        keeper.end(&mut core, inc(6 * S), 8 * S, label, Some(held(6 * S))),
+        publish(6 * S)
+    );
+    assert_eq!(keeper.status(inc(6 * S)), Some(&*held(6 * S)));
+    assert_eq!(keeper.status(inc(3 * S)), None);
 }

@@ -3,8 +3,9 @@
 //!
 //! The first harness steps a core through six events and has the judge of `supervise_rules` pass every event
 //! with the output that answered it, so every sequence of at most six events keeps rules 1 to 5: no start while
-//! an incarnation runs or a publish try is unanswered, a publish try only in answer to a refused try or to the
-//! running child's end that names an unpublished status of that incarnation, and none behind a stop request,
+//! an incarnation runs, from its start to the end that names it, or while a publish try is unanswered, a
+//! publish try only in answer to a refused try or to the running child's end that names an unpublished status
+//! of that incarnation, and none behind a stop request,
 //! each start numbered `Incarnation::next` of the last one and its tick, each start but the first at least the
 //! first backoff past the last end, or past the tick that started the ended child where the end reads earlier,
 //! at most the policy's tries a hand-over and each of them before it is abandoned, and no start behind a stop
@@ -12,14 +13,15 @@
 //! The judge reads rule 6 in the same run, as far as six events show it: an end is answered with a publish try
 //! or a wake unless a stop was requested or the wake's time may pass `u64::MAX`, and no exit comes without a
 //! stop request.
-//! The judge does not hold that a tick at or past a backoff's end starts the next incarnation; the core's
-//! cases state that with exact outputs. The planted cores and the refused pairs of the core's cases break each
-//! rule under this judge.
+//! The judge does not hold that a tick at or past a backoff's end starts the next incarnation, nor that the exit
+//! behind a forwarded stop request answers the end that names that child; the core's cases state both with
+//! exact outputs. The planted cores and the refused pairs of the core's cases break each rule under this judge.
 //!
 //! Bounds of the first harness: six events, each a tick, a status, an end, an answer or a stop request; every
 //! time any `u64`, in any order; every incarnation any value above zero, so an event names the running
-//! incarnation or another; a status in any of the eight phases; an end under any of the eight exit labels or by
-//! a signal, with an unpublished final status of any incarnation or none; any terms the constructor admits,
+//! incarnation or another; a status in any of the eight phases; an end of any incarnation, the running child's
+//! or another, under any of the eight exit labels or by a signal, with an unpublished final status of any
+//! incarnation or none; any terms the constructor admits,
 //! with a named wait or none; a core built behind any last incarnation or none. `kani::unwind(7)` covers the
 //! harness's loop of six events, the only loop it reaches.
 //!
@@ -77,6 +79,7 @@ mod verification {
                 phase: any_of(&PHASES),
             },
             2 => Event::End {
+                incarnation: incarnation(),
                 now_us: kani::any(),
                 label: any_of(&LABELS),
                 unpublished: kani::any::<bool>().then(incarnation),
@@ -107,26 +110,39 @@ mod verification {
         let mut behind = false;
         // The time the backoff behind the last end of a running child counts from, for the wake behind it.
         let mut ended_us = 0u64;
+        // The last child whose end the core took, and whether its end came again while the next child ran.
+        let (mut ended, mut repeated) = (None, false);
         for _ in 0..EVENTS {
             let event = event();
             let handing = matches!(core.state(), State::HandingOver { .. });
-            let started_us = match *core.state() {
-                State::Running { started_us, .. } => Some(started_us),
+            let running = match *core.state() {
+                State::Running {
+                    incarnation,
+                    started_us,
+                    ..
+                } => Some((incarnation, started_us)),
                 State::Idle
                 | State::HandingOver { .. }
                 | State::Backoff { .. }
-                | State::Stopping
+                | State::Stopping { .. }
                 | State::Stopped => None,
             };
             let output = core.step(event);
             assert!(judge.judge(event, output).is_ok());
             let closed = handing && matches!(core.state(), State::Backoff { .. });
             match event {
-                Event::End { now_us, .. } => {
-                    if let Some(started_us) = started_us {
+                Event::End {
+                    incarnation,
+                    now_us,
+                    ..
+                } => match running {
+                    Some((child, started_us)) if child == incarnation => {
                         ended_us = now_us.max(started_us);
+                        ended = Some(child);
                     }
-                }
+                    Some(_) => repeated |= ended == Some(incarnation),
+                    None => {}
+                },
                 Event::Published { accepted, .. } if closed => {
                     published |= accepted;
                     abandoned |= !accepted;
@@ -165,6 +181,9 @@ mod verification {
         kani::cover!(tries == 1 && exits == 1 && !published && !abandoned && !forwarded);
         // A backoff whose end lies past the clock's last reading.
         kani::cover!(matches!(core.state(), State::Backoff { until_us: None }));
+        // The end of an incarnation sent again behind the next start, which runs on to its own end and the
+        // restart behind it.
+        kani::cover!(repeated && starts == 3);
     }
 
     /// GRACE-SUM for every terms: the constructor answers as the rule written over the exact sum does, and an
