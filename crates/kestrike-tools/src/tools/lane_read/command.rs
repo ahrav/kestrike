@@ -9,6 +9,7 @@ use super::declared::{
     INVENTORY, fuzz_seconds, isa, loom_crate, loom_modules, miri_controls, qualified,
     quint_apalache, quint_archives, quint_prefix, tlc_digests, tlc_prefix, tlc_urls, verus,
 };
+use super::killed::killed;
 use super::listed::other_features;
 use super::unheld::{kept, unheld};
 use crate::text::Text;
@@ -24,7 +25,8 @@ usage: lane-read loom-modules | miri-controls
        lane-read build-record FILE | check-record FILE | test-executable FILE
        lane-read worker-executables FILE
        lane-read other-features WHOLE PART
-       lane-read unheld FILE | unheld-kept FILE SHA256";
+       lane-read unheld FILE | unheld-kept FILE SHA256
+       lane-read killed NAME FILE";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
 ///
@@ -70,6 +72,7 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("other-features", [whole, part]) => other_features(whole, part),
         ("unheld", [file]) => unheld(OsStr::new(LANE_SCRIPT), file),
         ("unheld-kept", [file, digest]) => kept(file, digest),
+        ("killed", [name, file]) => Ok(killed(name, file)),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }

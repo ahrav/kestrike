@@ -195,10 +195,21 @@ pub(crate) fn storage_prefixed_as(shape: Shape, chunk_len: u32) -> Storage<TestP
 
 /// `config` with its volume's metadata prefix grown to [`PREFIX_UNITS`] units ahead of the same payload.
 fn prefixed(mut config: StorageConfig) -> StorageConfig {
-    let volume = &mut config.volume;
-    let grown = (PREFIX_UNITS - volume.metadata_units) as usize * super::IO_UNIT;
-    (volume.raw_bytes, volume.metadata_units) = (volume.raw_bytes + grown, PREFIX_UNITS);
+    grow_prefix(&mut config.volume, PREFIX_UNITS);
     config
+}
+
+/// Grows `volume`'s metadata prefix to `units` units ahead of the same payload.
+///
+/// # Panics
+///
+/// When `units` is below the prefix `volume` holds.
+pub(crate) fn grow_prefix(volume: &mut super::VolumeConfig, units: u64) {
+    let added = units
+        .checked_sub(volume.metadata_units)
+        .expect("the prefix grows");
+    volume.raw_bytes += added as usize * super::IO_UNIT;
+    volume.metadata_units = units;
 }
 
 /// [`storage_prefixed_as`] whose recovery limits admit a warm attach: a warm read holds `checkpoint::WINDOWS` live jobs
