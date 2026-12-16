@@ -42,11 +42,25 @@ fn reconciler_over<S: Store>(store: S) -> Reconciler<AsReconciler<S>, MemLog> {
 }
 
 /// A provider whose every create returns the one volume.
-struct Makes(VolumeId);
+struct Makes(VolumeId, Option<Layout>);
 
 impl Provider for Makes {
-    fn create(&mut self, _token: &str, _layout: Layout) -> Result<VolumeId, CreateError> {
+    fn create(&mut self, _token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        self.1 = Some(layout);
         Ok(self.0)
+    }
+
+    fn read_volume(
+        &mut self,
+        volume: VolumeId,
+    ) -> Result<crate::failover::loss::ListedLayout, crate::failover::attachments::Unlisted> {
+        let listed = crate::failover::loss::ListedLayout {
+            units: crate::failover::zone_loop::tests::world::UNITS,
+            layout: self.1,
+        };
+        (volume == self.0)
+            .then_some(listed)
+            .ok_or(crate::failover::attachments::Unlisted)
     }
 }
 
@@ -238,7 +252,7 @@ fn stage(order: Order) -> Staged {
         .value()
         .request;
     let created = first
-        .create_replacement(&gate, shard(), 0, &mut Makes(made))
+        .create_replacement(&gate, shard(), 0, &mut Makes(made, None))
         .expect("the create records its volume");
     assert_eq!(created.value().volume, made);
     let (lost, unnaming) = match order {

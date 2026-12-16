@@ -74,6 +74,7 @@
 
 use std::marker::PhantomData;
 
+use crate::failover::attachments::Unlisted;
 use crate::failover::flip::next_generation;
 use crate::failover::records::{
     CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach, Reader, Record,
@@ -353,6 +354,23 @@ pub trait Provider {
     fn settle(&mut self, _token: &str, _layout: Layout) -> Result<Option<VolumeId>, SettleError> {
         Err(SettleError::Unread)
     }
+
+    /// Reads the volume's capacity and tagged layout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unlisted`] if the provider cannot obtain a complete listing for the volume.
+    fn read_volume(&mut self, _volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        Err(Unlisted)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedLayout {
+    /// Volume capacity in storage units.
+    pub units: u64,
+    /// Layout from the volume's layout tag.
+    pub layout: Option<Layout>,
 }
 
 pub(crate) const RECEIPT_VERSION: u16 = 1;

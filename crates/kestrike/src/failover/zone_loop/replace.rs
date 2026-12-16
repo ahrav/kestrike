@@ -146,7 +146,8 @@ use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
-    CreateError, Decision, Health, Phase, Provider, Receipt, Request, SettleError, decide,
+    CreateError, Decision, Health, ListedLayout, Phase, Provider, Receipt, Request, SettleError,
+    decide,
 };
 use crate::failover::reconcile::{Flip, ReconcileError, StandbyGate, unused};
 use crate::failover::records::{
@@ -275,6 +276,10 @@ impl<P: Provider> Provider for Sent<'_, P> {
             Ok(None) if !self.confirms => Err(SettleError::Unconfirmed),
             answer => answer,
         }
+    }
+
+    fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        self.provider.read_volume(volume)
     }
 }
 

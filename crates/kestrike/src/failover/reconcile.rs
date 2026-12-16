@@ -676,6 +676,9 @@ pub enum ReconcileError {
     /// NAME-UNDER-NAMED-SHARD); a flip refuses a spare or a displaced volume whose record names another shard.
     /// The step wrote nothing; for [`Reconciler::flip_for`], nothing in the round that refused.
     ForeignVolume,
+    /// `Unlisted` indicates that [`Provider::read_volume`] returned incomplete information about the volume's
+    /// capacity or tagged layout.
+    Unlisted,
 }
 
 impl From<StoreError> for ReconcileError {
@@ -1638,13 +1641,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// 5. The step reads the shard record again. An issued receipt whose generation the shard record holds, before
     ///    step 3 or by this read, returns `Stale` after step 4, with its volume recorded for the caller to retire.
     ///    The second read covers a flip that commits while the provider call is in flight.
-    /// 6. After step 2 or step 4 yields a volume record, `create_replacement` passes the record's layout, the
-    ///    receipt's layout that step 4 recorded, to [`Provider::admits`]. On refusal, `create_replacement` returns
-    ///    [`ReconcileError::Layout`], and the receipt keeps the volume it records, which the caller reads there.
-    ///    The answer follows the provider's configuration at the call: a volume whose listing row holds its layout
-    ///    (LAYOUT-LISTED) reads refused while that configuration refuses the layout, and a volume settled under a
-    ///    configuration that refused its layout passes step 6 if [`Provider::admits`] admits that layout on a
-    ///    later call.
+    /// 6. Check the layout of the volume record from step 2 or step 4 against the volume's capacity and tagged
+    ///    layout, which [`Provider::read_volume`] supplies.
     ///
     /// A `Failed` create opens the next attempt, held while `others` other volumes of the AZ are impaired or lost and
     /// the receipt is unreleased. A [`Provider::settle`] that returns `Ok(None)` opens the next attempt the same
@@ -1657,7 +1655,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// issue write for an open receipt's layout that [`Layout::check_created`] refuses; an issued receipt keeps its
     /// token under the floor check alone, since its create may have reached the provider. If
     /// [`Provider::admits`] refuses an open receipt's layout, the step returns [`ReconcileError::Layout`] before
-    /// the issue write. If [`Provider::admits`] refuses the layout at step 6, `create_replacement` returns
+    /// the issue write. If step 6's check refuses the layout, `create_replacement` returns
     /// [`ReconcileError::Layout`] with the volume recorded in the receipt;
     /// [`ReconcileError::Stale`] for a created receipt whose generation the shard record already holds;
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
@@ -1681,7 +1679,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         provider: &mut impl Provider,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
         let record = self.create_at(gate, shard, others, None, provider, &mut false)?;
-        (provider.admits(&record.value().layout)).map_err(ReconcileError::Layout)?;
+        let volume = record.value();
+        let listed = (provider.read_volume(volume.volume)).map_err(|_| ReconcileError::Unlisted)?;
+        (volume.layout.check_listed(listed.units, listed.layout))
+            .map_err(ReconcileError::Layout)?;
         Ok(record)
     }
 

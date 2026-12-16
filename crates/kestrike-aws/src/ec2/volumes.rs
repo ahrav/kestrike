@@ -59,6 +59,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
+use kestrike::failover::loss::ListedLayout;
 use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
@@ -309,6 +310,13 @@ fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
         reading: settled.then_some(layout),
         unread,
     })
+}
+
+pub(crate) fn listed_layout(volume: &Element) -> Result<ListedLayout, Unlisted> {
+    let units = capacity(volume)?;
+    let tags = stated_layout(volume)?;
+    let layout = (tags.reading.flatten()).filter(|_| !tags.unread);
+    Ok(ListedLayout { units, layout })
 }
 
 fn volume_id(item: &Element) -> Result<VolumeId, Unlisted> {

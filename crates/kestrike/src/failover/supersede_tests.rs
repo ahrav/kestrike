@@ -1752,15 +1752,29 @@ fn a_write_back_that_loses_to_a_record_at_the_last_generation_ends_exhausted_and
     }
 }
 
-struct Makes(VolumeId);
+struct Makes(VolumeId, Option<super::records::Layout>);
 
 impl super::loss::Provider for Makes {
     fn create(
         &mut self,
         _token: &str,
-        _layout: super::records::Layout,
+        layout: super::records::Layout,
     ) -> Result<VolumeId, super::loss::CreateError> {
+        self.1 = Some(layout);
         Ok(self.0)
+    }
+
+    fn read_volume(
+        &mut self,
+        volume: VolumeId,
+    ) -> Result<super::loss::ListedLayout, super::attachments::Unlisted> {
+        let listed = super::loss::ListedLayout {
+            units: super::zone_loop::tests::world::UNITS,
+            layout: self.1,
+        };
+        (volume == self.0)
+            .then_some(listed)
+            .ok_or(super::attachments::Unlisted)
     }
 }
 
@@ -1787,7 +1801,7 @@ fn created_under_a_receipt(store: &Shared, next: Successor) {
     let receipt = steps.replacement(&gate, other.shard, lost, 0, next.layout);
     assert!(matches!(receipt, Ok(Some(_))), "{receipt:?}");
     let created = steps
-        .create_replacement(&gate, other.shard, 0, &mut Makes(next.volume))
+        .create_replacement(&gate, other.shard, 0, &mut Makes(next.volume, None))
         .unwrap();
     assert_eq!(
         (created.value().volume, created.value().shard),

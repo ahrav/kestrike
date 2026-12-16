@@ -284,6 +284,16 @@ impl Provider for Calls<'_> {
         }
         Provider::settle(self.world, token, layout)
     }
+
+    fn read_volume(
+        &mut self,
+        volume: VolumeId,
+    ) -> Result<crate::failover::loss::ListedLayout, Unlisted> {
+        if self.faults.borrow().dead {
+            return Err(Unlisted);
+        }
+        Provider::read_volume(self.world, volume)
+    }
 }
 
 impl RequestSink for Calls<'_> {

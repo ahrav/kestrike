@@ -65,8 +65,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::loss::{CreateError, Provider, SettleError};
+use kestrike::failover::attachments::{InstanceId, Unlisted};
+use kestrike::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use kestrike::failover::records::{Layout, LayoutRefusal, VolumeId};
 use kestrike::failover::zone_loop::config::ZoneBounds;
 use kestrike::failover::zone_loop::sources::{
@@ -364,6 +364,23 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
             }
             _ => Err(SettleError::Ambiguous),
         }
+    }
+
+    fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        let params = [("VolumeId.1", volume.as_str())];
+        let reply = send(&mut self.client, DESCRIBE_VOLUMES, &params);
+        let document = reply.and_then(|reply| query::document(&reply, DESCRIBE_VOLUMES));
+        let document = document.ok_or(Unlisted)?;
+        if !matches!(query::next_token(&document), Ok(None)) {
+            return Err(Unlisted);
+        }
+        let [listed] = document.items("volumeSet").ok_or(Unlisted)? else {
+            return Err(Unlisted);
+        };
+        if listed.text_of("volumeId") != Some(volume.as_str()) {
+            return Err(Unlisted);
+        }
+        crate::ec2::volumes::listed_layout(listed)
     }
 }
 

@@ -2768,7 +2768,10 @@ fn a_designation_the_ticks_and_the_record_history_do_not_bear_out_is_no_repair()
                 plan(&mut forged, pushed, step, actuate::Verdict::Advance);
             }
             assert_eq!(missing(&forged), Some(witness), "{actor} {of_zone}");
-            assert_ne!(oracles::loop_zone(&shape, actor), Some(of_zone));
+            assert_ne!(
+                oracles::loop_zone(&super::roster::Roster::shaped(&shape), actor),
+                Some(of_zone)
+            );
             let round = forged.degraded.ticks[logged].round;
             let stray = format!("round {round} actor {actor} zone {of_zone}");
             let stray = (oracles::STRAY_TICK, stray);
@@ -3162,7 +3165,8 @@ fn a_drawn_control_plane_outage_that_never_healed_fails_the_unscripted_rule() {
         assert_eq!(plane.healed, Some(plane.fired + FAULT_ROUNDS));
         let outage = plane.fired..end;
         let ticks = report.degraded.ticks.iter().filter(|tick| {
-            oracles::of_loop(&report.config.shape, tick, zone) && outage.contains(&tick.round)
+            oracles::of_loop(&super::roster::Roster::of(&report.config), tick, zone)
+                && outage.contains(&tick.round)
         });
         let mut steps = ticks.clone().flat_map(|tick| tick.steps.iter());
         assert!(steps.all(|(kind, _)| *kind == Kind::Release), "{zone}");
@@ -3274,7 +3278,8 @@ fn a_control_plane_outage_s_first_recovery_window_holds_the_listings_of_its_tick
         let healed = plane_of(&report, zone).healed.expect("a healed outage");
         let window = healed..healed + RECOVERY_ROUNDS;
         let ticks = report.degraded.ticks.iter().filter(|tick| {
-            oracles::of_loop(&report.config.shape, tick, zone) && window.contains(&tick.round)
+            oracles::of_loop(&super::roster::Roster::of(&report.config), tick, zone)
+                && window.contains(&tick.round)
         });
         assert_eq!(ticks.count(), 1, "{zone}");
         let cases: [(Keep, (usize, usize)); 3] = [
@@ -5209,7 +5214,10 @@ fn a_tick_under_an_actor_of_no_reconciler_fails_the_stray_tick_rule_ahead_of_the
         assert_eq!(rule, text);
     }
     for actor in [0, reconciler() + 1] {
-        assert_eq!(oracles::loop_zone(&shape, actor), None);
+        assert_eq!(
+            oracles::loop_zone(&super::roster::Roster::shaped(&shape), actor),
+            None
+        );
         let stray = format!("round {round} actor {actor} zone {zone}");
         let stray = (oracles::STRAY_TICK, stray);
         let mut one = store.clone();
@@ -5255,7 +5263,10 @@ fn a_tick_that_names_another_zone_than_its_reconciler_s_fails_the_stray_tick_rul
     let (zone, fired) = (plane(&legal).zone, plane(&legal).fired);
     let healed = plane(&legal).healed.expect("a healed outage");
     let shape = legal.config.shape;
-    assert_eq!(oracles::loop_zone(&shape, reconciler()), Some(zone));
+    assert_eq!(
+        oracles::loop_zone(&super::roster::Roster::shaped(&shape), reconciler()),
+        Some(zone)
+    );
     let at = tick_at(&legal, |tick| {
         let inside = (fired..healed).contains(&tick.round);
         tick.actor == reconciler() && inside && tick.steps.is_empty()
