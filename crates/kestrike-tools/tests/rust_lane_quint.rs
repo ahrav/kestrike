@@ -2223,6 +2223,46 @@ fn a_run_and_a_join_end_at_a_repository_whose_index_is_missing_beside_a_commit()
     }
 }
 
+#[test]
+fn a_lane_whose_checkout_is_a_work_tree_inside_its_bare_repository_runs_and_keeps_the_refusal() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let bare = lane.path("bare");
+    let clone = ["clone", "--quiet", "--bare", "--template=", "."];
+    git(&lane, &root, &[&clone[..], &[utf8(&bare)]].concat());
+    let inside = bare.join("inside");
+    git(&lane, &bare, &["worktree", "add", "--quiet", utf8(&inside)]);
+    directory(&inside.join("verification/quint"), 0o700);
+    fs::write(inside.join("verification/quint/expected.json"), DECLARATION)
+        .expect("the declaration");
+    let evidence = inside.join("evidence");
+    let mut command = quint(&lane, &inside, &["quint", "1"]);
+    command.env("EVIDENCE", &evidence);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(read(&evidence.join("quint.exit")), "0\n");
+    let held = bare.join("refs/heads");
+    earlier(&held);
+    let before = entries(&held);
+    let mut command = quint(&lane, &inside, &["quint", "1"]);
+    command.env("EVIDENCE", &held);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    let within = fs::canonicalize(&bare).expect("the Git directory resolves");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
+             Git directory {}\n",
+            held.display(),
+            within.display()
+        )
+    );
+    assert_eq!(entries(&held), before);
+}
+
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
 #[test]
 fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_repository() {

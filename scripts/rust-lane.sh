@@ -2260,7 +2260,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked configured above nested refusal= made head
-  local index born
+  local index born here
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2298,6 +2298,10 @@ quint() {
       for name in "${joined[@]}"; do paths+=("$resolved/$name"); done
     fi
     [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
+    # A checkout can be a work tree inside its bare repository. `here` is the lane's physical starting
+    # directory. When `here` lies within `found`, the Git-directory check exempts `EVIDENCE` at or below `here`.
+    here=$(pwd -P && printf x) || refusal="the Quint lane's starting directory cannot be read for $EVIDENCE, whose earlier records a Quint $kind removes"
+    here=${here%$'\nx'}
     above=$resolved
     while [ -z "$refusal" ]; do
       # Git finds a repository from a directory that holds `.git` and from a Git directory, which holds `HEAD`
@@ -2315,7 +2319,8 @@ quint() {
             break
           fi
           found=${found%$'\nx'}
-          if [[ $resolved/ == "${found%/}"/* ]]; then
+          if [[ $resolved/ == "${found%/}"/* ]] \
+            && ! { [[ $here/ == "${found%/}"/* ]] && [[ $resolved/ == "${here%/}"/* ]]; }; then
             refusal="$lead, and $EVIDENCE stands in the Git directory $found"
             [ "$word" = --git-dir ] || refusal="$lead, and $EVIDENCE stands in the common directory $found"
             break
@@ -2323,6 +2328,12 @@ quint() {
         done
         if [ -n "$refusal" ]; then
           break
+        fi
+        # A `.git` entry marks a work-tree root for the index and tracked-entry checks.
+        if [ ! -e "${above:-/}/.git" ] && [ ! -L "${above:-/}/.git" ]; then
+          [ -n "$above" ] || break
+          above=${above%/*}
+          continue
         fi
         # Git reads a missing index file as an empty index and then lists no entry of the checked-out commit.
         if ! index=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute --git-path index && printf x) \
