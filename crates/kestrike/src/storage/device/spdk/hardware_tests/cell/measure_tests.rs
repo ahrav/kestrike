@@ -105,9 +105,18 @@ fn the_cases_that_expect_a_variable_s_refusal_run_the_input_check_on_the_low_cpu
     let source = include_str!("commands_tests.rs");
     let call = concat!("super::measure::", "command(");
     assert_eq!(source.matches(call).count(), 1, "premise: the one call");
-    let ahead = &source[..source.find(call).unwrap()];
+    let (ahead, behind) = source.split_at(source.find(call).unwrap());
     let case = &ahead[ahead.rfind("\nfn ").unwrap()..];
     assert_eq!(case.matches("on_low_cpus(|| {").count(), 1, "{case}");
+    let opens = "        let exit = super::measure_tests::on_low_cpus(|| {\n";
+    let worker = &case[case.find(opens).expect("the worker's statement")..];
+    let closes = "\n        });";
+    assert!(
+        !worker.contains(closes),
+        "the worker ends ahead of the call"
+    );
+    let rest = &behind[..behind.find(closes).expect("the worker's end")];
+    assert_eq!(rest.lines().count(), 1, "the call is the worker's value");
 }
 
 pub(crate) fn of_this_thread(pair: &super::owner::Cpus) -> bool {
@@ -2093,9 +2102,11 @@ fn the_input_check_and_its_plans_make_no_affinity_read_behind_the_first_variable
         "the_input_check_and_its_plans_make_no_affinity_read_behind_the_first_variable_lookup",
     );
     const PROBE: &str = "KESTRIKE_CELL_CASE_AFFINITY_PROBE";
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_SCRATCH";
     if crate::exact_child::is_child(CASE) {
         super::tools_tests::coreless();
-        let scratch = Scratch::new();
+        let held = std::env::var_os(HELD).expect("the parent's scratch");
+        let scratch = Scratch::under(Path::new(&held));
         let whole = super::inputs_tests::admitted(&scratch);
         on_low_cpus(|| {
             let armed = std::cell::Cell::new(false);
@@ -2127,10 +2138,20 @@ fn the_input_check_and_its_plans_make_no_affinity_read_behind_the_first_variable
         eprintln!("skipped: {premise}");
         return;
     }
-    let ended = |env: &[(&str, &str)]| super::tools_tests::ended_by(CASE, env, limit);
-    assert_eq!(ended(&[]), Ok(None), "the check and its plans");
+    let held = Scratch::new();
+    let ended = |env: &[(&str, &str)]| {
+        let env = [&[(HELD, held.path().to_str().unwrap())], env].concat();
+        let ended = super::tools_tests::ended_by(CASE, &env, limit);
+        let left = std::fs::read_dir(held.path()).map_err(|error| error.kind());
+        (ended, left.map(Iterator::count))
+    };
+    assert_eq!(ended(&[]), (Ok(None), Ok(0)), "the check and its plans");
     let probed = ended(&[(PROBE, "1")]);
-    assert_eq!(probed, Ok(Some(libc::SIGSYS)), "a read behind the plans");
+    let read = (Ok(Some(libc::SIGSYS)), Ok(1));
+    assert_eq!(probed, read, "a read behind the plans, and its scratch");
+    let path = held.path().to_owned();
+    drop(held);
+    assert!(!path.exists(), "the case removes its children's scratch");
 }
 
 #[test]

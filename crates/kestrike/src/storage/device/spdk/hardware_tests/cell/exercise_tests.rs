@@ -1297,9 +1297,11 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
         "a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair",
     );
     const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_SCRATCH";
     if crate::exact_child::is_child(CASE) {
         super::tools_tests::coreless();
-        let scratch = Scratch::new();
+        let held = std::env::var_os(HELD).expect("the parent's scratch");
+        let scratch = Scratch::under(Path::new(&held));
         let mut exercise = Exercise {
             base: base(scratch.path()),
             workload: scratch.path().join("absent.json"),
@@ -1316,11 +1318,17 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
         let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
         let kinded = || {
             super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
-            let kinded = exercise.kinded(text.as_bytes(), cpus);
-            kinded.map(|(_, _, shape)| shape.cpus)
+            let (_, _, shape) = exercise.kinded(text.as_bytes(), cpus)?;
+            let (_, config, _) = shape.plan(false)?;
+            exercise.keys = 1 << 20;
+            let crowded = exercise.kinded(text.as_bytes(), cpus).map(drop);
+            Ok((shape.cpus, config.volume().recovery.cpus, crowded))
         };
-        let planned = std::thread::scope(|scope| scope.spawn(kinded).join().unwrap());
-        assert_eq!(planned, Ok(Some(pair)));
+        let planned: Result<_, String> =
+            std::thread::scope(|scope| scope.spawn(kinded).join().unwrap());
+        let refused = "KESTRIKE_CELL_KEYS: bytes: the metadata prefix fills the volume";
+        let held = (Some(pair), pair.recovery(), Err(refused.to_owned()));
+        assert_eq!(planned, Ok(held));
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
@@ -1329,10 +1337,20 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
         eprintln!("skipped: {premise}");
         return;
     }
-    let ended = |env: &[(&str, &str)]| super::tools_tests::ended_by(CASE, env, limit);
-    assert_eq!(ended(&[]), Ok(None), "a shape that holds a pair");
+    let held = Scratch::new();
+    let ended = |env: &[(&str, &str)]| {
+        let env = [&[(HELD, held.path().to_str().unwrap())], env].concat();
+        let ended = super::tools_tests::ended_by(CASE, &env, limit);
+        let left = std::fs::read_dir(held.path()).map_err(|error| error.kind());
+        (ended, left.map(Iterator::count))
+    };
+    assert_eq!(ended(&[]), (Ok(None), Ok(0)), "a shape that holds a pair");
     let unpaired = ended(&[(UNPAIRED, "1")]);
-    assert_eq!(unpaired, Ok(Some(libc::SIGSYS)), "the fixture's read");
+    let read = (Ok(Some(libc::SIGSYS)), Ok(1));
+    assert_eq!(unpaired, read, "the fixture's read, and its scratch");
+    let path = held.path().to_owned();
+    drop(held);
+    assert!(!path.exists(), "the case removes its children's scratch");
 }
 
 #[test]
