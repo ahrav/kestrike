@@ -5,7 +5,11 @@
 //! returns at zero rights once slot service observed admission closed, a pass whose snapshot members left through
 //! recorded removals publishes, and the next takeover replays the checkpoint with the suffix over it, then certifies
 //! the predecessor's suffix and opens its own; behind a crash that left a REMOVE block unwritten, a history of its
-//! own shows the successor's warm load restoring that block's entry and reading its published bytes.
+//! own shows the successor's warm load restoring that block's entry and reading its published bytes; and where a
+//! removal's durable block at or above the certified end is damaged at rest after the removed entry's slot
+//! returned, a second history shows the load taking that block for the unflushed tail and restoring the entry, and
+//! a read of the entry's key delivering nothing that is not the entry's own published bytes, also where a fill of
+//! another key took its unit.
 
 use super::super::super::checkpoint::{
     PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
