@@ -331,6 +331,12 @@ const ALONGSIDE: usize = 20;
 const BETWEEN: CacheVersion = CacheVersion(20);
 
 const SECOND_NS: u64 = 1_000_000_000;
+
+/// The latest bound of the physical reading a load with no scripted clock
+/// takes: `ScriptedClock::trusted` reads
+/// `[TEST_EARLIEST, TEST_EARLIEST + 2 ms]`, and recovery measures an
+/// entry's remaining life from the latest bound.
+const LOAD_LATEST_NS: u64 = TEST_EARLIEST + 2_000_000;
 const SECOND_I64: i64 = 1_000_000_000;
 const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
@@ -1838,15 +1844,18 @@ fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// tick under a coverage that holds no entry. A probe that ends other
 /// than `Open` ends the run Unsuccessful under `UNCOVERED_OPEN`.
 /// `KEY_2_LIVE` forms when key 2's captured entry carries a portable
-/// deadline more than a second past the earliest bound of the physical
+/// deadline more than a second past the latest bound of the physical
 /// reading each load of the run takes, and the probe keeps key 2
 /// resident: no expiry verdict omits the entry and no replayed removal
 /// drops it, so the successor's load, which reads the same record and
 /// media under the same clock samples, is offered the entry live.
 /// `KEY_2_COVERED` is marked when the coverage the successor fenced,
-/// loaded under and installed excludes key 2 at the version the tenure
-/// published; a successor whose coverage lacks the entry runs on to the
-/// judgment.
+/// loaded under and installed holds for key 2 exactly the interval the
+/// tenure's page write acknowledged, `[0, 0]`, which excludes key 2 at
+/// the version the tenure published; a coverage excludes version 0 of a
+/// key while it holds any interval of the key, so the mark reads the
+/// interval and not the exclusion. A successor whose coverage lacks the
+/// entry runs on to the judgment.
 fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let layout = warm_state(world).layout;
     let Some((record, session)) = bumped(world) else {
@@ -1858,7 +1867,7 @@ fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     };
     mark(world, UNCOVERED_OPEN);
     let deadline = warm_state(world).deadline_ns;
-    let ahead = deadline.is_some_and(|deadline| deadline > TEST_EARLIEST + SECOND_NS);
+    let ahead = deadline.is_some_and(|deadline| deadline > LOAD_LATEST_NS + SECOND_NS);
     if premised(world, ahead && kept.contains(&2), KEY_2_LIVE) == 0 {
         return 0;
     }
@@ -1867,7 +1876,8 @@ fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return 0;
     }
     let fencing = world.scene.owner.coverage_mut();
-    if excluded(fencing.map(|fencing| &*fencing), 2) {
+    let coverage = fencing.and_then(|fencing| fencing.coverage());
+    if coverage.is_some_and(|coverage| coverage.intervals_of(&key(2)) == [one(0)]) {
         return mark(world, KEY_2_COVERED);
     }
     open

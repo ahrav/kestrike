@@ -40,18 +40,13 @@ fn run(
 /// [`run`] under the witnesses the script's history declares.
 fn run_witnessed(
     name: &'static str,
-    (script, witnesses): (&'static [Step], &'static [&'static str]),
+    run: (&'static [Step], &'static [&'static str]),
     expect: Expect,
     premise: &'static [&'static str],
     relaunches: u32,
     root: u64,
 ) -> Result<Option<Failure>, Terminal> {
-    PLANTED.with(|planted| planted.set(false));
-    PUBLISH_REACHED.with(|reached| reached.set(false));
-    REPLACED.with(|replaced| replaced.set(false));
-    let built = history(name, script, witnesses, JUDGED, expect);
-    let built = control(warm(relaunching(built, relaunches)), premise);
-    let (terminal, first) = ended(Box::leak(Box::new(built)), root);
+    let (terminal, first) = ended_planted(name, run, expect, premise, relaunches, root);
     let passed = matches!(
         terminal,
         Terminal::Complete {
@@ -63,6 +58,23 @@ fn run_witnessed(
         return Err(terminal);
     }
     Ok(first)
+}
+
+/// The terminal of the planted run and the first failure it records.
+fn ended_planted(
+    name: &'static str,
+    (script, witnesses): (&'static [Step], &'static [&'static str]),
+    expect: Expect,
+    premise: &'static [&'static str],
+    relaunches: u32,
+    root: u64,
+) -> (Terminal, Option<Failure>) {
+    PLANTED.with(|planted| planted.set(false));
+    PUBLISH_REACHED.with(|reached| reached.set(false));
+    REPLACED.with(|replaced| replaced.set(false));
+    let built = history(name, script, witnesses, JUDGED, expect);
+    let built = control(warm(relaunching(built, relaunches)), premise);
+    ended(Box::leak(Box::new(built)), root)
 }
 
 fn ended_witnessed(
@@ -259,14 +271,68 @@ fn close_resumed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 /// Relaunches the successor under a coverage that holds no entry, as a
-/// successor that fenced no page of the tenure's store loads.
+/// successor that fenced no page of the tenure's store loads, and hands
+/// the judgment the probe of that load without key 2. The change counts
+/// as planted only where the successor's own storage holds key 2 after an
+/// `Open` load, so key 2's restore row comes from the successor's slot
+/// alone.
 fn relaunch_uncovered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let layout = warm_state(world).layout;
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
     };
+    let open = relaunched_covered(world, now, (&record, layout, session), (None, None));
+    if open != 0 {
+        plant_once(world, |world| {
+            let held = resident_unit(world.storage(), 2).is_some();
+            let kept = warm_state(world).probe_kept.as_mut();
+            held && kept.map(|kept| kept.retain(|&n| n != 2)).is_some()
+        });
+    }
+    open
+}
+
+/// Leaves the tenure's suffix unopened, so the suffix refuses the record
+/// of key 2's INVALIDATE and its step acknowledges nothing.
+fn leave_suffix_unopened(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     plant_once(world, |_| true);
-    relaunched_covered(world, now, (&record, layout, session), (None, None))
+    1
+}
+
+/// Writes the waiting block of the removal record onto its unit of the
+/// media ahead of the proven stop, so the unit reads the block's bytes
+/// after the stop. The change counts as planted only where that write
+/// waited alone and the unit read other bytes.
+fn stop_over_landed_block(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let Some((block, start)) = waiting_removal(world) else {
+            return false;
+        };
+        let media = world.scene.control.shared_media();
+        let mut media = media.borrow_mut();
+        let Some(unit) = media.get_mut(start..start + block.len()) else {
+            return false;
+        };
+        if *unit == block[..] {
+            return false;
+        }
+        unit.copy_from_slice(&block);
+        true
+    });
+    stop_proven(world, now)
+}
+
+/// Hands the relaunch key 2's walked deadline at exactly a second past the
+/// latest bound of the physical reading each load takes, which is not
+/// past it. The change alters the saved deadline alone, which no load
+/// reads, so the probe under no coverage ends as it ends in the registered
+/// history on the same root: `Open` with key 2 kept.
+fn relaunch_at_bound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let deadline = &mut warm_state(world).deadline_ns;
+        deadline.replace(LOAD_LATEST_NS + SECOND_NS).is_some()
+    });
+    relaunch_offered(world, now)
 }
 
 /// Hands the judgment a run that marked no acknowledgment of key 2's
@@ -465,6 +531,28 @@ static SUCCESSOR_HOLDS: [Step; 15] = replaced(
     step("judge-warm", always, judge_after_hold),
 );
 
+static SUFFIX_UNOPENED: [Step; 15] = replaced(
+    replaced(
+        WL7_OMITTED,
+        "open-suffix",
+        step("suffix-unopened", always, leave_suffix_unopened),
+    ),
+    "suffix-landed",
+    step("suffix-landed", always, mark_landed),
+);
+
+static BLOCK_ON_MEDIA: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "stop-proven",
+    step("stop-over-landed-block", stop_ready, stop_over_landed_block),
+);
+
+static DEADLINE_AT_BOUND: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "relaunch-offered",
+    step("relaunch-at-bound", relaunchable, relaunch_at_bound),
+);
+
 static REMOVAL_LANDED: [Step; 15] = replaced(
     WL7_OMITTED,
     "stop-proven",
@@ -521,24 +609,33 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// reads it under `PASS_PUBLISHED` once the wait passes `BOUND_US`, and a
 /// relaunch over a record a planted bump moved under `RELAUNCHED`.
 /// A `wl5` burst containing only entries from key 2's page ends under
-/// `BURST_HELD`. A `wl7` tenure whose device resumes ahead of an ordinary
-/// close lands the removal record's block: the probe under no coverage
+/// `BURST_HELD`. A `wl7` tenure whose suffix stays unopened acknowledges
+/// no INVALIDATE of key 2 and ends under `KEY_2_INVALIDATED`. A `wl7` stop
+/// over a unit that already reads the bytes of the waiting block ends
+/// under `BLOCK_UNWRITTEN`. A `wl7` relaunch whose saved deadline of key 2
+/// stands a second past the latest bound of the loads' physical reading,
+/// and no further, ends under `KEY_2_LIVE`. A `wl7` tenure whose device
+/// resumes ahead of an ordinary close lands the removal record's block:
+/// the probe under no coverage
 /// ends `Open` without key 2, and the run ends under `KEY_2_LIVE`. A `wl7`
-/// successor that loads under no coverage restores key 2, and the judgment
-/// fails its restore row by the covered-restore rule. A `wl7` judgment
+/// successor that loads under no coverage restores key 2, and the
+/// judgment, handed the probe of that load without key 2, fails the
+/// restore row of the successor's slot by the covered-restore rule. A
+/// `wl7` judgment
 /// with no acknowledgment marked holds no INVALIDATE row and fails the
 /// omitted entry by the loss rule. A `wl7` judgment handed key 2 as held
 /// by the probe under the successor's coverage, with the successor's slot
 /// gone and its read missing, fails by the covered-restore rule. A `wl7`
 /// judgment handed key 2 as served, with the load's omission witnessed,
-/// fails by the rule of a hit an acknowledged invalidation covered.
+/// fails by the rule of a hit an acknowledged invalidation covered. Each
+/// run ends complete in the class of its declared ending.
 #[test]
 fn each_planted_change_ends_under_its_named_premise_or_rule() {
     let lost = Expect::Violation(Obligation::Restart, LOST);
     let covered = Expect::Violation(Obligation::History, COVERED_RESTORE);
     let covered_hit = Expect::Violation(Obligation::History, COVERED_HIT);
     let looked: &[&str] = &[LOADED_OPEN, LOOKED_UP];
-    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 12] = [
+    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 15] = [
         (
             "get-cancelled",
             &GET_CANCELLED,
@@ -577,6 +674,24 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
             &[],
         ),
         (
+            "suffix-unopened",
+            &SUFFIX_UNOPENED,
+            Expect::Unsuccessful(KEY_2_INVALIDATED),
+            &[],
+        ),
+        (
+            "block-on-media",
+            &BLOCK_ON_MEDIA,
+            Expect::Unsuccessful(BLOCK_UNWRITTEN),
+            &[],
+        ),
+        (
+            "deadline-at-bound",
+            &DEADLINE_AT_BOUND,
+            Expect::Unsuccessful(KEY_2_LIVE),
+            &[],
+        ),
+        (
             "removal-landed",
             &REMOVAL_LANDED,
             Expect::Unsuccessful(KEY_2_LIVE),
@@ -598,13 +713,23 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
         ),
     ];
     for (name, script, expect, premise) in cases {
+        let class = match expect {
+            Expect::Pass => Ending::Pass,
+            Expect::Unsuccessful(_) => Ending::Unsuccessful,
+            Expect::Violation(..) => Ending::Violation,
+        };
         for root in ROOTS {
-            let first = run(name, script, expect, premise, 1, root);
+            let run = (script, WL2_KEPT_WITNESSES);
+            let (terminal, first) = ended_planted(name, run, expect, premise, 1, root);
             assert!(
                 PLANTED.with(Cell::get),
                 "{name} at {root}: the change was planted"
             );
-            assert_eq!(first, Ok(expect.failure()), "{name} at {root}");
+            assert_eq!(first, expect.failure(), "{name} at {root}");
+            assert!(
+                matches!(terminal, Terminal::Complete { outcome, .. } if outcome == class),
+                "{name} at {root}: {terminal:?}"
+            );
         }
     }
 }
