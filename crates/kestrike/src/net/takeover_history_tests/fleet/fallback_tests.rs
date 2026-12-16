@@ -489,6 +489,17 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     let unactivated: Edit<'_> = &|report| {
         report.shards[FAULTED].activated.remove(0);
     };
+    let (refusing, _) = legal.shards[FAULTED].activated[0];
+    assert_eq!(refusing, legal.evidence.drops[0].tenure);
+    let standby = legal.shards[FAULTED].standby;
+    assert_ne!(standby, legal.shards[FAULTED].owner);
+    let twice_activated: Edit<'_> = &|report| {
+        report.shards[FAULTED].activated.push((refusing, standby));
+    };
+    let reactivated: Edit<'_> = &|report| {
+        let owner = report.shards[FAULTED].owner;
+        report.shards[FAULTED].activated.push((refusing, owner));
+    };
     let checkpoint = "a shard record dropped or replaced its named checkpoint";
     assert_eq!(checkpoint, hosts::CHECKPOINT);
     assert!(
@@ -733,6 +744,14 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         (
             "a dropping tenure activated on another host",
             elsewhere_activated,
+        ),
+        (
+            "a dropping tenure activated on its owner and on the standby",
+            twice_activated,
+        ),
+        (
+            "a dropping tenure activated twice on its owner",
+            reactivated,
         ),
     ];
     for (name, edit) in edits {

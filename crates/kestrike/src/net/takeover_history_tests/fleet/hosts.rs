@@ -3499,7 +3499,8 @@ fn drop_of<'d>(
         return None;
     }
     let refused = row.is_some_and(|row| {
-        row.activated.contains(&(tenure, cleared.owner))
+        let mut held = (row.activated.iter()).filter(|(of, _)| *of == tenure);
+        matches!((held.next(), held.next()), (Some((_, host)), None) if *host == cleared.owner)
             && row
                 .recoveries
                 .iter()
