@@ -2667,13 +2667,29 @@ fn a_spare_linked_behind_a_failed_directory_sync_stays_at_the_open_record_s_name
     assert_eq!(tenured.record, Recorded::Unresolved, "{tenured:?}");
 }
 
+fn listed(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = (entries.map(|entry| entry.unwrap().file_name()))
+        .map(|name| name.into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 fn exchanged(one: &std::path::Path, other: &std::path::Path) -> io::Result<()> {
+    use crate::bind::Word;
     use std::os::unix::ffi::OsStrExt;
     let name = |path: &std::path::Path| std::ffi::CString::new(path.as_os_str().as_bytes());
     let (one, other) = (name(one)?, name(other)?);
-    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_EXCHANGE);
-    // SAFETY: `one` and `other` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
-    match unsafe { libc::renameat2(cwd, one.as_ptr(), cwd, other.as_ptr(), flags) } {
+    let cwd = Word::from(libc::AT_FDCWD);
+    let (from, to) = (
+        one.as_ptr().expose_provenance() as Word,
+        other.as_ptr().expose_provenance() as Word,
+    );
+    let words = [cwd, from, cwd, to, Word::from(libc::RENAME_EXCHANGE), 0];
+    // SAFETY: `renameat2` takes `AT_FDCWD` and the flags by value and reads the NUL-terminated string at each
+    // address. `one` and `other` are `CString`s that this function owns and leaves unchanged until the call returns.
+    match unsafe { crate::bind::raw(libc::SYS_renameat2, words) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
@@ -2728,17 +2744,17 @@ impl<'s> StandIn<'s> {
     }
 
     fn holds(&self, lock: &crate::bind::OwnerLock) -> bool {
-        let held = std::fs::metadata(&self.held).unwrap();
+        let held = std::fs::symlink_metadata(&self.held).unwrap();
         lock.directory().is(&held).unwrap()
     }
 
+    fn stands(&self, lock: &crate::bind::OwnerLock) -> io::Result<bool> {
+        let other = std::fs::symlink_metadata(self.path)?;
+        Ok(other.is_dir() && !lock.directory().is(&other)?)
+    }
+
     fn names(&self) -> Vec<String> {
-        let entries = std::fs::read_dir(self.path).unwrap();
-        let mut names: Vec<String> = (entries.map(|entry| entry.unwrap().file_name()))
-            .map(|name| name.into_string().unwrap())
-            .collect();
-        names.sort();
-        names
+        listed(self.path)
     }
 }
 
@@ -2760,47 +2776,102 @@ impl Drop for StandIn<'_> {
     }
 }
 
-/// `WITNESSED` sets the minimum number of placements in which the watcher completes a whole lookup between the two
-/// `reads` loads. Those loads bracket the sibling's reservation, both exchanges, the identity read and the stand-in's
-/// removal.
+/// `WITNESSED` sets the minimum number of placements in which a whole watcher lookup falls between the two `reads`
+/// snapshots.
 const WITNESSED: u64 = 64;
 
 const PLACED: u64 = 256;
 
+fn watched(path: &Path, done: &AtomicBool, reads: &AtomicU64, until: Instant) -> io::Result<u64> {
+    let mut vacant = 0_u64;
+    while !done.load(Ordering::Acquire) && Instant::now() < until {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => vacant += 1,
+            Err(error) => return Err(error),
+        }
+        reads.fetch_add(1, Ordering::AcqRel);
+    }
+    Ok(vacant)
+}
+
 #[test]
-fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exchange_leaves_no_directory()
- {
+fn a_lookup_error_other_than_not_found_ends_the_watcher_with_that_error_and_counts_no_lookup() {
+    let setup = owner_setup();
+    let below = setup.state.join("mappings").join("below");
+    let (done, reads) = (AtomicBool::new(false), AtomicU64::new(0));
+    let regular = std::fs::symlink_metadata(setup.state.join("mappings")).unwrap();
+    assert!(regular.is_file(), "premise: `mappings` is a regular file");
+    let ended = watched(
+        &below,
+        &done,
+        &reads,
+        Instant::now() + Duration::from_secs(1),
+    );
+    assert_eq!(
+        ended.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotADirectory),
+        "a lookup below the regular file `mappings`"
+    );
+    assert_eq!(reads.into_inner(), 0, "the lookups the watcher counted");
+}
+
+#[test]
+fn a_lookup_that_finds_no_entry_counts_one_vacancy_for_each_counted_lookup() {
+    let setup = owner_setup();
+    let absent = setup.state.join("no-entry");
+    let (done, reads) = (AtomicBool::new(false), AtomicU64::new(0));
+    let until = Instant::now() + Duration::from_secs(10);
+    let vacant = std::thread::scope(|threads| {
+        let watcher = threads.spawn(|| watched(&absent, &done, &reads, until));
+        while reads.load(Ordering::Acquire) == 0 && !watcher.is_finished() {
+            std::thread::yield_now();
+        }
+        done.store(true, Ordering::Release);
+        watcher.join().expect("the watcher")
+    });
+    let reads = reads.into_inner();
+    assert!(reads > 0, "the watcher counted a lookup inside its 10 s");
+    assert_eq!(vacant.map_err(|error| error.kind()), Ok(reads));
+}
+
+#[test]
+fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_path() {
     let setup = owner_setup();
     let path = setup.state.as_path();
     let done = AtomicBool::new(false);
     let reads = AtomicU64::new(0);
     let started = Instant::now();
-    let ((held, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
-        let watcher = threads.spawn(|| {
-            let mut vacant = 0_u64;
-            while !done.load(Ordering::Acquire) && started.elapsed() < WATCHDOG {
-                vacant += u64::from(std::fs::symlink_metadata(path).is_err());
-                reads.fetch_add(1, Ordering::AcqRel);
-            }
-            vacant
-        });
+    let ((held, stood, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
+        let watcher = threads.spawn(|| watched(path, &done, &reads, started + WATCHDOG));
         let placements = {
             let _done = Done(&done);
-            let (mut held, mut placed, mut witnessed) = (true, 0_u64, 0_u64);
+            let (mut held, mut stood) = (true, Ok(true));
+            let (mut placed, mut witnessed) = (0_u64, 0_u64);
+            let short = |placed, witnessed| placed < PLACED || witnessed < WITNESSED;
             // Two lookups that end inside one placement include one that also began inside it, since the watcher
             // runs one lookup at a time.
-            while held && (placed < PLACED || witnessed < WITNESSED) && started.elapsed() < WATCHDOG
+            while held
+                && stood == Ok(true)
+                && short(placed, witnessed)
+                && started.elapsed() < WATCHDOG
+                && !watcher.is_finished()
             {
-                let before = reads.load(Ordering::Acquire);
-                held = StandIn::new(path).holds(&setup.lock);
+                // A snapshot is a read-modify-write of `reads`, so it takes one place in the order of the watcher's
+                // increments: the increments it counts come before it and the rest after it.
+                let before = reads.fetch_add(0, Ordering::AcqRel);
+                let stand_in = StandIn::new(path);
+                stood = stand_in.stands(&setup.lock).map_err(|error| error.kind());
+                held = stand_in.holds(&setup.lock);
+                drop(stand_in);
                 placed += 1;
-                let ended = reads.load(Ordering::Acquire).saturating_sub(before);
+                let ended = reads.fetch_add(0, Ordering::AcqRel).saturating_sub(before);
                 witnessed += u64::from(ended >= 2);
             }
             // The watcher runs until `done` or a clock reading at or past `WATCHDOG`, so a reading below `WATCHDOG`
             // behind the last placement shows that the watcher outlasted every placement.
             let expired = started.elapsed() >= WATCHDOG;
-            (held, placed, witnessed, expired)
+            (held, stood, placed, witnessed, expired)
         };
         (placements, watcher.join().expect("the watcher"))
     });
@@ -2808,54 +2879,93 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
         held,
         "each stand-in's reserved name holds the locked directory"
     );
+    assert_eq!(
+        stood,
+        Ok(true),
+        "each stand-in is a directory at the state path, other than the locked one"
+    );
     let reads = reads.into_inner();
+    let vacant = vacant
+        .unwrap_or_else(|error| panic!("the watcher's lookup of {}: {error}", path.display()));
     assert_eq!(
         vacant, 0,
         "of {reads} reads, those that found no entry at the state path"
     );
     assert!(
         !expired && placed >= PLACED && witnessed >= WITNESSED,
-        "{placed} placements of {PLACED}, a lookup of the watcher begun and ended inside {witnessed} of \
-         {WITNESSED}, the placements ended by the watchdog of {WATCHDOG:?}: {expired}"
+        "{placed} placements where the case requires {PLACED}; {witnessed} of them held a whole lookup of the \
+         watcher where it requires {WITNESSED}; the clock read {WATCHDOG:?} or more behind the last placement: \
+         {expired}"
     );
-    let held = std::fs::metadata(path).unwrap();
+    let held = std::fs::symlink_metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
-
-    let listed = || {
-        let entries = std::fs::read_dir(path).unwrap();
-        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
-        names.sort();
-        names
-    };
-    let before = listed();
-    let missing = path.join("no-directory");
-    let refused = StandIn::placed(&missing, None).err();
-    let refused = refused.map(|error| error.kind());
-    assert_eq!(refused, Some(io::ErrorKind::NotFound));
-    assert_eq!(listed(), before, "the entries beside the refused name");
 }
 
 #[test]
-fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuser_s_name_and_leaves_the_state_directory_and_no_other()
+fn a_placement_at_a_name_with_no_entry_is_refused_not_found_and_leaves_no_directory() {
+    let setup = owner_setup();
+    let path = setup.state.as_path();
+    let before = listed(path);
+    let missing = path.join("no-directory");
+    let refused = StandIn::placed(&missing, None).err();
+    assert_eq!(
+        refused.as_ref().and_then(io::Error::raw_os_error),
+        Some(libc::ENOENT),
+        "a placement at {}: {refused:?}",
+        missing.display()
+    );
+    assert_eq!(listed(path), before, "the entries beside the refused name");
+}
+
+#[test]
+fn a_placement_the_filesystem_or_the_kernel_refuses_panics_with_the_refuser_s_name_and_leaves_the_state_directory_and_no_other()
  {
-    use std::os::unix::fs::MetadataExt;
     let setup = owner_setup();
     let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
-    std::fs::write(state.join("kept"), b"the state's file").unwrap();
-    let listed = |dir: &Path| {
-        let entries = std::fs::read_dir(dir).unwrap();
-        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
-        names.sort();
-        names
-    };
+    let file: &[u8] = b"the state's file";
+    std::fs::write(state.join("kept"), file).unwrap();
+    let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
     let stood = || {
-        let directory = std::fs::symlink_metadata(&state).ok();
-        let directory = directory.map(|directory| (directory.dev(), directory.ino()));
-        let file = std::fs::read(state.join("kept")).ok();
-        (directory, file)
+        let directory = std::fs::symlink_metadata(&state).map_err(|error| error.kind());
+        let held = directory.map(|directory| lock.directory().is(&directory).unwrap());
+        let kept = state::read_bounded(&state, "kept", file.len()).map_err(|error| error.kind());
+        let relocked = crate::bind::OwnerLock::acquire(&state).map(drop);
+        (held, kept, relocked.map_err(|error| error.kind()))
     };
-    let (beside, before) = (listed(&setup.state), stood());
-    assert!(before.0.is_some() && before.1.is_some(), "{before:?}");
+    let whole = (
+        Ok(true),
+        Ok(Some(file.to_vec())),
+        Err(io::ErrorKind::WouldBlock),
+    );
+    let beside = listed(&setup.state);
+    assert_eq!(
+        stood(),
+        whole,
+        "premise: the state path leads to the held directory, which keeps its file and its lock"
+    );
+    let locked = identity(&state.join("bind.lock"));
+    let whole_behind = |attempt: &str| {
+        assert_eq!(
+            listed(&setup.state),
+            beside,
+            "{attempt}: the entries beside the state"
+        );
+        assert_eq!(
+            listed(&state),
+            ["bind.lock", "kept"],
+            "{attempt}: the state's entries"
+        );
+        assert_eq!(
+            identity(&state.join("bind.lock")),
+            locked,
+            "{attempt}: the lock entry's device and inode"
+        );
+        assert_eq!(
+            stood(),
+            whole,
+            "{attempt}: the state path leads to the held directory, which keeps its file and its lock"
+        );
+    };
     let at = state.display();
     let rows = [
         (
@@ -2873,22 +2983,88 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuse
         let said = failed.downcast_ref::<String>().expect("the panic's text");
         let os = io::Error::from_raw_os_error(errno).to_string();
         assert_eq!(said, &format!("{named}{os}"), "errno {errno}");
+        whole_behind(&format!("errno {errno}, the panicking placement"));
+        let refused = StandIn::placed(&state, Some(errno)).err();
         assert_eq!(
-            listed(&setup.state),
-            beside,
-            "errno {errno}: the entries beside the state"
+            refused.map(|refused| (refused.kind(), refused.to_string())),
+            Some((io::ErrorKind::Unsupported, said.clone())),
+            "errno {errno}: the refusal's kind and text"
         );
-        assert_eq!(
-            stood(),
-            before,
-            "errno {errno}: the state directory's device and inode and its file"
-        );
-        assert_eq!(
-            listed(&state),
-            ["kept"],
-            "errno {errno}: the state's entries"
-        );
+        whole_behind(&format!("errno {errno}, the returned refusal"));
     }
+}
+
+/// For the calling thread's lifetime, the filter answers `renameat2` with `ENOSYS` and allows every other system
+/// call.
+fn answer_renameat2_with_enosys() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            libc::SYS_renameat2 as u32,
+        ),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(
+            libc::BPF_RET,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
+        ),
+    ];
+    crate::seccomp::install(&filter, 0);
+}
+
+/// A dedicated child isolates filter installation from the test runner.
+#[test]
+fn a_placement_whose_system_call_answers_enosys_is_refused_by_the_kernel_s_name_and_leaves_the_state_directory()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::owner_tests::a_placement_whose_system_call_answers_enosys_is_refused_by_the_kernel_s_name_and_leaves_the_state_directory",
+        Duration::from_secs(60),
+        || {
+            let setup = owner_setup();
+            let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
+            let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
+            let beside = listed(&setup.state);
+            let unfiltered = StandIn::placed(&state, None).map(|stand_in| stand_in.holds(&lock));
+            let filtered = std::thread::scope(|threads| {
+                let filtered = threads.spawn(|| {
+                    answer_renameat2_with_enosys();
+                    let refused = StandIn::placed(&state, None).err();
+                    refused.map(|refused| (refused.kind(), refused.to_string()))
+                });
+                filtered.join().unwrap()
+            });
+            assert_eq!(
+                unfiltered.map_err(|refused| refused.to_string()),
+                Ok(true),
+                "premise: with no filter the exchange places a stand-in"
+            );
+            let os = io::Error::from_raw_os_error(libc::ENOSYS);
+            let named = format!(
+                "the kernel refuses renameat2(RENAME_EXCHANGE) for {}: {os}",
+                state.display()
+            );
+            assert_eq!(filtered, Some((io::ErrorKind::Unsupported, named)));
+            assert_eq!(listed(&state), ["bind.lock"], "the state's entries");
+            let relocked = crate::bind::OwnerLock::acquire(&state).map(drop);
+            assert_eq!(
+                relocked.map_err(|error| error.kind()),
+                Err(io::ErrorKind::WouldBlock),
+                "a second acquisition of the state's lock"
+            );
+            assert_eq!(listed(&setup.state), beside, "the entries beside the state");
+            let stands = std::fs::symlink_metadata(&state).unwrap();
+            assert!(lock.directory().is(&stands).unwrap(), "the state directory");
+        },
+    );
 }
 
 fn kept(dir: &std::path::Path, name: &str, limit: usize) -> Option<Vec<u8>> {
