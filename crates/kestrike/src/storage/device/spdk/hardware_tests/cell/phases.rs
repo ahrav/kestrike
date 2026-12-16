@@ -237,6 +237,21 @@ impl Step {
         Self::with_readable(ends, readable)
     }
 
+    #[cfg(test)]
+    pub(crate) fn answered(reply: Option<usize>) -> (Self, impl Sized) {
+        let (asks, asked) = mpsc::sync_channel(2);
+        let (answers, looks) = mpsc::sync_channel(1);
+        // The new reply channel has one free slot and a live receiver, so this send succeeds.
+        answers.try_send(reply).expect("a free reply slot");
+        let step = Self {
+            asks,
+            looks,
+            look: Look::Idle,
+            ended: Arc::new(AtomicBool::new(false)),
+        };
+        (step, asked)
+    }
+
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
     fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
         let (go, ready) = ends.ends();

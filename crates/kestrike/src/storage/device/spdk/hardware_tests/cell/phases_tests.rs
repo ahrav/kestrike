@@ -2864,7 +2864,6 @@ struct Counted {
     waited: Result<(), String>,
     turns: u32,
     reads: u32,
-    took: Duration,
 }
 
 impl Counted {
@@ -2879,7 +2878,7 @@ impl Counted {
 }
 
 fn counted(step: &mut Step, mut clock: impl FnMut() -> Option<u64>, limit_us: u64) -> Counted {
-    let (mut reads, mut turns, start) = (0, 0, Instant::now());
+    let (mut reads, mut turns) = (0, 0);
     let mut read = || {
         reads += 1;
         clock()
@@ -2889,7 +2888,6 @@ fn counted(step: &mut Step, mut clock: impl FnMut() -> Option<u64>, limit_us: u6
         waited: waited.map_err(|cut| cut.what),
         turns,
         reads,
-        took: start.elapsed(),
     }
 }
 
@@ -3082,43 +3080,50 @@ fn a_wait_behind_a_reading_under_the_floor_of_its_limit_waits_the_floor_and_ends
     assert!(last - limit_us < past, "{readings:?}");
 }
 
+/// `Step::answered` queues the reply before the first look. The second clock reading follows that look and can override its result with `limit` or `clock`.
 #[test]
 fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts_it_with_limit_or_clock()
  {
-    let late = |go: &'static [u8], open: bool, behind: Option<u64>, readings: u32| {
-        let quiet = super::binding::spawn_quiet();
-        let ((mut release, _word), mut step) = gate();
-        release.write_all(go).unwrap();
-        let release = open.then_some(release);
-        let mut reads = 0;
-        let clock = move || {
-            reads += 1;
-            assert!(reads <= readings, "reading {reads} of {readings}");
-            match reads {
-                1 => Some(secs(1)),
-                _ => behind.map(secs),
-            }
-        };
+    let late = |reply: Option<usize>, behind: Option<u64>| {
+        let (mut step, _asks) = Step::answered(reply);
+        let mut readings = [Some(secs(1)), behind.map(secs)].into_iter();
+        let clock = || readings.next().expect("a third reading");
+        let waited = counted(&mut step, clock, secs(8));
+        assert!(
+            waited.ended_at_a_look() && waited.turns == 0,
+            "{reply:?} {behind:?}: {waited:?}"
+        );
+        waited.waited
+    };
+    let cut = |what: &str| Err(what.to_owned());
+    let whole = Some("steady\n".len());
+    assert_eq!(late(whole, Some(7)), Ok(()));
+    assert_eq!(late(whole, Some(8)), cut("limit"));
+    assert_eq!(late(whole, None), cut("clock"));
+    assert_eq!(late(None, Some(7)), cut("step"));
+    assert_eq!(late(None, Some(8)), cut("limit"));
+    assert_eq!(late(None, None), cut("clock"));
+}
+
+/// `Asleep` holds the first look until the wait has returned, so the reply wait times out. The reading behind the turn that follows the timeout cuts the wait with `limit` or `clock`.
+#[test]
+fn a_reading_at_the_limit_or_a_failed_one_behind_a_reply_timeout_cuts_the_wait_behind_one_turn() {
+    let limit_us = secs(8);
+    for (behind, cut) in [(Some(limit_us), "limit"), (None, "clock")] {
+        let (stalled, mut step) = asleep(0, |_| Some(0));
         let waited = within(move || {
-            let waited = counted(&mut step, clock, secs(8));
+            let mut readings = [Some(limit_us - 1), behind].into_iter();
+            let clock = move || readings.next().expect("a third reading");
+            let waited = counted(&mut step, clock, limit_us);
             (step, waited)
         });
-        drop((release, quiet));
-        waited.map(|(_step, waited)| {
-            // The reply timeout requires at least `WATCH`, so a look ends any shorter wait. Only a look yields `Ok` or a `step` cutoff.
-            let at_a_look = waited.took < WATCH || matches!(waited.cut(), None | Some("step"));
-            assert!(!at_a_look || waited.ended_at_a_look(), "{waited:?}");
-            waited.waited
-        })
-    };
-    let cut = |what: &str| Some(Err(what.to_owned()));
-    assert_eq!(late(b"steady\n", true, Some(7), 2), Some(Ok(())));
-    assert_eq!(late(b"steady\n", true, Some(8), u32::MAX), cut("limit"));
-    assert_eq!(late(b"steady\n", true, None, u32::MAX), cut("clock"));
-    assert_eq!(late(b"load\n", true, Some(7), u32::MAX), cut("step"));
-    assert_eq!(late(b"load\n", true, Some(8), u32::MAX), cut("limit"));
-    assert_eq!(late(b"", false, Some(7), u32::MAX), cut("step"));
-    assert_eq!(late(b"", false, None, u32::MAX), cut("clock"));
+        let (_step, waited) = waited.expect("the wait's end within the bound");
+        let _ = stalled.release.send(());
+        assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true), "{cut}");
+        let ended = (waited.cut(), waited.turns, waited.reads);
+        assert_eq!(ended, (Some(cut), 1, 2));
+        assert!(!waited.ended_at_a_look(), "{waited:?}");
+    }
 }
 
 /// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`. It enumerates `/proc/self/fd` once, then calls `fstat` directly on each listed descriptor. A descriptor can close after enumeration, so `held_on` skips listed descriptors on `EBADF` and panics on other `fstat` errors.
