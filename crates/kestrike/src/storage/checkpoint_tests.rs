@@ -6020,3 +6020,45 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
         }
     }
 }
+
+/// A chain that ends at the last LSN leaves its successor no block: the reservation fails ahead of any store request and the log stays closed. With one LSN left the successor opens, admits a record and reads its handoff as due.
+#[test]
+fn a_successor_behind_a_chain_that_ends_at_the_last_lsn_opens_no_suffix() {
+    use crate::storage::store::StoreError;
+    use crate::storage::{LSN_LIMIT, SuffixRefusal};
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    for left in [0, 1] {
+        let spent = LSN_LIMIT + 1 - left;
+        let predecessor = suffix(SESSION, spent - 4, spent, spent);
+        let session = SESSION + 2;
+        let s = suffix_storage();
+        s.set_attached_pair((shard(), session)).unwrap();
+        s.set_block_write(atomic).unwrap();
+        let (store, mut host, own) = tenure(2, &[predecessor]);
+        let layout = *suffix_set(2).layout();
+        let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+        let current = read(&mut host);
+        let requests = store.0.borrow().requests(&Key::Shard(shard()));
+        let bounds = open_bounds();
+        let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, &[]), bounds);
+        let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+        let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
+        let appended = s.probe_append(0);
+        let handoff = s.with_suffix(|log| log.handoff_due(1));
+        println!(
+            "FLOOD case=last-lsn lsns_left={left} opened={opened:?} store_requests={sent} append={appended:?} handoff_due={handoff:?}"
+        );
+        if left == 0 {
+            let coded = matches!(opened, Err(WriteRefused::Store(StoreError::Codec(_))));
+            assert!(coded, "{opened:?}");
+            assert_eq!(sent, 0);
+            assert_eq!(appended, Some(Err(SuffixRefusal::Closed)));
+        } else {
+            let mine = suffix(session, spent, spent, LSN_LIMIT + 1);
+            let chain = crate::failover::records::Ancestry::new(&[predecessor, mine]).unwrap();
+            assert_eq!(opened, Ok((chain, true)));
+            assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+            assert_eq!(handoff, Ok(true));
+        }
+    }
+}

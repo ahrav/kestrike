@@ -132,6 +132,8 @@ struct Tally {
     waits_us: BTreeMap<&'static str, Vec<u64>>,
     most_late_us: u64,
     refused: Vec<Request>,
+    longest: Option<Sample>,
+    spans_us: Vec<u64>,
 }
 
 impl Tally {
@@ -141,6 +143,14 @@ impl Tally {
             .entry((sample.op.word(), sample.outcome.word()))
             .or_default() += 1;
         self.most_late_us = (self.most_late_us).max(sample.start_us - sample.intended_us);
+        let span = |sample: &Sample| sample.end_us - sample.start_us;
+        self.spans_us.push(span(&sample));
+        if self
+            .longest
+            .is_none_or(|longest| span(&longest) < span(&sample))
+        {
+            self.longest = Some(sample);
+        }
         if matches!(sample.outcome, Outcome::Acked | Outcome::Hit) {
             let waits = self.waits_us.entry(sample.op.word()).or_default();
             waits.push(sample.end_us - sample.intended_us);
@@ -367,7 +377,7 @@ fn loaded(
     let waits = tally.waits();
     let acked = tally.count(Op::Fill, Outcome::Acked);
     println!(
-        "FLOOD case={name} rows={} slots={slots} ends={:?} acked_bytes={} polls={} span_ms={} acked_fills_per_poll={:.3} device_writes={} most_in_flight={} most_outstanding={} most_retired_units={} most_evicting_units={} waits_us_p50_p99_max={waits} most_late_us={} wall_us={wall_us} maintained={:?} causes={} cut={:?}",
+        "FLOOD case={name} rows={} slots={slots} ends={:?} acked_bytes={} polls={} span_ms={} acked_fills_per_poll={:.3} device_writes={} most_in_flight={} most_outstanding={} most_retired_units={} most_evicting_units={} waits_us_p50_p99_max={waits} most_late_us={} longest={} wall_us={wall_us} maintained={:?} causes={} cut={:?}",
         rows.len(),
         tally.ends,
         tally.acked_bytes,
@@ -380,6 +390,14 @@ fn loaded(
         watched.most_retired_units,
         watched.most_in_flight_units,
         tally.most_late_us,
+        tally.longest.map_or(String::new(), |longest| format!(
+            "{}:key{}:bytes{}:start{}:end{}",
+            longest.op.word(),
+            longest.key,
+            longest.bytes,
+            longest.start_us - begin_us,
+            longest.end_us - begin_us
+        )),
         watched.ops.maintained,
         watched.causes(),
         load.cut,
@@ -689,4 +707,76 @@ fn an_invalidation_flood_ends_every_resident_and_a_refill_serves_the_new_version
             assert_eq!(verified.version, 2, "key {key}");
         }
     });
+}
+
+struct Spans {
+    polls: u64,
+    most: u64,
+    past_64: usize,
+    past_512: usize,
+}
+
+fn closed_load(
+    name: &str,
+    (fills_of, mixed, slots): (u64, &[usize], usize),
+    keep_order: bool,
+) -> Spans {
+    let classes = ebs_classes();
+    let held: u64 = (0..fills_of)
+        .map(|key| charged(&classes[mixed[key as usize % mixed.len()]]))
+        .sum();
+    let mean = classes.iter().map(charged).sum::<u64>() / classes.len() as u64;
+    let shape = shaped(classes, fills_of + 1, held / mean + 1, 4096);
+    with_owner(&shape, None, |watched| {
+        watched.ops.keep_order = keep_order;
+        let rows = fills(0..fills_of, mixed, None);
+        let load = loaded(watched, name, &rows, false, slots);
+        assert_eq!(load.tally.count(Op::Fill, Outcome::Acked), fills_of);
+        let polls = |span_us: &u64| span_us / TICK_US;
+        let past = |bound: u64| {
+            let spans = load.tally.spans_us.iter();
+            spans.filter(|span_us| polls(span_us) > bound).count()
+        };
+        let spans = Spans {
+            polls: load.polls,
+            most: load.tally.spans_us.iter().map(polls).max().unwrap_or(0),
+            past_64: past(64),
+            past_512: past(512),
+        };
+        println!(
+            "FLOOD case={name} keep_order={keep_order} fills={fills_of} classes={mixed:?} slots={slots} load_polls={} longest_fill_polls={} fills_past_64_polls={} fills_past_512_polls={} table_full_waits={}",
+            spans.polls, spans.most, spans.past_64, spans.past_512, watched.ops.waits
+        );
+        spans
+    })
+}
+
+#[test]
+fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
+    let sealed = (2000, &[0usize, 1, 2, 3][..], SEALED_CONCURRENCY as usize);
+    let spans = closed_load("order-kept", sealed, true);
+    assert!(spans.most <= 64, "{} polls", spans.most);
+}
+
+/// The sealed load's form, a closed loop of the four `ebs` classes at 8 slots, in both orders of the pending fills.
+#[test]
+fn outside_flood_times_each_fill_of_a_closed_load_in_both_orders() {
+    if !asked() {
+        return;
+    }
+    let sealed = SEALED_CONCURRENCY as usize;
+    let ebs = &[0usize, 1, 2, 3][..];
+    let loads = [
+        (2000, ebs, sealed),
+        (20_000, ebs, sealed),
+        (2000, ebs, 4),
+        (2000, ebs, 6),
+        (2000, &[0usize, 1, 3][..], sealed),
+        (2000, &[2usize][..], sealed),
+    ];
+    for load in loads {
+        for keep_order in [false, true] {
+            closed_load("order", load, keep_order);
+        }
+    }
 }

@@ -188,6 +188,8 @@ struct Filling<'s, 'a> {
     fill: WritableFill<'s, 'a, TestPlatform>,
     bytes: Vec<u8>,
     taken: usize,
+    /// The error of the last `receive` that took no byte and left the fill pending.
+    waited: Option<ReceiveError>,
 }
 
 enum Stage {
@@ -210,11 +212,11 @@ impl<'s, 'a> Filling<'s, 'a> {
             match (self.fill).receive(volume, &self.bytes[self.taken..], &mut io) {
                 Ok(count) => self.taken += count,
                 Err(
-                    ReceiveError::PoolExhausted
+                    error @ (ReceiveError::PoolExhausted
                     | ReceiveError::TableFull
                     | ReceiveError::Bootstrapping
-                    | ReceiveError::Budget(_),
-                ) => {}
+                    | ReceiveError::Budget(_)),
+                ) => self.waited = Some(error),
                 Err(_) => return Stage::Failed,
             }
         }
@@ -286,6 +288,10 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// A positive value funds one `Storage::maintain` call of that many steps in each `settle`, as the owner endpoint funds one a poll; zero makes none, as the cell's composition does.
     pub(crate) maintain_work: usize,
     pub(crate) maintained: Maintenance,
+    /// The `receive` calls that took no byte and left their fill pending.
+    pub(crate) waits: u64,
+    /// While set, an ended fill leaves the pending fills in the order they started; unset, the last pending fill takes the ended fill's place.
+    pub(crate) keep_order: bool,
 }
 
 /// The counts of the `Storage::maintain` calls a [`Local`] made: calls that returned a report, victims evicted, calls that ended on their allowance, calls that reported more work, removals the suffix refused, members a lease held, and calls that returned an error.
@@ -345,6 +351,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             causes: std::collections::BTreeMap::new(),
             maintain_work: 0,
             maintained: Maintenance::default(),
+            waits: 0,
+            keep_order: false,
         })
     }
 
@@ -507,6 +515,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     fill,
                     bytes,
                     taken: 0,
+                    waited: None,
                 });
                 None
             }
@@ -557,13 +566,22 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let mut at = 0;
         while at < self.fills.len() {
             let stage = self.fills[at].stage(self.volume);
+            if let Some(waited) = self.fills[at].waited.take() {
+                self.waits += 1;
+                *(self.causes)
+                    .entry(format!("fill.wait:{waited:?}"))
+                    .or_default() += 1;
+            }
             if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
             }
             let Filling {
                 id, fill, bytes, ..
-            } = self.fills.swap_remove(at);
+            } = match self.keep_order {
+                true => self.fills.remove(at),
+                false => self.fills.swap_remove(at),
+            };
             self.staged -= bytes.len();
             drop(bytes);
             self.departed = true;
