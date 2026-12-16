@@ -1208,12 +1208,12 @@ fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
 /// other: the script prints the digest computed here, in which the install's lead is replaced.
 /// The last row hands the script the twin through a link whose name holds a bracket expression,
 /// `br[a]cket`, as its include root and as the install's prefix, which the twin's
-/// `rte_build_config.h` then names. A shell pattern reads `[a]` as the one byte `a`, and a link
-/// `bracket` beside the first names the dotted install, whose headers hold other bytes. A script
+/// `rte_build_config.h` then names. A shell pattern reads `[a]` as the one byte `a`, and a second
+/// link, `bracket`, names the first install, whose headers hold other bytes. A script
 /// that read a listed header's path as a pattern, where it cuts the name record from that path or
 /// tells whether the header holds the lead, would keep the whole path as the record or leave the
 /// header's bytes as they are, and one that handed such a path to a command unquoted would read
-/// the dotted install's header in its place. The script prints the two digests computed here, of
+/// the first install's header in its place. The script prints the two digests computed here, of
 /// the raw bytes and with the link's prefix replaced by the first's.
 #[test]
 fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
