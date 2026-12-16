@@ -2057,7 +2057,7 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
         })
     });
     let bound = match fault {
-        Fault::Held => Duration::from_millis(50),
+        Fault::Held => Duration::from_millis(80),
         _ => Duration::from_secs(60),
     };
     Prebind {
@@ -2284,7 +2284,7 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
             "a read that gives no answer",
             Fault::Held,
             SERIAL,
-            "gave no answer inside 50 ms",
+            "gave no answer inside 70 ms, and the reading's thread none inside 10 ms behind the stop",
         ),
     ];
     let owes = || {
@@ -2315,9 +2315,12 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
 enum Second {
     /// The read is refused.
     Refused,
-    /// The read stays outstanding until the case lets it go, past the end of the start's wait.
+    /// The read stays outstanding until the case lets it go, past both parts of the start's wait.
     Outstanding,
-    /// Every read is given whole, and the start's wait ends with no answer once the reads have ended.
+    /// The read is under way when the start's wait for the reads ends, and returns behind the stop, inside the
+    /// part of the wait that is the thread's: a reading that is slow but moving.
+    Slow,
+    /// Every read is given whole, and the start's wait for the reads ends with no answer once they have ended.
     Late,
 }
 
@@ -2331,10 +2334,13 @@ struct Asked {
 }
 
 /// `three_pieces` is a start's reading of three pieces through a double of the kernel's node over `medium`,
-/// whose read of the second piece does as `second` says. For an outstanding read the start's wait is a seam of
-/// the case: it ends, with no answer, once the reads have observed the first piece and the second read is
-/// outstanding; that read, let go, reads whole. For a late answer the wait ends, with no answer, once the
-/// reading's thread has let the node go, which stands behind its last observation and ahead of its answer.
+/// whose read of the second piece does as `second` says. For an outstanding and for a slow read the start's
+/// wait is a seam of the case: its first part ends, with no answer, once the reads have observed the first
+/// piece and the second read is under way. Behind the stop an outstanding read stays as it is, so the wait's
+/// second part ends with no answer too, and that read, let go by the case, reads whole; a slow read is let go
+/// there, reads whole, and the wait's second part takes the thread's answer. For a late answer the wait's
+/// first part ends, with no answer, once the reading's thread has let the node go, which stands behind its
+/// last observation and ahead of its answer, and the second part takes that answer.
 fn three_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, Asked) {
     let (reached, outstanding) = mpsc::channel::<()>();
     let (release, released) = mpsc::channel::<()>();
@@ -2357,7 +2363,7 @@ fn three_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, Asked) 
                 if start == UNIT && second == Second::Refused {
                     return Err(io::Error::from_raw_os_error(libc::EBADE));
                 }
-                if start == UNIT && second == Second::Outstanding {
+                if start == UNIT && matches!(second, Second::Outstanding | Second::Slow) {
                     reached.send(()).unwrap();
                     let _ = released.recv();
                 }
@@ -2368,15 +2374,34 @@ fn three_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, Asked) 
         })
     });
     let (outstanding, gone) = (Mutex::new(outstanding), Mutex::new(gone));
+    // The wait's seam is called once for the node's reads and, behind a wait that ended with no answer, once
+    // more for the thread's answer behind the stop.
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let reads = move || first.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let letting = Mutex::new(release.clone());
+    let patience = Duration::from_secs(20);
     let wait: Wait = match second {
         Second::Refused => Arc::new(timed),
         Second::Outstanding => Arc::new(move |_, _| {
-            outstanding.lock().unwrap().recv().unwrap();
+            if reads() {
+                outstanding.lock().unwrap().recv().unwrap();
+            }
             None
         }),
-        Second::Late => Arc::new(move |_, _| {
-            let _ = gone.lock().unwrap().recv();
-            None
+        Second::Slow => Arc::new(move |answer, _| {
+            if reads() {
+                outstanding.lock().unwrap().recv().unwrap();
+                return None;
+            }
+            letting.lock().unwrap().send(()).unwrap();
+            timed(answer, patience)
+        }),
+        Second::Late => Arc::new(move |answer, _| {
+            if reads() {
+                let _ = gone.lock().unwrap().recv();
+                return None;
+            }
+            timed(answer, patience)
         }),
     };
     let prebind = Prebind {
@@ -2401,6 +2426,12 @@ fn three_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, Asked) 
 /// read back whole, the same wait's end leaves the reading owed, and a whole reading through the second road
 /// then passes the check. Reads that had observed every piece when the wait ended with no answer are a whole
 /// reading. A wait that ends while the node opens begins no read of it.
+///
+/// The wait has two parts. A read that is under way when the wait for the reads ends and returns behind the
+/// stop is a reading that is slow but moving: the start waits for the thread's answer, so the node's double is
+/// let go by the time the reading returns to the bind step, the report holds the thread's own observation up
+/// to the stop, the second piece among it, and its reason names no held node. A read that stays outstanding
+/// past both parts leaves the node held when the reading returns, and the report says the thread may hold it.
 #[test]
 fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_the_wait_s_end() {
     let bytes = [piece(3), piece(4), piece(5)].concat();
@@ -2413,6 +2444,7 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
         len: PIECE as u32,
         given: PIECE as u32,
     };
+    let held = "it may hold the node";
     let rows = [
         (
             Second::Refused,
@@ -2420,18 +2452,15 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
             Some(UNSTORED),
             "the piece at byte 4096: Uncategorized errno",
         ),
+        (Second::Outstanding, &other, Some(UNSTORED), held),
+        (Second::Outstanding, &bytes, Some(UNREAD), held),
         (
-            Second::Outstanding,
+            Second::Slow,
             &other,
             Some(UNSTORED),
             "gave no answer inside",
         ),
-        (
-            Second::Outstanding,
-            &bytes,
-            Some(UNREAD),
-            "gave no answer inside",
-        ),
+        (Second::Slow, &bytes, Some(UNREAD), "gave no answer inside"),
     ];
     let laid = || {
         let scratch = Scratch::new();
@@ -2453,11 +2482,25 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
         let lost = fact == Some(UNSTORED);
         let (reading, asked) = three_pieces(&host, medium, second);
         reading.read(&host, &state, SERIAL);
+        // What stands when the reading returns to the bind step: a slow read's thread has let the node go, an
+        // outstanding read's thread holds it, and a refused read's has answered.
+        let let_go = asked.ended.try_recv();
+        let (slow, gone) = (second == Second::Slow, mpsc::TryRecvError::Disconnected);
+        match second {
+            Second::Outstanding => assert_eq!(let_go, Err(mpsc::TryRecvError::Empty), "{lost}"),
+            _ => assert_eq!(let_go, Err(gone), "{second:?}, {lost}: ahead of the bind"),
+        }
         let report = standing(&state).unwrap().expect("the start's report");
         let read = (report.road, report.settled, report.observed.read);
-        assert_eq!(read, (Road::Kernel, 3, 1), "{second:?}, {lost}");
+        let observed_pieces = 1 + u64::from(slow);
+        assert_eq!(
+            read,
+            (Road::Kernel, 3, observed_pieces),
+            "{second:?}, {lost}"
+        );
         let stated = report.observed.unread.as_deref().expect("the reason");
         assert!(stated.contains(why), "{second:?}, {lost}: {stated}");
+        assert!(!slow || !stated.contains(held), "{lost}: {stated}");
         let kept = lost.then(|| failed.clone());
         assert_eq!(report.observed.failed, kept, "{second:?}, {lost}");
         assert_eq!(report.fact(&start(2), Some((1, 3))), fact, "{second:?}");
@@ -2529,8 +2572,11 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
         })
     });
     let opened = Mutex::new(opened);
+    let first = std::sync::atomic::AtomicBool::new(true);
     let wait: Wait = Arc::new(move |_, _| {
-        opened.lock().unwrap().recv().unwrap();
+        if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            opened.lock().unwrap().recv().unwrap();
+        }
         None
     });
     let reading = Prebind {

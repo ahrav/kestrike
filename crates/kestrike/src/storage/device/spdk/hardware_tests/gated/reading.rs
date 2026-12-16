@@ -956,7 +956,8 @@ impl Medium for Node {
 }
 
 /// How a start waits for the answer of its reading's thread: `None` where the wait ended with no answer.
-/// [`timed`] on a cell.
+/// [`timed`] on a cell. A reading calls it once for the node's reads and, where that wait ended with no answer,
+/// once more for the thread's answer behind the stop.
 pub(crate) type Wait =
     Arc<dyn Fn(&mpsc::Receiver<Observed>, Duration) -> Option<Observed> + Send + Sync>;
 
@@ -965,28 +966,55 @@ pub(crate) fn timed(answer: &mpsc::Receiver<Observed>, bound: Duration) -> Optio
     answer.recv_timeout(bound).ok()
 }
 
-/// `within` runs `work` on a thread of its own and has `wait` wait `bound` for its answer, so a read the device
-/// holds leaves the caller's thread free. A thread that has not answered by then is left to end by itself; its
-/// caller tells its work that the wait has ended.
+/// The eighths of a reading's bound that the start waits for the node's reads. The rest, one eighth, is the
+/// wait for the reading's thread to answer behind the stop, with the node let go.
+const READS_EIGHTHS: u32 = 7;
+
+/// A wait for the node's reads that ended with no answer: the reason, and the answer the reading's thread gave
+/// behind the stop, or `None` where it gave none inside the rest of the bound.
+struct Stopped {
+    why: String,
+    ended: Option<Observed>,
+}
+
+/// `within` runs `work` on a thread of its own and has `wait` wait for its answer, so a read the device holds
+/// leaves the caller's thread free. The wait has two parts of `bound`. For [`READS_EIGHTHS`] eighths of it the
+/// caller waits for the work's answer. Where that part ends with none, `stop` tells the work that the wait
+/// has ended, and the caller waits the rest of `bound` for the answer the thread gives behind the stop: the
+/// thread answers once its work has returned and dropped what it held, the node among it. A thread that has
+/// not answered by then is left to end by itself.
 ///
 /// # Errors
 ///
-/// The reason, for a thread that did not start and for one that gave no answer inside `bound`: its work
-/// outlasted the bound or ended with none.
+/// [`Stopped`], for a thread that gave no answer inside the first part: its work outlasted that part or
+/// ended with none. A thread that did not start gives the same with its reason.
 fn within(
     work: impl FnOnce() -> Observed + Send + 'static,
     bound: Duration,
     wait: &Wait,
-) -> Result<Observed, String> {
+    stop: impl FnOnce(),
+) -> Result<Observed, Stopped> {
     let (answers, answer) = mpsc::sync_channel(1);
     let thread = std::thread::Builder::new().name("cell-reading".to_owned());
-    thread
-        .spawn(move || drop(answers.send(work())))
-        .map_err(|error| format!("the reading's thread: {:?}", error.kind()))?;
-    wait(&answer, bound).ok_or_else(|| {
-        let bound = bound.as_millis();
-        format!("the node's reads gave no answer inside {bound} ms")
-    })
+    if let Err(error) = thread.spawn(move || drop(answers.send(work()))) {
+        let why = format!("the reading's thread: {:?}", error.kind());
+        return Err(Stopped { why, ended: None });
+    }
+    let reads = bound / 8 * READS_EIGHTHS;
+    if let Some(observed) = wait(&answer, reads) {
+        return Ok(observed);
+    }
+    stop();
+    let ended = wait(&answer, bound.saturating_sub(reads));
+    let (reads, rest) = (reads.as_millis(), bound.saturating_sub(reads).as_millis());
+    let why = match ended {
+        Some(_) => format!("the node's reads gave no answer inside {reads} ms"),
+        None => format!(
+            "the node's reads gave no answer inside {reads} ms, and the reading's thread none inside \
+             {rest} ms behind the stop: it may hold the node"
+        ),
+    };
+    Err(Stopped { why, ended })
 }
 
 /// What a start that finds its cycle's writes record hands the reading it makes ahead of its bind.
@@ -995,7 +1023,8 @@ pub(crate) struct Prebind {
     pub(crate) cycle: u64,
     /// The name of the kernel's block node under the host's device directory.
     pub(crate) namespace: String,
-    /// The longest the start waits for the node's reads.
+    /// The longest the start waits for its reading: seven eighths of it for the node's reads, and the rest for
+    /// the reading's thread to answer behind the stop.
     pub(crate) bound: Duration,
     pub(crate) open: Open,
     pub(crate) wait: Wait,
@@ -1008,12 +1037,15 @@ impl Prebind {
     /// answer inside the bound leaves a report that states the reason; nothing here ends the start. The
     /// report of a wait that ended with no answer keeps what the reads had observed by then, a piece that
     /// read short or with other bytes among it: the bound ends the wait and erases no observation. Reads that
-    /// had observed every piece by then are a whole reading. The end of the wait ends the reads: the reading's
+    /// had observed every piece by then are a whole reading. The end of the wait for the reads, at seven
+    /// eighths of the bound, ends the reads: the reading's
     /// thread looks for it ahead of its open of the node, behind that open and behind each read, and begins
-    /// nothing once it has seen it. The open or the one read that was under way when the wait ended runs to
+    /// nothing once it has seen it. The open or the one read that was under way when that wait ended runs to
     /// its return, which nothing here can take back from the kernel, and the thread lets the node go behind
-    /// it. While that read holds the node open, the
-    /// binder's check for users of the device refuses the bind that follows.
+    /// it and answers. The start waits the last eighth of the bound for that answer, so a reading that is slow
+    /// but moving has let the node go ahead of the bind, and its report holds what the thread observed up to
+    /// the stop. A thread that gave no answer inside that eighth may still hold the node open: the report says
+    /// so, and the binder's check for users of the device then refuses the bind that follows.
     pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) {
         let Some(ordinal) = last_start(dir).ok().filter(|ordinal| *ordinal > 0) else {
             told(format_args!(
@@ -1049,14 +1081,20 @@ impl Prebind {
                     Err(why) => Observed::unread(why),
                 }
             };
-            within(reading, bound, &wait).unwrap_or_else(|why| {
-                let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-                seen.1 = false;
-                let by_then = seen.0.clone();
-                match by_then.read == count {
+            let stop = || seen.lock().unwrap_or_else(PoisonError::into_inner).1 = false;
+            within(reading, bound, &wait, stop).unwrap_or_else(|stopped| {
+                // The thread's own answer holds each observation up to the stop; without one, what it noted.
+                let noted = || {
+                    seen.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                        .clone()
+                };
+                let by_then = stopped.ended.unwrap_or_else(noted);
+                match by_then.read == count || by_then.unread.is_some() {
                     true => by_then,
                     false => Observed {
-                        unread: Some(why),
+                        unread: Some(stopped.why),
                         ..by_then
                     },
                 }

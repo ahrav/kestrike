@@ -292,7 +292,7 @@ The reading takes one of two roads to the device, and its report states which:
 
 | Road | Where it runs | What it reads through |
 | --- | --- | --- |
-| `kernel` | in the `start` command, at its bind step, ahead of the driver bind | the kernel's block node of `KESTRIKE_CELL_DEVICE`, opened as the cell's own read of the node opens it: for reading, with direct I/O, following no link, and admitted only as a block device whose numbers are the namespace's and whose serial is the volume's. It reads one aligned unit of 4096 bytes a read, and the start waits a quarter of `KESTRIKE_CELL_LIMIT_S` for the node's reads. |
+| `kernel` | in the `start` command, at its bind step, ahead of the driver bind | the kernel's block node of `KESTRIKE_CELL_DEVICE`, opened as the cell's own read of the node opens it: for reading, with direct I/O, following no link, and admitted only as a block device whose numbers are the namespace's and whose serial is the volume's. It reads one aligned unit of 4096 bytes a read, and the start waits a quarter of `KESTRIKE_CELL_LIMIT_S` for its reading: seven eighths of that quarter for the node's reads, and the last eighth for the reading to let the node go behind the stop. |
 | `attach` | in the start's owner, at the hand-over of its tenure's first driver to the cache | the driver the owner attached: one unit a read into a maintenance buffer of the tenure's arena, each read's completion picked ahead of the next read. |
 
 The start takes the first road. A reservation the first tenure left standing can refuse the kernel's read:
@@ -302,10 +302,15 @@ start's report states the reason as `unread` and the start goes on to its bind; 
 `start`. The
 report keeps what the node's reads had observed by then, a piece that read short or with other bytes among
 it: the end of the start's wait erases no observation, and beside a failed piece the owner takes no second
-road. Reads that had observed every piece when the wait ended are a whole reading. The end of the wait ends
+road. Reads that had observed every piece when the wait ended are a whole reading. The wait has two parts.
+The end of its first part, seven eighths of the quarter, ends
 the reads: the reading looks for it ahead of its open of the node, behind that open and behind each read,
-and begins nothing once it has seen it. The open or the one read that was under way when the wait ended runs
-to its return, and nothing takes it back from the kernel; the node stays open until that read returns. The bind
+and begins nothing once it has seen it. The open or the one read that was under way then runs
+to its return, and nothing takes it back from the kernel; the reading lets the node go behind that return and
+answers. The start waits the second part, the last eighth, for that answer, so a reading that is slow but
+moving has let the node go ahead of the bind, and its report holds what it observed up to the stop. Where no
+answer comes inside that eighth, the report says that the reading may hold the node, and the node stays open
+until that read returns. The bind
 step's own check for users of the device then finds the namespace open in the start's process and refuses it
 as in use: a node that holds one read past a quarter of the limit is the one case in which a `start` ends
 behind its reading, by its bind's refusal, with the report stating the pieces unread.

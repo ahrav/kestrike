@@ -92,7 +92,7 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// carries what they arm. It reads the run and the cycle; the cell's readers of a start's and a tenure's record
 /// take a `Base` and read its run, cycle and state directory, so the other members stay empty. A start that
 /// finds its cycle's writes record also reads the device's node name and the limit, for the reading ahead of
-/// its bind, which waits [`READING_SHARE`] of the limit for the node's reads. It carries `crash`, what the start
+/// its bind, which waits [`READING_SHARE`] of the limit for the reading. It carries `crash`, what the start
 /// was given of the cycle's crash.
 pub(crate) fn worded(var: Var<'_>, binder: Binder, crash: Given) -> Result<Box<dyn Owner>, String> {
     let reader = Reader(var);
@@ -121,7 +121,8 @@ pub(crate) fn worded(var: Var<'_>, binder: Binder, crash: Given) -> Result<Box<d
     Ok(Box::new(Cased(binder, crash, armed, ahead)))
 }
 
-/// The part of a start's limit its reading waits for the kernel node's reads: a quarter.
+/// The part of a start's limit its reading takes: a quarter, of which the reading waits seven eighths for the
+/// kernel node's reads and one eighth for its thread's answer behind the stop.
 const READING_SHARE: u32 = 4;
 
 /// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
