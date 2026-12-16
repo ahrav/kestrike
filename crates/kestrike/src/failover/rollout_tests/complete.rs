@@ -65,7 +65,7 @@ fn detached(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
 }
 
 /// Shard 5, on a volume of its own, belongs to the installed wave when the view first omits it.
-fn held_by_shard_5() -> (Gate, World, Vec<Read>) {
+pub(super) fn held_by_shard_5() -> (Gate, World, Vec<Read>) {
     let mut world = solo();
     apart(&mut world, 5);
     let mut gate = gate();

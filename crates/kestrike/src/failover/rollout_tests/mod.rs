@@ -32,6 +32,7 @@ mod host_move;
 mod refused;
 mod rules;
 mod unknown_build;
+mod wait;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
 
