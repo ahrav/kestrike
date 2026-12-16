@@ -31,8 +31,14 @@ pub struct Model {
     /// The stem of the model's file under `quint/` and the key of the writer's record under `#meta`.
     pub name: &'static str,
     pub style: Style,
-    /// The time one `quint run` may take before the writer kills it with SIGKILL; `None` lets each run take
-    /// as long as it takes.
+    /// The time one `quint run` may take; `None` lets each run take as long as it takes. A pooled
+    /// writer's `--timeout` replaces this default, and the rules below follow the limit in
+    /// effect. At the limit a serial writer sends SIGKILL to its direct child. On Linux a pooled
+    /// writer with a limit records SIGINT, SIGTERM and SIGHUP, and each of its jobs leads a
+    /// process group of its own: at the limit, or at a recorded signal, the writer sends that
+    /// group SIGTERM and then SIGKILL and reaps its leader within ten seconds. With no limit a
+    /// pooled writer's jobs stay in its process group and it keeps the three signals'
+    /// dispositions.
     pub limit: Option<Duration>,
 }
 

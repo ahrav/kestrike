@@ -5,9 +5,9 @@
 //! The pool resolves a `--quint` value that holds a `/` once, against the writer's working
 //! directory.
 //!
-//! On Linux, each job with a `limit` leads its own process group, which
-//! `quint::run_with_limit` stops when the limit passes or when `quint::recorded` returns a
-//! signal.
+//! On Linux, each job with a `limit` leads its own process group and starts on a thread of its
+//! own. `quint::run_with_limit` cuts a start that is still out at the limit, stops the group
+//! when the limit of the run passes, and does either when `quint::recorded` returns a signal.
 //!
 //! A writer whose jobs have a limit records SIGINT, SIGTERM and SIGHUP. [`publish`] reads that
 //! record once, behind its check of the staged traces and ahead of its first install. A signal

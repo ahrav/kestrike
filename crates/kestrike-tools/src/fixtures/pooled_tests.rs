@@ -803,76 +803,158 @@ fn an_unlimited_quint_exit_still_reports_the_child_status() {
     );
 }
 
-/// `ended` reads whether the process `pid` has ended: its `/proc` record is gone, or holds the
-/// state `Z` or `X` of a process that waits for its reaper.
+/// The variable that carries a case's token to the member its stand-in starts.
 #[cfg(target_os = "linux")]
-fn ended(pid: u32) -> bool {
-    match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => stat
-            .rsplit_once(") ")
-            .is_some_and(|(_, state)| state.starts_with(['Z', 'X'])),
-        Err(error) => {
-            let gone = matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH));
-            assert!(gone, "/proc/{pid}/stat: {error}");
-            true
-        }
-    }
+const MEMBER: &str = "KESTRIKE_POOL_MEMBER";
+
+/// `grouped` is the text of a stand-in whose shell starts one member of its process group and
+/// then runs `rest`. The member carries `token` in [`MEMBER`], ignores SIGTERM, writes its own
+/// stat record to the marker `member` of the job's directory behind that, and becomes
+/// `sleep 60`. Its standard streams are the null device, so a member that outlives its case
+/// holds none of the case's pipes.
+#[cfg(target_os = "linux")]
+fn grouped(token: &str, rest: &str) -> String {
+    format!(
+        "#!/bin/sh\n{MEMBER}={token} /bin/sh -c 'trap \"\" TERM; read -r s < /proc/$$/stat; \
+         printf \"%s\\n\" \"$s\" > member.tmp && mv member.tmp member; exec sleep 60' \
+         </dev/null >/dev/null 2>&1 &\n{rest}\n"
+    )
 }
 
-/// `outlived` polls [`ended`] for ten seconds and holds for a process that still runs then, which
-/// it sends SIGKILL.
+/// `member` waits up to ten seconds for `marker` and pins the one process it names through a
+/// process descriptor. The pin holds where the process carries `token`, runs, and still has the
+/// record it wrote, in the process group its parent leads. Every later read of the member, and
+/// the SIGKILL of the pin's drop, goes through that descriptor.
+///
+/// # Errors
+///
+/// A sentence that opens with `setup:` for a marker that stays away and for a process that is
+/// another than the case's running member. A refused process keeps running.
 #[cfg(target_os = "linux")]
-fn outlived(pid: u32) -> bool {
-    let at = std::time::Instant::now();
-    while !ended(pid) {
-        if at.elapsed() >= Duration::from_secs(10) {
-            let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
-            // SAFETY: `kill` takes two integers and touches no memory of the caller.
-            unsafe { libc::kill(id, libc::SIGKILL) };
-            return true;
+fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+    use crate::process_support::{Pinned, records};
+
+    let begun = std::time::Instant::now();
+    while !marker.exists() {
+        if begun.elapsed() >= Duration::from_secs(10) {
+            return Err(format!("setup: no member published {}", marker.display()));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let named = records(marker).map_err(|error| format!("setup: {error}"))?;
+    let [record] = named.as_slice() else {
+        return Err(format!("setup: the marker names {} processes", named.len()));
+    };
+    let pinned = Pinned::carrying(record.pid, MEMBER, OsStr::new(token))
+        .map_err(|error| format!("setup: the marker names no member of this case: {error}"))?;
+    let own = pinned
+        .wrote(record)
+        .map_err(|error| format!("setup: {error}"))?;
+    if !own || record.group != record.parent {
+        return Err(format!(
+            "setup: the member {record:?} left its record or the group its parent leads"
+        ));
+    }
+    Ok(pinned)
+}
+
+/// `ends_within` polls the pin of a member until the member has ended or `limit` passes.
+#[cfg(target_os = "linux")]
+fn ends_within(member: &crate::process_support::Pinned, limit: Duration) -> bool {
+    let begun = std::time::Instant::now();
+    while !member.ended() {
+        if begun.elapsed() >= limit {
+            return false;
         }
         thread::sleep(Duration::from_millis(5));
     }
-    false
+    true
 }
 
-/// `recorded_pid` reads the process id a stand-in wrote to `file`.
+/// `leader` starts the stand-in `quint` in `directory` as the leader of a process group of its
+/// own, as a timed job of the pool runs.
 #[cfg(target_os = "linux")]
-fn recorded_pid(file: &Path) -> u32 {
-    let text = fs::read_to_string(file).expect("the stand-in recorded its sleep");
-    text.trim()
-        .parse()
-        .expect("the stand-in recorded a process id")
+fn leader(quint: &Path, directory: &Path) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+
+    std::process::Command::new(quint)
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the stand-in starts")
 }
 
-/// The stand-in starts `sleep 30` in the background, records its pid and waits, so at the limit
-/// the job's process group holds the shell and the `sleep`. The stop of the group ends both
-/// before the job's start returns.
+/// The marker names a running process of the case that carries no token. `member` refuses it
+/// and sends it no signal: the process still runs behind the refusal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
+    let scratch = Scratch::new("pool-member-pin");
+    let marker = scratch.0.join("member");
+    let mut other = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "read -r s < /proc/$$/stat; printf '%s\\n' \"$s\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; \
+             exec sleep 60",
+            "sh",
+        ])
+        .arg(&marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("the process starts");
+    let refused = member(&marker, "absent-token");
+    let running = other.try_wait();
+    other.kill().expect("the case ends its own child");
+    other.wait().expect("the case reaps its own child");
+    let refused = refused.expect_err("a process without the token is no member");
+    assert!(
+        refused.starts_with("setup: the marker names no member"),
+        "{refused}"
+    );
+    assert!(
+        matches!(running, Ok(None)),
+        "the refused process ended: {running:?}"
+    );
+}
+
+/// The stand-in's shell and its member make up the job's process group at the limit. The member
+/// ignores SIGTERM, so it ends by the group's SIGKILL. The case pins the member while the job
+/// runs and reads its end through that pin, well ahead of the end of the member's `sleep`.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_limit_stops_the_process_group_of_a_pooled_job() {
     let scratch = Scratch::new("pool-limit-group");
     let quint = scratch.0.join("quint");
-    super::super::tests::script(&quint, "#!/bin/sh\nsleep 30 &\necho $! > pid\nwait\n");
-    let limit = Duration::from_millis(500);
-    let at = std::time::Instant::now();
-    let outcome = super::super::quint::run_with_limit(
-        quint.as_os_str(),
-        &[],
-        &scratch.0,
-        Stdio::null,
-        Some(limit),
-    );
-    let elapsed = at.elapsed();
-    let pid = recorded_pid(&scratch.0.join("pid"));
+    let token = format!("limit-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let limit = Duration::from_secs(2);
+    let marker = scratch.0.join("member");
+    let (outcome, elapsed, pinned) = thread::scope(|scope| {
+        let pin = scope.spawn(|| member(&marker, &token));
+        let at = std::time::Instant::now();
+        let outcome = super::super::quint::run_with_limit(
+            quint.as_os_str(),
+            &[],
+            &scratch.0,
+            Stdio::null,
+            Some(limit),
+        );
+        let elapsed = at.elapsed();
+        (outcome, elapsed, pin.join().expect("the pin's thread ends"))
+    });
+    let pinned = pinned.expect("the member is pinned ahead of the limit");
     assert!(
-        !outlived(pid),
-        "the sleep {pid} outlived the stop of its job's process group"
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the stop of its job's process group",
+        pinned.pid
     );
     let failure = outcome.expect_err("the job ran past its limit");
     assert_eq!(
         failure.to_string(),
-        "Quint ran past 0.5 seconds; its process group was stopped"
+        "Quint ran past 2 seconds; its process group was stopped"
     );
     assert!(
         elapsed >= limit && elapsed < Duration::from_secs(20),
@@ -880,10 +962,11 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     );
 }
 
-/// The role is a writer of two traces whose jobs have a limit. Its stand-in starts `sleep 30`,
-/// records the pid, sends the writer SIGTERM and waits. The writer records the signal, stops the
-/// job's process group within the bound of the case, well ahead of the end of the `sleep`,
-/// claims no second job, publishes no trace and returns 128 plus SIGTERM.
+/// The role is a writer of two traces whose jobs have a limit. Its first job's stand-in starts
+/// a member that ignores SIGTERM and waits. A thread of the role pins that member and then
+/// sends the role SIGTERM. The writer records the signal, stops the job's process group, so the
+/// member ends by the group's SIGKILL well ahead of the end of its `sleep`, claims no second
+/// job, publishes no trace and returns 128 plus SIGTERM.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code() {
@@ -903,11 +986,10 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
     fs::create_dir(directory.join("quint")).unwrap();
     fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
     let quint = directory.join("stand-in");
-    super::super::tests::script(
-        &quint,
-        "#!/bin/sh\nsleep 30 &\necho $! > ../../pid\nkill -TERM $PPID\nwait\n",
-    );
+    let token = format!("signal-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
     let out = directory.join("out");
+    let marker = out.join("first/member");
     let pool = Pooled {
         model: &model("standbys"),
         output: OutputPolicy::Existing,
@@ -927,13 +1009,24 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
             .map(|name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
             .into())
     };
-    let at = std::time::Instant::now();
-    let code = write_pooled(&pool, &directory, &args, traces, accept);
-    let elapsed = at.elapsed();
-    let pid = recorded_pid(&directory.join("pid"));
+    let (code, elapsed, pinned) = thread::scope(|scope| {
+        let pin = scope.spawn(|| {
+            let pinned = member(&marker, &token);
+            // SAFETY: `kill` takes two integers and touches no memory of the caller.
+            let sent = unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+            assert_eq!(sent, 0, "the role signals itself");
+            pinned
+        });
+        let at = std::time::Instant::now();
+        let code = write_pooled(&pool, &directory, &args, traces, accept);
+        let elapsed = at.elapsed();
+        (code, elapsed, pin.join().expect("the pin's thread ends"))
+    });
+    let pinned = pinned.expect("the member is pinned ahead of the signal");
     assert!(
-        !outlived(pid),
-        "the sleep {pid} outlived the stop of its job's process group"
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the stop of its job's process group",
+        pinned.pid
     );
     assert!(
         elapsed < Duration::from_secs(20),
@@ -946,6 +1039,357 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
         "the pool started a job behind the recorded signal"
     );
     assert!(!out.join("first.itf.json").exists());
+}
+
+/// The leader ends on its own while its member runs, and the writer's signal is recorded
+/// between two reads of the leader: the first read of the record returns `None`, and the leader
+/// is waitable by the next read of it. `led` reads the leader and leaves it unreaped, finds the
+/// signal and stops the group the leader left. The member ends by the group's SIGKILL, and the
+/// failure names the signal and the leader's own status.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_as_the_leader_ends_stops_the_group_the_leader_left() {
+    use super::super::quint::{Cause, Failure, led};
+    use crate::process::{self, Held};
+
+    let scratch = Scratch::new("pool-led-signal");
+    let quint = scratch.0.join("quint");
+    let token = format!("led-{}", std::process::id());
+    let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
+    super::super::tests::script(&quint, &grouped(&token, rest));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    let (pid, go) = (child.id(), scratch.0.join("go"));
+    let reads = std::cell::Cell::new(0_u32);
+    let recorded = || {
+        reads.set(reads.get() + 1);
+        if reads.get() > 1 {
+            return Some(libc::SIGTERM);
+        }
+        let state = process::held(pid).ok();
+        assert_eq!(
+            state,
+            Some(Held::Running),
+            "the leader runs at the first read"
+        );
+        fs::write(&go, "").expect("the case releases the leader");
+        let begun = std::time::Instant::now();
+        while process::held(pid).ok() == Some(Held::Running) {
+            assert!(
+                begun.elapsed() < Duration::from_secs(10),
+                "the released leader ends"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        None
+    };
+    let outcome = if pinned.is_ok() {
+        led(
+            &mut child,
+            Duration::from_secs(60),
+            &recorded,
+            &mut process::pidfd,
+        )
+    } else {
+        Ok(())
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let pinned = pinned.expect("the member is pinned while the leader runs");
+    assert!(
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the stop of the group its leader left: {outcome:?}",
+        pinned.pid
+    );
+    let Err(Failure::Group {
+        cause,
+        end: Ok(Some(status)),
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(cause, Cause::Signal(libc::SIGTERM));
+    assert!(
+        status.success(),
+        "the reaped status is the leader's own: {status}"
+    );
+}
+
+/// The kernel refuses the process descriptor of the stop with `EPERM`, so the stop sends no
+/// signal. For a job at its limit and for one behind a recorded signal, `led` then holds the
+/// leader unreaped, ends it and its group by its id, reaps it and keeps the stop's error. The
+/// member ignores SIGTERM and ends by that SIGKILL.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
+    use super::super::quint::{Cause, Failure, led};
+    use std::os::unix::process::ExitStatusExt;
+
+    let short = Duration::from_millis(300);
+    let long = Duration::from_secs(60);
+    for (row, limit, signal) in [("limit", short, None), ("signal", long, Some(libc::SIGHUP))] {
+        let scratch = Scratch::new("pool-refused-stop");
+        let quint = scratch.0.join("quint");
+        let token = format!("refused-{row}-{}", std::process::id());
+        super::super::tests::script(&quint, &grouped(&token, "wait"));
+        let mut child = leader(&quint, &scratch.0);
+        let pinned = member(&scratch.0.join("member"), &token);
+        let mut opens = 0;
+        let mut refuse = |_: u32| {
+            opens += 1;
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        };
+        let outcome = led(&mut child, limit, &|| signal, &mut refuse);
+        let left = child.try_wait();
+        let _ = child.kill();
+        let _ = child.wait();
+        let pinned = pinned.unwrap_or_else(|error| panic!("{row}: {error}"));
+        assert!(
+            ends_within(&pinned, Duration::from_secs(10)),
+            "{row}: the member {} outlived the refused stop: {outcome:?}",
+            pinned.pid
+        );
+        assert_eq!(opens, 1, "{row}: the stop opens its descriptor once");
+        let Err(Failure::Group {
+            cause,
+            end: Err(error),
+        }) = outcome
+        else {
+            panic!("{row}: {outcome:?}");
+        };
+        assert_eq!(cause, signal.map_or(Cause::Limit(limit), Cause::Signal));
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied,
+            "{row}: {error}"
+        );
+        let status = left
+            .expect("the handle reads")
+            .unwrap_or_else(|| panic!("{row}: the refused stop left the leader running"));
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{row}: {status}");
+    }
+}
+
+/// `piped` is a pipe whose ends close at an `execve`: its read end and its write end.
+#[cfg(target_os = "linux")]
+fn piped() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    let mut ends = [0; 2];
+    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    // SAFETY: `pipe2` returned two open descriptors that these two values alone own.
+    unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+}
+
+/// `readable` polls the read end `end` for up to `wait` and returns whether it holds a byte.
+#[cfg(target_os = "linux")]
+fn readable(end: &std::os::fd::OwnedFd, wait: Duration) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let mut polled = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let wait = libc::c_int::try_from(wait.as_millis()).expect("the wait fits an int");
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let found = unsafe { libc::poll(&raw mut polled, 1, wait) };
+    found == 1 && polled.revents & libc::POLLIN != 0
+}
+
+/// `stalled` starts a job through `launched` whose child blocks in a hook, behind its report
+/// and its own process group and ahead of its search, until the case writes to the hook's pipe.
+/// With `signal`, the writer's record returns it once the child has written that it reached the
+/// hook. The case writes to the pipe eight seconds in, so a start that waits for the child
+/// returns then with a running job. `stalled` returns the outcome, the time `launched` took and
+/// whether the stand-in ran.
+#[cfg(target_os = "linux")]
+fn stalled(
+    limit: Duration,
+    signal: Option<i32>,
+) -> (
+    Result<super::super::quint::Started, super::super::quint::Failure>,
+    Duration,
+    bool,
+) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+
+    let scratch = Scratch::new("pool-stalled-start");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    let (gate, opened) = piped();
+    let (reached, arrived) = piped();
+    let (blocks, arrives) = (gate.as_raw_fd(), arrived.as_raw_fd());
+    let directory = scratch.0.clone();
+    let set = move |command: &mut std::process::Command| {
+        command.current_dir(&directory).stdout(Stdio::null());
+        // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` and
+        // `read` alone, both async-signal-safe, on descriptors the case holds open through the
+        // fork. It allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let mut byte = 0_u8;
+                libc::write(arrives, (&raw const byte).cast(), 1);
+                libc::read(blocks, (&raw mut byte).cast(), 1);
+                Ok(())
+            });
+        }
+    };
+    let at_hook = std::cell::Cell::new(false);
+    let recorded = || {
+        if !at_hook.get() && readable(&reached, Duration::ZERO) {
+            at_hook.set(true);
+        }
+        signal.filter(|_| at_hook.get())
+    };
+    let (done, ended) = mpsc::channel::<()>();
+    let opens = opened.as_raw_fd();
+    let (outcome, elapsed) = thread::scope(|scope| {
+        scope.spawn(move || {
+            if ended.recv_timeout(Duration::from_secs(8)).is_err() {
+                // SAFETY: `write` reads one byte of a live local through a descriptor the case
+                // holds open.
+                unsafe { libc::write(opens, [0_u8].as_ptr().cast(), 1) };
+            }
+        });
+        let at = std::time::Instant::now();
+        let outcome = super::super::quint::launched(quint.as_os_str(), set, limit, &recorded);
+        let elapsed = at.elapsed();
+        drop(done);
+        (outcome, elapsed)
+    });
+    let ran = scratch.0.join("ran").exists();
+    (outcome, elapsed, ran)
+}
+
+/// `cut` holds the outcome of a stalled start to a cut by `cause`: the start's child was reaped
+/// with SIGKILL as its end, inside five seconds and ahead of the case's release of the hook, and
+/// the stand-in stayed unstarted. A start that returned a running job is ended and reaped.
+#[cfg(target_os = "linux")]
+fn cut(
+    stalled: (
+        Result<super::super::quint::Started, super::super::quint::Failure>,
+        Duration,
+        bool,
+    ),
+    cause: super::super::quint::Cause,
+) {
+    use super::super::quint::Failure;
+    use std::os::unix::process::ExitStatusExt;
+
+    let (outcome, elapsed, ran) = stalled;
+    let failure = match outcome {
+        Ok(mut job) => {
+            let _ = job.child.kill();
+            let _ = job.child.wait();
+            panic!("the stalled start returned a job {elapsed:?} in");
+        }
+        Err(failure) => failure,
+    };
+    let Failure::Group {
+        cause: found,
+        end: Ok(Some(status)),
+    } = failure
+    else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(found, cause);
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(!ran, "the cut start ran its program");
+}
+
+/// The child of a job's start blocks ahead of its search, and the writer records a signal
+/// while it blocks. `launched` ends the child through its process descriptor, reaps it and
+/// returns the signal as the cause, while the hook still blocks.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_while_a_start_blocks_ends_the_starts_child() {
+    use super::super::quint::Cause;
+
+    let stalled = stalled(Duration::from_secs(60), Some(libc::SIGTERM));
+    cut(stalled, Cause::Signal(libc::SIGTERM));
+}
+
+/// The child of a job's start blocks ahead of its search past the job's limit. `launched` ends
+/// the child at that bound, reaps it and returns the bound as the cause.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
+    use super::super::quint::Cause;
+
+    let limit = Duration::from_millis(500);
+    let stalled = stalled(limit, None);
+    assert!(stalled.1 >= limit, "{:?}", stalled.1);
+    cut(stalled, Cause::Start(limit));
+}
+
+/// The start blocks on its own thread ahead of its fork, so no child reports an id and the cut
+/// has no process to signal. `launched` returns ten seconds behind the cut with an error that
+/// says the start stayed out. Released, the start resumes with its worker gone: its child ends
+/// at the report it writes to the closed pipe, ahead of its search, and the start's thread
+/// reaps it. Five seconds behind the release the stand-in's first line has left no file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
+    use super::super::quint::{Cause, Failure, launched};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    let scratch = Scratch::new("pool-late-start");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let resumed = Arc::new(AtomicBool::new(false));
+    let (directory, settled) = (scratch.0.clone(), Arc::clone(&resumed));
+    let set = move |command: &mut std::process::Command| {
+        let _ = held.lock().expect("the start's thread alone locks").recv();
+        command.current_dir(&directory).stdout(Stdio::null());
+        settled.store(true, Ordering::SeqCst);
+    };
+    let at = std::time::Instant::now();
+    let outcome = launched(quint.as_os_str(), set, Duration::from_secs(60), &|| {
+        Some(libc::SIGHUP)
+    });
+    let elapsed = at.elapsed();
+    release.send(()).expect("the start's thread waits");
+    if let Ok(mut job) = outcome {
+        let _ = job.child.kill();
+        let _ = job.child.wait();
+        panic!("the start returned a job");
+    }
+    let Err(Failure::Group {
+        cause,
+        end: Err(error),
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(cause, Cause::Signal(libc::SIGHUP));
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    assert_eq!(
+        error.to_string(),
+        "the start stayed out 10 seconds behind its cut; its child could not be held, so Quint \
+         may start"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(20),
+        "{elapsed:?}"
+    );
+    thread::sleep(Duration::from_secs(5));
+    assert!(
+        resumed.load(Ordering::SeqCst),
+        "the released start stayed out"
+    );
+    assert!(
+        !scratch.0.join("ran").exists(),
+        "the start ran its program behind its worker's return"
+    );
 }
 
 /// `signalled_writer` runs a writer of the traces `names`, one job at a time under the model's

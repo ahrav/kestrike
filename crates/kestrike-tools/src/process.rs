@@ -12,6 +12,9 @@
 //! The tools `tla-check`, `reproduce-test`, `lane-supervise` and `chaos-run-scenario` also install these handlers and read the record between their own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
 //! While a child runs, `tla-check` checks the record after each successful child poll in `Java::observe` of `tla_check::run`. The `lane-supervise` poll reads the record through its predicate.
 //! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause.
+//! The fixture writers `standbys_fixtures`, `tenure_fixtures` and `loss_fixtures` install these
+//! handlers where their jobs run under a limit. While such a job starts and runs,
+//! `fixtures::quint` passes its read of the record to [`polled`].
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
 //! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
@@ -2083,7 +2086,7 @@ pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<
 /// identity, for which [`stop_group`] passes [`pidfd`]. Behind [`Unheld::Scarce`] it asks [`held`]
 /// once by the id and returns `InvalidInput` for a bound [`admitted`] refuses, else the error of
 /// [`stop_by_id`], which runs in both cases.
-fn stop_opened(
+pub(crate) fn stop_opened(
     child: &mut Child,
     stop: &GroupStop<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<OwnedFd>,

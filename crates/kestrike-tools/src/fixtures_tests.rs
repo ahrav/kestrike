@@ -405,30 +405,34 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
         );
         let limit = Some(Duration::from_secs(120));
         let name = OsStr::new(NAME);
-        let configured = std::cell::Cell::new(0_usize);
-        let stdout = || {
-            configured.set(configured.get() + 1);
-            Stdio::null()
+        let configured = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = || configured.load(std::sync::atomic::Ordering::Relaxed);
+        let stdout = {
+            let configured = std::sync::Arc::clone(&configured);
+            move || {
+                configured.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Stdio::null()
+            }
         };
-        let serial = || run(name, &[], &directory, stdout, limit);
+        let serial = || run(name, &[], &directory, stdout.clone(), limit);
         let pooled =
-            || crate::fixtures::quint::run_with_limit(name, &[], &directory, stdout, limit);
+            || crate::fixtures::quint::run_with_limit(name, &[], &directory, stdout.clone(), limit);
         type Started<'a> = &'a dyn Fn() -> Result<(), Failure>;
         let starts: [(&str, Started<'_>); 2] = [
             ("the serial start", &serial),
             ("a pooled job's start", &pooled),
         ];
         for (start, started) in starts {
-            configured.set(0);
+            let before = count();
             let outcome = started();
             match row {
                 "all" => assert_eq!(
-                    configured.get(),
-                    0,
+                    count(),
+                    before,
                     "{row}, {start}: the start called `stdout_factory`"
                 ),
                 "plain" => assert!(
-                    configured.get() > 0,
+                    count() > before,
                     "{row}, {start}: the start configured no stdout"
                 ),
                 _ => {}

@@ -497,10 +497,16 @@ Quint through the crate's shared search in its trace directory, under the `PATH`
 environment with each entry of `PATH_MAX` bytes or more left out, and the kernel reads a relative entry
 against that directory. A pooled writer resolves a `--quint` value that holds a `/` once, against its own
 working directory. With a per-run limit (`--timeout` above 0, or the writer's default), each job of a
-pooled writer leads a process group of its own on Linux: at the limit the writer sends that group SIGTERM
-and then SIGKILL and reaps its leader within ten seconds. Such a writer records SIGINT, SIGTERM and
-SIGHUP. At a signal recorded ahead of publication it stops each running job's group, starts no further
-job, publishes no trace and exits with 128 plus the signal's number. With `--timeout 0` each job stays in
+pooled writer leads a process group of its own on Linux and starts on a thread of its own. The start has
+the limit to return: the writer ends the child of a start that is still out then with SIGKILL and reports
+`Quint did not start within N seconds`. The run has the limit from the start's return: at the limit the
+writer sends the job's group SIGTERM and then SIGKILL and reaps its leader within ten seconds. Such a
+writer records SIGINT, SIGTERM and SIGHUP. A recorded signal cuts each start that is out, stops each
+running job's group and starts no further job. The writer reads the record a last time behind its check
+that the traces differ and ahead of its first install: a signal recorded by then publishes no trace and
+the writer exits with 128 plus the signal's number, and a run past that read publishes every trace or
+exits 1 by its own error. A start whose child the kernel holds past the SIGKILL is reported ten seconds
+later as a start that stayed out. With `--timeout 0` each job stays in
 the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
 deadline stops the jobs with a signal to the writer's group.
 
