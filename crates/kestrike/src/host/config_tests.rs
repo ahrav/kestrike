@@ -718,6 +718,12 @@ fn a_line_that_is_no_text_is_refused_by_its_key_or_its_line_behind_the_format_li
         parse(&format!("{cut}\r")),
         Err(ConfigError::Value(Key::Field("attachment")))
     );
+    // A path value takes the byte as its own: the file names another path than the one a line feed would end.
+    let last = format!("{}keys=/etc/kestrike/owner-1.keys\r", without("keys"));
+    assert_eq!(
+        parse(&last).map(|config| config.keys),
+        Ok(PathBuf::from("/etc/kestrike/owner-1.keys\r"))
+    );
 }
 
 /// The loaders cut a file's bytes into the lines `str::lines` cuts its text into: a carriage return is dropped
@@ -742,9 +748,19 @@ fn the_bytes_are_cut_into_the_lines_of_their_text() {
 fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
     let scratch = Scratch::new("owner-config");
     let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
-    // SAFETY: `unshare` takes no pointer; it gives the calling thread a copy of the descriptor table.
-    assert_eq!(unsafe { libc::unshare(libc::CLONE_FILES) }, 0);
-    // Descriptors the copy alone holds, so that the next one stands at a number the shared table has free.
+    // SAFETY: the call takes no pointer. It gives the calling thread a descriptor table of its own that holds
+    // the three standard descriptors alone, in one step, so that this thread never holds a copy of a
+    // descriptor another case has open, a lock among them.
+    let own = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3_u32,
+            u32::MAX,
+            libc::CLOSE_RANGE_UNSHARE,
+        )
+    };
+    assert_eq!(own, 0);
+    // Descriptors this table alone holds, so that the next one stands at a number the shared table has free.
     let held: Vec<fs::File> = (0..256)
         .map(|_| fs::File::open("/dev/null").unwrap())
         .collect();

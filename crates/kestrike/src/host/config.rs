@@ -192,7 +192,9 @@ pub struct Config {
     /// state directory stands on storage that outlasts a boot is the operator's to hold.
     pub state: PathBuf,
     /// The absolute path of the principal key file. The key source holds the file, and the directories above
-    /// it, to the file rules.
+    /// it, to the file rules. A writer gives each revision of the keys a file name of its own and never
+    /// rewrites a file a configuration names, as the key source's contract for a writer states; no loader
+    /// checks that.
     pub keys: PathBuf,
     /// The owner endpoint's identifier.
     pub endpoint: u32,
