@@ -1252,8 +1252,9 @@ fn disabled_members_leave_attributes_and_initializers_out() {
     "#;
     assert_ast_rules(ast_scan(text), &["live const"]);
     // An impl member macro can discard the members it receives.
-    let enabled_member =
-        ast_scan(r#"impl Shape { wrap! { fn enabled() { Failure::Violation(0, "enabled impl macro"); } } }"#);
+    let enabled_member = ast_scan(
+        r#"impl Shape { wrap! { fn enabled() { Failure::Violation(0, "enabled impl macro"); } } }"#,
+    );
     assert_failure_contains(&enabled_member, "opaque wrap can hide a rule sink");
     let enabled_opaque =
         ast_scan(r#"trait Mode { wrap!(Failure::Violation(0, "enabled opaque macro")); }"#);
@@ -5713,7 +5714,8 @@ fn a_history_read_credits_only_the_catalog_constant_it_names() {
 /// so a rule sink among them fails the scan.
 #[test]
 fn a_rule_sink_of_an_impl_member_macro_fails_the_scan() {
-    let source = "struct S;\nimpl S { discard! { fn emit() { Failure::Violation(0, \"decoy\"); } } }";
+    let source =
+        "struct S;\nimpl S { discard! { fn emit() { Failure::Violation(0, \"decoy\"); } } }";
     assert_failure_contains(&ast_scan(source), "opaque discard can hide a rule sink");
     let plain = "struct S;\nimpl S { fn emit() { Failure::Violation(0, \"kept\"); } }";
     assert_ast_rules(ast_scan(plain), &["kept"]);
@@ -5742,7 +5744,10 @@ fn a_forwarded_rule_reads_its_producer() {
     ] {
         let report = forwarding(check);
         assert!(!report.rules.contains("bound"), "{check}: {report:?}");
-        assert_failure_contains(&report, "cannot establish that rule holds a rule of binding_rule");
+        assert_failure_contains(
+            &report,
+            "cannot establish that rule holds a rule of binding_rule",
+        );
     }
 }
 
