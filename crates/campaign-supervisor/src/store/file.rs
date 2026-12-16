@@ -157,6 +157,13 @@ impl Pinned {
         sys::pass(command, Arc::clone(&self.file));
     }
 
+    /// Adds the file to those `command` carries: an armed spawn form keeps
+    /// it open across the child's `exec`, as [`Pinned::pass`] does for a
+    /// start outside those forms.
+    pub(crate) fn carry(&self, command: &mut sys::Passed) {
+        command.carry(Arc::clone(&self.file));
+    }
+
     /// `current_mode` reports the pinned file's permission bits even after
     /// another file replaces it at its original path.
     pub(crate) fn current_mode(&self) -> io::Result<u32> {
