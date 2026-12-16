@@ -6,7 +6,6 @@ use super::super::acceptance::{
 };
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, EARLY_DETACH, bind_driver, configure, script};
-use super::checks::IdentityPart;
 use super::connect::connect_single_restart;
 use super::disk::{SpdkAttachError, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, ready_masks};
@@ -1740,25 +1739,25 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
 
 #[test]
 fn a_refused_configure_keeps_its_device_counted_only_behind_a_detach_that_failed() {
-    type Refusal = (&'static str, fn(&mut Script), SpdkAttachError);
+    type Refusal = (&'static str, fn(&mut Script), &'static str);
     let refusals: [Refusal; 3] = [
         (
             "namespace",
             |script| script.no_namespace = true,
-            SpdkAttachError::Identity(IdentityPart::Namespace),
+            "SpdkAttachError::Identity part=namespace",
         ),
         (
             "host-id",
             |script| script.feature_host_id = *b"another-host-id!",
-            SpdkAttachError::HostIdMismatch,
+            "SpdkAttachError::HostIdMismatch",
         ),
         (
             "qpair",
             |script| script.no_qpair = true,
-            SpdkAttachError::Qpair,
+            "SpdkAttachError::Qpair",
         ),
     ];
-    for (name, refuse, error) in refusals {
+    for (name, refuse, code) in refusals {
         for detach in [0, -libc::EBUSY] {
             let kept = detach != 0;
             let bdf = format!("scripted:count-{name}-{kept}");
@@ -1773,7 +1772,11 @@ fn a_refused_configure_keeps_its_device_counted_only_behind_a_detach_that_failed
             let seed = registration.device_attached();
             let before = registration.devices();
             let refused = configure(&bdf, &mut registration).err();
-            assert_eq!(refused, Some(error.clone()), "{bdf}");
+            assert_eq!(
+                refused.map(|refusal| refusal.to_string()).as_deref(),
+                Some(code),
+                "{bdf}"
+            );
             assert_eq!(
                 (registration.devices(), attached().contains(&bdf)),
                 (before + u32::from(kept), kept),

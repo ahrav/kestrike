@@ -1,7 +1,15 @@
 //! A crate's roots share a module directory. Only a root expands sibling includes.
 
-use std::fs::File;
-use std::io::Read;
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
+use std::fs::{File, Metadata};
+use std::io::{self, Read};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -11,24 +19,84 @@ use crate::fixtures::close;
 use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
 use crate::text::newlines;
+#[cfg(target_os = "linux")]
+use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
 const LIMIT: u64 = 8 << 20;
 static INCLUDE: LazyLock<regex::Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
 
-fn sibling(path: &Path, under: &Path) -> Option<String> {
+/// `held` follows symbolic links and opens `path` with `O_PATH`, so a caller reads the entry's type
+/// before any data open.
+#[cfg(target_os = "linux")]
+fn held(path: &Path) -> io::Result<File> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    open_followed(None, &name, libc::O_PATH)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
+#[cfg(target_os = "linux")]
+fn readable(held: File, entry: &Metadata) -> io::Result<File> {
+    reopened(&held, entry).map_err(io::Error::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature is the one the Linux form needs"
+)]
+fn readable(held: File, _: &Metadata) -> io::Result<File> {
+    Ok(held)
+}
+
+#[cfg(target_os = "linux")]
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
+    let held = held(path).ok()?;
+    step();
+    let entry = held.metadata().ok()?;
+    if !entry.is_file() || entry.nlink() == 0 {
+        return None;
+    }
+    let resolved = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
+    let resolved = std::fs::read_link(resolved).ok()?;
+    if !resolved.starts_with(under.canonicalize().ok()?) {
+        return None;
+    }
+    let named = std::fs::symlink_metadata(&resolved).ok()?;
+    if (named.dev(), named.ino()) != (entry.dev(), entry.ino()) {
+        return None;
+    }
+    readable(held, &entry).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
     let resolved = path.canonicalize().ok()?;
     if !resolved.starts_with(under.canonicalize().ok()?) {
         return None;
     }
-    sibling_text(open_sibling(&resolved).ok()?)
-}
-
-pub(super) fn open_sibling(resolved: &Path) -> std::io::Result<File> {
-    File::options()
+    let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(resolved)
+        .ok()?;
+    step();
+    Some(file)
+}
+
+fn sibling(path: &Path, under: &Path) -> Option<String> {
+    sibling_with(path, under, || {})
+}
+
+pub(super) fn sibling_with(path: &Path, under: &Path, step: impl FnOnce()) -> Option<String> {
+    sibling_text(included(path, under, step)?)
 }
 
 pub(super) fn sibling_text(mut file: File) -> Option<String> {
@@ -53,42 +121,96 @@ pub(super) fn sibling_text(mut file: File) -> Option<String> {
 }
 
 pub(super) fn open_source(path: &Path) -> Result<Option<File>, PathError> {
-    if !ownership::is_file(path)? {
+    open_source_with(path, || {})
+}
+
+pub(super) fn open_source_with(
+    path: &Path,
+    step: impl FnOnce(),
+) -> Result<Option<File>, PathError> {
+    if path.as_os_str().as_bytes().contains(&0) {
         return Ok(None);
     }
-    let file = File::open(path).map_err(|e| PathError::new(path, e))?;
-    let regular = file
-        .metadata()
-        .map_err(|e| PathError::new(path, e))?
-        .is_file();
-    Ok(regular.then_some(file))
+    let fault = |error: io::Error| PathError::new(path, error);
+    let held = match held(path) {
+        Ok(held) => held,
+        Err(error) if ownership::ignored(&error) => return Ok(None),
+        Err(error) => return Err(fault(error)),
+    };
+    step();
+    let entry = held.metadata().map_err(fault)?;
+    if !entry.is_file() {
+        return Ok(None);
+    }
+    readable(held, &entry).map(Some).map_err(fault)
+}
+
+/// `source_text` reads at most [`LIMIT`] + 1 bytes from `file`, so a root or module file costs a
+/// bounded allocation. A close error takes precedence over a read error.
+///
+/// # Errors
+///
+/// `source_text` returns `FileTooLarge` before decoding if the read exceeds [`LIMIT`] bytes. It
+/// returns `InvalidData` if UTF-8 decoding fails.
+pub(super) fn source_text(mut file: File, path: &Path) -> Result<String, PathError> {
+    let mut bytes = Vec::new();
+    let read = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
+    close(file).and(read).map_err(|e| PathError::new(path, e))?;
+    if bytes.len() as u64 > LIMIT {
+        let words = format!("the file holds more than {LIMIT} bytes");
+        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+        return Err(PathError::new(path, error));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        let words = "stream did not contain valid UTF-8";
+        PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
+    })?;
+    Ok(newlines(text))
 }
 
 pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
-    let Some(mut file) = open_source(path)? else {
-        return Ok(None);
-    };
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    close(file).and(read).map_err(|e| PathError::new(path, e))?;
-    Ok(Some(newlines(text)))
+    open_source(path)?
+        .map(|file| source_text(file, path))
+        .transpose()
 }
 
 pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
     let source = package.join("src");
     let mut roots = Vec::new();
     for name in ["lib.rs", "main.rs"] {
-        if let Some(text) = read_source(&source.join(name))? {
-            let masked = code(&text);
-            let spliced = INCLUDE.replace_all(&text, |c: &regex::Captures<'_>| {
-                let whole = c.get_match();
-                (masked.as_bytes()[whole.end() - 1] == b';')
-                    .then(|| sibling(&source.join(&c[1]), package))
-                    .flatten()
-                    .unwrap_or_else(|| whole.as_str().to_owned())
-            });
-            roots.push((name, spliced.into_owned()));
+        let root = source.join(name);
+        if let Some(text) = read_source(&root)? {
+            roots.push((name, spliced(&text, &source, package, &root)?));
         }
     }
     Ok(roots)
+}
+
+fn spliced(text: &str, source: &Path, package: &Path, root: &Path) -> Result<String, PathError> {
+    let masked = code(text);
+    let mut whole = String::new();
+    let mut copied = 0;
+    let mut bytes = text.len() as u64;
+    for found in INCLUDE.captures_iter(text) {
+        let call = found.get_match();
+        if masked.as_bytes()[call.end() - 1] != b';' {
+            continue;
+        }
+        let Some(body) = sibling(&source.join(&found[1]), package) else {
+            continue;
+        };
+        bytes = bytes
+            .saturating_sub(call.len() as u64)
+            .saturating_add(body.len() as u64);
+        if bytes > LIMIT {
+            let words = format!("the root holds more than {LIMIT} bytes with its includes");
+            let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+            return Err(PathError::new(root, error));
+        }
+        whole.push_str(&text[copied..call.start()]);
+        whole.push_str(&body);
+        copied = call.end();
+    }
+    whole.push_str(&text[copied..]);
+    Ok(whole)
 }

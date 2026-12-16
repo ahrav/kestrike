@@ -156,6 +156,7 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use acceptance::{Assumed, assume_label, assume_supplies};
 pub use acceptance::{Exclusion, exclusion};
+pub(crate) use acceptance::{Named, OpenReport, Unreported};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -164,8 +165,8 @@ pub use config::{
 };
 pub(crate) use custody::{source_frees, source_writable};
 pub use disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
-    SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, LossLatch, LossWord, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 pub use geometry::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, ValidDeviceGeometry,
@@ -206,8 +207,8 @@ pub use spdk::connect;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
-    recorded_identity, scripted_attached, scripted_connect_host_id, scripted_device_commanded,
-    scripted_reserving, scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
+    scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
 };
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
@@ -215,7 +216,7 @@ pub use spdk::{
     StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
-pub(crate) use spdk::{Unattached, attaches_binding, unattached};
+pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
