@@ -309,12 +309,19 @@ impl Custody {
             .stdin(Stdio::piped())
             .stdout(stdout)
             .stderr(stderr);
-        let mut child = sys::spawn_gate(
+        let child = sys::spawn_gate(
             command,
             &launch.directory,
             launch.limits.file_bytes,
             launch.limits.cpu_seconds,
-        )?;
+        );
+        let mut child = match child {
+            Ok(child) => child,
+            Err(sys::Unstarted { error, unreaped }) => {
+                self.unreaped_gates.extend(unreaped);
+                return Err(error.into());
+            }
+        };
         let opened =
             sys::Process::open_or_reap(proc, &mut child, self.timing.kill_wait, self.timing.poll);
         let process = match opened {

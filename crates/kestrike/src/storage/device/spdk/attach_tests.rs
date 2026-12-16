@@ -314,23 +314,21 @@ enum Absent {
 fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    type Case = (&'static str, &'static str, u32, fn(), SpdkAttachError);
+    type Case = (&'static str, &'static str, u32, fn(), &'static str);
     let cases: [Case; 5] = [
         (
             "scripted:namespace",
             SERIAL,
             9,
             || SCRIPT.with_borrow_mut(|script| script.no_namespace = true),
-            SpdkAttachError::Identity(IdentityPart::Namespace),
+            "SpdkAttachError::Identity part=namespace",
         ),
         (
             "scripted:serial",
             "vol0fedcba9876543210",
             9,
             || {},
-            SpdkAttachError::Identity(IdentityPart::Serial {
-                read: Some("vol0fedcba9876543210".to_owned()),
-            }),
+            "SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"",
         ),
         (
             "scripted:geometry",
@@ -345,37 +343,47 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     });
                 });
             },
-            SpdkAttachError::Geometry,
+            "SpdkAttachError::Geometry",
         ),
         (
             "scripted:capture",
             SERIAL,
             9,
             || SCRIPT.with_borrow_mut(|script| script.namespace_data = None),
-            SpdkAttachError::Capture,
+            "SpdkAttachError::Capture",
         ),
         (
             "scripted:qpair",
             SERIAL,
             9,
             || SCRIPT.with_borrow_mut(|script| script.no_qpair = true),
-            SpdkAttachError::Qpair,
+            "SpdkAttachError::Qpair",
         ),
     ];
-    for (bdf, serial, lbads, adjust, error) in cases {
+    for (bdf, serial, lbads, adjust, code) in cases {
         SCRIPT.with_borrow_mut(|script| *script = Default::default());
         script(bdf, serial, lbads);
         adjust();
-        assert_eq!(configure(bdf, &mut registration).unwrap_err(), error);
+        let refused = configure(bdf, &mut registration).unwrap_err();
+        assert_eq!(refused.to_string(), code);
         let order = calls();
         assert_eq!(order.last(), Some(&Call::Detach), "{bdf}: {order:?}");
         assert!(!order.contains(&Call::RegisterTimeout), "{bdf}: {order:?}");
-        if error != SpdkAttachError::Qpair {
-            assert!(!order.contains(&Call::AllocQpair), "{bdf}: {order:?}");
-            assert!(!order.contains(&Call::GetFeature), "{bdf}: {order:?}");
+        match &refused {
+            SpdkAttachError::Qpair(record) => {
+                assert_eq!(
+                    (record.identity().address.as_str(), record.unsupplied()),
+                    (bdf, false),
+                    "the refusal carries the record the attach formed ahead of the queue pair"
+                );
+            }
+            _ => {
+                assert!(!order.contains(&Call::AllocQpair), "{bdf}: {order:?}");
+                assert!(!order.contains(&Call::GetFeature), "{bdf}: {order:?}");
+            }
         }
         assert!(!attached().contains(bdf), "{bdf}");
-        if error == SpdkAttachError::Capture {
+        if refused == SpdkAttachError::Capture {
             assert!(!order.contains(&Call::NamespaceFacts), "{order:?}");
         }
     }
@@ -876,6 +884,9 @@ pub(crate) enum Live {
     Recorded,
     Serial(&'static str),
     VolatileCache,
+    Nawupf15,
+    Nmic1,
+    NoQpair,
     DetachRefused,
 }
 
@@ -887,7 +898,7 @@ pub(crate) fn recorded_attach(
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
     let scripted = match live {
-        Live::Recorded | Live::DetachRefused => recorded,
+        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair => recorded,
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -896,9 +907,25 @@ pub(crate) fn recorded_attach(
             },
             ..recorded
         },
+        Live::Nawupf15 => Recorded {
+            fields: Fields {
+                nawupf: 15,
+                ..recorded.fields
+            },
+            ..recorded
+        },
     };
     SCRIPT.take();
     script_recorded(bdf, &scripted, super::super::identify_fixture::SECTORS);
+    if let Live::Nmic1 = live {
+        SCRIPT.with_borrow_mut(|script| {
+            let namespace = script.namespace_data.as_mut().unwrap();
+            namespace.nmic._bitfield_1 = spdk_sys::__BindgenBitfieldUnit::new([1]);
+        });
+    }
+    if let Live::NoQpair = live {
+        SCRIPT.with_borrow_mut(|script| script.no_qpair = true);
+    }
     if let Live::DetachRefused = live {
         SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     }
@@ -2777,7 +2804,10 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             SpdkAttachError::Capture,
             "SpdkAttachError::Capture".to_owned(),
         ),
-        (SpdkAttachError::Qpair, "SpdkAttachError::Qpair".to_owned()),
+        (
+            SpdkAttachError::Qpair(Box::new(record.clone())),
+            "SpdkAttachError::Qpair".to_owned(),
+        ),
         (
             SpdkAttachError::HostIdMismatch,
             "SpdkAttachError::HostIdMismatch".to_owned(),
