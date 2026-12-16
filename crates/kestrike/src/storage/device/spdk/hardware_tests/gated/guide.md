@@ -203,11 +203,15 @@ since the device may not have taken the write, and adds its own digest to what t
 the device may have. The reading then reads each piece from the device and holds its SHA-256 to the digests
 the record admits for it. A short read counts as a piece the device does not hold.
 
-A settled piece under no later write must read as its completed write's bytes. A write with no seen terminal
+A settled piece under no later write must read as its completed write's bytes. A write that completes over a
+piece replaces what the writes ahead of it left there, one with no seen terminal among them: the reading takes
+the record's order as the device's for two writes over one piece. A write with no seen terminal
 that covers a settled piece is judged as one unit where it is one command of at most 16,384 bytes: all of its
 pieces read as that write's, or all read as they stood under it. A third image fails, and so does a mix of
 pieces that each read as one of the two writes'. The unit's pieces that no completed write stands under are
-read with it, and pass with any bytes beside settled pieces that read as they stood. The bound is the
+read with it. They must read as that write's beside settled pieces that do, and pass with any bytes beside
+settled pieces that read as they stood: the record states no earlier content for them, so the reading cannot
+tell that write's bytes there from bytes an earlier cycle left. The bound is the
 exercise's judged unit, taken from the gated shape's buffer, the most bytes of one payload write; it states
 nothing of the device's own atomic write size. A longer write with no seen terminal, and two such writes over
 one piece, are judged at each settled piece alone: the piece reads as its completed write's bytes or as a

@@ -1028,6 +1028,46 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     }
     let fresh = [write(0, 0, &a)];
     assert_eq!(replayed(&record(&fresh)).unwrap().1, Vec::new());
+
+    // A write that completes over a piece replaces what the writes ahead of it left there, one with no seen
+    // terminal among them: the piece must read as that write's, and the earlier write's unit is its other
+    // pieces. A write whose completion states a failure opens its piece, which leaves that unit too.
+    let (over, other) = (piece(0x66), piece(0x77));
+    let rows = [
+        ("a write that completed whole", completed(2, true), 4),
+        ("a write that failed", completed(2, false), 3),
+    ];
+    for (what, fate, count) in rows {
+        let lines = [
+            write(0, 0, &a),
+            completed(0, true),
+            write(1, 0, &b),
+            write(2, 0, &over),
+            fate,
+        ];
+        let first = match count {
+            4 => &over[..],
+            _ => &other[..],
+        };
+        for (image, fails) in [
+            ([first, &a[PIECE..]].concat(), None),
+            ([first, &b[PIECE..]].concat(), None),
+            (
+                [first, &b[PIECE..2 * PIECE], &a[2 * PIECE..]].concat(),
+                Some((0, UNIT)),
+            ),
+        ] {
+            let (judged, failed) = read(&lines, &image);
+            assert_eq!(judged.len(), count, "{what}: {judged:?}");
+            let unit = judged.iter().filter(|piece| piece.whole).count();
+            assert_eq!(unit, 3, "{what}: the earlier write's other pieces");
+            assert_eq!(failed, fails, "{what}");
+        }
+        if count == 4 {
+            let image = [&b[..PIECE], &a[PIECE..]].concat();
+            assert_eq!(read(&lines, &image).1, Some((2, 0)), "{what}");
+        }
+    }
 }
 
 /// The first byte outside the metadata prefix: the root slots' eight units and the activation record's one.
@@ -1375,19 +1415,27 @@ enum Second {
 /// `two_pieces` is a start's reading of two pieces through a double of the kernel's node over `medium`, whose
 /// read of the second piece does as `second` says. For an outstanding read the start's wait is a seam of the
 /// case: it ends, with no answer, once the reads have observed the first piece and the second read is
-/// outstanding. The returned sender lets that read go; it then reads whole.
-fn two_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, mpsc::Sender<()>) {
+/// outstanding. The returned sender lets that read go; it then reads whole. The returned receiver reads as
+/// disconnected once the reading's thread has ended its reads and let the node go.
+fn two_pieces(
+    host: &Host,
+    medium: &[u8],
+    second: Second,
+) -> (Prebind, mpsc::Sender<()>, mpsc::Receiver<()>) {
     let (reached, outstanding) = mpsc::channel::<()>();
     let (release, released) = mpsc::channel::<()>();
+    let (reading, ended) = mpsc::channel::<()>();
     let medium = Arc::new(medium.to_vec());
-    let held = Mutex::new(Some((reached, released)));
+    let held = Mutex::new(Some((reached, released, reading)));
     let open: Open = Arc::new(move |_: &Path| {
         let medium = Arc::clone(&medium);
-        let (reached, released) = held.lock().unwrap().take().expect("one open");
+        let (reached, released, reading) = held.lock().unwrap().take().expect("one open");
         Ok(Found {
             rdev: libc::makedev(259, 1),
             block: true,
             read: Box::new(move |into, start| {
+                // The reader holds this sender until the node is let go, behind the last read.
+                let _held_until_the_node_goes = &reading;
                 if start == UNIT && second == Second::Refused {
                     return Err(io::Error::from_raw_os_error(libc::EBADE));
                 }
@@ -1414,7 +1462,7 @@ fn two_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, mpsc::Sen
         wait,
         ..prebind(host, &[], Fault::None)
     };
-    (prebind, release)
+    (prebind, release, ended)
 }
 
 /// The end of a start's wait erases nothing its reads observed. The node's double reads two pieces, the first
@@ -1463,7 +1511,7 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
         started(&state, 2);
         std::fs::write(state.join(WRITES), record(&lines)).unwrap();
         let lost = fact == Some(UNSTORED);
-        let (reading, release) = two_pieces(&host, medium, second);
+        let (reading, release, ended) = two_pieces(&host, medium, second);
         reading.read(&host, &state, SERIAL);
         let report = standing(&state).unwrap().expect("the start's report");
         let read = (report.road, report.settled, report.observed.read);
@@ -1481,8 +1529,15 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
         );
         assert_eq!(owes, !lost, "a failed piece owes no second reading");
         drop(release);
+        // The reading's thread ends its reads behind the read let go, and the report stands as it stood.
+        let ended = ended.recv_timeout(Duration::from_secs(20));
+        assert_eq!(
+            ended,
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "{second:?}"
+        );
+        assert_eq!(standing(&state), Ok(Some(report)), "{second:?}, {lost}");
         if lost {
-            assert_eq!(standing(&state), Ok(Some(report)), "{second:?}");
             continue;
         }
         let whole = |settled: &[Judged]| observed(&mut Stored::of(&bytes), settled);
