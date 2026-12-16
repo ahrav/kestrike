@@ -902,9 +902,10 @@ workspace() {
   # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
   # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
   # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
-  # configuration file would otherwise place elsewhere. So no other command of the lane is built with the cfg
-  # and no artifact a later
-  # lane reuses holds it. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
+  # configuration file would otherwise place elsewhere. So the step hands the cfg to no other command of the
+  # lane, and no artifact a later
+  # lane reuses holds it; a cfg that the lane's own environment carried would reach every command, and nothing
+  # in the lane refuses one. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
   # build, so a compiler warning in a lab item of the kernel crate fails the step. Clippy lints the package's
   # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
   # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
