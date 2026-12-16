@@ -25,6 +25,14 @@
 # rustup and the pinned stable toolchain, with which the launcher builds the
 # tool under target/tools as the user who runs the script.
 #
+# `build` requires a PREFIX that its user owns and runs every step as that user.
+# To create PREFIX under a root-owned directory, run `install -d -o <user> -m 0755 PREFIX` as
+# root before running `build`.
+# The checks assume that processes running as the build user preserve the checked state between
+# system calls.
+# To prevent a job account from modifying PREFIX, the operator makes PREFIX read-only for that
+# account after `build` exits 0.
+#
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
 # its isa-l and isa-l-crypto submodules. It applies
@@ -81,8 +89,10 @@ set -euo pipefail
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # checkout, and Bash prints the directory it takes there.
 unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can leave this checkout" >&2; exit 1; }
+# A relative TMPDIR resolves against the caller's working directory.
+[[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")/.."
-CRATE=$PWD
+CRATE=$(pwd -P)
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315
 DPDK_COMMIT=cf36799c473a686fa14fde9af97f917a2125d3d5
@@ -117,37 +127,44 @@ absolute() {
   done
 }
 
+# `patches DIR` prints the SHA-256 of the `sha256sum` listing of DIR/patches/*.patch in byte order of the names.
 patches() {
-  (shopt -s nullglob; cd "$CRATE/native" && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
-    | sha256sum | cut -c1-64
+  local listing
+  listing=$(shopt -s nullglob; cd "$1" && { [ ! -e patches ] || [ -r patches ]; } && export LC_ALL=C \
+    && for patch in patches/*.patch; do sha256sum "$patch" || exit; done) \
+    || return
+  printf '%s' "${listing:+$listing$'\n'}" | sha256sum | cut -c1-64
 }
 
 build_inputs() {
-  local inputs=$1 option text
+  local inputs=$1 option text sum
   [ -f "$inputs" ] || { echo unrecorded; return; }
   # Line checks map NUL to SOH to keep NUL-containing lines distinct from valid options. The digest covers the
   # original bytes.
-  text=$'\n'$(tr '\0' '\1' < "$inputs")$'\n' || true
+  text=$'\n'$(tr '\0' '\1' < "$inputs")$'\n' || return
   for option in "${CONFIGURE[@]/#/configure }" "${MAKE_VARIABLES[@]/#/make }"; do
     [[ $text != *$'\n'"$option"$'\n'* ]] || continue
     [[ $option == "make DPDKBUILD_FLAGS="* && $text == *$'\n'"$option $NEOVERSE_V3_PLATFORM"$'\n'* ]] \
       || { echo stale; return; }
   done
-  sha256sum < "$inputs" | cut -c1-64
+  sum=$(sha256sum < "$inputs") || return
+  echo "${sum:0:64}"
 }
 
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
-  local spdk=() rte=() lines
+  local spdk=() rte=() lines patched inputs configured
   scratch=$(mktemp -d)
   trap 'wait; rm -rf "$scratch"' EXIT
   (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
         && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
       > "$dir/native-configure.txt" || die "the install records no configure settings"
-    echo "Patches: $(patches)"
-    echo "Build inputs: $(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt")"
-    echo "Configure: $(sha256sum < "$dir/native-configure.txt" | cut -c1-64)"
+    patched=$(patches "$CRATE/native") || die "reading the patch set under $CRATE/native/patches failed"
+    inputs=$(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt") \
+      || die "reading $libdir/../share/spdk-sys/build-inputs.txt failed"
+    configured=$(sha256sum < "$dir/native-configure.txt") || die "reading $dir/native-configure.txt failed"
+    printf '%s\n' "Patches: $patched" "Build inputs: $inputs" "Configure: ${configured:0:64}"
   ) > "$scratch/digests" &
   digests=$!
   (cd "$libdir" && export LC_ALL=C && printf '%s\0' *.a) > "$scratch/archives"
@@ -175,7 +192,8 @@ measure() (
   done
   [ "${#spdk[@]}" -gt 0 ] && [ "${#rte[@]}" -gt 0 ] || die "hashing the archives in $libdir"
   printf '%s\n' "${spdk[@]}" "${rte[@]}" > "$dir/native-archives.txt"
-  compilers=$(LC_ALL=C sort -u "$scratch"/comments.* | paste -sd';')
+  compilers=$(LC_ALL=C sort -u "$scratch"/comments.* | paste -sd';') \
+    || die "sorting the compilers the archives in $libdir name failed"
   [ -n "$compilers" ] || die "the native archives name no compiler"
   wait "$digests" || exit 1
   mapfile -t lines < "$scratch/digests"
@@ -199,10 +217,15 @@ normalize_include_root() {
 
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
-  local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch lineage
-  local sources source headers
+  local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
+  local recorded scratch lineage sources source headers new=
   local build=$prefix/share/spdk-sys/build.txt
+  # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
+  # reading `build` and again before writing `install`.
+  [ -z "$held" ] || [ "$("${TOOL[@]}" identity "$prefix")" = "$held" ] \
+    || die "$prefix no longer names the directory the build installed into"
   [ -f "$build" ] || die "$prefix holds no $build; only the controlled build writes a lineage"
+  [ -z "$written" ] || cmp -s -- "$build" "$written" || die "$build holds other bytes than this build wrote"
   # The one Source line select.rs (lineage) requires of a record.
   sources=$(grep -c '^Source: ' "$build") || true
   [ "$sources" -eq 1 ] || die "$build names its Source $sources times; the controlled build writes one"
@@ -240,7 +263,7 @@ record() (
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
   scratch=$(mktemp -d)
-  trap 'rm -rf "$scratch"' EXIT
+  trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
   lineage=$(measure "$prefix/lib" "$includedir" "$scratch")
   [ "$lineage" = "$(grep -v '^Source: ' "$build")" ] \
     || die "$prefix measures other than its controlled build recorded in $build"
@@ -249,12 +272,20 @@ record() (
   # The complete record is assembled in scratch before the committed file is opened for writing.
   grep -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$install" > "$scratch/record"
   printf '%s\n' "$source" "$lineage" >> "$scratch/record"
-  cat "$scratch/record" > "$install"
+  [ -z "$held" ] || [ "$("${TOOL[@]}" identity "$prefix")" = "$held" ] \
+    || die "$prefix no longer names the directory the build installed into"
+  # Replacing `install` by rename preserves the contents of symlink targets and files reachable through other
+  # hard links.
+  new=$(mktemp src/generated/record.XXXXXX)
+  cat "$scratch/record" > "$new"
+  chmod --reference="$install" -- "$new"
+  mv -T -- "$new" "$install"
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
 
 build() (
   local spelled=$1 answer resolved of judged prefix part tree stage spdk dpdk option variable variables=() name here
+  local applied entry new
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -270,9 +301,11 @@ build() (
   answer=$("${TOOL[@]}" prefix "$spelled") || exit
   part=$("${TOOL[@]}" arm-part "$MIDR_EL1") || exit
   resolved=${answer%%$'\n'*}
-  [[ $resolved == /* && $resolved != *[!$LISTED]* \
+  # The stage path incorporates `resolved`, so `build` requires each component of `resolved` to be nonempty and
+  # distinct from `.` and `..`.
+  [[ $resolved == /* && $resolved != *[!$LISTED]* && $resolved/ != *//* && $resolved/ != */./* && $resolved/ != */../* \
     && ${answer#"$resolved"} =~ ^$'\n'(directory|parent)\ ([0123456789]+\ [0123456789]+)$ ]] \
-    || die "native-install prefix answered \`$answer\`, which is no absolute path of the bytes $LISTED with the judged directory's device and inode on a second line"
+    || die "native-install prefix answered \`$answer\`, which is no absolute path of plain names of the bytes $LISTED with the judged directory's device and inode on a second line"
   of=${BASH_REMATCH[1]} judged=${BASH_REMATCH[2]}
   [[ -z $part || $part =~ ^0x[0123456789abcdef]{2}\ 0x[0123456789abcdef]{3}$ ]] \
     || die "native-install arm-part answered \`$part\`, which is neither empty nor a pair as \`$NEOVERSE_V3\`"
@@ -293,9 +326,14 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
-    git -C "$tree/spdk" apply --index "$PWD/native/$patch"
-  done
+  # `git apply` and the digest read one copy of the patch set, in the build's tree.
+  mkdir "$tree/patches"
+  [ ! -e native/patches ] || [ -r native/patches ] || die "$CRATE/native/patches cannot be listed"
+  (shopt -s nullglob; set -- native/patches/*.patch; [ $# -eq 0 ] || cp -- "$@" "$tree/patches/")
+  applied=$(patches "$tree")
+  (cd "$tree" && export LC_ALL=C && shopt -s nullglob && for patch in patches/*.patch; do
+    git -C "$tree/spdk" apply --index "$tree/$patch" || exit
+  done)
   stage=$tree/stage$prefix
   mkdir -p "$stage"
   (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
@@ -306,34 +344,50 @@ build() (
       name=${resolved##*/}
       cd -P -- "${resolved%/*}/" && [ "$("${TOOL[@]}" identity .)" = "$judged" ] \
         || die "${resolved%/*}/ is no longer the directory the build judged before its clone"
-      mkdir -- "$name" || die "$resolved named no entry before the clone, and the build cannot make it"
-      here=$(stat -c '%d %i' -- "$name") && cd -P -- "$name" && [ "$("${TOOL[@]}" identity .)" = "$here" ] \
+      mkdir -- "./$name" || die "$resolved named no entry before the clone, and the build cannot make it"
+      cd -P -- "./$name" && [ -O . ] && [ "$("${TOOL[@]}" identity ..)" = "$judged" ] \
         || die "$resolved is no longer the directory the build made"
+      here=$("${TOOL[@]}" identity .)
     else
       here=$judged
       cd -P -- "$resolved" && [ "$("${TOOL[@]}" identity .)" = "$here" ] \
         || die "$resolved is no longer the directory the build judged before its clone"
     fi
-    (shopt -s nullglob dotglob; set -- *; [ $# -eq 0 ]) \
-      || die "$resolved holds an entry made after the build judged it empty"
+    entry=$(find . -mindepth 1 -maxdepth 1 -printf x -quit) \
+      || die "$resolved cannot be listed, so the build cannot tell that it still holds no entry"
+    [ -z "$entry" ] || die "$resolved holds an entry made after the build judged it empty"
     [ "$("${TOOL[@]}" identity "$prefix")" = "$here" ] \
       || die "$prefix no longer names $resolved, the directory the build judged before its clone"
-    cp -a -- "$stage/." .
+    # Copying the stage's entries preserves PREFIX's mode and owner.
+    # For staged files, `--remove-destination` preserves the contents of files linked from the destination by
+    # replacing the destination entry.
+    (shopt -s nullglob dotglob; set -- "$stage"/*; [ $# -eq 0 ] || cp -a --remove-destination -- "$@" .)
     [ "$("${TOOL[@]}" identity "$prefix")" = "$here" ] \
       || die "$prefix no longer names $resolved, the directory the build judged before its clone"
+    [ ! -L share ] && [ ! -L share/spdk-sys ] \
+      || die "$resolved/share/spdk-sys stands behind a link of the install; build writes its two files into the install"
     mkdir -p share/spdk-sys
+    # Renaming each temporary file over its destination replaces any symlink at that path.
+    new=$(mktemp share/spdk-sys/build-inputs.txt.XXXXXX)
     { printf 'configure %s\n' "${CONFIGURE[@]}" "--prefix=$prefix" "$@"
       printf 'make %s\n' "${variables[@]}"
       printf 'cc %s\n' "$("${TOOL[@]}" cleared -- ${CC:-cc} --version | head -n 1)"
       printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
       [ "$resolved" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$resolved"; } \
-      > share/spdk-sys/build-inputs.txt
+      > "$new"
+    chmod 0644 -- "$new"
+    mv -T -- "$new" share/spdk-sys/build-inputs.txt
     { echo "Source: SPDK $spdk DPDK $dpdk"
       measure lib include "$tree"; } > "$tree/build.txt"
-    cp -- "$tree/build.txt" share/spdk-sys/build.txt.new
-    mv -T -- share/spdk-sys/build.txt.new share/spdk-sys/build.txt
+    grep -qxF "Patches: $applied" "$tree/build.txt" \
+      || die "$CRATE/native/patches holds other patches than the build applied"
+    new=$(mktemp share/spdk-sys/build.txt.XXXXXX)
+    cat "$tree/build.txt" > "$new"
+    chmod 0644 -- "$new"
+    mv -T -- "$new" share/spdk-sys/build.txt
+    printf '%s\n' "$here" > "$tree/held"
   )
-  record "$prefix"
+  record "$prefix" "$(< "$tree/held")" "$tree/build.txt"
 )
 
 case "${1:-}" in

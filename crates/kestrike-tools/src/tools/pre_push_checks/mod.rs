@@ -121,7 +121,7 @@ mod place;
 mod worktree;
 
 #[cfg(target_os = "linux")]
-pub(crate) use worktree::statx;
+pub(crate) use worktree::{filesystem as held_on_procfs, statx};
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};

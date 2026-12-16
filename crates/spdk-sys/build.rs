@@ -242,7 +242,9 @@ fn compile_shim(
     let compile = |source: &'static str, define: Option<String>| {
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new("cc");
-        cc.arg("-c")
+        cc.env_clear()
+            .envs(kept())
+            .arg("-c")
             .arg(Path::new("native").join(source))
             .args(["-Inative", "-O2", "-fPIC", "-pipe"])
             .arg(format!("-I{}", generated.display()))
@@ -322,19 +324,20 @@ struct Digest {
     child: Child,
 }
 
-impl Digest {
-    /// The build script restricts the inherited environment so it can compare the digest script's
-    /// output with the recorded digest.
-    const KEPT: [&'static str; 3] = ["PATH", "HOME", "TMPDIR"];
+/// The digest scripts and the shim compiler inherit the same filtered build environment.
+const KEPT: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
 
+fn kept() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    KEPT.into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)))
+}
+
+impl Digest {
     fn start<'a>(script: &'static str, args: impl IntoIterator<Item = &'a str>) -> Self {
-        let kept = Self::KEPT
-            .iter()
-            .filter_map(|name| env::var_os(name).map(|value| (name, value)));
         Command::new(script)
             .args(args)
             .env_clear()
-            .envs(kept)
+            .envs(kept())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

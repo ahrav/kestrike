@@ -5,7 +5,10 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{LISTED, PER_PROCESS, empty, identity, judged, read, resolved};
+use super::{
+    Identity, LISTED, PER_PROCESS, Seen, empty, identity, judged, on_procfs, private, read,
+    resolved,
+};
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 
@@ -457,9 +460,123 @@ fn a_statx_answer_without_the_inode_is_a_failed_read() {
     let error = read(&found).expect_err("the answer names no inode");
     assert_eq!(error.to_string(), "the kernel's statx answered no inode");
     found.stx_mask = libc::STATX_INO;
-    let (identity, mount) = read(&found).unwrap();
-    assert_eq!((identity.device, identity.inode), (libc::makedev(8, 1), 7));
-    assert_eq!(mount, None);
+    let seen = read(&found).unwrap();
+    let numbers = Identity {
+        device: libc::makedev(8, 1),
+        inode: 7,
+    };
+    assert_eq!(
+        (seen.identity, seen.mount, seen.holder),
+        (numbers, None, None)
+    );
     found.stx_mask = libc::STATX_INO | libc::STATX_MNT_ID;
-    assert_eq!(read(&found).unwrap().1, Some(9));
+    assert_eq!(read(&found).unwrap().mount, Some(9));
+    (found.stx_uid, found.stx_mode) = (1000, 0o40755);
+    for mask in [libc::STATX_UID, libc::STATX_MODE] {
+        found.stx_mask = libc::STATX_INO | mask;
+        assert_eq!(read(&found).unwrap().holder, None, "{mask:#x}");
+    }
+    found.stx_mask = libc::STATX_INO | libc::STATX_UID | libc::STATX_MODE;
+    assert_eq!(read(&found).unwrap().holder, Some((1000, 0o40755)));
+}
+
+#[test]
+fn a_directory_is_private_where_the_build_s_user_owns_it_and_no_other_user_writes_it() {
+    let seen = |holder| Seen {
+        identity: Identity {
+            device: 1,
+            inode: 2,
+        },
+        mount: None,
+        holder,
+    };
+    for mode in [0o40755, 0o40700, 0o40750, 0o41755, 0o42755, 0o40555] {
+        assert_eq!(private(&seen(Some((7, mode))), 7), Ok(()), "{mode:o}");
+    }
+    for (mode, shown) in [
+        (0o40775, "0775"),
+        (0o40757, "0757"),
+        (0o40777, "0777"),
+        (0o41777, "1777"),
+        (0o42770, "2770"),
+        (0o40702, "0702"),
+    ] {
+        let reason = format!("has mode {shown}, which lets its group or others write it");
+        assert_eq!(private(&seen(Some((7, mode))), 7), Err(reason));
+    }
+    let other = "belongs to user 0, and user 7 runs the build";
+    assert_eq!(private(&seen(Some((0, 0o40755))), 7), Err(other.into()));
+    let unread = "cannot be looked up: the kernel's statx answered no owner and mode";
+    assert_eq!(private(&seen(None), 7), Err(unread.into()));
+}
+
+#[test]
+fn a_prefix_is_refused_where_its_group_or_others_can_write_it_or_its_parent() {
+    let scratch = Scratch::new("prefix-private");
+    let root = &scratch.0;
+    if !in_list(root) {
+        return;
+    }
+    for (name, mode, admitted) in [
+        ("mode-0755", 0o755, true),
+        ("mode-0700", 0o700, true),
+        ("mode-0775", 0o775, false),
+        ("mode-0777", 0o777, false),
+        ("mode-1777", 0o1777, false),
+    ] {
+        let directory = root.join(name);
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
+        let shared = format!("has mode {mode:04o}, which lets its group or others write it");
+        let got = resolved(directory.as_os_str()).map(|admitted| admitted.path);
+        let reason = format!(
+            "{} {shared}; the controlled build installs into a directory its own user owns and \
+             alone writes",
+            directory.display()
+        );
+        let expected = if admitted {
+            Ok(directory.clone())
+        } else {
+            Err(reason)
+        };
+        assert_eq!(got, expected, "{name}");
+        let under = directory.join("absent");
+        let got = resolved(under.as_os_str()).map(|admitted| admitted.path);
+        let reason = format!(
+            "{} names no entry, and its parent {} {shared}; the controlled build makes PREFIX \
+             in a directory its own user owns and alone writes",
+            under.display(),
+            directory.display()
+        );
+        let expected = if admitted {
+            Ok(under.clone())
+        } else {
+            Err(reason)
+        };
+        assert_eq!(got, expected, "{name}: an absent PREFIX under it");
+        assert!(!under.exists(), "{name}");
+    }
+}
+
+#[test]
+fn an_entry_stands_on_procfs_where_the_kernel_mounted_one_there() {
+    let scratch = Scratch::new("prefix-procfs");
+    let root = &scratch.0;
+    symlink("/proc/self", root.join("link")).unwrap();
+    for (entry, on) in [
+        (Path::new("/proc"), true),
+        (Path::new("/proc/self"), true),
+        (Path::new("/proc/self/cwd"), true),
+        (Path::new("/"), false),
+        (root.as_path(), false),
+        (&root.join("link"), false),
+        (&root.join("absent"), false),
+    ] {
+        assert_eq!(on_procfs(entry).ok(), Some(on), "{}", entry.display());
+    }
+    let under_a_file = on_procfs(Path::new("/proc/self/status/under"));
+    assert!(
+        under_a_file.is_err(),
+        "a lookup below a file is no absent entry"
+    );
 }

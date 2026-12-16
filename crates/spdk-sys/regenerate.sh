@@ -23,6 +23,9 @@ set -euo pipefail
 # checkout, and Bash prints the directory it takes there.
 unset CDPATH
 cd "$(dirname "$0")"
+# Inherited include paths can change which headers clang and bindgen read; CCC_OVERRIDE_OPTIONS and
+# BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments.
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS "${!BINDGEN_EXTRA_CLANG_ARGS@}"
 
 require() {
   [[ $2 == "$3"* ]] || { echo "regenerate.sh: needs $1 $3, found: $2" >&2; exit 1; }
@@ -47,7 +50,8 @@ sanitizer=
 install=src/generated/installs/$target-$core${sanitizer:+-asan}
 target_line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+record=
+trap 'rm -rf "$work" ${record:+"$record"}' EXIT
 out=$work/out
 pp=$work/pp
 mkdir "$out" "$pp"
@@ -79,6 +83,10 @@ reduced_args=(--target="$target" "${reduced_flags[@]}" -Inative)
 # captured digest.
 digest=$(command env -u BASH_ENV native/header-digest.sh "$includedir" "${cflags[@]}")
 generator=$(command env -u BASH_ENV native/generator-digest.sh)
+[[ $digest =~ ^[0123456789abcdef]{64}$ ]] \
+  || { echo "regenerate.sh: native/header-digest.sh answered \`$digest\`, which is no SHA-256 digest" >&2; exit 1; }
+[[ $generator =~ ^[0123456789abcdef]{64}$ ]] \
+  || { echo "regenerate.sh: native/generator-digest.sh answered \`$generator\`, which is no SHA-256 digest" >&2; exit 1; }
 
 functions='spdk_env_opts_init|spdk_env_init|spdk_env_fini|spdk_mem_register|spdk_mem_unregister|spdk_vtophys'
 functions+='|spdk_pci_addr_parse|spdk_pci_addr_fmt|spdk_pci_device_get_addr|spdk_pci_device_get_vendor_id|spdk_pci_device_get_device_id'
@@ -126,8 +134,9 @@ rustc --edition 2024 -o "$work/macro_closure" native/macro_closure.rs
   clang -E -P -w -x c "${reduced_args[@]}" -
 # The kept definitions are live while bindgen preprocesses declarations the first pass already
 # expanded, so both headers must preprocess to the same declarations.
-cmp -s <(clang -E -P -fminimize-whitespace -x c "${source_args[@]}" native/bindings.h) \
-       <(clang -E -P -fminimize-whitespace -w -x c "${reduced_args[@]}" "$pp/bindings.h") \
+clang -E -P -fminimize-whitespace -x c "${source_args[@]}" native/bindings.h -o "$work/source.i"
+clang -E -P -fminimize-whitespace -w -x c "${reduced_args[@]}" "$pp/bindings.h" -o "$work/reduced.i"
+cmp -s "$work/source.i" "$work/reduced.i" \
   || { echo "regenerate.sh: the reduced header preprocesses to other declarations than native/bindings.h" >&2; exit 1; }
 
 bindgen "$pp/bindings.h" \
@@ -159,6 +168,8 @@ rustc --edition 2024 -o "$work/layout_table" native/layout_table.rs
 rustfmt --edition 2024 "$out/layout_table.rs"
 
 output=$(command env -u BASH_ENV native/output-digest.sh "$out")
+[[ $output =~ ^[0123456789abcdef]{16}$ ]] \
+  || { echo "regenerate.sh: native/output-digest.sh answered \`$output\`, which is no 16 hexadecimal digits" >&2; exit 1; }
 mkdir -p src/generated/outputs src/generated/installs
 if [[ -d src/generated/outputs/$output ]]; then
   diff -r "$out" "src/generated/outputs/$output" >/dev/null \
@@ -166,8 +177,14 @@ if [[ -d src/generated/outputs/$output ]]; then
 else
   cp -r "$out" "src/generated/outputs/$output"
 fi
-printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$install"
+record=$(mktemp src/generated/record.XXXXXX)
+printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
+chmod 0644 -- "$record"
+mv -T -- "$record" "$install"
 for dir in src/generated/outputs/*/; do
   dir=${dir%/}
-  grep -qxF "Output: ${dir##*/}" src/generated/installs/* || rm -r "$dir"
+  named=0
+  grep -qxF "Output: ${dir##*/}" src/generated/installs/* || named=$?
+  [ "$named" -le 1 ] || { echo "regenerate.sh: reading the install records failed, so $dir stays" >&2; exit 1; }
+  [ "$named" -eq 0 ] || rm -r "$dir"
 done

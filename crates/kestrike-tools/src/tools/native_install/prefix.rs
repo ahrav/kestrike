@@ -10,11 +10,12 @@
 //! - PREFIX as spelled and the resolved path, or the parent of each where PREFIX is absent, must
 //!   resolve to the same device and inode, and their mount IDs must match when `statx` reports them.
 //! - `prefix` rejects PREFIX if any step of path or link resolution reaches a root in
-//!   [`PER_PROCESS`] or one of its descendants.
-//! - An existing PREFIX must resolve to an empty directory that the real user can search and
-//!   write.
+//!   [`PER_PROCESS`], one of its descendants or an entry on a procfs.
+//! - An existing PREFIX must resolve to an empty directory that the real user owns and can search
+//!   and write, with the group and other write bits clear.
 //! - An absent PREFIX must end in a name other than `.` and `..`, and its parent must resolve to
-//!   a directory that the real user can search and write.
+//!   a directory that the real user owns and can search and write, with the group and other write
+//!   bits clear.
 //!
 //! A lookup that fails with another error than `ENOENT` is a refusal that carries the error.
 //! `prefix` checks each path using the filesystem state at the time of its lookup, and checks
@@ -25,14 +26,16 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CString, OsStr};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::fis_controller::writable_and_searchable;
+use crate::ownership::{SHARED, real_uid};
 use crate::tools::json_field::document::Stop;
-use crate::tools::pre_push_checks::statx;
+use crate::tools::pre_push_checks::{held_on_procfs, statx};
 
 pub const LISTED: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-";
 
@@ -106,45 +109,88 @@ fn empty<T>(
     }
 }
 
-/// The mount ID is `None` when the answer's mask lacks `STATX_MNT_ID`.
-///
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub identity: Identity,
+    /// `None` when the answer's mask lacks `STATX_MNT_ID`.
+    pub mount: Option<u64>,
+    /// The owner's user ID and the mode, or `None` when the answer's mask lacks either.
+    pub holder: Option<(u32, u16)>,
+}
+
 /// # Errors
 ///
 /// `read` fails when the answer's mask lacks `STATX_INO`.
-fn read(found: &libc::statx) -> io::Result<(Identity, Option<u64>)> {
+fn read(found: &libc::statx) -> io::Result<Seen> {
     if found.stx_mask & libc::STATX_INO == 0 {
         return Err(io::Error::other("the kernel's statx answered no inode"));
     }
-    let mount = (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found.stx_mnt_id);
-    let identity = Identity {
-        device: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
-        inode: found.stx_ino,
-    };
-    Ok((identity, mount))
+    let named = |bits: u32| found.stx_mask & bits == bits;
+    Ok(Seen {
+        identity: Identity {
+            device: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+            inode: found.stx_ino,
+        },
+        mount: named(libc::STATX_MNT_ID).then_some(found.stx_mnt_id),
+        holder: named(libc::STATX_UID | libc::STATX_MODE)
+            .then_some((found.stx_uid, found.stx_mode)),
+    })
 }
 
 /// `view` follows links in `path`.
-fn view(path: &Path) -> io::Result<(Identity, Option<u64>)> {
+fn view(path: &Path) -> io::Result<Seen> {
     let name = CString::new(path.as_os_str().as_bytes())?;
-    let mask = libc::STATX_INO | libc::STATX_MNT_ID;
+    let mask = libc::STATX_INO | libc::STATX_MNT_ID | libc::STATX_UID | libc::STATX_MODE;
     read(&statx(libc::AT_FDCWD, Some(&name), 0, mask)?)
 }
 
 /// `canonicalize` resolves link text, but the kernel follows `/proc/<pid>/root` into the named
 /// process's filesystem view, so `spelled` can name another directory than `real`, or the same
 /// one through another mount.
-fn same(spelled: &Path, real: &Path, named: &str) -> Result<Identity, String> {
+fn same(spelled: &Path, real: &Path, named: &str) -> Result<Seen, String> {
     let seen =
         |path: &Path| view(path).map_err(|error| format!("{named} cannot be looked up: {error}"));
     let (by_spelling, by_text) = (seen(spelled)?, seen(real)?);
-    if by_spelling == by_text {
-        return Ok(by_text.0);
+    if (by_spelling.identity, by_spelling.mount) == (by_text.identity, by_text.mount) {
+        return Ok(by_text);
     }
     Err(format!(
         "{named} names another directory than {}, the path its links resolve to by their text; \
          name PREFIX through that path",
         real.display()
     ))
+}
+
+/// On failure, `private` returns a reason the caller can append to the directory path.
+fn private(seen: &Seen, user: u32) -> Result<(), String> {
+    let Some((owner, mode)) = seen.holder else {
+        return Err("cannot be looked up: the kernel's statx answered no owner and mode".into());
+    };
+    if owner != user {
+        return Err(format!(
+            "belongs to user {owner}, and user {user} runs the build"
+        ));
+    }
+    if u32::from(mode) & SHARED != 0 {
+        return Err(format!(
+            "has mode {:04o}, which lets its group or others write it",
+            mode & 0o7777
+        ));
+    }
+    Ok(())
+}
+
+/// `O_PATH` with `O_NOFOLLOW` opens `entry` itself, a link at its last name included.
+fn on_procfs(entry: &Path) -> io::Result<bool> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(entry);
+    match opened {
+        Ok(opened) => held_on_procfs(&opened),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn names(path: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
@@ -165,7 +211,10 @@ fn shared(spelled: &[u8], named: &str) -> Result<(), String> {
             continue;
         }
         at.push(OsStr::from_bytes(&name));
-        if PER_PROCESS.iter().any(|root| at.starts_with(root)) {
+        let by_name = PER_PROCESS.iter().any(|root| at.starts_with(root));
+        let by_type = !by_name
+            && on_procfs(&at).map_err(|error| format!("{named} cannot be looked up: {error}"))?;
+        if by_name || by_type {
             return Err(format!(
                 "{named} passes through {}, a name the kernel resolves for each process on its \
                  own; name PREFIX by a path every process of the build resolves alike",
@@ -220,7 +269,7 @@ fn absent(spelled: &[u8], named: &str) -> Result<Admitted, String> {
         bytes,
         &format!("{named} resolves to {}, which", shown(bytes)),
     )?;
-    let identity = same(parent, &real, named)?;
+    let seen = same(parent, &real, named)?;
     shared(spelled, named)?;
     if !writable_and_searchable(real.as_os_str()) {
         return Err(format!(
@@ -229,10 +278,17 @@ fn absent(spelled: &[u8], named: &str) -> Result<Admitted, String> {
             real.display()
         ));
     }
+    private(&seen, real_uid()).map_err(|reason| {
+        format!(
+            "{named} names no entry, and its parent {} {reason}; the controlled build makes \
+             PREFIX in a directory its own user owns and alone writes",
+            real.display()
+        )
+    })?;
     Ok(Admitted {
         path: resolved,
         of: "parent",
-        identity,
+        identity: seen.identity,
     })
 }
 
@@ -265,7 +321,7 @@ pub fn resolved(prefix: &OsStr) -> Result<Admitted, String> {
     let bytes = real.as_os_str().as_bytes();
     let real_named = shown(bytes);
     listed(bytes, &format!("{named} resolves to {real_named}, which"))?;
-    let identity = same(path, &real, &named)?;
+    let seen = same(path, &real, &named)?;
     shared(spelled, &named)?;
     empty(&real_named, fs::read_dir(&real))?;
     if !writable_and_searchable(real.as_os_str()) {
@@ -274,10 +330,16 @@ pub fn resolved(prefix: &OsStr) -> Result<Admitted, String> {
              installs into it"
         ));
     }
+    private(&seen, real_uid()).map_err(|reason| {
+        format!(
+            "{real_named} {reason}; the controlled build installs into a directory its own user \
+             owns and alone writes"
+        )
+    })?;
     Ok(Admitted {
         path: real,
         of: "directory",
-        identity,
+        identity: seen.identity,
     })
 }
 
@@ -295,7 +357,10 @@ pub fn judged(prefix: &OsStr) -> Result<String, Stop> {
 
 pub fn identity(path: &OsStr) -> Result<String, Stop> {
     match view(Path::new(path)) {
-        Ok((Identity { device, inode }, _)) => Ok(format!("{device} {inode}\n")),
+        Ok(Seen {
+            identity: Identity { device, inode },
+            ..
+        }) => Ok(format!("{device} {inode}\n")),
         Err(error) => Err(Stop::refused(format!(
             "{} cannot be looked up: {error}",
             shown(path.as_bytes())

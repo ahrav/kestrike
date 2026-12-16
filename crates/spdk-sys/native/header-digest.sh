@@ -10,6 +10,8 @@ export LC_ALL=C
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # directory, and Bash prints that path before the digest.
 unset CDPATH
+# A relative TMPDIR resolves against the caller's working directory.
+[[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
 includedir=$1
 shift
@@ -30,7 +32,9 @@ done <<<"$list"
   echo "header-digest.sh: the compiler names no header of native/bindings.h under $includedir or $physical" >&2
   exit 1
 }
-mapfile -t headers < <(printf '%s\n' "${relative[@]}" | sort -u)
+sorted=$(printf '%s\n' "${relative[@]}" | sort -u) && [ -n "$sorted" ] \
+  || { echo "header-digest.sh: sorting the header names failed" >&2; exit 1; }
+mapfile -t headers <<<"$sorted"
 names=$(mktemp -d)
 trap 'rm -rf "$names"' EXIT
 files=()

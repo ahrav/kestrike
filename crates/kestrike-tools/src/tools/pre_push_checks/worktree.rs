@@ -1882,7 +1882,7 @@ fn procfs(read: libc::c_int, found: libc::statfs) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn filesystem(file: &File) -> io::Result<bool> {
+pub(crate) fn filesystem(file: &File) -> io::Result<bool> {
     let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of `file`.
     let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };

@@ -12,6 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::tools::native_install::USAGE;
+use kestrike_tools::tools::native_install::cleared::KEPT;
 use kestrike_tools::tools::native_install::prefix::LISTED;
 
 use crate::pre_push_checks::push::{fresh, top};
@@ -315,8 +316,6 @@ fn identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_s
     }
 }
 
-/// `cleared` passes only the values of `PATH`, `HOME`, `TMPDIR`, `CC`, `CFLAGS`, and `LDFLAGS`
-/// present in its environment.
 #[test]
 fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_alone() {
     let case = Case::new();
@@ -331,10 +330,13 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("PATH", path.as_os_str()),
         ("HOME", OsStr::new("/home of the caller")),
         ("TMPDIR", case.0.as_os_str()),
+        ("PIP_CONFIG_FILE", OsStr::new("/etc/pip of the caller.conf")),
         ("CC", OsStr::new("cc -pipe")),
         ("CFLAGS", OsStr::new("-O1 -g")),
         ("LDFLAGS", OsStr::new("")),
     ];
+    let names: Vec<&str> = kept.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, KEPT);
     let beside = [
         ("BASH_ENV", "/startup.sh"),
         ("BASH_FUNC_cd%%", "() { echo elsewhere; }"),
@@ -343,6 +345,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("LC_ALL", "C"),
         ("MAKE", "false"),
         ("MAKEFLAGS", "libdir=/elsewhere"),
+        ("PIP_INDEX_URL", "https://elsewhere.invalid/simple"),
         ("PKG_CONFIG_PATH", "/elsewhere"),
         ("prefix", "/elsewhere"),
     ];
@@ -354,7 +357,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
     );
     let line = |(name, value): &(&str, &OsStr)| format!("{name}={}", value.to_str().unwrap());
     assert_eq!(lines(&variables), kept.iter().map(line).collect());
-    let two = [kept[0], kept[3]];
+    let two = [kept[0], kept[4]];
     let mut variables = two.to_vec();
     variables.extend(
         beside
@@ -506,4 +509,62 @@ fn prefix_refuses_a_spelling_that_the_kernel_resolves_to_another_directory_than_
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
     }
     assert!(fs::read_dir(&directory).unwrap().next().is_none());
+}
+
+/// Procfs resolves `self/cwd` and `self/root` for the accessing process at every mount point.
+#[test]
+fn prefix_refuses_a_spelling_through_a_procfs_under_another_mount_point() {
+    let case = Case::new();
+    let root = &case.0;
+    if !listed(root) {
+        eprintln!("skipped: the scratch root holds a byte outside the list");
+        return;
+    }
+    let (view, empty) = (root.join("view"), root.join("empty"));
+    for directory in [&view, &empty] {
+        fs::create_dir(directory).unwrap();
+    }
+    let script = "mount --rbind /proc \"$1\" || exit 77; cd \"$2\" && exec \"$3\" \"$4\" \
+                  native-install prefix \"$5\"";
+    let judged = |spelled: &Path| {
+        let mut command = Command::new("unshare");
+        command
+            .args([
+                "--user",
+                "--map-root-user",
+                "--mount",
+                "sh",
+                "-c",
+                script,
+                "sh",
+            ])
+            .args([&view, &empty, Path::new(BINARY), top(), spelled])
+            .stdin(Stdio::null());
+        let output = bounded(command, LIMIT);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes UTF-8");
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let through = format!("{}/self/root{}", view.display(), empty.display());
+    for spelled in [view.join("self/cwd/absent"), PathBuf::from(through)] {
+        let (code, stdout, stderr) = judged(&spelled);
+        if stdout.is_empty() && !stderr.starts_with("native-install: ") {
+            eprintln!("skipped: this user mounts no procfs in a namespace of its own: {stderr}");
+            return;
+        }
+        let line = format!(
+            "native-install: {} passes through {}, a name the kernel resolves for each process \
+             on its own; name PREFIX by a path every process of the build resolves alike\n",
+            spelled.display(),
+            view.display()
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(1), "", &*line)
+        );
+    }
+    assert!(fs::read_dir(&empty).unwrap().next().is_none());
 }
