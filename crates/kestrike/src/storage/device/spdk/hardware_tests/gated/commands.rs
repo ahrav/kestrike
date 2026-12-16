@@ -11,7 +11,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
-use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time};
+use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time, last_start};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
@@ -20,7 +20,8 @@ use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::Systemd;
+use super::super::cell::units::{Systemd, unit_name};
+use super::instants::{self, Armed, Given};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
 use crate::failover::evidence::Pair;
@@ -39,10 +40,12 @@ pub(super) fn usage(why: &str) -> i32 {
     2
 }
 
-pub(crate) struct Cased(pub(crate) Binder);
+/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, which the start
+/// hands its owner's unit.
+pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
-    Ok(Box::new(Cased(binder)))
+    Ok(Box::new(Cased(binder, Given::default())))
 }
 
 /// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
@@ -123,11 +126,15 @@ impl Owner for Cased {
     }
 
     fn passed(&self) -> Vec<(String, String)> {
-        Owner::passed(&self.0)
+        let mut passed = Owner::passed(&self.0);
+        passed.extend(self.1.passed());
+        passed
     }
 
     fn read_names(&self) -> Vec<String> {
-        Owner::read_names(&self.0)
+        let mut names = Owner::read_names(&self.0);
+        names.extend(Given::names());
+        names
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -215,7 +222,13 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-pub(crate) fn carried(exercise: &Exercise, workload_sha256: &str) -> Result<Pattern, String> {
+/// `carried` returns the tenure's pattern once the sizing and the storage carry it: the workload's acts, and beside
+/// `streaming` the stream's refills that `crash` counts.
+pub(crate) fn carried(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+) -> Result<Pattern, String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
@@ -224,14 +237,16 @@ pub(crate) fn carried(exercise: &Exercise, workload_sha256: &str) -> Result<Patt
             super::super::cell::inputs::Reader::name("WORKLOAD")
         ));
     }
-    let (pattern, shape) = exercise.shaped(&workload)?;
+    let (acts, shape) = exercise.shaped(&workload)?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
             short.staged()
         ));
     }
-    let pattern = counted(&pattern);
+    let pattern = (crash.refills(&acts))
+        .and_then(|refills| counted(&acts).refilling(refills))
+        .ok_or("the sizing: the stream's refills pass u64")?;
     let sized =
         sizing::sized(&shape, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
     sizing::storage(&shape, pattern, &sized.layout).map_err(|why| format!("the sizing: {why}"))?;
@@ -266,25 +281,43 @@ pub(crate) fn owner_under(
     kind: Kind<'_>,
     records: &Records<'_>,
 ) -> i32 {
+    let crash = match Given::read(var) {
+        Ok(crash) => crash,
+        Err(why) => return usage(&why),
+    };
     commands::owner_by(var, caller, kind, |exercise, given, binder| {
-        served(exercise, given, binder, records)
+        served(exercise, given, binder, (records, &crash))
     })
 }
 
+/// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
+/// instant, and the state directory's open records state whether an earlier start of the cycle stands. It lodges
+/// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
+/// open of a start with an instant stands without its armed record.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
-    records: &Records<'_>,
+    (records, crash): (&Records<'_>, &Given),
 ) -> i32 {
-    let pattern = match carried(exercise, loaded.1) {
+    let pattern = match carried(exercise, loaded.1, crash) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
+    let (base, of) = (&exercise.base, (ordinal, exercise.keys));
+    let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
+    let watch = match watch {
+        Ok(watch) => watch,
+        Err(why) => return usage(&why),
+    };
+    if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
+        return usage(&why);
+    }
     let _composed = composing(Composition::Cache { named: None });
     // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
     let held = unsafe { HeldLog::begin() };
     let serving = Serving::start(std::time::Duration::MAX);
+    let watching = instants::watching(watch);
     let exit = commands::owned(&exercise.base, ordinal, |lock| {
         tenure(
             exercise,
@@ -295,6 +328,7 @@ pub(crate) fn served(
             records,
         )
     });
+    drop(watching);
     drop(held);
     drop(serving);
     exit
@@ -418,6 +452,7 @@ fn tenure(
         keys: exercise.keys,
         requested: &requested,
         stop: &stop,
+        stop_asked: &Serving::requested,
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
         opened: &opened,
@@ -625,10 +660,6 @@ pub(crate) fn tenure_served(
 }
 
 fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &ebs)
-}
-
-pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -640,7 +671,6 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     start_under(
         var,
         (0, (own_euid(), &host)),
-        kind,
         |base| Systemd::new(base.limit_s),
         |exercise, held, manifest, units, binder, workload_sha256| {
             commands::launched(
@@ -656,26 +686,92 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     )
 }
 
+/// `start_under` launches the owner of a cycle whose crash `var` names. It exits 2 ahead of the launch where
+/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the crash. Its binder hands the owner's
+/// unit what `var` names. Behind the launch it exits as [`behind_launch`] does.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
-    kind: Kind<'_>,
     units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
+    let crash = match Given::read(var) {
+        Ok(crash) => crash,
+        Err(why) => return usage(&why),
+    };
+    let kind =
+        |binder: Binder, _: Option<&str>| Ok(Box::new(Cased(binder, crash)) as Box<dyn Owner>);
     commands::start_by(
         var,
         caller,
-        kind,
+        &kind,
         units,
-        |exercise, held, manifest, units, binder, workload_sha256| match carried(
-            exercise,
-            workload_sha256,
-        ) {
-            Ok(_) => launch(exercise, held, manifest, units, binder, workload_sha256),
-            Err(why) => usage(&why),
+        |exercise, held, manifest, units, binder, workload_sha256| {
+            if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
+                return usage(&why);
+            }
+            let exit = launch(exercise, held, manifest, units, binder, workload_sha256);
+            behind_launch(exit, exercise, &crash)
         },
     )
+}
+
+/// `ahead_of_launch` is the start's own refusal of `crash` ahead of its launch.
+///
+/// # Errors
+///
+/// `ahead_of_launch` returns [`carried`]'s refusal, where the sizing refuses the pattern with the stream's
+/// refills, and [`instants::same_stream`]'s, where the start stands behind an earlier start of its cycle that was
+/// armed with another stream.
+pub(super) fn ahead_of_launch(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+) -> Result<(), String> {
+    carried(exercise, workload_sha256, crash)?;
+    instants::same_stream(&exercise.base.state, &exercise.base, crash)
+}
+
+/// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that
+/// returned 0, and `exit` behind every other, which writes no armed record.
+pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i32 {
+    match exit {
+        0 => armed(exercise, crash),
+        _ => exit,
+    }
+}
+
+/// `armed` lodges the armed record of the start that just launched, the state directory's last start, where
+/// `crash` names an instant, as [`Armed::lodged`] does. The owner's command lodged the record ahead of its tenure,
+/// so the start finds it standing and counts it as written where it reads as the record this start writes.
+///
+/// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
+/// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or
+/// `kill` ends it.
+pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
+    if crash.instant.is_none() {
+        return 0;
+    }
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let unread = |error: std::io::Error| (0, format!("the start history: {:?}", error.kind()));
+    let recorded = (last_start(dir).map_err(unread)).and_then(|ordinal| match ordinal {
+        0 => Err((0, "the launch left no start record".to_owned())),
+        _ => Armed::lodged(dir, base, ordinal, crash).map_err(|why| (ordinal, why)),
+    });
+    match recorded {
+        Ok(()) => 0,
+        Err((ordinal, why)) => {
+            told(format_args!("{why}"));
+            let unit = match ordinal {
+                0 => "of this start".to_owned(),
+                _ => unit_name(base, ordinal),
+            };
+            told(format_args!(
+                "the armed record of the owner's unit {unit} is not confirmed and this start did not stop the unit: it stays active with its instant until stop or kill ends it"
+            ));
+            1
+        }
+    }
 }
 
 #[test]
