@@ -140,6 +140,10 @@ static CFG_ATTRIBUTE: LazyLock<Regex> =
 /// `cfg` and its `(`; the search holds the match to a word edge ahead of `cfg`.
 static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{SPACE}*\(")));
 
+/// `MASKED_PATH` matches a direct `path` attribute in masked code, where its literal is blank.
+static MASKED_PATH: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#\[{SPACE}*path{SPACE}*={SPACE}*\]")));
+
 /// Returns whether every `cfg` attribute in `attributes` holds on a host of `arch`. Each
 /// `#[cfg(` or `#![cfg(` opens a predicate that runs to its closing parenthesis, and every
 /// predicate goes to [`cfg_holds`] for evaluation.
@@ -149,11 +153,25 @@ static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{S
 /// The first fault of [`cfg_holds`]. Then an [`unweighed`] fault where the text outside those
 /// attributes holds `target_arch` (`an attribute that is no cfg names target_arch: <text>`) or
 /// applies a `cfg(` (`an attribute that is no cfg applies one: <text>`), with `<text>` the words
-/// of `attributes` joined by one space.
+/// of `attributes` joined by one space. That search reads each direct `path` attribute,
+/// `#[path = "<file>"]`, as blank, since its literal names a file. The attribute counts where it
+/// stands in the masked code of `attributes`, so the same text inside another attribute's
+/// literal is searched.
 pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
     let mut held = true;
     let mut rest = String::new();
     let mut at = 0;
+    // Every `MASKED_PATH` match holds the word `path`, so the masking runs for a text that holds
+    // it. A blanked span keeps its length in bytes, so an offset of `attributes` is the same
+    // offset of `searched`.
+    let mut searched = std::borrow::Cow::Borrowed(attributes);
+    if attributes.contains("path") {
+        let masked = crate::rust_text::code(attributes);
+        for found in MASKED_PATH.find_iter(&masked) {
+            let blank = crate::rust_text::blank(&attributes[found.range()]);
+            searched.to_mut().replace_range(found.range(), &blank);
+        }
+    }
     // Both patterns hold the word `cfg`, so a text without it is read by neither.
     let named = attributes.contains("cfg");
     let found = named.then(|| CFG_ATTRIBUTE.find_iter(attributes));
@@ -176,10 +194,10 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
         // text's last character where the parenthesis never closes.
         held = cfg_holds(&attributes[opened.end()..last], arch)? && held;
         // A `cfg(` inside an earlier predicate starts ahead of `at` and adds nothing here.
-        rest.push_str(attributes.get(at..opened.start()).unwrap_or(""));
+        rest.push_str(searched.get(at..opened.start()).unwrap_or(""));
         at = end;
     }
-    rest.push_str(&attributes[at..]);
+    rest.push_str(&searched[at..]);
     let joined = || words(attributes).collect::<Vec<_>>().join(" ");
     if rest.contains("target_arch") {
         return Err(Fault::new(

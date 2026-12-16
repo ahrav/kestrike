@@ -92,10 +92,23 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `MASKED_PATH` matches a direct `path` attribute in masked code, where its literal is blank.
+static MASKED_PATH: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#\[{SPACE}*path{SPACE}*={SPACE}*\]")));
+
 /// `attributes_hold` evaluates each `cfg` attribute of `attributes` on a host of `arch`; another
 /// attribute that names `target_arch` or applies a `cfg`, as a `cfg_attr` can, is a fault, since its
-/// condition falls outside direct `cfg` evaluation.
+/// condition falls outside direct `cfg` evaluation. The search for such an attribute reads each
+/// direct `path` attribute, `#[path = "<file>"]`, as blank, since its literal names a file; the
+/// search includes the same text inside another attribute's literal.
 fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
+    // The masked code keeps byte offsets, so a span of `masked` is the same span of `searched`.
+    let masked = crate::rust_text::code(attributes);
+    let mut searched = attributes.to_owned();
+    for found in MASKED_PATH.find_iter(&masked) {
+        let blank = crate::rust_text::blank(found.as_str());
+        searched.replace_range(found.range(), &blank);
+    }
     let (mut held, mut rest, mut at) = (true, String::new(), 0);
     for opened in CFG_ATTRIBUTE.find_iter(attributes) {
         let bytes = attributes.as_bytes();
@@ -110,10 +123,10 @@ fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
         }
         let inside = &attributes[opened.end()..end.saturating_sub(1).max(opened.end())];
         held = cfg_holds(inside, arch)? && held;
-        rest.push_str(&attributes[at..opened.start()]);
+        rest.push_str(&searched[at..opened.start()]);
         at = end;
     }
-    rest.push_str(&attributes[at.min(attributes.len())..]);
+    rest.push_str(&searched[at.min(searched.len())..]);
     if rest.contains("target_arch") {
         return Err(Fault::Value(format!(
             "an attribute that is no cfg names target_arch: {}",
@@ -1021,6 +1034,9 @@ fn a_module_file_that_does_not_decode_fails_the_reader_and_is_no_absent_candidat
 /// and a case's test from the root of `tools` on both architectures. The declarations it reads
 /// name each module from the including file's directory, so no part of the checkout's place
 /// reaches a path attribute, where it would need an escape or read as an architecture's cfg.
+/// The reader lists `holds` on both architectures when a tool or case module's `path` literal
+/// contains `target_arch`. In the case module it refuses a `cfg_attr` whose condition tests
+/// `target_arch`.
 #[test]
 fn a_tools_package_reads_on_both_architectures_wherever_its_checkout_stands() {
     let scratch = Scratch::new("selector-lane-placed");
@@ -1028,14 +1044,20 @@ fn a_tools_package_reads_on_both_architectures_wherever_its_checkout_stands() {
     let include = |file: &str| format!("include!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n");
     let (tools, cases) = (include("tools.rs"), include("cases.rs"));
     let package = top.join("crates/kestrike-tools");
+    let named_cases = concat!(
+        "#[test]\nfn holds() {}\n",
+        "#[cfg_attr(target_arch = \"aarch64\", ignore)]\n#[test]\nfn ignored_on_one() {}\n",
+    );
     for (name, text) in [
         ("src/lib.rs", "pub mod tools;\n"),
         ("src/tools/mod.rs", tools.as_str()),
         ("src/tools/beta/mod.rs", "#[cfg(test)]\nmod tests;\n"),
         ("src/tools/beta/tests.rs", "#[test]\nfn holds() {}\n"),
+        ("src/tools/target_arch_probe.rs", "#[test]\nfn holds() {}\n"),
         ("tests/tools.rs", cases.as_str()),
         ("tests/grouped/mod.rs", "mod inner;\n"),
         ("tests/grouped/inner.rs", "#[test]\nfn holds() {}\n"),
+        ("tests/target_arch_cases.rs", named_cases),
     ] {
         let path = package.join(name);
         fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
@@ -1049,6 +1071,65 @@ fn a_tools_package_reads_on_both_architectures_wherever_its_checkout_stands() {
     let root = read_rust(&directory.join("tools.rs")).expect("the root reads");
     let case = "grouped::inner::holds";
     assert_eq!(on_both(&root, &directory, case, false), (true, true));
+    let listed = |text: &str, directory: &Path, module: &str, arch| {
+        let test = format!("{module}::holds");
+        let declared = required(&[module], &[test.as_str()], &[]);
+        let names = lane_listing(text, directory, &declared, arch);
+        assert_eq!(names, Ok(vec![test]), "{module} on {arch}");
+    };
+    for arch in ARCHES {
+        listed(&library, &source, "tools::target_arch_probe", arch);
+        listed(&root, &directory, "target_arch_cases", arch);
+        let ignored = "target_arch_cases::ignored_on_one";
+        let refused = lane_compiles(&root, &directory, ignored, arch, false);
+        let Err(Fault::Value(words)) = refused else {
+            panic!("{ignored} on {arch}: {refused:?}");
+        };
+        let wanted = "an attribute that is no cfg names target_arch: #[cfg_attr(";
+        assert!(words.starts_with(wanted), "{words}");
+    }
+}
+
+/// `attributes_hold` treats `target_arch` and `cfg(` in a direct `path` literal as filename text
+/// and evaluates an adjacent `cfg`. It refuses the same text inside another attribute's literal,
+/// a `cfg_attr` whose `path` literal holds `target_arch`, and a `cfg_attr` whose condition tests
+/// `target_arch` when a `path` attribute appears beside it.
+#[test]
+fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
+    for (text, expected) in [
+        ("#[path = \"target_arch_cases.rs\"]\n", (true, true)),
+        (
+            "#[cfg(test)]\n#[path = \"target_arch_cases.rs\"]\n",
+            (true, true),
+        ),
+        (
+            "#[path = \"target_arch_cases.rs\"]\n#[cfg(target_arch = \"x86_64\")]\n",
+            (true, false),
+        ),
+        ("#[ path\n = r#\"cfg(any()).rs\"# ]", (true, true)),
+    ] {
+        let held = (
+            attributes_hold(text, "x86_64"),
+            attributes_hold(text, "aarch64"),
+        );
+        assert_eq!(held, (Ok(expected.0), Ok(expected.1)), "{text}");
+    }
+    let names = "an attribute that is no cfg names target_arch: ";
+    let applies = "an attribute that is no cfg applies one: ";
+    for (text, reason) in [
+        ("#[doc = \"#[path = \\\"target_arch.rs\\\"]\"]", names),
+        ("#[cfg_attr(test, path = \"target_arch.rs\")]", names),
+        ("#[doc = \"#[path = \\\"cfg(test).rs\\\"]\"]", applies),
+        (
+            "#[path = \"target_arch_cases.rs\"]\n#[cfg_attr(target_arch = \"aarch64\", ignore)]",
+            names,
+        ),
+    ] {
+        for arch in ARCHES {
+            let wanted = Fault::Value(format!("{reason}{}", words(text)));
+            assert_eq!(attributes_hold(text, arch), Err(wanted), "{text}");
+        }
+    }
 }
 
 fn write_all(scratch: &Scratch, files: &[(&str, &str)]) {

@@ -124,6 +124,80 @@ fn an_attribute_that_is_no_cfg_and_names_the_architecture_or_applies_a_cfg_is_re
     );
 }
 
+/// `attributes_hold` reads `target_arch` and `cfg(` in the literal of a direct `path` attribute
+/// as a file's name and evaluates a `cfg` beside the attribute. It refuses the same text inside
+/// another attribute's literal, a `cfg_attr` whose `path` literal holds `target_arch`, and a
+/// `cfg_attr` whose condition tests `target_arch` when a `path` attribute appears beside it.
+#[test]
+fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
+    let holds = |text: &str| both(|arch| attributes_hold(text, arch));
+    assert_eq!(holds("#[path = \"target_arch_cases.rs\"]\n"), (true, true));
+    assert_eq!(
+        holds("#[cfg(test)]\n#[path = \"target_arch_cases.rs\"]\n"),
+        (true, true)
+    );
+    assert_eq!(
+        holds("#[path = \"target_arch_cases.rs\"]\n#[cfg(target_arch = \"x86_64\")]\n"),
+        (true, false)
+    );
+    assert_eq!(holds("#[ path\n = r#\"cfg(any()).rs\"# ]"), (true, true));
+    let refused = [
+        (
+            "#[doc = \"#[path = \\\"target_arch.rs\\\"]\"]",
+            "an attribute that is no cfg names target_arch: #[doc = \"#[path = \\\"target_arch.rs\\\"]\"]",
+        ),
+        (
+            "#[cfg_attr(test, path = \"target_arch.rs\")]",
+            "an attribute that is no cfg names target_arch: #[cfg_attr(test, path = \"target_arch.rs\")]",
+        ),
+        (
+            "#[doc = \"#[path = \\\"cfg(test).rs\\\"]\"]",
+            "an attribute that is no cfg applies one: #[doc = \"#[path = \\\"cfg(test).rs\\\"]\"]",
+        ),
+        (
+            "#[path = \"target_arch_cases.rs\"]\n#[cfg_attr(target_arch = \"aarch64\", ignore)]",
+            "an attribute that is no cfg names target_arch: #[path = \"target_arch_cases.rs\"] #[cfg_attr(target_arch = \"aarch64\", ignore)]",
+        ),
+    ];
+    for (text, reason) in refused {
+        for arch in Arch::LANE {
+            let fault = attributes_hold(text, arch).unwrap_err();
+            assert_eq!(told(&fault).1, reason, "{text}");
+            assert!(unweighed(&fault));
+        }
+    }
+}
+
+/// `lane_compiles` answers true on each architecture for a module whose `path` attribute names
+/// a file with `target_arch` in its name. A `cfg(target_arch = "aarch64")` beside such a `path`
+/// attribute selects the `aarch64` lane alone.
+#[test]
+fn a_module_whose_file_name_holds_target_arch_compiles_on_each_architecture() {
+    let scratch = Scratch::new("lane-path-name");
+    written(
+        &scratch,
+        &[("target_arch_cases.rs", b"#[test]\nfn held() {}\n")],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "\
+#[path = \"target_arch_cases.rs\"]
+mod target_arch_cases;
+#[cfg(target_arch = \"aarch64\")]
+#[path = \"target_arch_cases.rs\"]
+mod gated;
+";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    let compiles = |test: &str, module| both(|arch| root.lane_compiles(test, arch, module));
+    assert_eq!(compiles("target_arch_cases::held", false), (true, true));
+    assert_eq!(compiles("target_arch_cases", true), (true, true));
+    assert_eq!(compiles("gated::held", false), (false, true));
+    let name = Some("target_arch_cases::held".to_owned());
+    assert_eq!(
+        both(|arch| root.lane_witness("target_arch_cases", arch)),
+        (name.clone(), name)
+    );
+}
+
 const ROOT: &str = "\
 #[cfg(all(test, target_os = \"linux\", any(miri, not(target_arch = \"aarch64\"))))]
 mod scripted;
