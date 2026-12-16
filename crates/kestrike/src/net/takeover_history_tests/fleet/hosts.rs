@@ -3753,7 +3753,7 @@ impl<'c> Fleet<'c> {
                 .map(|&zone| super::reconcile::zone_double(self, zone))
                 .collect();
             self.zone_requests = vec![[0; 3]; self.zones.len()];
-            let roster = super::roster::Roster::of(&self.config);
+            let roster = super::roster::Roster::of(self.config);
             self.reconcilers = (roster.entries().iter().enumerate())
                 .map(|(index, entry)| {
                     ReconcilerActor::new(index, Zone(entry.zone), entry.cap.into())
