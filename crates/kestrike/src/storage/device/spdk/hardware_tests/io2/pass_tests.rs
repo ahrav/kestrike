@@ -98,7 +98,10 @@ fn loaded<'s, 'a>(
     tenure
 }
 
-/// Steps the owner's loop over the paced rig until `until` reads true of the pass, and returns each turn the pass came to with the reading of the step that brought it there, and the count of steps.
+/// The microseconds that [`stepped`] puts between a step's reading and the clock's first reading behind that step, where the owner's loop reads its clock behind the device's poll. Less than [`STEP_US`], so the first reading behind a step is told from the next step's reading.
+const POLLED_US: u64 = 100;
+
+/// Steps the owner's loop over the paced rig until `until` reads true of the pass, and returns each turn the pass came to with the reading of the step that brought it there, and the count of steps. Each step takes a reading [`STEP_US`] behind the step before it, and the first reading behind that earlier step is [`POLLED_US`] behind it.
 fn stepped<'s, 'a>(
     sim: &mut Sim<'a>,
     tenure: &mut Tenure<'s, 'a, Disk<'a>>,
@@ -106,15 +109,18 @@ fn stepped<'s, 'a>(
     until: impl Fn(&Pass<'s>) -> bool,
 ) -> (Vec<(Turn, u64)>, usize) {
     let plan = plan();
+    let behind = Cell::new(None);
     let mut paced = Paced {
         rig: sim,
         pass,
         read_us: now,
+        behind_us: &behind,
     };
     let mut ops = Local::new(&mut paced, tenure, 6, &plan.shape.classes).unwrap();
     let (mut turns, mut steps, mut ended) = (Vec::new(), 0, Vec::new());
     let mut last = pass.borrow().turn();
     while !until(&pass.borrow()) {
+        behind.set(Some(now.get() + POLLED_US));
         now.set(now.get() + STEP_US);
         ops.step(&mut ended);
         steps += 1;
@@ -232,8 +238,8 @@ fn the_pass_takes_its_transitions_in_order_one_a_step_at_its_pace() {
     assert!(pass.intact() && pass.ended_early().is_none());
     assert_eq!(
         pass.encode_us(),
-        Some(STEP_US),
-        "the step that encoded the cut, from its reading to the next step's"
+        Some(POLLED_US),
+        "the step that encoded the cut, from its reading to the first reading behind it, short of the next step's"
     );
     assert_eq!(pass.word(), Word::Out, "an ended pass is not in flight");
     let again = pass.start(now.get()).unwrap_err();
@@ -295,6 +301,7 @@ fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
         rig: &mut watched,
         pass: &pass,
         read_us: &now,
+        behind_us: &Cell::new(None),
     };
     let mut ops = Local::new(&mut paced, &mut tenure, 6, &plan.shape.classes).unwrap();
     let mut ended = Vec::new();

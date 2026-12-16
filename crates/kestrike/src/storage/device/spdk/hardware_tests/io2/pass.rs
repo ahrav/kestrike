@@ -83,7 +83,7 @@ pub(crate) struct Pass<'s> {
     pace_us: u64,
     due_us: u64,
     paced: bool,
-    /// The reading of the step that encoded the cut, until the next step's reading gives [`encode_us`](Self::encode_us).
+    /// The reading of the step that encoded the cut, until the clock's first reading behind that step gives [`encode_us`](Self::encode_us).
     encoded_at: Option<u64>,
     encode_us: Option<u64>,
     intact: bool,
@@ -191,9 +191,16 @@ impl<'s> Pass<'s> {
         self.pace_us
     }
 
-    /// The microseconds of the step that encoded the cut: from that step's reading to the reading of the step behind it. `None` until that step.
+    /// The microseconds of the step that encoded the cut: from that step's reading to the clock's first reading behind the step, which [`polled`](Self::polled) takes. `None` until then.
     pub(crate) fn encode_us(&self) -> Option<u64> {
         self.encode_us
+    }
+
+    /// Takes `at_us`, the clock's first reading behind the pass's last step. Behind the step that encoded the cut it closes that step's interval, so [`encode_us`](Self::encode_us) holds the step and what ran between it and that reading, and none of what the owner's loop does behind the reading. Behind every other step it changes nothing.
+    pub(crate) fn polled(&mut self, at_us: u64) {
+        if let Some(encoded_at) = self.encoded_at.take() {
+            self.encode_us = Some(at_us.saturating_sub(encoded_at));
+        }
     }
 
     /// Whether the pass ran to its end, with its cut proven intact and no early end.
@@ -265,9 +272,6 @@ impl<'s> Pass<'s> {
         }
         if self.span.is_some() {
             self.read(now_us);
-        }
-        if let Some(encoded_at) = self.encoded_at.take() {
-            self.encode_us = Some(now_us.saturating_sub(encoded_at));
         }
         self.reached = match std::mem::replace(&mut self.reached, Stage::Ended) {
             Stage::Idle => Stage::Idle,

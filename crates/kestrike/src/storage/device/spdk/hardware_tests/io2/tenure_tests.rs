@@ -440,10 +440,10 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
         spanned("saturation", saturation, second_span.cpu_us),
     ];
     assert_eq!(ran.spans, both);
-    assert!(
-        (ran.encode_us).is_some_and(|us| us >= STEP_US && us % STEP_US == 0),
-        "the poll that encoded the cut, from its reading to the next poll's: {:?}",
-        ran.encode_us
+    assert_eq!(
+        ran.encode_us,
+        Some(STEP_US),
+        "the poll that encoded the cut, from its reading to the loop's first reading behind it"
     );
     let outlast = (plan.steady_s + GAP_S + plan.saturation_s) * second;
     assert!(ran.units > 0 && ran.intact);
