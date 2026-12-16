@@ -11,7 +11,10 @@
 //! prerequisite, when the metadata, an archive, the pinned version or the
 //! headers the checked-in bindings were generated from are absent or differ,
 //! and reruns when the metadata, a linked archive or an installed header
-//! changes.
+//! changes. Of the patches under `native/patches` it checks the first alone,
+//! by the NVMe archive's symbols: an install built without a patch that
+//! changes no symbol and no header links, unless its record carries a lineage
+//! of other archives.
 //!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install

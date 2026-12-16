@@ -25,9 +25,10 @@
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
-//! apply each patch of `crates/spdk-sys/native/patches/` in name order from
-//! the root of the SPDK tree with its `dpdk` submodule checked out
-//! (`git apply PATCH`), before running:
+//! check out the `dpdk`, `isa-l` and `isa-l-crypto` submodules of the SPDK
+//! tree (`git submodule update --init dpdk isa-l isa-l-crypto`), apply each
+//! patch of `crates/spdk-sys/native/patches/` in name order from the root of
+//! that tree (`git apply PATCH`), and run:
 //!
 //! ```text
 //! ./configure --prefix=/usr/local --without-shared --disable-tests --disable-unit-tests \
@@ -45,6 +46,13 @@
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
+//!
+//! Of the patches the build checks the first alone: it refuses an install
+//! whose NVMe archive still names the PCI uevent listener. The ENA patch
+//! changes no symbol and no header, so the build tells an install made
+//! without it only by the archive digests of a record that carries a
+//! lineage. A change of the patch set reaches a host only behind a new build
+//! of its install and a new link of each binary.
 //!
 //! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
 //! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to

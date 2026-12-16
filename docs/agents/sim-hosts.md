@@ -1458,10 +1458,12 @@ Prepare the host once, as root unless a step says otherwise:
    prefix, so an install under another prefix has another digest, and
    step 3's archive build then fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent
-   or empty, which `/usr/local` is not, so build from the SPDK tree with
-   the `configure`, `make` and `make install` commands under
-   "Prerequisite install" in `crates/spdk-sys/src/lib.rs`, at the SPDK
-   and DPDK commits that section names. Step 3 sets no
+   or empty, which `/usr/local` is not, so build from the SPDK tree as
+   "Prerequisite install" in `crates/spdk-sys/src/lib.rs` states for a
+   manual build: the three submodules, each patch of
+   `crates/spdk-sys/native/patches/`, then the `configure`, `make` and
+   `make install` commands, at the SPDK and DPDK commits that section
+   names. Step 3 sets no
    `SPDK_PKG_CONFIG_PATH`, and with the variable unset the archive build
    reads `/usr/local/lib/pkgconfig`.
 3. As `fuzz`, install the pinned stable and nightly Rust toolchains,

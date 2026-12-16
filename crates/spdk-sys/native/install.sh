@@ -77,6 +77,9 @@
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
 set -euo pipefail
+# Under a CDPATH a relative `cd` searches its entries first and prints the directory it enters. Each `cd` of this
+# script and of the scripts it starts enters this checkout and prints nothing.
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315
@@ -265,9 +268,15 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
-    git -C "$tree/spdk" apply "$PWD/native/$patch"
-  done
+  # The glob gives each patch as one word, in the C locale's name order. A patch that does not apply ends the
+  # build here, ahead of configure.
+  (
+    export LC_ALL=C
+    shopt -s nullglob
+    for patch in "$PWD"/native/patches/*.patch; do
+      git -C "$tree/spdk" apply "$patch"
+    done
+  )
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)
   mkdir -p "$prefix/share/spdk-sys"
