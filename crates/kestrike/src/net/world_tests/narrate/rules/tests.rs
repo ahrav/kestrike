@@ -4659,11 +4659,29 @@ fn member_macros_of_macro_input_and_unread_includes_fail_closed() {
             "cfg_if! { if #[cfg(unix)] { include!(\"child.rs\"); } }",
             "opaque cfg_if can hide an include",
         ),
+        ("core::include!(\"child.rs\");", "unsupported include"),
+        (
+            "use ::core::include;\ninclude!(\"child.rs\");",
+            "unsupported include",
+        ),
     ] {
         let root = format!("{root}\n#[cfg(any())] mod child;");
         let report = ast_fixture(&[("lib.rs", &root), child], false).scan();
         assert_ast_refusal(&report, ending);
     }
+    let used = (
+        "lib.rs",
+        "#[macro_use] mod macros;\ninclude!(\"child.rs\");\n#[cfg(any())] mod child;",
+    );
+    let macros = ("macros.rs", "macro_rules! include { ($p:literal) => {}; }");
+    let report = ast_fixture(&[used, macros, child], false).scan();
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("a scanned include can stand for the library's")),
+        "{report:?}"
+    );
     let root = "include!(\"child.rs\");\n#[cfg(any())] mod child;";
     assert_ast_rules(
         ast_fixture(&[("lib.rs", root), child], false).scan(),

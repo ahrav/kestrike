@@ -1925,6 +1925,15 @@ impl<'ast> Visit<'ast> for Index {
                 let inline = self.inline_name();
                 self.file.include_modules.push((path.to_owned(), inline));
                 included = true;
+                if let Some(ident) = item.mac.path.get_ident() {
+                    self.push(
+                        item.mac.path.span(),
+                        Event::Library {
+                            name: name(ident),
+                            method: false,
+                        },
+                    );
+                }
             }
         }
         self.macro_tokens(
@@ -1973,7 +1982,14 @@ impl Index {
         included: bool,
     ) {
         let path = definition.map_or_else(|| path_names(&mac.path).join("::"), name);
-        if definition.is_none() && !included && library_macro(mac, "include", &self.shadowed) {
+        // A known-false `mod` can cause the scan to skip a file that an
+        // unresolved `include!` would read.
+        let include = mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|last| last.ident.unraw() == "include");
+        if definition.is_none() && !included && include {
             self.error(mac.path.span(), "unsupported include");
         }
         if mac.tokens.is_empty() {
