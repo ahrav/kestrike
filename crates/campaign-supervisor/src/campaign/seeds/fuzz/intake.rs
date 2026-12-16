@@ -31,14 +31,7 @@
 //! once per failing input; the worker keeps a claim for the first alone,
 //! so a later input's key is its libFuzzer file's.
 //!
-//! Intake reaches each entry by one name in a directory it holds open. A
-//! base is the directory the run's claim holds, or the `control/` the
-//! run makes in it, and `failures/`, `corpus/`, `corpus.new/`, a run's
-//! directory and a worker's directory are each opened by name in the
-//! directory that holds them. Such an open refuses a symlink at its
-//! name, so a link at one of those names holds the intake that opens it,
-//! and each read, listing, write and removal acts on an entry under the
-//! root. A rerun's process takes paths as its arguments. The rerun keeps
+//! A rerun's process takes paths as its arguments. The rerun keeps
 //! its output in the staged directory even when a symlink replaces
 //! `failures/` after staging.
 
@@ -75,9 +68,6 @@ const KEPT: [&str; 3] = [
     "first-failure.claim",
 ];
 
-/// A directory intake files under. `path` names it in a rerun's arguments
-/// and in [`super::Filing::storing`]; every read and write goes through
-/// `dir`.
 pub(super) struct Base<'a> {
     pub dir: &'a HeldDir,
     pub path: &'a Path,
@@ -85,12 +75,8 @@ pub(super) struct Base<'a> {
 
 /// One ended process whose failure intake files.
 pub(super) struct Failure<'a> {
-    /// The fuzz target it ran and its arguments, which are empty for a
-    /// killed run's process.
     pub target: &'a str,
     pub arguments: &'a [OsString],
-    /// The directory that holds its artifact directory under `name` and
-    /// its output file under `name.stderr`.
     pub beside: &'a HeldDir,
     pub name: &'a OsStr,
     /// The artifact directory as [`Failure::new`] opened it. Intake reads
@@ -101,7 +87,6 @@ pub(super) struct Failure<'a> {
     pub memory: bool,
 }
 
-/// The hold for a directory `name` whose open failed with `error`.
 fn unopened(name: &OsStr, error: io::Error) -> Error {
     let name = name.to_string_lossy();
     Error::Held(format!("the directory {name}: {error}"))
@@ -109,17 +94,11 @@ fn unopened(name: &OsStr, error: io::Error) -> Error {
 
 /// The directory at the entry `name` of `dir`; `None` when `dir` has no
 /// such entry.
-///
-/// # Errors
-///
-/// [`Error::Held`] naming `name` for a symlink or another entry that is
-/// no directory, and for any other failed open.
 fn directory(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Error> {
     dir.subdirectory(name)
         .map_err(|error| unopened(name, error))
 }
 
-/// As [`directory`], with a vacant `name` held as well.
 fn entered(dir: &HeldDir, name: &OsStr) -> Result<HeldDir, Error> {
     directory(dir, name)?.ok_or_else(|| unopened(name, io::ErrorKind::NotFound.into()))
 }
@@ -138,14 +117,6 @@ fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
 }
 
 impl<'a> Failure<'a> {
-    /// The failure of a process that ran `target` with `arguments` and
-    /// kept its files in the directory `name` of `beside`, with neither
-    /// kill set.
-    ///
-    /// # Errors
-    ///
-    /// As [`entered`] for `name`: a link that took the directory's name
-    /// holds the failure before any file is read.
     pub(super) fn new(
         target: &'a str,
         arguments: &'a [OsString],
@@ -163,8 +134,6 @@ impl<'a> Failure<'a> {
         })
     }
 
-    /// The failure of `ended`, which ran `job` for `target`.
-    ///
     /// # Errors
     ///
     /// As [`Failure::new`].
@@ -182,8 +151,6 @@ impl<'a> Failure<'a> {
         })
     }
 
-    /// The end of the process's output file, read by its name in
-    /// `beside`; empty for a file that cannot be read.
     fn tail(&self) -> Vec<u8> {
         let mut log = self.name.to_owned();
         log.push(".stderr");
@@ -192,9 +159,6 @@ impl<'a> Failure<'a> {
         tail.unwrap_or_default()
     }
 
-    /// Holds the intake when the name in `beside` gives another entry
-    /// than the directory intake opened, as a directory moved aside for a
-    /// link does.
     fn standing(&self) -> Result<(), Error> {
         if self
             .beside
@@ -350,9 +314,7 @@ const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
 /// text; an input kept without a claim; the kind of file libFuzzer wrote,
 /// a [`KINDS`] file before any other and a `slow-unit-` file never; a kill
 /// at a bound; a kill for memory; else an end without an input. A claim
-/// that reads [`OTHER`] has the key `claim: other`, so the key [`OTHER`]
-/// names only failures past the key bound. A bundle entry of another
-/// type than a regular file holds the read.
+/// that reads [`OTHER`] has the key `claim: other`.
 fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence, Error> {
     let mut read = Vec::new();
     let bundle = OsStr::new(KEPT[1]);
@@ -379,8 +341,6 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
             .position(|kind| name.starts_with(&format!("{kind}-")))
     };
     let mut written = Vec::new();
-    // A name is read as text to rank it and kept as its bytes to address
-    // its entry.
     for name in artifacts.names().map_err(held)? {
         let rank = {
             let text = name.to_string_lossy();
@@ -531,12 +491,6 @@ pub(super) fn known(base: &HeldDir, key: &str) -> Result<bool, Error> {
 /// masks, and the stored bundle alone records the rule the run violated.
 /// A caught control shows that a failure of the planted target reaches
 /// its line through intake.
-///
-/// # Errors
-///
-/// [`Error::Held`] for a `failures/` or a key's directory that cannot be
-/// opened for a cause other than its absence, and [`Error::Unreadable`]
-/// for a `findings.jsonl` under `base` that cannot be read.
 pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
     if !filed.key.starts_with("planted: complete violation") || filed.rerun != Some("reproduced") {
         return Ok(false);
@@ -694,10 +648,7 @@ fn returned(from: &HeldDir, name: &OsStr, corpus: &HeldDir) -> Result<(), Error>
 /// order. A
 /// file of other bytes stays: it is another input's, or no failure's. A
 /// corpus file a running worker removed meanwhile and an absent corpus
-/// directory are passed over; a corpus that is no directory or cannot be
-/// listed, a corpus entry that cannot be read, or an artifact directory
-/// that left its name holds the intake before it removes an artifact
-/// file.
+/// directory: `discarded` skips those entries.
 fn discarded(
     base: &HeldDir,
     failure: &Failure<'_>,
@@ -829,9 +780,6 @@ fn matched(dir: &HeldDir, name: &OsStr, bytes: Option<&[u8]>) -> Result<Option<I
 /// later step fails, and the `Result` holds the line on success.
 /// The sync precedes the append, so
 /// any line that survives a power loss names a durable directory entry.
-/// Behind the rename, the finding's name must give `staged`, the
-/// directory [`Session::staged`] filled: another entry there holds the
-/// intake ahead of the sync, the line, the count and the removals.
 fn published(
     base: &HeldDir,
     staged: &HeldDir,
@@ -1271,8 +1219,6 @@ impl Session<'_> {
             build: &last.build,
             provenance: same.then_some(&self.worker.provenance),
         };
-        // A worker's or the merge's name that holds a directory is filed.
-        // An entry of another type at such a name is passed over.
         let mut directories = Vec::new();
         for name in run.names().map_err(held)? {
             let text = name.to_string_lossy();
@@ -1317,7 +1263,6 @@ impl Session<'_> {
         Ok(first)
     }
 
-    /// The fuzz root as a base.
     pub(super) fn base(&self) -> Base<'_> {
         Base {
             dir: self.root,
@@ -1325,12 +1270,9 @@ impl Session<'_> {
         }
     }
 
-    /// The directory of run `number`, opened by `runs` and the number
-    /// beneath the root; `None` when either name is vacant.
-    ///
     /// # Errors
     ///
-    /// As [`directory`] for each of the two names.
+    /// As [`directory`].
     fn run_dir(&self, number: u64) -> Result<Option<HeldDir>, Error> {
         let Some(runs) = directory(self.root, OsStr::new("runs"))? else {
             return Ok(None);
@@ -1338,12 +1280,6 @@ impl Session<'_> {
         directory(&runs, OsStr::new(&number.to_string()))
     }
 
-    /// The directory of this run, as [`Session::run_dir`] opens it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Held`] for a run whose directory is absent, and each
-    /// error of [`Session::run_dir`].
     pub(super) fn held_run(&self) -> Result<HeldDir, Error> {
         let run = self.run_dir(self.number)?;
         run.ok_or_else(|| Error::Held(format!("runs/{} is absent", self.number)))

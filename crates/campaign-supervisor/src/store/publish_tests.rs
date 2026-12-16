@@ -2257,8 +2257,6 @@ fn a_held_directory_s_lookup_reads_an_entry_by_type_and_holds_the_directory_it_f
     assert!(!case.root.join("aside").exists());
 }
 
-/// The held directory `dir` with a file, a directory and, at `link`, a
-/// symlink to the directory `outside`, which holds a file and a tree.
 fn linked(case: &Case) -> (super::HeldDir, PathBuf) {
     let (dir, outside) = (case.root.join("dir"), case.root.join("outside"));
     for made in [&dir, &outside, &outside.join("tree"), &dir.join("sub")] {

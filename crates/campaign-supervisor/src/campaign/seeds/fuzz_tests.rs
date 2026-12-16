@@ -149,11 +149,6 @@ pub(super) fn awaited(paths: &[PathBuf], stop: &OnceLock<&'static str>) {
     }
 }
 
-/// A start reads the record of the directory its claim holds. The
-/// claimed directory, whose record carries the alarm, moves aside, and
-/// another directory with a corpus takes the root's path: the start is
-/// held on the claimed alarm, the claimed record keeps its bytes, and
-/// the directory at the path gets no record.
 #[test]
 fn a_start_reads_the_record_of_the_directory_its_claim_holds() {
     let _processes = processes();

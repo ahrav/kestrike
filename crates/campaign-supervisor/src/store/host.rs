@@ -54,9 +54,8 @@ fn custody_status(path: &Path) -> Result<fs::Metadata, super::Error> {
 pub struct PrivateDir(HeldDir);
 
 impl PrivateDir {
-    /// The admitted directory, for calls that resolve entry names
-    /// beneath it. The handle names that directory whatever entry its
-    /// path names later.
+    /// Callers use the admitted directory handle to resolve entry names
+    /// beneath it.
     pub fn dir(&self) -> &HeldDir {
         &self.0
     }
@@ -1210,11 +1209,6 @@ fn staged(name: &super::Name) -> io::Result<CString> {
 
 /// `spelled` preserves the bytes of a single entry name, including
 /// non-UTF-8 bytes.
-///
-/// # Errors
-///
-/// `InvalidInput` for an empty name, for `.` and `..`, and for a name
-/// that holds `/` or NUL.
 fn spelled(name: &std::ffi::OsStr) -> io::Result<CString> {
     let bytes = name.as_encoded_bytes();
     if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
@@ -1361,12 +1355,6 @@ impl HeldDir {
 
     /// `regular` returns `true` for a regular file and `false` when the
     /// open of `name` finds no entry.
-    ///
-    /// # Errors
-    ///
-    /// `regular` returns `InvalidData` for an entry of another type, the
-    /// error of the opened entry's status query, `ENOENT` included, and
-    /// the errors of [`spelled`].
     pub fn regular(&self, name: &std::ffi::OsStr) -> io::Result<bool> {
         let name = spelled(name)?;
         let flags = libc::O_PATH | libc::O_NOFOLLOW;
@@ -1382,13 +1370,6 @@ impl HeldDir {
     }
 
     /// `opened` returns `None` when the open of `name` returns `NotFound`.
-    ///
-    /// # Errors
-    ///
-    /// `opened` returns the errors of [`Opened::new`] for the opened
-    /// entry, converts open errors other than `NotFound` through
-    /// `Unreadable::from`, and propagates errors from [`spelled`] the
-    /// same way.
     pub fn opened(&self, name: &std::ffi::OsStr) -> Result<Option<Opened>, Unreadable> {
         self.entry(&spelled(name)?)
     }
@@ -1424,7 +1405,6 @@ impl HeldDir {
         })
     }
 
-    /// A failed sync leaves the new directory in place.
     pub fn make_dir(&self, name: &super::Name) -> io::Result<Self> {
         let (made, _) = make(&self.0, name.as_c_str(), name.as_str())?;
         self.sync()?;

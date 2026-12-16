@@ -1572,11 +1572,6 @@ fn intake_holds_on_a_corpus_that_is_a_symlink() {
     assert_eq!(names(&artifacts), files.map(|(file, _)| file));
 }
 
-/// A link that takes the name `failures` behind the session's start
-/// holds the intake that opens it. The directory the link names holds a
-/// directory under the key's ID, which an intake that goes by the path
-/// reads as the key's stored failure: the intake is held with no count
-/// stored, the worker's files kept and that directory as it was.
 #[test]
 fn a_link_at_failures_holds_the_intake_that_opens_it() {
     session!(case, plan, worker, session);
@@ -1599,10 +1594,6 @@ fn a_link_at_failures_holds_the_intake_that_opens_it() {
     );
 }
 
-/// A link that takes the name of the run's directory behind the
-/// session's start holds the intake of that run's workers. The directory
-/// the link names holds a worker's directory with a failure's files: the
-/// intake is held with nothing filed and those files kept.
 #[test]
 fn a_link_at_the_runs_directory_holds_the_intake_of_its_workers() {
     session!(case, plan, worker, session);
@@ -1625,13 +1616,6 @@ fn a_link_at_the_runs_directory_holds_the_intake_of_its_workers() {
     );
 }
 
-/// A link that takes a worker's directory's name behind the session's
-/// start holds that worker's intake. The observer moves the directory
-/// aside and puts the link at its name at the intake's first open, which
-/// follows the type check of an intake that goes by the path. The
-/// directory the link names holds another failure's files: the intake is
-/// held with neither failure filed and the files of both directories
-/// kept.
 #[test]
 fn a_link_at_a_workers_directory_holds_its_intake() {
     use crate::step::Step;
@@ -1667,14 +1651,6 @@ fn a_link_at_a_workers_directory_holds_its_intake() {
     );
 }
 
-/// A link that takes the name `corpus` redirects no removal and holds
-/// the intake that opens it. The link names a directory that holds a
-/// file with the failing input's bytes. The observer moves the corpus
-/// aside and puts the link at its name at the first listing behind the
-/// stored count, which an intake that goes by the path makes through the
-/// link: the first intake removes the input's copy from the corpus it
-/// opened, and the second, which opens the name, is held with the
-/// worker's files kept. The file the link names stays through both.
 #[test]
 fn a_link_at_the_corpus_redirects_no_removal_and_holds_the_intake_that_opens_it() {
     use crate::step::Step;
@@ -1723,9 +1699,6 @@ fn a_link_at_the_corpus_redirects_no_removal_and_holds_the_intake_that_opens_it(
     );
 }
 
-/// A claim whose status query fails behind its open holds the intake:
-/// the fault is no vacant name. The first status query of a filing is
-/// the claim's, since the bundle's name is vacant here.
 #[test]
 fn a_claim_whose_status_query_fails_holds_its_intake() {
     use crate::step::{Outcome, Script, Step};
@@ -1747,11 +1720,6 @@ fn a_claim_whose_status_query_fails_holds_its_intake() {
     assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
 }
 
-/// A finding is published only where its name gives the directory
-/// intake staged. The observer moves the staged directory aside and
-/// makes an empty directory at its name ahead of the rename that
-/// publishes it: the intake is held with no line, no count and the
-/// worker's files kept.
 #[test]
 fn a_finding_is_published_only_as_the_directory_intake_staged() {
     use crate::step::Step;

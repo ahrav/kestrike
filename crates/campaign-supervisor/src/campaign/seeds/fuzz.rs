@@ -40,9 +40,7 @@
 //! the root proceed, since a fuzz root accepts any build. The command
 //! replaces each record as a whole, so a reader sees a complete old or
 //! new version. Outside its delegated cgroup root, a run writes only
-//! under its fuzz root. The run's claim holds the root's directory open,
-//! and [`intake`] and the writes of `fuzz.json` reach their entries
-//! beneath that handle.
+//! under its fuzz root.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -349,8 +347,8 @@ struct Merged {
 struct Session<'a> {
     plan: &'a Plan,
     worker: &'a Worker,
-    /// The root's directory as the run's claim holds it open. [`intake`]
-    /// and the writes of `fuzz.json` resolve their entries beneath it.
+    /// `root` keeps referring to the admitted directory even if its path
+    /// later names another entry.
     root: &'a crate::store::HeldDir,
     number: u64,
     directory: PathBuf,
@@ -1017,7 +1015,7 @@ fn pruned(runs: &Path) -> io::Result<()> {
 ///
 /// [`Error::Unreadable`] for a file that cannot be read or holds more
 /// than [`RECORD_BOUND`] bytes, and
-/// [`Error::Held`] for bytes that do not parse as a record.
+/// [`Error::Held`] when record parsing fails.
 fn read(root: &Path) -> Result<Option<Record>, Error> {
     decoded(crate::store::read_host(
         &root.join("fuzz.json"),
@@ -1025,12 +1023,12 @@ fn read(root: &Path) -> Result<Option<Record>, Error> {
     )?)
 }
 
-/// The record that `bytes`, the bytes of a `fuzz.json`, hold; `None` for
-/// no file.
+/// `decoded` returns the `fuzz.json` record encoded in `bytes`, or `None`
+/// if the file is absent.
 ///
 /// # Errors
 ///
-/// [`Error::Held`] for bytes that do not parse as a record.
+/// [`Error::Held`] when record parsing fails.
 fn decoded(bytes: Option<Vec<u8>>) -> Result<Option<Record>, Error> {
     let Some(bytes) = bytes else {
         return Ok(None);
@@ -1045,7 +1043,6 @@ fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
     root.replace(&entry("fuzz.json"), &bytes)
 }
 
-/// The last [`TAIL`] bytes of `opened`; `None` for a failed read.
 fn tail_of(opened: &crate::store::Opened) -> Option<Vec<u8>> {
     let start = opened.len().saturating_sub(TAIL);
     let mut bytes = vec![0; usize::try_from(opened.len() - start).ok()?];
@@ -1194,11 +1191,6 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
         })
 }
 
-/// Opens the run `plan` names on the root `claimed` holds, before it
-/// takes its number: recovers a cut swap, checks the corpus bound, and
-/// makes the records agree with the failure directories. The session
-/// keeps the directory `claimed` holds for its intake and its record.
-///
 /// # Errors
 ///
 /// [`Error::Held`] for a corpus past [`crate::scan_bound`] files, a failed
@@ -1222,8 +1214,6 @@ fn opened<'a>(
              hand first"
         )));
     }
-    // The record is read in the directory the claim holds, the one
-    // `store` replaces it in.
     let stored = root.read(&entry("fuzz.json"), RECORD_BOUND)?;
     let mut record = decoded(stored)?.unwrap_or_default();
     intake::repaired(root, &mut record.keys)?;
