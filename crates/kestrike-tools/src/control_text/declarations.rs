@@ -1,5 +1,6 @@
 //! Direct declarations exclude headers inside the span of a closed inline module.
 
+use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -200,11 +201,12 @@ pub(super) fn outermost(groups: &[Range<usize>], offset: usize) -> bool {
 }
 
 /// The masked code of one scope text with the spans of its closed inline modules and its
-/// outermost delimiter groups, which every name's lookup in that text shares.
+/// outermost delimiter groups, which every name's lookup in that text shares. The first lookup
+/// that needs the groups computes them.
 pub(super) struct Scan {
     code: String,
     spans: Vec<Range<usize>>,
-    groups: Vec<Range<usize>>,
+    groups: OnceCell<Vec<Range<usize>>>,
 }
 
 impl Scan {
@@ -220,12 +222,15 @@ impl Scan {
             end = s.end;
             true
         });
-        let groups = nested(&code);
         Self {
             code,
             spans,
-            groups,
+            groups: OnceCell::new(),
         }
+    }
+
+    fn groups(&self) -> &[Range<usize>] {
+        self.groups.get_or_init(|| nested(&self.code))
     }
 
     /// Whether an inner attribute at the text's head disables the scope in every build.
@@ -245,11 +250,7 @@ pub(super) fn declarations<'a>(
     name: &str,
     walk: Walk,
 ) -> Vec<Declaration<'a>> {
-    let Scan {
-        code,
-        spans,
-        groups,
-    } = scan;
+    let Scan { code, spans, .. } = scan;
     let enclosing = |offset| {
         spans
             .get(spans.partition_point(|s| s.end <= offset))
@@ -272,7 +273,7 @@ pub(super) fn declarations<'a>(
         if enclosing(header.start()).is_some_and(|r| r.start < header.start())
             || NEVER.is_match(attrs.as_str())
             || walk == Walk::Placed
-                && (disabled(attrs.as_str()) || !outermost(groups, header.start()))
+                && (disabled(attrs.as_str()) || !outermost(scan.groups(), header.start()))
         {
             continue;
         }
@@ -296,4 +297,30 @@ pub(super) fn declarations<'a>(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Scan, Walk, declarations};
+
+    /// `Walk::Placed` uses delimiter groups to skip `local` because `outer` encloses it.
+    /// `Walk::Roots` and `Walk::Listing` find `local` and defer group computation.
+    #[test]
+    fn a_scan_computes_its_delimiter_groups_on_its_first_placed_lookup() {
+        let source = "fn outer() {\n    mod local;\n}\nmod direct;\n";
+        let found = |scan: &Scan, name: &str, walk| declarations(source, scan, name, walk).len();
+        for first in [Walk::Roots, Walk::Listing] {
+            let scan = Scan::new(source);
+            assert_eq!(found(&scan, "local", first), 1);
+            assert_eq!(found(&scan, "direct", first), 1);
+            assert!(scan.groups.get().is_none(), "{first:?}");
+            assert_eq!(found(&scan, "local", Walk::Placed), 0);
+            assert!(scan.groups.get().is_some(), "{first:?}");
+            assert_eq!(found(&scan, "direct", Walk::Placed), 1);
+            assert_eq!(found(&scan, "local", first), 1);
+        }
+        let scan = Scan::new(source);
+        assert_eq!(found(&scan, "local", Walk::Placed), 0);
+        assert_eq!(found(&scan, "local", Walk::Roots), 1);
+    }
 }

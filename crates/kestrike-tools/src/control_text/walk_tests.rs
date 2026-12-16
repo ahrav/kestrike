@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
 use super::recorded_tests::padded;
@@ -491,5 +492,125 @@ fn a_placed_walk_skips_a_module_that_cfg_disables_in_every_build() {
     for (module, scopes) in [("gated", 1), ("inline", 1), ("off", 1), ("falsy", 1)] {
         let listed = listing_walk(first(), &[module], &mut Declared::default());
         assert_eq!(listed.unwrap().len(), scopes, "{module}");
+    }
+}
+
+const STARTS: [Start<'static>; 3] = [Start::Library, Start::Binary, Start::Target("probe")];
+
+fn rooted(top: &Path) {
+    for root in ["src/lib.rs", "src/main.rs", "tests/probe.rs"] {
+        let path = top.join("crates/k").join(root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "#[test]\nfn t() {}\n").unwrap();
+    }
+}
+
+/// A fresh `Reader` observes the tree as it exists at each lookup.
+fn asked(top: &Path) -> Vec<Result<(bool, String), PathError>> {
+    let k = OsStr::new("k");
+    let answer = |start| {
+        let mut reader = Reader::new(top);
+        let declared = reader.declares_test_from("t", k, start)?;
+        Ok((declared, reader.control_text_from("t", k, start)?))
+    };
+    STARTS.into_iter().map(answer).collect()
+}
+
+fn told(answers: Vec<Result<(bool, String), PathError>>) -> Vec<(bool, String)> {
+    answers.into_iter().map(Result::unwrap).collect()
+}
+
+fn full() -> Vec<(bool, String)> {
+    vec![(true, "#[test]\nfn t() {}".to_owned()); STARTS.len()]
+}
+
+fn none() -> Vec<(bool, String)> {
+    vec![(false, String::new()); STARTS.len()]
+}
+
+/// `refused` tests whether the permission change actually blocks this process.
+fn refused(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(_) => {
+            eprintln!("this process passes permission checks, so no denial is exercised");
+            false
+        }
+        Err(error) => {
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            true
+        }
+    }
+}
+
+/// Search permission on `crates` lets the process read package metadata even when the package
+/// has mode `0o000`. When the process lacks search permission on the package, every start
+/// treats the package as absent. When the process lacks read permission on a root file in a
+/// searchable package, the lookup returns a `PermissionDenied` fault that names the file.
+#[test]
+fn a_package_closed_to_search_is_absent_for_a_lookup_from_one_root() {
+    let top = Scratch::new("walk-closed-package");
+    rooted(&top.0);
+    let package = top.0.join("crates/k");
+    assert_eq!(told(asked(&top.0)), full());
+    fs::set_permissions(&package, Permissions::from_mode(0o000)).unwrap();
+    let status = fs::metadata(&package);
+    let closed = refused(&package.join("src"));
+    let seen = asked(&top.0);
+    fs::set_permissions(&package, Permissions::from_mode(0o700)).unwrap();
+    assert!(status.unwrap().is_dir());
+    assert_eq!(told(seen), if closed { none() } else { full() });
+    let probe = package.join("tests/probe.rs");
+    fs::set_permissions(&probe, Permissions::from_mode(0o000)).unwrap();
+    let closed = File::open(&probe).is_err();
+    let seen = asked(&top.0).pop().unwrap();
+    fs::set_permissions(&probe, Permissions::from_mode(0o600)).unwrap();
+    if closed {
+        let fault = seen.unwrap_err();
+        assert_eq!(fault.path(), probe);
+        assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
+    } else {
+        assert_eq!(seen.unwrap(), full()[0]);
+    }
+}
+
+/// A lookup from one root reads an absent or non-directory `top`, `crates` or package, and a
+/// `crates` closed to search, as a package with no scope. A `top` whose own status is denied
+/// is a fault that names it.
+#[test]
+fn a_lookup_from_one_root_reads_an_absent_or_closed_ancestor_as_no_scope() {
+    let scratch = Scratch::new("walk-ancestors");
+    let at = |name: &str| scratch.0.join(name);
+    fs::write(at("file"), "").unwrap();
+    fs::create_dir(at("bare")).unwrap();
+    fs::create_dir(at("flat")).unwrap();
+    fs::write(at("flat/crates"), "").unwrap();
+    fs::create_dir_all(at("empty/crates")).unwrap();
+    fs::create_dir_all(at("filed/crates")).unwrap();
+    fs::write(at("filed/crates/k"), "").unwrap();
+    for state in ["absent", "file", "bare", "flat", "empty", "filed"] {
+        assert_eq!(told(asked(&at(state))), none(), "{state}");
+    }
+    rooted(&at("held"));
+    assert_eq!(told(asked(&at("held"))), full());
+    let crates = at("held/crates");
+    fs::set_permissions(&crates, Permissions::from_mode(0o000)).unwrap();
+    let closed = refused(&crates.join("k"));
+    let seen = asked(&at("held"));
+    fs::set_permissions(&crates, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(told(seen), if closed { none() } else { full() });
+    let top = at("outer/top");
+    rooted(&top);
+    fs::set_permissions(at("outer"), Permissions::from_mode(0o000)).unwrap();
+    let closed = refused(&top);
+    let seen = asked(&top);
+    fs::set_permissions(at("outer"), Permissions::from_mode(0o700)).unwrap();
+    if !closed {
+        assert_eq!(told(seen), full());
+        return;
+    }
+    for answer in seen {
+        let fault = answer.unwrap_err();
+        assert_eq!(fault.path(), top);
+        assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
     }
 }

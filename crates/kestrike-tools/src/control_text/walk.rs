@@ -281,20 +281,26 @@ pub(super) fn scopes_from(
 
 /// The directory of the package `crate_name` names under `top/crates`, or `None` where `top`,
 /// `crates` or the package is absent or no directory, or where `crates` or the package is denied.
+/// `named_package` returns `Ok(None)` when the process lacks search permission on the package
+/// directory.
 fn named_package(top: &Path, crate_name: &OsStr) -> Result<Option<PathBuf>, PathError> {
     let crates = top.join("crates");
     let package = crates.join(crate_name);
+    let denied = |e: &PathError| e.error().kind() == io::ErrorKind::PermissionDenied;
     for directory in [top, &crates, &package] {
         match ownership::is_dir(directory) {
             Ok(true) => {}
             Ok(false) => return Ok(None),
-            Err(e) if directory != top && e.error().kind() == io::ErrorKind::PermissionDenied => {
-                return Ok(None);
-            }
+            Err(e) if directory != top && denied(&e) => return Ok(None),
             Err(e) => return Err(e),
         }
     }
-    Ok(Some(package))
+    // The status of `<package>/.` needs search permission on the package.
+    match ownership::status(&package.join(".")) {
+        Err(e) if denied(&e) => Ok(None),
+        Err(e) => Err(e),
+        Ok(_) => Ok(Some(package)),
+    }
 }
 
 fn child_path(base: &Path, child: &str) -> PathBuf {
@@ -315,7 +321,7 @@ enum Child {
 
 struct Scanned {
     scan: Scan,
-    names: HashMap<(String, Walk), Rc<[Child]>>,
+    names: HashMap<Walk, HashMap<String, Rc<[Child]>>>,
 }
 
 /// The declarations of each name in each scope text, read once: a text's masked code and inline
@@ -346,8 +352,8 @@ impl Declared {
 
     fn children(&mut self, body: &str, name: &str, walk: Walk) -> Rc<[Child]> {
         let scanned = self.scanned(body);
-        let key = (name.to_owned(), walk);
-        if let Some(children) = scanned.names.get(&key) {
+        let known = scanned.names.get(&walk).and_then(|names| names.get(name));
+        if let Some(children) = known {
             return Rc::clone(children);
         }
         let children: Rc<[Child]> = declarations(body, &scanned.scan, name, walk)
@@ -360,7 +366,8 @@ impl Declared {
                 }
             })
             .collect();
-        scanned.names.insert(key, Rc::clone(&children));
+        let names = scanned.names.entry(walk).or_default();
+        names.insert(name.to_owned(), Rc::clone(&children));
         children
     }
 }
