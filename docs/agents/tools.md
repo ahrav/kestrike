@@ -486,11 +486,60 @@ their input texts and modules. A case whose family is outside the run table make
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
 The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
-the frozen name and SHA-256 of its JSON. The frozen listing holds a null `trace` for the 21 reach
+the frozen name and SHA-256 of its JSON. The frozen listing holds a null `trace` for the 26 reach
 twins of the suffix family's runs, which declare their recipe's length plus one: for each of them the
 test requires that length and compares the digest of the case's JSON with a null `trace`. The family
 CLI tests replay recorded outputs and refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
+
+A recording whose header holds `over` was taken from the tree of the header's `commit` with the paths
+`over.paths` lists taken from the commit `over.commit`. Most such headers list eight paths, the check
+programs and models of the suffix, preserve, watermark and join families as the cold fallback's cases
+state them; `run_recorded.json`, `join_cli_recorded.json` and `preserve_cli_recorded.json` list
+models alone. A header's
+`over.changed` lists each of those paths whose text the recording took changed from the second
+commit's: the watermark check program and the watermark model, which hold the changes that the
+watermark family's cases and `quint/watermark.qnt` took behind that commit.
+`crates/kestrike-tools/src/quint_check/watermark_check_recorded.json` holds the changed check
+program's text, one line of the program a string of `lines`. The lines, each with a line feed behind
+it, are the text of the blob that the document's `recorded.blob` names, and `recorded.over` names the
+second commit and that commit's blob of the program. `watermark_recorded.json` names the program's
+blob and the model's in `blobs`.
+`frozen_blob` of `crates/kestrike-tools/src/quint_check/sweep_tests.rs` reads `over.blobs` of the
+sweep recording: it gives the changed text's blob for a path that recording's `over.changed` lists and
+the second commit's blob for the other paths of `over.paths`, and for every other path the blob of
+the header's `commit`. Where only some rows were taken from the overlay, the
+header names them beside `over.command`, the recorder's command for them, and the other rows keep
+their first recording: `over.rows` names the rows by case in `run_recorded.json` and counts them in
+the two family CLI recordings, `over.properties` names the models whose property rows
+`view_recorded.json` took again, and `over.controls` names the control rows that
+`registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
+registry that recording laid over the tree beside the paths.
+
+`judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
+programs that recorded their rows, and neither program prints `over`. Each of the two headers
+states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
+`commit` names; the paths of `over.paths` with the blob of each, which `over.blobs` names as the
+sweep recording does; the check of the tree the rows come from; the recorder's start; and the step
+that lays `over` into the head the recorder printed, which `over.step` names. The runner's recorder
+starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
+step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
+base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
+checks that `git status` lists the overlay's paths alone, each path's blob and the registry's
+SHA-256. The case
+`a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
+`tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
+path and registry digest. The case
+`a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
+`tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
+`over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does
+not hold. Both compare `over` with `over` of the sweep recording, and each replay compares the
+SHA-256 of the program its header holds with a constant of its module. The judge's replay also
+compares the header's registry path and digest with constants of its module, which the case
+`a_head_that_names_another_registry_in_every_copy_is_refused` holds, and its reader of a
+`properties` row requires the row's `model` to name the row's argument under `quint/` with the
+digest the row's recorded output prints
+(`a_properties_row_whose_model_disagrees_with_its_argument_or_its_output_is_refused`).
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
