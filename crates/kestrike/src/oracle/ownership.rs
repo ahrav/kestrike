@@ -9,7 +9,12 @@
 //! (the last accepted count reported when the first later tenure fenced) and
 //! the accepted count at withdrawal. The harness asserts that a tenure it keeps
 //! stepping holds no waiting command at the fence, so its last reported count
-//! equals its device's count then. The monitor reports each violation under
+//! equals its device's count then. The one exception is the takeover history
+//! `deposed_commands`: its deposed tenure holds one write that it submitted
+//! ahead of the fence and the device has not executed, so its last reported
+//! count is one below its device's count then, and the monitor reads that write
+//! as accepted after the fence though the device accepted it at its submit. The
+//! monitor reports each violation under
 //! [`Obligation::Restart`]:
 //!
 //! - [`O1`], "a deposed tenure's medium command, accepted after its
@@ -91,8 +96,11 @@
 //!   whether or not the history has observed that checkpoint's capture at the
 //!   fence, and behind such a loss a `Recovered` step that names a cut fails
 //!   O3. The O1 control skips the script to
-//!   inject a post-fence success that triggers O1, and the fleet world's
-//!   `StaleDeviceEffect` plant on its isolated-old-owner cell drops the script
+//!   inject a post-fence success that triggers O1, the control of the
+//!   `deposed_commands` history skips it for the one write its deposed tenure
+//!   submitted ahead of the fence, which then succeeds behind it and fails O1,
+//!   and the fleet world's `StaleDeviceEffect` plant on its isolated-old-owner
+//!   cell drops the script
 //!   for a deposed tenure's FILL write, which fails O1. An O1 failure in these
 //!   histories is a harness result until its replay traces the failure to
 //!   cache code.
@@ -106,7 +114,10 @@
 //!   and the fleet world's isolated-old-owner cell with its `StaleDeviceEffect`
 //!   control. The device accepts that cell's deposed FILLs after the
 //!   successor's fence. The scripted FILLs complete with Reservation Conflict;
-//!   the `StaleDeviceEffect` control lets a FILL succeed, violating O1. In the
+//!   the `StaleDeviceEffect` control lets a FILL succeed, violating O1. The
+//!   `deposed_commands` history and its control are another case: the device
+//!   accepted their one write at its submit, ahead of the fence, and the
+//!   monitor first reads it in a `Commands` step behind the fence. In the
 //!   seeded cycles, the superseded tenure acts only
 //!   before its successor's fence. O1 evidence requires a command from that
 //!   tenure after the fence.
