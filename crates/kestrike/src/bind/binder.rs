@@ -43,6 +43,20 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
+
+/// `formed_boot_id` returns `true` for the kernel's boot ID form: five groups of 8, 4, 4, 4 and 12 lower-case
+/// hexadecimal digits joined by hyphens.
+fn formed_boot_id(text: &str) -> bool {
+    let mut groups = text.split('-');
+    let formed = |width: usize| {
+        (groups.next()).is_some_and(|group| {
+            group.len() == width
+                && (group.bytes())
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    };
+    [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
+}
 /// Lookups release makes, `NETDEV_INTERVAL` apart, for the ENI's network
 /// device to return under its MAC, and the reruns of its network batch after
 /// the device's name changes.
@@ -646,6 +660,29 @@ impl<K: Kernel> Binder<K> {
         Ok(())
     }
 
+    /// EARLIER-BOOT: `earlier_boot` returns `true` when the state directory's record names this host's instance and
+    /// a well-formed ID of another boot, and each recorded device stands on its recorded kernel driver. A bind over
+    /// such a record runs every check of a first bind, and its publication replaces the record.
+    fn earlier_boot(&self, lock: &OwnerLock) -> bool {
+        let Ok(mappings) = lock.mappings() else {
+            return false;
+        };
+        let Some((instance, boot)) = self.host.shown_instance_and_boot() else {
+            return false;
+        };
+        let stands = |bdf: &str, recorded: &str, kernel: &str| {
+            recorded == kernel && self.host.driver(bdf).as_deref() == Some(kernel)
+        };
+        matches!(
+            mappings.check_current(&instance, &boot),
+            Err(MappingsError::Boot)
+        ) && formed_boot_id(&mappings.boot)
+            && (mappings.nvme.iter())
+                .all(|nvme| stands(&nvme.bdf, &nvme.original_driver, KERNEL_DRIVER))
+            && (mappings.eni.iter())
+                .all(|eni| stands(&eni.eni.bdf, &eni.original_driver, ENA_DRIVER))
+    }
+
     /// Binds the requested devices to `vfio-pci` and records them: each
     /// device's checks and the ENI's network state, with the write-combining
     /// check beside them, whose refusal comes first; then every requested
@@ -701,6 +738,7 @@ impl<K: Kernel> Binder<K> {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
                     return Err(BindError::Mappings(MappingsError::Io(link)));
                 }
+                Ok(_) if self.earlier_boot(&lock) => {}
                 Ok(_) => return Err(BindError::AlreadyBound),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),

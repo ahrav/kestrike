@@ -11,7 +11,7 @@ use super::binder_tests::{
 };
 use super::fixture::{BDF, BOOT, ENI_BDF, Fixture, INSTANCE, VOLUME};
 use super::lock::OwnerLock;
-use super::mappings::MappingsError;
+use super::mappings::{Mappings, MappingsError};
 use crate::failover::admission::AdmissionError;
 
 pub(super) const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
@@ -47,84 +47,137 @@ fn rounds(later: &Fixture) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_record_of_an_earlier_boot_refuses_each_bind_and_each_release_until_the_record_is_removed_by_hand()
- {
+fn a_bind_over_a_record_of_an_earlier_boot_replaces_the_record_and_binds() {
     let earlier = Fixture::new(4096);
     let bound = bind_volume(&new_binder(&earlier), VOLUME, ALLOWLISTED).unwrap();
     assert_eq!(bound.boot, BOOT, "premise: the record names the first boot");
     let later = Fixture::new(4096);
     boot_behind(&earlier, &later);
     let record = mappings_path(&later.state_dir());
-    let bytes = fs::read(&record).unwrap();
     let binder = new_binder(&later);
-    for round in 0..3 {
-        assert!(
-            matches!(
-                bind_volume(&binder, VOLUME, ALLOWLISTED),
-                Err(BindError::AlreadyBound)
-            ),
-            "round {round}: a bind over the earlier boot's record"
-        );
-        assert!(
-            matches!(
-                binder.release(&[]),
-                Err(BindError::Mappings(MappingsError::Boot))
-            ),
-            "round {round}: a release of the earlier boot's record"
-        );
-    }
-    assert!(untouched(&binder), "no call wrote a driver file");
-    assert_eq!(fs::read(&record).unwrap(), bytes, "the record stands");
-    assert_eq!(observed(&later, BDF), (Some("nvme".into()), None));
-    let lock = OwnerLock::acquire(&later.state_dir()).unwrap();
-    assert!(matches!(
-        lock.mappings().unwrap().check_current(INSTANCE, LATER_BOOT),
-        Err(MappingsError::Boot)
-    ));
-    let local = crate::failover::assignment_tests::record();
-    assert!(
-        matches!(
-            lock.restart_authority(&later.host, local),
-            Ok(Err(AdmissionError::Binding))
-        ),
-        "the owner's restart refuses the record as its attach's binding"
-    );
-    drop(lock);
-    fs::remove_file(&record).unwrap();
     let again = bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
     assert_eq!(again.boot, LATER_BOOT);
+    assert_eq!(Mappings::read(&record).unwrap(), again);
     assert_eq!(
         observed(&later, BDF),
         (Some("vfio-pci".into()), Some("vfio-pci".into()))
     );
+    let lock = OwnerLock::acquire(&later.state_dir()).unwrap();
+    assert!(
+        (lock.mappings().unwrap())
+            .check_current(INSTANCE, LATER_BOOT)
+            .is_ok()
+    );
+    drop(lock);
+    assert!(matches!(
+        bind_volume(&binder, VOLUME, ALLOWLISTED),
+        Err(BindError::AlreadyBound)
+    ));
+    binder.release(&[]).unwrap();
+    assert_eq!(observed(&later, BDF), (Some("nvme".into()), None));
+    assert!(!record.exists());
 }
 
 #[test]
-fn a_record_of_an_earlier_boot_that_names_the_eni_refuses_each_bind_and_each_release() {
+fn a_bind_over_a_record_of_an_earlier_boot_that_names_the_eni_replaces_the_record_and_binds() {
     let (earlier, metadata) = with_secondary();
     bind_eni(&new_binder(&earlier), Some(VOLUME), &metadata).unwrap();
     let (later, metadata) = with_secondary();
     boot_behind(&earlier, &later);
     let binder = new_binder(&later);
-    for round in 0..3 {
-        assert!(
-            matches!(
-                bind_eni(&binder, Some(VOLUME), &metadata),
-                Err(BindError::AlreadyBound)
-            ),
-            "round {round}"
-        );
-        assert!(
-            matches!(
-                binder.release(&[]),
-                Err(BindError::Mappings(MappingsError::Boot))
-            ),
-            "round {round}"
-        );
-    }
+    let again = bind_eni(&binder, Some(VOLUME), &metadata).unwrap();
+    assert_eq!(again.boot, LATER_BOOT);
+    assert_eq!(
+        observed(&later, BDF),
+        (Some("vfio-pci".into()), Some("vfio-pci".into()))
+    );
+    assert_eq!(
+        observed(&later, ENI_BDF),
+        (Some("vfio-pci".into()), Some("vfio-pci".into()))
+    );
+}
+
+#[test]
+fn a_release_of_a_record_of_an_earlier_boot_answers_boot_and_keeps_the_record() {
+    let earlier = Fixture::new(4096);
+    bind_volume(&new_binder(&earlier), VOLUME, ALLOWLISTED).unwrap();
+    let later = Fixture::new(4096);
+    boot_behind(&earlier, &later);
+    let record = mappings_path(&later.state_dir());
+    let bytes = fs::read(&record).unwrap();
+    let binder = new_binder(&later);
+    assert!(matches!(
+        binder.release(&[]),
+        Err(BindError::Mappings(MappingsError::Boot))
+    ));
     assert!(untouched(&binder));
-    assert_eq!(observed(&later, BDF), (Some("nvme".into()), None));
-    assert_eq!(observed(&later, ENI_BDF), (Some("ena".into()), None));
+    assert_eq!(fs::read(&record).unwrap(), bytes);
+    let lock = OwnerLock::acquire(&later.state_dir()).unwrap();
+    let local = crate::failover::assignment_tests::record();
+    assert!(matches!(
+        lock.restart_authority(&later.host, local),
+        Ok(Err(AdmissionError::Binding))
+    ));
+}
+
+/// `refused` binds the volume in `later` and returns whether the bind answered `AlreadyBound` with the record's
+/// bytes and the kernel's driver files as they stood.
+fn refused(later: &Fixture) -> bool {
+    let record = mappings_path(&later.state_dir());
+    let bytes = fs::read(&record).unwrap();
+    let binder = new_binder(later);
+    let bind = bind_volume(&binder, VOLUME, ALLOWLISTED);
+    matches!(bind, Err(BindError::AlreadyBound))
+        && untouched(&binder)
+        && fs::read(&record).unwrap() == bytes
+}
+
+#[test]
+fn a_bind_over_a_record_of_another_boot_whose_controller_stands_on_vfio_answers_already_bound() {
+    let fixture = Fixture::new(4096);
+    bind_volume(&new_binder(&fixture), VOLUME, ALLOWLISTED).unwrap();
+    fixture.file("proc/sys/kernel/random/boot_id", &format!("{LATER_BOOT}\n"));
+    assert_eq!(
+        observed(&fixture, BDF),
+        (Some("vfio-pci".into()), Some("vfio-pci".into())),
+        "premise: the controller stands on vfio-pci under the changed boot ID"
+    );
+    assert!(refused(&fixture));
+}
+
+#[test]
+fn a_bind_over_a_record_of_this_boot_of_another_instance_or_of_an_unformed_boot_id_answers_already_bound()
+ {
+    let same_boot = Fixture::new(4096);
+    bind_volume(&new_binder(&same_boot), VOLUME, ALLOWLISTED).unwrap();
+    let later = Fixture::new(4096);
+    fs::copy(
+        mappings_path(&same_boot.state_dir()),
+        mappings_path(&later.state_dir()),
+    )
+    .unwrap();
+    assert!(refused(&later), "a record of this boot");
+
+    let earlier = Fixture::new(4096);
+    bind_volume(&new_binder(&earlier), VOLUME, ALLOWLISTED).unwrap();
+    let later = Fixture::new(4096);
+    boot_behind(&earlier, &later);
+    later.file(
+        "sys/devices/virtual/dmi/id/board_asset_tag",
+        "i-0fedcba9876543210\n",
+    );
+    assert!(refused(&later), "a record of another instance");
+
+    let unformed = Fixture::new(4096);
+    unformed.file("proc/sys/kernel/random/boot_id", "an-earlier-boot\n");
+    let bound = bind_volume(&new_binder(&unformed), VOLUME, ALLOWLISTED).unwrap();
+    assert_eq!(
+        bound.boot, "an-earlier-boot",
+        "premise: the record stores the unformed ID"
+    );
+    let later = Fixture::new(4096);
+    boot_behind(&unformed, &later);
+    assert!(refused(&later), "a record of an unformed boot ID");
 }
 
 #[test]
