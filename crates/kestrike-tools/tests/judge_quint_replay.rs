@@ -29,7 +29,10 @@
 //!
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
+//!
+//! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses where the script credited it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
@@ -44,6 +47,7 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::quint_check::DISPATCH;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::restart::bounded;
@@ -1006,7 +1010,7 @@ fn the_receipt_model_group_requires_every_remaining_model() {
 }
 
 /// What one start gave, with each normalization of the document's head applied.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Given {
     status: Option<i32>,
     stdout: String,
@@ -1255,6 +1259,118 @@ fn differences(row: &Row, given: &Given) -> Vec<String> {
     found
 }
 
+/// The script credited the evidence of these rows, and the tool refuses it with [`SHORT_REACH`].
+const DEPARTED: [(&str, &str); 13] = [
+    ("judge", "complete_evidence_credits_every_case"),
+    ("judge", "a_join_under_a_github_run_credits_every_case"),
+    ("judge", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "judge",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+    ("pins", "complete_evidence_credits_every_case"),
+    (
+        "pins",
+        "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it",
+    ),
+    ("pins", "a_join_under_a_github_run_credits_every_case"),
+    ("pins", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "pins",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+    ("derive", "complete_evidence_credits_every_case"),
+    ("derive", "a_join_under_a_github_run_credits_every_case"),
+    ("derive", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "derive",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+];
+
+/// The refusal shared by the [`DEPARTED`] rows identifies a four-state trace for
+/// `suffix-run-chainABC-reached`.
+const SHORT_REACH: &str = "suffix-run-chainABC-reached: raw evidence refused: suffix-run-chainABC-reached: \
+                           the violation's trace holds 4 states, not states 1 to 10 in order";
+
+/// `MISMATCH` maps serialized tool-failure fields to their outcome-mismatch replacements.
+const MISMATCH: [(&str, &str); 3] = [
+    ("\"code\": 2", "\"code\": 1"),
+    (
+        "\"verdict\": \"tool failure\"",
+        "\"verdict\": \"outcome mismatch\"",
+    ),
+    (
+        "\"completion\": \"tool failure\"",
+        "\"completion\": \"completed\"",
+    ),
+];
+
+fn refusal(row: &Row, rows: &[Row]) -> Row {
+    let refused = match row.name.as_str() {
+        "complete_evidence_credits_every_case"
+        | "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it" => {
+            "a_log_the_runner_refuses_is_a_mismatch"
+        }
+        "a_join_under_a_github_run_credits_every_case"
+        | "a_refused_second_shard_leaves_the_first_in_the_manifest" => {
+            "a_link_in_a_shard_s_case_is_a_tool_failure"
+        }
+        "a_join_under_a_host_run_credits_every_case" => {
+            "a_host_shard_started_outside_its_window_is_a_tool_failure"
+        }
+        name => panic!("{name} is no departed row"),
+    };
+    let frozen = |word: &str| {
+        rows.iter()
+            .find(|held| held.word == word && held.name == refused)
+            .unwrap_or_else(|| panic!("the document holds no row {word} {refused}"))
+    };
+    let read = |held: &Held| match held {
+        Held::Text(text) => text.clone(),
+        Held::Digest { .. } => panic!("{refused} holds a digest in place of a text"),
+    };
+    let judged = frozen("judge");
+    let said = read(&judged.stderr);
+    let sentence = said
+        .strip_prefix("judge-quint: ")
+        .and_then(|said| said.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{refused} names no refusal: {said:?}"));
+    let failure = judged.status == 2;
+    let job = row
+        .environment
+        .iter()
+        .find(|(name, _)| name == "GITHUB_JOB");
+    let end = |held: &Held| {
+        let mut text = read(held).replace(sentence, SHORT_REACH);
+        if failure {
+            for (failed, mismatched) in MISMATCH {
+                text = text.replace(failed, mismatched);
+            }
+        }
+        if let Some((_, job)) = job {
+            text = text.replace(
+                "\"GITHUB_JOB\": null",
+                &format!("\"GITHUB_JOB\": \"{job}\""),
+            );
+        }
+        Held::Text(text)
+    };
+    let held = frozen(&row.word);
+    Row {
+        derived: held.derived.clone(),
+        status: if held.status == 2 { 1 } else { held.status },
+        stdout: end(&held.stdout),
+        stderr: end(&held.stderr),
+        written: held
+            .written
+            .iter()
+            .map(|(path, held)| (path.clone(), end(held)))
+            .collect(),
+        ..row.clone()
+    }
+}
+
 /// What a replay of one word gave: the count of rows that ran and each difference found.
 #[derive(Debug)]
 struct Replayed {
@@ -1303,7 +1419,10 @@ fn replayed(
                     row.name
                 );
             }
-            _ => rows.push(row),
+            _ if DEPARTED.contains(&(row.word.as_str(), row.name.as_str())) => {
+                rows.push(Cow::Owned(refusal(row, &document.rows)));
+            }
+            _ => rows.push(Cow::Borrowed(row)),
         }
     }
     if rows.is_empty() {
@@ -1596,6 +1715,222 @@ fn a_row_with_an_altered_verdict_fails_the_replay() {
                 altered.differences[0].contains("status: the script exited 0, the tool Some(1)"),
                 "{:?}",
                 altered.differences
+            );
+        },
+    );
+}
+
+/// The control alters the frozen receipt that [`refusal`] copies into a departed row, so that the
+/// row expects `credited: true` for a refused log.
+#[test]
+fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
+    apart(
+        stringify!(a_departed_row_held_to_a_credited_receipt_fails_the_replay),
+        || {
+            let mut document = recorded();
+            let only = |row: &Row| row.name == "complete_evidence_credits_every_case";
+            let unaltered = replayed(&document, "judge", &only).expect("the row runs");
+            assert_eq!((unaltered.executed, unaltered.differences), (1, Vec::new()));
+            let refused = "a_log_the_runner_refuses_is_a_mismatch";
+            let receipt = document
+                .rows
+                .iter_mut()
+                .find(|row| row.word == "judge" && row.name == refused)
+                .and_then(|row| row.written.get_mut("evidence/receipt.json"))
+                .expect("the document holds the refused row's receipt");
+            let Held::Text(text) = receipt else {
+                panic!("the document holds the receipt as a digest");
+            };
+            let credited = text.replace("\"credited\": false", "\"credited\": true");
+            assert_ne!(credited, *text);
+            *text = credited;
+            let altered = replayed(&document, "judge", &only).expect("the row runs");
+            assert_eq!(altered.differences.len(), 1, "{:?}", altered.differences);
+            let found = &altered.differences[0];
+            let of = "judge complete_evidence_credits_every_case: evidence/receipt.json: ";
+            assert!(found.starts_with(of), "{found}");
+            assert!(found.contains("\\\"credited\\\": true"), "{found}");
+            assert!(found.contains("\\\"credited\\\": false"), "{found}");
+        },
+    );
+}
+
+fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
+    let cases = DISPATCH
+        .cases(&top().join("quint"))
+        .expect("the runner lists its cases");
+    let mut document = document.clone();
+    let fixture = &mut document.fixture;
+    let mut moved = Vec::new();
+    for case in &cases {
+        let f = case.fields();
+        let Some(trace) = &f.trace else { continue };
+        if f.family != "suffix" || !f.name.ends_with("-reached") {
+            continue;
+        }
+        let declared: usize = trace.to_string().parse().expect("a trace length counts");
+        let at = fixture
+            .cases
+            .iter()
+            .position(|made| made.name == f.name)
+            .expect("the fixture holds the twin");
+        let log = fixture.logs[fixture.cases[at].log].clone();
+        let tail = fixture.tails[fixture.cases[at].tail].clone();
+        let held = log.lines().filter(|l| l.starts_with("State ")).count();
+        if held == declared {
+            continue;
+        }
+        let head = log
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("State "));
+        let states = (1..=declared).map(|at| format!("State {at}: fixture\n"));
+        let count = format!("\"trace\": {held}");
+        assert!(tail.contains(&count), "{}: {tail}", f.name);
+        fixture
+            .logs
+            .push(head.map(str::to_owned).chain(states).collect());
+        fixture
+            .tails
+            .push(tail.replace(&count, &format!("\"trace\": {declared}")));
+        fixture.cases[at].log = fixture.logs.len() - 1;
+        fixture.cases[at].tail = fixture.tails.len() - 1;
+        moved.push((f.name.clone(), held, declared));
+    }
+    (document, moved)
+}
+
+fn at_frozen_length(text: &str, moved: &[(String, usize, usize)]) -> String {
+    let mut text = text.to_owned();
+    for (name, held, declared) in moved {
+        let entry = format!("\"{name}\": {{");
+        let was = format!("\"trace\": {declared}");
+        let mut from = 0;
+        while let Some(at) = text[from..].find(&entry) {
+            from += at + entry.len();
+            let mut open = 1;
+            let close = text[from..].find(|c| {
+                open += usize::from(c == '{');
+                open -= usize::from(c == '}');
+                open == 0
+            });
+            let end = from + close.expect("a twin's entry closes");
+            let Some(count) = text[from..end].find("\"trace\": ") else {
+                continue;
+            };
+            let count = from + count;
+            let digit = |c: char| c.is_ascii_digit();
+            assert!(
+                text[count..end].starts_with(&was) && !text[count + was.len()..].starts_with(digit),
+                "{name}"
+            );
+            text.replace_range(count..count + was.len(), &format!("\"trace\": {held}"));
+        }
+    }
+    text
+}
+
+/// `shard_logs` computes `case_logs_sha256` by hashing the concatenated lowercase hexadecimal
+/// SHA-256 digests of the shard's case logs in case-name order.
+fn shard_logs(fixture: &Fixture, shard: usize) -> String {
+    let mut cases: Vec<&Made> = fixture
+        .cases
+        .iter()
+        .filter(|case| case.shard == shard)
+        .collect();
+    cases.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let digests: String = cases
+        .iter()
+        .map(|case| hexdigest(fixture.logs[case.log].as_bytes()))
+        .collect();
+    hexdigest(digests.as_bytes())
+}
+
+fn at_frozen_evidence(
+    row: &Row,
+    frozen: &Fixture,
+    document: &Document,
+    moved: &[(String, usize, usize)],
+) -> Given {
+    let logs: Vec<(String, String)> = (0..2)
+        .map(|shard| {
+            (
+                shard_logs(frozen, shard),
+                shard_logs(&document.fixture, shard),
+            )
+        })
+        .collect();
+    let mut declared = row.clone();
+    for (_, text) in &mut declared.derived {
+        for (frozen, lengthened) in &logs {
+            *text = text.replace(frozen.as_str(), lengthened);
+        }
+    }
+    let mut given = started(&declared, document);
+    let frozen_form = |text: &str| {
+        let mut text = at_frozen_length(text, moved);
+        for (frozen, lengthened) in &logs {
+            text = text.replace(lengthened.as_str(), frozen);
+        }
+        text
+    };
+    given.stdout = frozen_form(&given.stdout);
+    for text in given.written.values_mut() {
+        *text = frozen_form(text);
+    }
+    given
+}
+
+#[test]
+fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length() {
+    apart(
+        stringify!(
+            the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length
+        ),
+        || {
+            let frozen = recorded();
+            let (document, moved) = at_declared_length(&frozen);
+            assert_eq!(moved.len(), 21, "{moved:?}");
+            for (name, held, declared) in &moved {
+                assert!(*held == 4 && *declared > 4, "{name}: {held} and {declared}");
+            }
+            let chain = ("suffix-run-chainABC-reached".to_owned(), 4, 10);
+            assert!(moved.contains(&chain), "{moved:?}");
+            let rows: Vec<&Row> = DEPARTED
+                .iter()
+                .map(|(word, name)| {
+                    let named = |row: &&Row| row.word == *word && row.name == *name;
+                    frozen
+                        .rows
+                        .iter()
+                        .find(named)
+                        .expect("the document holds the row")
+                })
+                .collect();
+            let next = AtomicUsize::new(0);
+            let work = || {
+                let mut found = Vec::new();
+                while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    found.extend(differences(
+                        row,
+                        &at_frozen_evidence(row, &frozen.fixture, &document, &moved),
+                    ));
+                }
+                found
+            };
+            let found: Vec<String> = std::thread::scope(|scope| {
+                let starts: Vec<_> = (0..most().min(rows.len()))
+                    .map(|_| scope.spawn(work))
+                    .collect();
+                starts
+                    .into_iter()
+                    .flat_map(|start| start.join().expect("a row's start ends"))
+                    .collect()
+            });
+            assert!(
+                found.is_empty(),
+                "{} differences:\n{}",
+                found.len(),
+                found.join("\n")
             );
         },
     );

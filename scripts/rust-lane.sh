@@ -8,6 +8,16 @@ fi
 # With job control on, Bash's `wait` for a child returns when the child stops. The lane turns job
 # control off, so each `wait` for the tool returns at the tool's exit.
 set +m
+# The lanes name evidence files by brace expansion and by pathname expansion. `+B` leaves a brace list literal, and
+# `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
+set -B +f
+shopt -u failglob nocaseglob nocasematch nullglob
+# A `GLOBIGNORE` that the startup file set drops matches of the lane's pathname patterns.
+# If `GLOBIGNORE` is readonly, `unset` fails and the lane exits with status 2.
+unset GLOBIGNORE || {
+  printf 'rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would skip the names it matches\n' >&2
+  exit 2
+}
 set -Eeuo pipefail
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -102,6 +112,21 @@ case ${1:-} in
       }
       CARGO_HOME_ANCHOR=${CARGO_HOME_ANCHOR%$'\n.'}
       export CARGO_HOME=${CARGO_HOME_ANCHOR%/}/$CARGO_HOME
+    fi
+    ;;
+esac
+# The `kani` and `kani-compare` lanes and their provisioning child `kani-toolchain` enable `noclobber` before the
+# script installs the stop handler's trap.
+# With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+# Each of the two lanes owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
+# explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
+OWN_SUMMARY=
+case ${1:-} in
+  kani | kani-compare | kani-toolchain)
+    set -o noclobber
+    if [ "$1" != kani-toolchain ] && [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+      OWN_SUMMARY=$EVIDENCE/summary.md
+      export GITHUB_STEP_SUMMARY=/dev/null
     fi
     ;;
 esac
@@ -215,6 +240,8 @@ unset COPY_PID
 # exit only after the system call returns. The handler waits only if its `kill`
 # succeeds.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
+# Under `noclobber`, the handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
+# fails, the handler continues the stop and reports the cause on stderr after it has reaped the tool.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
@@ -226,14 +253,17 @@ unset COPY_PID
 # if the tool's record names this shell as its parent. On every other reading
 # of that file the handler signals the tool by its ID alone.
 on_signal() {
-  local copier record code=143
+  local copier record unwritten said='' code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
   fi
   trap '' TERM INT
-  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
-  printf '143\n' > "$EVIDENCE/exit.txt"
+  if [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
+    said="rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten"
+  elif ! unwritten=$({ printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
+    said="rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten"
+  fi
   if [ -n "$CHILD" ]; then
     record=''
     builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
@@ -251,9 +281,12 @@ on_signal() {
     kill -KILL "$copier" 2>/dev/null || true
     wait "$copier" 2>/dev/null || true
   fi
+  if [ -n "$said" ]; then
+    trap '' PIPE
+    echo "$said" >&2 || true
+  fi
   exit "$code"
 }
-trap on_signal TERM INT
 
 # Runs a command under a limit through the tool `lane-supervise`, which starts the command as the leader of its own
 # session and process group and is the command's only waiter. The tool stops the group when the limit passes and
@@ -322,13 +355,27 @@ fail() {
   else
     echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
   fi
-  printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  if [ -z "${OWN_SUMMARY-}" ]; then
+    printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  elif unwritten=$(set +h; command -p rm -f -- "$OWN_SUMMARY" 2>&1); then
+    unwritten=$({ set -o noclobber; printf -- '- red: %s\n' "$1" > "$OWN_SUMMARY"; } 2>&1) \
+      || echo "rust-lane.sh: the lane could not create summary.md in the evidence for its refusal: $unwritten" >&2
+  else
+    echo "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no line there: $unwritten" >&2
+  fi
   exit 1
 }
 
 on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
+
+# Clearing prior results before installing the trap keeps exit status 143 specific to the interrupted profiled
+# `kani` run.
+if [[ ${1:-} == kani && -n ${2:-} ]]; then
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json")
+fi
+trap on_signal TERM INT
 
 # Runs the judge command that follows its first argument in this shell and sets the array that argument names to the
 # command's output lines. A refusal fails the lane with the command's words and its own reason; the command's
@@ -340,7 +387,7 @@ judged() {
   reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
   [ -z "$reason" ] || printf '%s\n' "$reason" >&2
   mapfile -t lines < "$EVIDENCE/judged.txt"
-  rm -f "$EVIDENCE/judged.txt"
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/judged.txt")
 }
 
 summary() {
@@ -435,7 +482,7 @@ step() {
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
     if [ "$code" -eq 124 ]; then
-      [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt"
+      [[ $- != *C* ]] || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/exit.txt")
       printf '124\n' > "$EVIDENCE/exit.txt"
     fi
     if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
@@ -1742,14 +1789,11 @@ kani_setup() {
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
   local index count stem remaining begun left listed=1 opened started recorded stopped=''
-  # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
-  # earlier run, so nothing of an earlier run with other batches stays beside this one.
-  rm -f "$EVIDENCE"/kani.{argv,txt,exit,end} "$EVIDENCE"/kani-*.{argv,txt,exit,end} "$EVIDENCE"/kani-run.json{,.tmp} \
-    "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
+  # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end} "$EVIDENCE"/kani-*.{argv,txt,exit,end} \
+    "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
-    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
-  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-  set -o noclobber
+    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt ${OWN_SUMMARY:+"$OWN_SUMMARY"})
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -1895,14 +1939,25 @@ kani() {
 # declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
 # When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
 # from SIGKILL of the command or supervisor.
+# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
 kani_compare() {
-  local root jobs cbmc arm argv code name
+  local root jobs cbmc arm argv code name log report reason
+  local -a stale
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
+  # The lane unlinks stale evidence names before opening its outputs, so a leftover symlink, hard link or FIFO
+  # cannot redirect a write.
+  stale=("$EVIDENCE/compare.json" "$EVIDENCE/compare.txt" "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt"
+    "$EVIDENCE/provision.txt" "$EVIDENCE/judged.txt")
+  [ -z "$OWN_SUMMARY" ] || stale+=("$OWN_SUMMARY")
+  for arm in without with; do
+    stale+=("$EVIDENCE/compare-$arm.argv" "$EVIDENCE/compare-$arm.txt" "$EVIDENCE/compare-$arm.exit"
+      "$EVIDENCE/compare-$arm.end" "$EVIDENCE/compare-$arm.json")
+  done
+  (trap - ERR; set +h; command -p rm -f -- "${stale[@]}")
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
   judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
-  rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
     argv=(cargo kani -p kestrike --exact)
     for name in "$@"; do
@@ -1911,16 +1966,26 @@ kani_compare() {
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --export-json "$EVIDENCE/compare-$arm.json")
     [ "$arm" = without ] || argv+=(--cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/compare-$arm.argv"
+    # A log setup failure aborts the lane before the arm starts or writes `compare-$arm.exit`.
+    { exec {log}> "$EVIDENCE/compare-$arm.txt"; } 2> /dev/null && [ -f "/proc/self/fd/$log" ] \
+      || fail "the lane could not create compare-$arm.txt in the evidence as a file of its own, so the run $arm the cbmc arguments did not start"
     code=0
-    deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
+    deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" >&"$log" 2>&1 {log}>&- || code=$?
+    exec {log}>&-
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
     [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
     case $code in 125 | 129 | 130 | 137 | 143) break ;; esac
   done
+  # The failure message reads through `$reason` and `$report` so it uses the judge's output even if another process
+  # replaces the evidence paths.
+  { exec {report}> "$EVIDENCE/compare.json" {reason}> "$EVIDENCE/compare.txt"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$report" ] && [ -f "/proc/self/fd/$reason" ] \
+    || fail "the lane could not create compare.json and compare.txt in the evidence as files of its own, so it judged no comparison"
   code=0
-  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
+  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" >&"$report" 2>&"$reason" {report}>&- {reason}>&- || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
+  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "/proc/self/fd/$reason") $(head -c 2000 "/proc/self/fd/$report")"
+  exec {report}>&- {reason}>&-
 }
 
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and

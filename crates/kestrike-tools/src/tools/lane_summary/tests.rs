@@ -433,6 +433,7 @@ fn a_second_run_that_leaves_its_start_unclaimed_is_a_fault() {
 fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
     use std::io::Write as _;
 
+    use crate::red_green::evidence::STREAMS;
     use crate::red_green::expected::unframed;
     use crate::test_run::summaries;
     use crate::text::Text;
@@ -466,13 +467,13 @@ fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
         stdout.contains("\n| test result: FAILED. 0 passed; 1 failed;"),
         "{report}"
     );
-    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n"), "{report}");
+    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n\n"), "{report}");
     assert_eq!(
         summaries(&Text::from(report.as_str())),
         Vec::<Text>::new(),
         "{report}"
     );
-    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
+    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"), STREAMS[0]);
     for held in [PRINTED, PAYLOAD, ERROR] {
         assert!(kept.contains(&Text::from(held)), "{held:?} in {kept:?}");
     }

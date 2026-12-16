@@ -1306,6 +1306,10 @@ fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
 #[test]
 fn the_usage_text_says_a_failed_open_write_exits_one() {
     assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
+    let unwrapped = USAGE.replace('\n', " ");
+    assert!(unwrapped.contains(
+        "start waits one limit for standard output to take that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line."
+    ));
 }
 
 #[test]
@@ -1342,8 +1346,21 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "From an unproven stop until its mark stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each second, or each quarter of that timeout where that is shorter.",
         "While the manager takes the asks, a stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
         "A reload of the service manager during that stop can end the owner at its unit's own stop timeout, which is a killed owner.",
-        "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
-        "While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
+        "Over a state directory of another identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1",
+        "The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock, or until it has handed the device back where no tenure does.",
+        "A stop beside it ends no unit and releases nothing while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.",
+        "stop opens the state directory once: it takes its lock, reads its records and releases in that directory, whatever the path names later.",
+        "stop ends a listed unit of the cycle only where the unit's environment holds exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened.",
+        "Every other listed unit stays running: a unit that names another state directory, a unit that states no such entry or more than one, and a unit whose environment stop could not read.",
+        "stop names each such unit with its reason behind the end of its own units, makes its release where the state directory's identity admits one, and exits 1.",
+        "End such a unit with a stop over its own state directory, or by its name through the service manager.",
+        "stop's read of a unit and its stop request are two calls: a unit that ends between them, and whose name a start over another state directory takes in that interval, receives the request.",
+        "while a start, a stop, a fill, a check or a measure command holds the lock",
+        "While another command holds the state directory's lifecycle lock, stop ends no unit and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
+        "stop makes that read when it begins, where a refusal takes no lock, and again under the lifecycle lock.",
+        "A command that keeps the lock holds each stop at exit 1 with its unit running until that command returns or is ended.",
+        "Under that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its kind's standing record ahead of its first unit's stop.",
+        "stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed write, and the command exits 1.",
         "appends each acknowledged refill to the ledger and reads those keys again",
         "An owner whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a replace then exits 1.",
         "answers an accepted open under another session than its open record's",
@@ -1382,7 +1399,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
-        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a standing identity record is a refused state directory, exit 2, and so is an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync",
+        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",

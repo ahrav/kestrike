@@ -139,7 +139,7 @@ pub(super) fn shared_table(entries: Vec<Registrant>) -> Control {
 }
 
 /// A host double on `registry` issuing as `own` from controller `cntlid`, over fresh simulated media.
-pub(super) fn host(registry: &Control, own: Pair, cntlid: u16) -> (Reserving, SimControl) {
+pub(crate) fn host(registry: &Control, own: Pair, cntlid: u16) -> (Reserving, SimControl) {
     let (disk, control) = device_with(7, BUFFER);
     (reserving_as(disk, registry, own, cntlid), control)
 }
@@ -148,7 +148,7 @@ pub(super) fn connected<D>(disk: D, pair: Pair) -> impl FnOnce() -> Connected<D>
     move || Ok((disk, pair))
 }
 
-pub(super) fn fencer_of<'a, D: Disk>(
+pub(crate) fn fencer_of<'a, D: Disk>(
     disk: D,
     pair: Pair,
     arena: &'a BufferArena<TestPlatform>,
@@ -164,7 +164,7 @@ pub(super) fn fencer_of<'a, D: Disk>(
     )
 }
 
-pub(super) fn commands(registry: &Control) -> Vec<&'static str> {
+pub(crate) fn commands(registry: &Control) -> Vec<&'static str> {
     registry
         .borrow()
         .log

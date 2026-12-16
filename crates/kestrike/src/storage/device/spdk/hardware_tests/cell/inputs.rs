@@ -280,8 +280,12 @@ exited 0 inside the limit with standard output the command takes, where none of 
 Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no
 MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
 Exit 1: the identity record stood linked and unsynced, or
-linked with the entry at its name unread
-(the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
+linked with the entry at its name unread, or the claim's mark cell-identity.tmp, which stands beside the
+identity from the claim's link until the claim's verdict removes it, held this command's line under a second
+link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or
+unread, or had an unproven removal behind a claimed verdict or by the admission (the cut identity-unsynced in
+each; a refusal of the identity record comes first and exits 2), the tools binary is above 1 GiB or the kernel
+refused its sealed copy, the bind
 or the tape was refused, a phase was cut, generator is null or of another form behind five uncut phases (the cut
 generator), an open or the release was refused, a step of the teardown failed or left a driver or the environment
 standing, the command's clock read at or past the limit, or its reading failed, at the reading behind the samples
@@ -298,14 +302,27 @@ standard output was refused: the lines ahead of it stand and cell-record holds t
 Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
 place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
 KESTRIKE_CELL_STATE with mode 0700 and syncs the directories that hold them; where a level's creation or that
-sync is refused, the levels made ahead of it stay. A refusal behind the creation (the directory's rule, the
-owner lock, the device, the device's size, the identity record) leaves that directory; a refusal of the device,
+sync is refused, the levels made ahead of it stay. Behind the creation the command takes the state directory's
+lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or
+until it has handed the device back where no tenure does. While a start, a fill, a check, a stop or another
+measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds
+nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the device,
+the device's size, the identity record) leaves that directory; a refusal of the owner lock, of the device, of
+its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,
 of its size or of the identity record leaves its bind.lock too.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
 (`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside
 the bound volume` where the node has another name), until the cell's pass that empties the state directory,
-or a reboot, ends it.";
+or a reboot, ends it.
+While cell-identity.tmp holds a command's line under a second link, at cell-identity or at the
+cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that run, cycle,
+size and device that reaches the mark is cut as identity-unsynced, until the cell's pass that empties the state
+directory, or the operator on the rig at rest, removes the entry of the mark's device and inode number at one of
+those two names and then the mark. A cell-identity of another device or inode number stays. Where a mappings
+record of this boot stands in the state directory, the operator removes the mark alone and leaves cell-identity:
+a command that finds a bound volume and no identity record refuses the state directory with exit 2. The next
+command that goes on to claim or admit removes a mark with one link.";
 
 pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
