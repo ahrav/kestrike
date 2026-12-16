@@ -22,7 +22,9 @@ Each step is a blocking check: the code does not enforce its condition, so the g
 confirmed it. Steps 1 to 12 are READ-ONLY: they read what each step's target proof and action name and change nothing.
 
 On this tree no production path reaches an owner process (`HostGate::qualified` and `HostGate::serving`, the
-gate's two constructors, are `#[cfg(test)]`, `host/gate.rs`) or a reconciler write. The gated writes take a
+gate's two test constructors, are `#[cfg(test)]`, and its one other constructor, `HostGate::lab`, compiles under
+the lab cfg `kestrike_lab` alone, in a lab build, which no shipped binary is; `host/gate.rs`) or a reconciler
+write. The gated writes take a
 `StandbyGate` or an `OperatorRelease`, whose
 constructors `StandbyGate::qualified` and `OperatorRelease::diagnosed` are `#[cfg(test)]`
 (`failover/reconcile.rs`). Six writes of the same file take no gate: `Reconciler::create_shard`, `provision`,
