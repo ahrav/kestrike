@@ -70,6 +70,9 @@ pub struct ZoneLoop<S, L> {
     /// `VolumeJudgement::confirmed`). A call whose directory admission fails replaces each run by an unjudged run of
     /// its tick.
     runs: BTreeMap<Shard, ViewRun>,
+    /// What the loop last held of each shard owner's completed reads (LOSS-CONTESTED in [`observe`]).
+    #[cfg(test)]
+    progress: observe::Progress,
     /// The shards whose replacement receipt this loop last read as `Open` or `Issued`. The loop retains a shard
     /// after the directory stops listing it. A read removes the shard if its receipt is `Created` or absent, or if
     /// the shard record is absent. While the shard's replacement receipt reads `Issued`, a listed volume with no
@@ -155,6 +158,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             observed_us: None,
             volumes,
             runs: BTreeMap::new(),
+            #[cfg(test)]
+            progress: observe::Progress::default(),
             issuers: std::collections::BTreeSet::new(),
             uncounted: std::collections::BTreeSet::new(),
             actuated: 0,

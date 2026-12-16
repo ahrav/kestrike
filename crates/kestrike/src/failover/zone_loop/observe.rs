@@ -360,6 +360,65 @@ thread_local! {
     pub(crate) static HELD_AT_RECORD_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The arm of LOSS-CONTESTED a crate test sets for its thread's loops.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Contest {
+    /// The rule is out, as in every build but a crate test that arms it.
+    Clear,
+    /// The owner's fresh report reads the shard served ([`owner_serves`]).
+    Served,
+    /// That reading, and the report's count of completed reads rose within the fresh window ([`ReadProgress`]).
+    Reading,
+    /// The last report the loop holds for the owner reads the shard served, fresh or not, and the owner's host
+    /// reads other than lost.
+    Known,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CONTEST_LOSS: std::cell::Cell<Contest> = const { std::cell::Cell::new(Contest::Clear) };
+    /// This thread's complete judgements of a lost active volume: those the plan admits with the arm clear, their
+    /// run at the loss run; those of them made while the owner's fresh report read the shard served
+    /// ([`owner_serves`]); those of them made while the owner's count of completed reads had risen within the fresh
+    /// window; and those the armed rule restarted.
+    pub(crate) static CONTESTED: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+}
+
+/// What the loop last held of one shard owner's completed reads: the reporting host and tenure, the count
+/// ([`VolumeEntry::served`]), and the loop time of the last survey whose held report raised the count over the one
+/// before it. A report of another host or tenure starts the entry again with no rise.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadProgress {
+    host: Host,
+    tenure: Option<(crate::net::ownership::ShardGeneration, ActivatedEpoch)>,
+    served: u64,
+    rose_us: Option<u64>,
+}
+
+/// The loop's [`ReadProgress`] by shard.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Progress {
+    by_shard: BTreeMap<Shard, ReadProgress>,
+}
+
+/// The entry of the last report the loop holds for the record's owner, among [`ShardRecords::entries`], when it
+/// reads serving with no withdrawal and no refusal, the reading the status builder counts as served for a fresh
+/// report (SERVED-ADMITS-READS in `report::status::build`).
+#[cfg(test)]
+fn owner_serves(records: &ShardRecords) -> Option<&VolumeEntry> {
+    let owner = records.record.owner;
+    let serves = |entry: &VolumeEntry| {
+        entry.serving == Some(crate::failover::serving::State::Serving)
+            && entry.withdrawal.is_none()
+            && entry.refusal.is_none()
+    };
+    let entries = records.entries.iter().filter(|(host, _)| *host == owner);
+    entries.map(|(_, entry)| entry).find(|entry| serves(entry))
+}
+
 /// The HELD-RESTART-MATCH of `record` among the shard's report entries `held`: whether the record owner's report
 /// holds its diagnostic entry ([`held_entry`]) while `live` holds the owner.
 fn held_restart(
@@ -523,7 +582,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let viewed =
             (census.as_ref()).is_ok_and(|census| shards.iter().all(|shard| !shard.unread(census)));
         let countable = store && volumes.is_ok();
-        let (looked_up, unnamed) = self.judge(&mut shards, (viewed, countable), tick, !advanced);
+        #[cfg(test)]
+        let contested = self.contested(&shards, &hosts, now_us);
+        #[cfg(not(test))]
+        let contested = (BTreeSet::new(), BTreeSet::new());
+        let (looked_up, unnamed) = self.judge(
+            &mut shards,
+            (viewed, countable),
+            tick,
+            !advanced,
+            &contested,
+        );
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
         let complete = Completeness {
@@ -546,6 +615,74 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             zone,
             dropped,
         }
+    }
+
+    /// LOSS-CONTESTED: the read shards whose loss this survey's reports contest, by the thread's [`Contest`].
+    /// Under `Served` the owner's host reads live, so its report is fresh, and that report reads the shard served
+    /// ([`owner_serves`]). Under `Reading` that report's count of completed reads also rose, over the report the
+    /// loop held before it, at a survey within the fresh window before `now_us`. Under `Known` the last report
+    /// the loop holds reads the shard served and the owner's host reads other than lost. A contested judgement
+    /// restarts the shard's run of complete views where a crate test arms the rule, so `plan::complete_loss`
+    /// admits no replacement step on it and the run counts again from the first tick whose reports no longer
+    /// contest the loss. The first set holds the shards the armed rule contests, and under `Clear` the shards
+    /// `Served` would contest, which `judge` counts and leaves as they are; the second holds, under every arm, the
+    /// shards whose owner's host reads live and whose owner's count rose within the fresh window.
+    #[cfg(test)]
+    fn contested(
+        &mut self,
+        shards: &[ShardView],
+        hosts: &[HostView],
+        now_us: u64,
+    ) -> (BTreeSet<Shard>, BTreeSet<Shard>) {
+        let fresh_us = self.bounds.fresh_us();
+        let verdict = |host: Host| {
+            let view = hosts.iter().find(|view| view.entry.host == host);
+            view.map_or(HostEvidence::Unknown, |view| view.verdict)
+        };
+        let mut progress = BTreeMap::new();
+        let (mut contested, mut reads) = (BTreeSet::new(), BTreeSet::new());
+        for shard in shards {
+            let Ok(Some(records)) = &shard.records else {
+                // A shard the survey could not read keeps what the loop held of its owner's reads.
+                if let Some(held) = self.progress.by_shard.get(&shard.shard) {
+                    progress.insert(shard.shard, *held);
+                }
+                continue;
+            };
+            let Some(entry) = owner_serves(records) else {
+                continue;
+            };
+            let (host, served) = (records.record.owner, entry.served.unwrap_or(0));
+            let prior = (self.progress.by_shard.get(&shard.shard))
+                .filter(|held| held.host == host && held.tenure == entry.tenure);
+            let rose_us = match prior {
+                Some(held) if served > held.served => Some(now_us),
+                Some(held) => held.rose_us,
+                None => None,
+            };
+            let held = ReadProgress {
+                host,
+                tenure: entry.tenure,
+                served,
+                rose_us,
+            };
+            progress.insert(shard.shard, held);
+            let live = verdict(host) == HostEvidence::Live;
+            let reading = live && rose_us.is_some_and(|at| now_us.saturating_sub(at) <= fresh_us);
+            let contests = match CONTEST_LOSS.get() {
+                Contest::Clear | Contest::Served => live,
+                Contest::Reading => reading,
+                Contest::Known => verdict(host) != HostEvidence::Lost,
+            };
+            if contests {
+                contested.insert(shard.shard);
+            }
+            if reading {
+                reads.insert(shard.shard);
+            }
+        }
+        self.progress.by_shard = progress;
+        (contested, reads)
     }
 
     fn admit(
@@ -730,13 +867,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// produces, so a count read the store leaves unanswered leaves the first return value `true` and the count `None`;
     /// `ZoneLoop::observe` clears [`Completeness::store`] for it and leaves [`Observation::answered`] set. When an
     /// earlier call has the same numbered tick, `repeat` is true; a shard with no run then starts from an unjudged run
-    /// of that tick.
+    /// of that tick. In a crate test that arms LOSS-CONTESTED, a shard in the first set of the last argument takes
+    /// an unjudged run of its active volume at this tick.
     fn judge(
         &mut self,
         shards: &mut [ShardView],
         (viewed, countable): (bool, bool),
         tick: u64,
         repeat: bool,
+        (contested, reads): &(BTreeSet<Shard>, BTreeSet<Shard>),
     ) -> (bool, Option<u32>) {
         let mut runs: BTreeMap<Shard, ViewRun> = (shards.iter())
             .filter(|shard| !matches!(shard.records, Ok(Some(_))))
@@ -785,6 +924,30 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let prior = (self.runs.get(&record.shard).copied())
                 .or_else(|| repeat.then(|| ViewRun::unjudged(tick)));
             let run = ViewRun::next(prior, record.active, tick, complete, lost, run_length);
+            #[cfg(test)]
+            let run = {
+                let armed = CONTEST_LOSS.get() != Contest::Clear;
+                if lost && complete {
+                    let [admitted, served, reading, restarted] = CONTESTED.get();
+                    let passes = !armed && run.views >= run_length;
+                    let beside = contested.contains(&record.shard);
+                    CONTESTED.set([
+                        admitted + u32::from(passes),
+                        served + u32::from(passes && beside),
+                        reading + u32::from(passes && reads.contains(&record.shard)),
+                        restarted + u32::from(armed && beside),
+                    ]);
+                }
+                match armed && contested.contains(&record.shard) {
+                    true => ViewRun {
+                        active: Some(record.active),
+                        ..ViewRun::unjudged(tick)
+                    },
+                    false => run,
+                }
+            };
+            #[cfg(not(test))]
+            let _ = (contested, reads);
             runs.insert(record.shard, run);
             records.judgement = VolumeJudgement {
                 complete,
