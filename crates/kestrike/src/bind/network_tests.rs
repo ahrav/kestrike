@@ -737,9 +737,10 @@ fn supported_bind_and_release() {
 /// the device's index a route of another table, and the complete listing a
 /// multipath route with a next hop on the device and a route that names no
 /// device. Release replays every recorded address and route and shows no
-/// address and no rule; the listings it runs are the link listing that
-/// guards the device's index word and the route read, which refuses none of
-/// that state.
+/// address and no rule: of its commands, each one that holds `show` is,
+/// by its whole words and in this order, the link listing that guards the
+/// device's index word or one of the three listings of the route read,
+/// which refuses none of that state.
 fn release_restores_what_the_record_holds() {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
@@ -782,7 +783,7 @@ fn release_restores_what_the_record_holds() {
     let shown: Vec<&str> = runs
         .iter()
         .map(String::as_str)
-        .filter(|run| super::replay_control::lists(run))
+        .filter(|run| run.contains("show"))
         .collect();
     assert_eq!(
         shown,
