@@ -931,11 +931,19 @@ fn outside_probe_counts_the_stop_and_the_warm_open() {
                     _ => None,
                 })
                 .sum();
+            let (mut outstanding, mut most) = (0usize, 0usize);
+            for event in &capture.events {
+                match event {
+                    Captured::Submitted { .. } => outstanding += 1,
+                    Captured::Delivered { .. } => outstanding = outstanding.saturating_sub(1),
+                }
+                most = most.max(outstanding);
+            }
             let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
             let (outcome, _) = one(&mut ops, &opened, 0, request(Op::Get, 2));
             assert_eq!(outcome, Outcome::Hit);
             println!(
-                "PROBE shape={name} keys={keys} stop_reads={} stop_writes={} open_reads={reads} open_writes={writes} open_read_bytes={read_bytes} capture_whole={}",
+                "PROBE shape={name} keys={keys} stop_reads={} stop_writes={} open_reads={reads} open_writes={writes} open_read_bytes={read_bytes} open_most_outstanding={most} capture_whole={}",
                 stop.0, stop.1, !capture.overflow
             );
         }
