@@ -418,8 +418,10 @@ fn an_unborn_head_beside_a_tag_named_head_passes_an_empty_revision() {
 fn an_unborn_head_that_a_failed_or_differing_read_does_not_show_is_a_refusal() {
     let target = unborn().git(&["symbolic-ref", "HEAD"]);
     let listed = format!("echo {target}");
+    let named = format!("echo {target}; exit 1");
     let rows = [
         ("symbolic-ref", "exit 1"),
+        ("symbolic-ref", named.as_str()),
         ("symbolic-ref", "echo refs/heads/other"),
         ("symbolic-ref", "echo HEAD; exit 0"),
         ("symbolic-ref", "echo broken >&2"),
