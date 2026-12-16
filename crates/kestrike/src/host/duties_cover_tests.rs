@@ -63,7 +63,8 @@ impl Paged {
         self.log.borrow().len()
     }
 
-    fn on(&self, page: u16) -> Vec<bool> {
+    /// Whether each request the log holds for `page` was a write, in order.
+    pub(super) fn on(&self, page: u16) -> Vec<bool> {
         let log = self.log.borrow();
         (log.iter())
             .filter(|(_, on)| *on == page)

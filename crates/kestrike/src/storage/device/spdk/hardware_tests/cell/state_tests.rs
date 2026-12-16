@@ -696,6 +696,237 @@ fn a_file_that_arrives_between_a_removal_s_check_and_its_take_stays_at_the_name(
     assert_eq!(names(dir), [""; 0]);
 }
 
+#[test]
+fn a_removal_that_returns_another_writer_s_file_and_fails_its_sync_reports_both() {
+    use super::binding::{RecordStep, Scripted};
+    use super::state::{TAKING, remove_read, replaced, restored_unsynced};
+    for errno in [libc::EIO, libc::ENOENT] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let record = dir.join("record");
+        std::fs::write(&record, b"one\n").unwrap();
+        let arrived = std::rc::Rc::new(std::cell::Cell::new(None));
+        let arrive = {
+            let (record, side, arrived) = (record.clone(), dir.join("side"), arrived.clone());
+            move || {
+                std::fs::write(&side, b"two\n").unwrap();
+                std::fs::rename(&side, &record).unwrap();
+                arrived.set(Some(inode(&record)));
+            }
+        };
+        TAKING.set(Some(Box::new(arrive)));
+        let failed = (RecordStep::DirectorySync, Scripted::Errno(errno));
+        let remove = || remove_read(dir, "record", 8, |_| true);
+        let (removed, reached) =
+            super::owner_tests::scripted(vec![failed], Box::new(|_| {}), remove);
+        assert!(TAKING.take().is_none(), "premise: the file arrived");
+        assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
+        let refused = removed.unwrap_err();
+        assert!(
+            restored_unsynced(&refused) && !replaced(&refused),
+            "{refused}"
+        );
+        let synced = std::io::Error::from_raw_os_error(errno).kind();
+        assert_eq!(refused.kind(), synced, "the failed sync's kind: {refused}");
+        let told = refused.to_string();
+        let unsynced = "is another entry than the file written, and the directory sync behind its return failed: ";
+        assert!(
+            told.contains(unsynced) && told.ends_with(&format!("(os error {errno})")),
+            "{told}"
+        );
+        assert_eq!(read(dir, "record").unwrap().as_deref(), Some("two\n"));
+        assert_eq!(Some(inode(&record)), arrived.get(), "by its inode");
+        assert_eq!(names(dir), ["record"]);
+    }
+}
+
+/// If a third file occupies `record` before the removal's rename back, the rename fails and both files stay at their paths: the file taken aside at the aside name and the third file at `record`. Each removal form propagates the rename's error kind and names the inode mismatch, the aside path and `record`. `replaced` and `restored_unsynced` both return `false` for that error.
+#[test]
+fn a_removal_that_cannot_return_another_writer_s_file_leaves_each_entry_and_names_the_failed_return()
+ {
+    use super::state::{
+        RETURNING, TAKING, remove_read, replaced, restored_unsynced, unlinked, unlinked_unsynced,
+    };
+    for form in ["synced", "unsynced", "read"] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let record = dir.join("record");
+        std::fs::write(&record, b"one\n").unwrap();
+        let file = std::fs::File::open(&record).unwrap();
+        let taken = dir.join(format!("record.{}.aside", std::process::id()));
+        let arrived = std::rc::Rc::new(std::cell::Cell::new(None));
+        let arrive = {
+            let (record, side, arrived) = (record.clone(), dir.join("side"), arrived.clone());
+            move || {
+                std::fs::write(&side, b"two\n").unwrap();
+                std::fs::rename(&side, &record).unwrap();
+                arrived.set(Some(inode(&record)));
+            }
+        };
+        let retaken = std::rc::Rc::new(std::cell::Cell::new(None));
+        let retake = {
+            let (record, taken, retaken) = (record.clone(), taken.clone(), retaken.clone());
+            let arrived = arrived.clone();
+            move || {
+                assert_eq!(Some(inode(&taken)), arrived.get(), "premise: taken aside");
+                std::fs::write(&record, b"three\n").unwrap();
+                retaken.set(Some(inode(&record)));
+            }
+        };
+        TAKING.set(Some(Box::new(arrive)));
+        RETURNING.set(Some(Box::new(retake)));
+        let removed = match form {
+            "synced" => unlinked(dir, "record", &file),
+            "unsynced" => unlinked_unsynced(dir, "record", &file),
+            _ => remove_read(dir, "record", 8, |_| true),
+        };
+        assert!(TAKING.take().is_none(), "{form}: premise: the file arrived");
+        assert!(
+            RETURNING.take().is_none(),
+            "{form}: premise: the name was taken again"
+        );
+        let refused = removed.unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::AlreadyExists,
+            "{form}: {refused}"
+        );
+        assert!(
+            !replaced(&refused) && !restored_unsynced(&refused),
+            "{form}: {refused}"
+        );
+        let told = refused.to_string();
+        let another = format!(
+            "{} is another entry than the file written",
+            record.display()
+        );
+        let kept = format!(
+            "the entry taken from {} to {} was not returned: ",
+            record.display(),
+            taken.display()
+        );
+        assert!(
+            told.starts_with(&another) && told.contains(&kept) && told.ends_with("(os error 17)"),
+            "{form}: {told}"
+        );
+        assert!(super::state::unreturned(&refused), "{form}: {told}");
+        assert_eq!(
+            names(dir),
+            ["record", taken.file_name().unwrap().to_str().unwrap()]
+        );
+        assert_eq!(Some(inode(&record)), retaken.get(), "{form}: by its inode");
+        assert_eq!(read(dir, "record").unwrap().as_deref(), Some("three\n"));
+        assert_eq!(Some(inode(&taken)), arrived.get(), "{form}: by its inode");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"two\n", "{form}");
+    }
+}
+
+#[test]
+fn a_head_read_takes_the_whole_bound_and_leaves_the_offset_a_duplicate_set() {
+    use std::io::{Seek, SeekFrom};
+    let scratch = Scratch::new();
+    let named = scratch.path().join("record");
+    let bytes: Vec<u8> = (0..10_000u32).map(|at| (at % 251) as u8).collect();
+    std::fs::write(&named, &bytes).unwrap();
+    let file = std::fs::File::open(&named).unwrap();
+    let mut moved = file.try_clone().unwrap();
+    moved.seek(SeekFrom::Start(3)).unwrap();
+    for limit in [0, 7, 4095, 4096, 9_999, 10_000, 20_000] {
+        let read = super::state::head(&file, limit).unwrap();
+        let whole = bytes.len().min(limit + 1);
+        assert_eq!(read, bytes[..whole], "a limit of {limit}");
+        let left = moved.stream_position().unwrap();
+        assert_eq!(left, 3, "the shared offset behind a limit of {limit}");
+    }
+}
+
+#[test]
+fn a_removal_whose_aside_entry_leaves_ahead_of_its_comparison_names_the_failed_return() {
+    use super::state::{COMPARING, remove_read, replaced, unlinked, unlinked_unsynced, unreturned};
+    for form in ["synced", "unsynced", "read"] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let record = dir.join("record");
+        std::fs::write(&record, b"one\n").unwrap();
+        let file = std::fs::File::open(&record).unwrap();
+        let written = inode(&record);
+        let taken = dir.join(format!("record.{}.aside", std::process::id()));
+        let moved = dir.join("moved");
+        let leave = {
+            let (taken, moved) = (taken.clone(), moved.clone());
+            move || std::fs::rename(&taken, &moved).unwrap()
+        };
+        COMPARING.set(Some(Box::new(leave)));
+        let removed = match form {
+            "synced" => unlinked(dir, "record", &file),
+            "unsynced" => unlinked_unsynced(dir, "record", &file),
+            _ => remove_read(dir, "record", 8, |_| true),
+        };
+        assert!(COMPARING.take().is_none(), "{form}: premise: it left");
+        let refused = removed.unwrap_err();
+        let kind = std::io::ErrorKind::NotFound;
+        assert_eq!(refused.kind(), kind, "{form}: {refused}");
+        assert!(
+            unreturned(&refused) && !replaced(&refused),
+            "{form}: {refused}"
+        );
+        let told = refused.to_string();
+        let unread = format!("the entry taken from {} is unread: ", record.display());
+        assert!(
+            told.starts_with(&unread) && told.contains(", and its return failed: "),
+            "{form}: {told}"
+        );
+        assert_eq!(names(dir), ["moved"], "{form}");
+        assert_eq!(inode(&moved), written, "{form}: by its inode");
+    }
+}
+
+/// After `unlinked` or `unlinked_unsynced` matches the aside entry's device and inode to `file`, a second lookup selects the entry to unlink. If a writer moves the matched file to `kept` and replaces the aside entry between lookups, the removal unlinks the replacement and returns `true`. Only `kept` remains, with the matched file's inode and bytes.
+#[test]
+fn a_file_swapped_onto_the_aside_name_between_a_removal_s_comparison_and_its_unlink_is_unlinked() {
+    use super::state::{DISCARDING, unlinked, unlinked_unsynced};
+    for synced in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let record = dir.join("record");
+        std::fs::write(&record, b"one\n").unwrap();
+        let file = std::fs::File::open(&record).unwrap();
+        let compared = inode(&record);
+        let taken = dir.join(format!("record.{}.aside", std::process::id()));
+        let swapped = std::rc::Rc::new(std::cell::Cell::new(None));
+        let swap = {
+            let (kept, side, swapped) = (dir.join("kept"), dir.join("side"), swapped.clone());
+            move || {
+                assert_eq!(
+                    inode(&taken),
+                    compared,
+                    "premise: the compared file is aside"
+                );
+                std::fs::rename(&taken, &kept).unwrap();
+                std::fs::write(&side, b"two\n").unwrap();
+                swapped.set(Some(inode(&side)));
+                std::fs::rename(&side, &taken).unwrap();
+            }
+        };
+        DISCARDING.set(Some(Box::new(swap)));
+        let removed = match synced {
+            true => unlinked(dir, "record", &file),
+            false => unlinked_unsynced(dir, "record", &file),
+        };
+        assert!(DISCARDING.take().is_none(), "premise: the swap ran");
+        assert_ne!(swapped.get(), Some(compared), "{synced}: another file");
+        assert!(removed.unwrap(), "{synced}: the removal reports an unlink");
+        assert_eq!(
+            names(dir),
+            ["kept"],
+            "{synced}: the writer's file is unlinked"
+        );
+        assert_eq!(inode(&dir.join("kept")), compared, "{synced}: by its inode");
+        let held = read(dir, "kept").unwrap();
+        assert_eq!(held.as_deref(), Some("one\n"), "{synced}: by its bytes");
+    }
+}
+
 fn names_a_record_writer(text: &str) -> bool {
     let tokens = crate::oracle::guard_tests::tokens(text);
     (tokens.iter()).any(|token| matches!(*token, "write_kept" | "write_bytes"))

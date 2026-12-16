@@ -87,8 +87,7 @@ rate=4096
 iodepth=1
 runtime=2
 time_based=1
-fsync=1
-end_fsync=1
+sync=dsync
 
 [write-12288]
 description=workload_sha256=bbe4a19eb7427a2690a7eab36c7cbd91446d0883b3ab40e80e5093482e1a7c18
@@ -107,8 +106,7 @@ rate=6144
 iodepth=1
 runtime=2
 time_based=1
-fsync=1
-end_fsync=1
+sync=dsync
 
 [read-rate]
 stonewall=1
