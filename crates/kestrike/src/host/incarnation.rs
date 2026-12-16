@@ -1105,7 +1105,9 @@ where
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
             let duty = duties.turn(owner, now);
             // Where the duties built this turn's ending status, the exit the owner's state named as their turn
-            // left it: the hook's work is judged against it. A turn that ends no tenure reads nothing here.
+            // left it: the hook's work is judged against it. It is read behind the duties' turn and not at
+            // their build; no poll of the owner stands between the two, and the owner's state moves in a poll.
+            // A turn that ends no tenure reads nothing here.
             let built = duties.ending_status().is_some();
             let before = if built { ended(owner) } else { None };
             let hooked = hook(owner, &duties, now);
@@ -1115,7 +1117,7 @@ where
             // the hook's, unless that state names another exit than the one their status was built under: that
             // exit outranks theirs, so the status of that state replaces the earlier one. The serving loop
             // reads the owner's state once more behind the record's write; an exit that only that read shows
-            // ends the turn on the status as it stands here.
+            // ends the turn on the ending status as it stands here, which is none where this turn built none.
             let stop = stopping.load(Ordering::Acquire);
             let after = ended(owner);
             let ends = match built {

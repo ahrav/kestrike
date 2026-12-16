@@ -14,7 +14,8 @@
 //!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
 //!   state its work left names another exit than the one the duties' status was built under. An exit the
 //!   owner's state first shows at the serving loop's own reading, behind the caller's work, has no status built
-//!   behind it: the turn's status is the last one built.
+//!   behind it: the tenure's ending status is the one this turn built ahead of that reading, and none where the
+//!   turn built none.
 
 use super::super::link::{Inbound, Link, Request, Run, Status};
 use super::Duties;
