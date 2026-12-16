@@ -1065,6 +1065,64 @@ fn a_reuse_publishes_its_record_in_the_directory_it_holds_whatever_the_state_pat
     );
 }
 
+#[test]
+fn a_suffix_hold_s_record_whose_persisted_prefix_reached_the_head_refuses_the_reuse_and_the_check()
+{
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let name = record_name("instant", 1);
+    let (below, reached, kept) = behind_a_kill(&cycle, || {
+        // The record of start 1 as a suffix hold writes it, and the same with a persisted prefix at the head.
+        let answer = Record::read(dir, base, 1).unwrap();
+        let mut hold = answer.expect("the answer to the fill's ask");
+        hold.instant = Instant::SuffixWrite.word().to_owned();
+        (hold.ask, hold.in_flight, hold.reuse) = (None, None, None);
+        hold.ranges.clear();
+        hold.outstanding.metadata_commands = 1;
+        let publish = |persisted: u64, head: u64| {
+            let mut record = hold.clone();
+            (record.journal.persisted, record.journal.head) = (persisted, head);
+            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        };
+        let reuse = || {
+            let made = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                made.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+            (exit, made.get())
+        };
+        let head = hold.journal.head.max(1);
+        publish(head - 1, head);
+        let below = reuse();
+        let kept = state::read(dir, &record_name("reuse", 2)).unwrap();
+        publish(head, head);
+        (below, (reuse(), check(exercise)), kept)
+    });
+    assert_eq!(
+        below,
+        (0, true),
+        "a suffix hold's record with a block of the journal unwritten is read"
+    );
+    let ((reuse, connected), (check, out)) = reached;
+    assert_eq!(
+        (reuse, connected),
+        (2, false),
+        "no hold writes a suffix hold whose persisted prefix reached the head: the reuse sends nothing"
+    );
+    assert_eq!(
+        state::read(dir, &record_name("reuse", 2)).unwrap(),
+        kept,
+        "the refused reuse leaves the reuse record as it stood"
+    );
+    assert_eq!(
+        (check, tagged(&out, "RESULT")),
+        (1, None),
+        "the check behind that record is no result: {out}"
+    );
+}
+
 /// `check_behind` runs `check` over a connection that runs `behind` between the standing check and the judgment.
 fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
     let seen = Seen {
