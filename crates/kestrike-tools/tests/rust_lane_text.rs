@@ -1,8 +1,9 @@
 //! The cases read files of the checkout in the test's own process. They hold `scripts/rust-lane.sh` to the
 //! workflow `.github/workflows/agent-checks.yml`, to `verification/asan/measurement.json`, to
 //! `scripts/test-inventory.json`, to `crates/kestrike/src/native/chain_tests/real.rs` and to the guide
-//! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
-//! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
+//! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow, to the build documented in
+//! `crates/spdk-sys/src/lib.rs` and to the fuzz host's patch comparison in `docs/agents/sim-hosts.md`;
+//! the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
 //! inventory.
 //!
@@ -430,6 +431,24 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
     assert!(
         block_words.contains(&make),
         "{make} not found in {block_words}"
+    );
+}
+
+/// The fuzz host links one native install into each archive it builds, and the archive build checks the
+/// first patch alone. The host's guide therefore holds the comparison of the patch set between the
+/// install's revision and the checked-out one, over the directory the install script lists its patch set
+/// from.
+#[test]
+fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists() {
+    let script = read("crates/spdk-sys/native/install.sh");
+    let listed = &matched(r"(?m)^  mapfile [^\n]*\(find (\S+)/ -mindepth 1 ", &script)[1];
+    let guide = read("docs/agents/sim-hosts.md");
+    let command =
+        format!("   git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/{listed}\n");
+    assert!(
+        guide.contains(&command),
+        "docs/agents/sim-hosts.md holds no line `{}`",
+        command.trim()
     );
 }
 

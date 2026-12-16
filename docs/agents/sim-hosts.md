@@ -1466,6 +1466,24 @@ Prepare the host once, as root unless a step says otherwise:
    names. Step 3 sets no
    `SPDK_PKG_CONFIG_PATH`, and with the variable unset the archive build
    reads `/usr/local/lib/pkgconfig`.
+
+   The install holds the patch set of one revision, and every archive
+   the host builds links it. The archive build checks the first patch
+   alone, by the NVMe archive's symbols, so it links an install built
+   from another patch set and reports nothing. Take the patches from a
+   checkout of the revision the first archive is built at, and keep that
+   revision's commit id with the host's records as the install's. Before
+   each archive build, step 3's and each one that follows `main`, run
+   the comparison below as `fuzz`, with the kept id in place of `BUILT`.
+   Exit status 0 means that the checked-out revision holds the install's
+   patches. On exit status 1, build and install the native SPDK again
+   with the patches of the checked-out revision ahead of the archive
+   build, and keep its commit id as the install's. Another exit status
+   means that Git could not compare the two revisions.
+
+   ```sh
+   git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/native/patches
+   ```
 3. As `fuzz`, install the pinned stable and nightly Rust toolchains,
    check out the revision to fuzz into `/data/fuzz-src`, leave it clean,
    and build `campaign` and the instrumented archive. The archive build
