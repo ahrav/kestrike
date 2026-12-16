@@ -144,12 +144,15 @@ mod on_files {
     use std::fs;
     use std::io;
     use std::os::fd::OwnedFd;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     use super::words;
     use crate::measure::sha256;
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
+    use crate::restart::{rerun, started_again};
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
@@ -166,6 +169,13 @@ mod on_files {
         fs::write(&paths[1], samples(Which::Volume, 3)).unwrap();
         fs::write(&paths[2], samples(Which::Wire, 3)).unwrap();
         (scratch, paths)
+    }
+
+    /// Whether `path` names no entry: the lookup follows no link and ends at `NotFound`. A link that points
+    /// nowhere is an entry, and a lookup that ends at another error tells nothing of one.
+    fn absent(path: &Path) -> bool {
+        let found = fs::symlink_metadata(path);
+        found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
     fn lines(paths: &[PathBuf; 3], record: Option<&Path>) -> Vec<OsString> {
@@ -258,16 +268,51 @@ mod on_files {
             status == 1 && reason.contains("the record is not created"),
             "{reason}"
         );
-        assert!(!under.exists());
+        assert!(absent(&under));
+    }
+
+    /// The variable that names a start of this file's case of the record's mode to its child.
+    const MODE_CHILD: &str = "KESTRIKE_TOOLS_RAW_PAIR_RECORD_MODE_CHILD";
+
+    /// The record is created with the mode 0644 whatever the umask leaves of a default mode: no group and no
+    /// other account is given write on it. A umask is process-wide, so the case runs again in a child that
+    /// `/bin/sh` starts behind `umask 0`, where a record created with the default mode would hold 0666, and
+    /// asserts the mode there.
+    #[test]
+    fn the_record_is_created_with_no_write_bit_of_the_group_or_of_others() {
+        const NAME: &str = "the_record_is_created_with_no_write_bit_of_the_group_or_of_others";
+        if started_again(MODE_CHILD).is_none() {
+            let scratch = Scratch::new("raw-pair-mode-parent");
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg("-c")
+                .arg("umask 0 && exec \"$0\" \"$@\"")
+                .arg(std::env::current_exe().expect("the test executable resolves"))
+                .current_dir(&scratch.0);
+            return rerun(command, module_path!(), NAME, MODE_CHILD);
+        }
+        let scratch = Scratch::new("raw-pair-mode");
+        let path = scratch.0.join("record.json");
+        assert_eq!(recorded(&path, "{}\n"), Ok(()));
+        let held = fs::metadata(&path).expect("the record's entry");
+        assert_eq!(
+            held.permissions().mode() & 0o7777,
+            0o644,
+            "the record's mode under a umask of 0"
+        );
     }
 
     /// A record whose bytes are written and whose sync returns an error is not written whole: the write end of a
-    /// pipe takes the text and takes no sync.
+    /// pipe takes the text and takes no sync. The pipe's other end reads the record's bytes whole, so the text
+    /// was written ahead of the sync that failed.
     #[test]
     fn a_record_that_takes_its_bytes_and_no_sync_is_not_written_whole() {
-        let (_reader, writer) = io::pipe().expect("a pipe is made");
+        let (mut reader, writer) = io::pipe().expect("a pipe is made");
         let refused = stored(fs::File::from(OwnedFd::from(writer)), "{}\n");
         assert!(refused.is_err(), "the sync's error is the record's");
+        let mut written = String::new();
+        io::Read::read_to_string(&mut reader, &mut written).expect("the pipe reads to its end");
+        assert_eq!(written, "{}\n", "the bytes stand ahead of the sync");
         let scratch = Scratch::new("raw-pair-stored");
         let path = scratch.0.join("record.json");
         let file = fs::File::create_new(&path).unwrap();
@@ -554,7 +599,7 @@ mod on_files {
             String::from_utf8(err).expect("UTF-8"),
             format!("measure-raw-pair: {:?}: line 1: {reason}\n", flush[1])
         );
-        assert!(!record.exists(), "no record for a refused pair");
+        assert!(absent(&record), "no record for a refused pair");
         let opened = fs::File::open(&flush[2]).expect("the wire's file of the pair");
         let header = Opened::open(Which::Wire, io::BufReader::new(opened), &asked);
         assert!(
@@ -629,7 +674,7 @@ mod on_files {
                 err,
                 format!("measure-raw-pair: {:?}: {sentence}\n", stale[at])
             );
-            assert!(!record.exists(), "no record for a refused file");
+            assert!(absent(&record), "no record for a refused file");
         }
         let (status, out, _) = run(&paths);
         assert_eq!((status, out), (0, printed()));
@@ -674,7 +719,7 @@ mod on_files {
                 err,
                 format!("measure-raw-pair: {:?}: {sentence}\n", stale[at])
             );
-            assert!(!record.exists(), "no record for a refused file");
+            assert!(absent(&record), "no record for a refused file");
         }
         let (status, out, _) = run(&paths);
         assert_eq!((status, out), (0, printed()));

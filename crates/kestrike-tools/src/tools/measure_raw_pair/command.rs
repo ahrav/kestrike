@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::raw::{Opened, Which};
@@ -38,19 +39,24 @@ one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers n
 its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload and
 the SHA-256 of the tape of the workload and the header's seed, so a file that a raw case ran by another
 plan or by another tape is refused; the workload asks for no flush, which the raw volume
-case refuses; its open part holds the open section's first rate * steady_s rows with their offsets,
+case refuses, and holds no object of more than 64 DATA datagrams or of more than 255 commands at the
+volume's stated block and transfer, which the raw cases refuse as well, also where the header's facts are
+those the sizes give; its open part holds the open section's first rate * steady_s rows with their offsets,
 operations and classes; its rate parts hold the depths 1 and concurrency, span saturation_s or longer, hold
 their section's classes in order and hold no more rows in flight than their depth; the rows of a part stand
 in the order they started; a row of the volume ends at most 4294967295 microseconds behind its start; and a
 row of the wire is ok where it ends less than a second behind its start and lost from a second on. A line
 of a file holds at most 4096 bytes and a part at most 33554432 rows, and the rows of both files are kept in
-memory, 24 bytes a row.
+memory, 24 bytes a row, in lists that can hold up to twice their rows while they grow.
 It then prints one MEASURE line for each of the kind's seven rows that has a value. A latency line is a
 nearest-rank quantile of sums: each counting row of the volume's open part that the line counts gives its
 latency plus the wire's median over the counting rows of the wire's open part with the same operation, a
 hit for a read and a fill for a write, and the same class, and low and high are the sums at the ranks of
-the 95 percent interval. The three hit quantiles count the reads, hit-latency-large-p99 the reads of the
-large object and fill-latency-p99 the writes. The two files come from two runs of one tape, and each file's
+the 95 percent interval. A sum is taken whole, in 128 bits, 16 bytes for each counting row of a line while
+the line is ranked. The three hit quantiles count the reads, hit-latency-large-p99 the reads of the
+large object and fill-latency-p99 the writes. The large object is one record size: where more than one
+class holds its body size, its line counts the reads of each such class and adds one median, over the hits
+of all of them. The two files come from two runs of one tape, and each file's
 rows count by its own outcomes: a row that failed in one file still counts in the other. A latency row
 whose figure takes a class's median transport prints no line where a class with a counting raw read or
 write has no counting raw transport of that operation, and a sentence on standard error names the line,
@@ -64,28 +70,31 @@ file whose part counts fewer bytes gives all three figures, and the volume's whe
 rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
 hold the part at its depth: a row that ends at or behind that span's end counts for no rate. The bound on a
 throughput line holds by record size for each raw rate part a throughput row reads, the volume's and the
-wire's at depth concurrency: where a class of positive weight has no row that started inside that span, or
-more than one in a thousand of the rows of one class that started inside it ended otherwise, the row prints
-no line, and a sentence on standard error names the part and, class by class, the count that ended
-otherwise and the count that started there. Above a
+wire's at depth concurrency: where a record size of positive weight has no row that started inside that
+span, or more than one in a thousand of the rows of one record size that started inside it ended otherwise,
+the row prints no line, and a sentence on standard error names the part and, for each record size, the
+count that ended otherwise and the count that started there. A record size is a body size: the classes
+that hold one body size are one record size, whose rows and weights are taken together. Above a
 saturation_s of 111 the 33554432 rows of a part, and not the raw cases' reserve of 300000 rows a second,
 bound the rate a part can hold: 33554432 rows divided by saturation_s. A row that is not ok counts for no
 line, and a sentence on standard error counts such rows for each file. A line has no value where a class
 the line counts on the volume has no counting row on the wire, where more than one in a thousand of its
 operations on a side ended otherwise, where the volume's counting rows of the line
 are too few for a value with both ranks of the interval, where a rate part at depth concurrency does not
-hold the bound by class, or where a part at depth concurrency holds no
+hold the bound by record size, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
 are.
---record FILE creates FILE, which holds no entry, with one JSON object: both headers and, for each part and
+--record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
+account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
 a rate part, with null for a quantile or a rate that no counting row gives; for the open part's reads and
 hits the large object's counts, median and p99; and for each operation of either file's open part the
 counts, the median, p90 and p99 of each class, of the device and of the transport: the wire's medians there
 are the ones the latency lines add; and for either file's open part, under lag_us, the largest start of a
 row behind its intended send in microseconds, the device's and the transport's apart. The record holds no
-line's low and high. FILE is synced ahead of the
+line's low and high, and none of the counts by record size that the bound on a throughput line reads: a
+line that the bound withholds is named with them on standard error alone. FILE is synced ahead of the
 lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
 than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written
@@ -139,8 +148,10 @@ pub struct Output {
     pub record: Option<String>,
 }
 
-/// Opens the samples file at `path`. The open is attempted only where `path` resolves to a regular file, so a
-/// path that names a device is refused unopened, and the type of the opened file is checked again.
+/// Opens the samples file at `path`. The open is attempted only where `path` resolves to a regular file at
+/// the check, so a path that names a device then is refused unopened. The check and the open resolve the path
+/// apart: the type of the opened file is checked again, so an entry put in the path's place between the two is
+/// opened and then refused.
 fn samples(path: &Path) -> io::Result<File> {
     match std::fs::metadata(path)?.is_file() {
         true => input::open_regular(path),
@@ -185,6 +196,9 @@ pub fn judged(
     let device = device.map_err(|refused| format!("{volume:?}: {refused}"))?;
     let transport = transport.read(&schedule);
     let transport = transport.map_err(|refused| format!("{wire:?}: {refused}"))?;
+    // Both files are read: the schedule's rows are dropped ahead of the lists the derivation and the record
+    // build.
+    drop(schedule);
     let verdict = derive::derive(workload, &device, &transport);
     Ok(Output {
         lines: verdict.text(),
@@ -223,14 +237,18 @@ pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, 
     }
 }
 
-/// Creates the record at `path`, which holds no entry, writes `text` to it and syncs it.
+/// Creates the record at `path`, which holds no entry, writes `text` to it and syncs it. The record is created
+/// with the mode 0644, less what the umask takes: the open asks for no write bit of the group or of others, so
+/// a permissive umask leaves the record written by its owner alone.
 ///
 /// # Errors
 ///
 /// 1 where the record is not created, a path that holds an entry among the causes, and 3 where it is not
 /// written whole or not synced, each with its sentence.
 pub fn recorded(path: &Path, text: &str) -> Result<(), (u8, String)> {
-    let created = OpenOptions::new().write(true).create_new(true).open(path);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o644);
+    let created = options.open(path);
     let file =
         created.map_err(|error| (1, format!("{path:?}: the record is not created: {error}")))?;
     stored(file, text).map_err(|error| {
