@@ -436,6 +436,15 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let gate = Item::Bytes(Some(br#""a gate""#.to_vec()));
     assert_eq!(held("the block of the case good"), Some(&gate));
     assert_eq!(items.len(), 5, "{items:?}");
+    // A case that the record names again, among its tests or as a control's test, adds no
+    // item: the record's own item holds each place it is named at.
+    let again = r#"{"records": [{"id": "r", "job": "quint", "tests": ["good", "good"],
+ "controls": [{"test": "good"}]}]}"#;
+    let again = json::parse(again).unwrap();
+    let side = Registered::tree(tree.side, &again);
+    let mut items = Vec::new();
+    record_items(&side, Some("r"), &mut items).unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
 }
 
 /// The list is read where both of its readers give the same entries, each as it is written, and

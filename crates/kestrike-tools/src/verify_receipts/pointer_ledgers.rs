@@ -126,10 +126,25 @@ pub(super) fn entries<'a>(doc: &'a Value, member: &str) -> Vec<(&'a str, &'a Obj
     each(doc, member).collect()
 }
 
-/// `entry` is the entry of `member` in `doc` whose id is `id`, found with no list made.
+/// `entry` is the entry of `member` in `doc` whose id is `id`, found with no list made, and none
+/// where `doc` holds the id more than once: a base's document, which is read by its kind alone,
+/// may hold an id twice, and no one of two entries is the entry the id names.
 pub(super) fn entry<'a>(doc: &'a Value, member: &str, id: &str) -> Option<&'a Object> {
-    let found = each(doc, member).find(|(held, _)| *held == id);
-    found.map(|(_, entry)| entry)
+    let mut found = each(doc, member).filter(|(held, _)| *held == id);
+    let (_, first) = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// `olds` lends each entry of `member` in `then`, a base's document, whose id is `id`: more than
+/// one where the base holds the id more than once, so a rule that asks whether an id stood at
+/// the base reads every entry of it and its answer rests on no order of the base's entries.
+pub(super) fn olds<'a>(
+    then: &'a Value,
+    member: &'a str,
+    id: &'a str,
+) -> impl Iterator<Item = &'a Object> {
+    let held = each(then, member).filter(move |(held, _)| *held == id);
+    held.map(|(_, old)| old)
 }
 
 /// `kind_of` reads a ledger's bytes through [`held_json`] and tells its kind by its members:
@@ -264,7 +279,8 @@ fn listed(
 
 /// `read` decides the set of ledgers and reads each at the head: the paths of `named`, the
 /// command's `--ledger` values, or the list's where `named` is empty, each once. A path the head
-/// lacks is refused as a deleted ledger where `base` holds a ledger there, as a listed path that
+/// lacks is refused as a deleted ledger where `base` holds a ledger there by its kind, whatever
+/// the form of its entries, as a listed path that
 /// is missing where the list names it, and as an argument otherwise, as is a value that is no
 /// UTF-8. It returns the ledgers read and adds the refusals of reading them to `refusals`.
 pub(super) fn read(
@@ -295,7 +311,7 @@ pub(super) fn read(
     for path in paths {
         let found = tree.side.file(&path)?;
         let deleted = match base {
-            Some(base) if found.is_none() => held(base, &path)?.is_some(),
+            Some(base) if found.is_none() => shaped(base, &path)?.is_some(),
             _ => false,
         };
         let (code, reason) = match found.as_deref().map(document) {

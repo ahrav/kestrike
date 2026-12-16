@@ -85,27 +85,35 @@ block device.
   `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
   ledger hold. The pointer rule refuses, by name, an entry whose link to a
   record of `verification/obligations.json` does not resolve, a held status
-  of a lane-backed formal property without its bounds, its record file, its
-  check at a commit the head reaches and, among its record's tests, a `tlc`
-  case that expects `ok`, applies no mutation and follows no recipe, a held
+  of a lane-backed formal property without its target's bounds text, its
+  record file, its check at a commit the head reaches and, among its record's
+  tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
+  mutation and no recipe (the rule reads that declaration and no run of the
+  lane), or over a case of its record that the lane withholds from credit, a
+  row that reads `credited` over such a case of a `quint` record, a held
   property one of whose
   compared items differs from that commit's, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. Against
   the merge base it also refuses a change under a standing credit: a
   `credited` row of which a member other than its `status` or an item of its
   record differs, unless the head's row reads `open`; a row that comes to
-  read `credited` where its record or an expected outcome of a case that
-  record names differs; a changed item under a `held-bounded` property
+  read `credited` where its record, or the expected outcome or the block of a
+  case that record names, differs; a changed item under a `held-bounded`
+  property
   that links its record, unless the head resets it to `unchecked` or brings a
   check at another commit; a row that reads `credited` where a file under the
   base's `frozen_paths` is not held as the base holds it (a tracked file that
-  differs, a file Git does not track, a file the index marks as unchanged or
-  skipped) or where the head's list lacks an entry of the base's as it is
-  written; a ledger that comes to hold the other kind of entries over an
+  differs, a file Git does not track, a submodule's entry, a file the index
+  marks as unchanged, skipped or unmerged), where the head's list lacks an
+  entry of the base's as it is written, or where the base's `project.yaml`
+  gives no list to compare, which a repair of the head's file does not lift;
+  a ledger that comes to hold the other kind of entries over an
   entry under a credit; a row or a lane-backed property that enters above
   `open` or `unchecked`; and a status that rises beside another edit of an
   entry of a ledger the run reads. A property with no link is the formal
-  validator's. A verification ledger is read with the `project.yaml` beside
+  validator's where its `intent.ref` does not name the catalog and its `check`
+  has no lane's form; one that does either is refused. A verification ledger
+  is read with the `project.yaml` beside
   it, whose `frozen_paths` both of the list's readers must give alike. The
   hosted admission step runs `admit` with a base and no
   `--ledger` on every pull request of this repository and every push to

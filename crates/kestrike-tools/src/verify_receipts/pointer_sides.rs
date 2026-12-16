@@ -75,23 +75,36 @@ fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
 const LISTING: [&str; 5] = ["--literal-pathspecs", "ls-tree", "-z", "-l", "--full-tree"];
 /// The words ahead of each Git command of the frozen comparison: each path is read as it is
 /// written, in the checkout's own work tree whatever the environment or the configuration names
-/// as one, with no file-system monitor to vouch for a file, and with no lock Git can do without.
+/// as one, with no file-system monitor to vouch for a file, with names told apart by the case of
+/// their letters whatever the repository's setting folds, and with no lock Git can do without.
 /// The comparison asks that of Git and does not rest on it: a command may still refresh the
 /// index's record of a file's size and times, and it writes no file of the tree.
-const IN_TREE: [&str; 5] = [
+const IN_TREE: [&str; 7] = [
     "--no-optional-locks",
     "--literal-pathspecs",
     "--work-tree=.",
     "-c",
     "core.fsmonitor=false",
+    "-c",
+    "core.ignoreCase=false",
 ];
-/// The words that name the tracked files a commit and the working tree hold otherwise.
-const COMPARING: [&str; 4] = ["diff", "--name-only", "--no-renames", "-z"];
+/// The words that name the tracked files a commit and the working tree hold otherwise, a
+/// submodule's entry among them whatever the configuration says to leave out of a comparison.
+const COMPARING: [&str; 5] = [
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    "--ignore-submodules=none",
+];
 /// The words that name the working tree's files Git does not track, ignored ones among them.
 const UNTRACKED: [&str; 3] = ["ls-files", "-z", "--others"];
-/// The words that list the tracked files with the index's mark ahead of each: `H` for a file
-/// whose bytes a comparison reads, and another letter for one it does not read.
-const MARKED: [&str; 3] = ["ls-files", "-z", "-v"];
+/// The words that list the tracked files, each as the index's mark, its mode, its id and its
+/// stage, a tab and its name: the mark `H` for a file whose bytes a comparison reads, and
+/// another letter for one it does not read.
+const MARKED: [&str; 4] = ["ls-files", "-z", "-v", "-s"];
+/// The mode of a submodule's entry, whose files no listing and no comparison of Git reads.
+const SUBMODULE: &[u8] = b"160000";
 
 #[derive(Clone, Copy)]
 pub(super) struct Side<'a> {
@@ -192,49 +205,86 @@ impl Side<'_> {
         Ok(self.file(path)?.and_then(|bytes| held_json(&bytes).ok()))
     }
 
-    /// `changed` names the first file at or under one of `paths` that the working tree does not
-    /// hold as this side's commit holds it, with how: a tracked file whose content or mode
-    /// differs or that one of the two lacks, by Git's comparison of the commit with the working
-    /// tree; a file of the working tree that Git does not track, an ignored one among them; and
-    /// a tracked file that the index marks as unchanged, skipped or unmerged, whose bytes that
-    /// comparison does not read, by the repository's own index. The working tree's own side names
-    /// none. A difference that a conversion of the checkout hides from Git is none it names.
+    /// `changed` names the first file that the working tree does not hold as this side's commit
+    /// holds it, among the files at or under one of `entries`, the frozen paths as they are
+    /// written, with how: a tracked file whose content or mode differs or that one of the two
+    /// lacks, by Git's comparison of the commit with the working tree; a file of the working
+    /// tree that Git does not track, an ignored one among them; a submodule's entry, whose files
+    /// Git lists and compares nowhere; and a tracked file that the index marks as unchanged,
+    /// skipped or unmerged, whose bytes that comparison does not read, by the repository's own
+    /// index. An entry that ends in `/` holds the files under its directory alone, and any other
+    /// entry the file of its name and the files under it. The working tree's own side names
+    /// none. A difference that a conversion of the checkout hides from Git is none it names,
+    /// and neither is an entry that is no file and no directory, which Git lists nowhere.
     ///
     /// # Errors
     ///
-    /// `changed` returns a crash where Git cannot make the comparison or one of the listings.
-    pub(super) fn changed(&self, paths: &[&str]) -> Result<Option<(String, &'static str)>, Fault> {
+    /// `changed` returns a crash where Git cannot make the comparison or one of the listings,
+    /// and where a listing ends well and warns of an entry it could not read: such a listing is
+    /// no whole one, and its silence shows no file.
+    pub(super) fn changed(
+        &self,
+        entries: &[String],
+    ) -> Result<Option<(String, &'static str)>, Fault> {
         let Some(commit) = self.commit else {
             return Ok(None);
         };
         let mut own = self.own()?;
         crate::environ::remove(&mut own, "GIT_INDEX_FILE");
+        let paths = entries
+            .iter()
+            .map(|entry| entry.strip_suffix('/').unwrap_or(entry));
+        let paths: Vec<&str> = paths.collect();
         let asked = |command: &[&str]| -> Result<Vec<u8>, Fault> {
-            let words = [&IN_TREE[..], command, &["--"], paths].concat();
+            let words = [&IN_TREE[..], command, &["--"], &paths].concat();
             let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-            let unread = format!("git {} cannot compare with {commit}", command[0]);
-            let printed = git_read(self.top, &own, &words)?;
-            Ok(printed.ok_or_else(|| Crash::new(Text::from(unread)))?)
+            let done = git_ended(self.top, &own, &words)?;
+            let warned = command[0] == UNTRACKED[0] && !done.stderr.is_empty();
+            if !done.status.success() || warned {
+                let said = String::from_utf8_lossy(&done.stderr);
+                let said = said.lines().next().unwrap_or_default();
+                let unread = format!("git {} cannot compare with {commit}: {said}", command[0]);
+                return Err(Crash::new(Text::from(unread)).into());
+            }
+            Ok(done.stdout)
         };
-        let named = |entry: &[u8]| String::from_utf8_lossy(entry).into_owned();
-        let first = |printed: &[u8], held: &dyn Fn(&[u8]) -> bool| {
-            let mut entries = printed.split(|&byte| byte == 0);
-            entries
-                .find(|entry| !entry.is_empty() && held(entry))
-                .map(named)
+        let covered = |name: &[u8]| {
+            entries.iter().any(|entry| {
+                let rest = name.strip_prefix(entry.as_bytes());
+                rest.is_some_and(|rest| entry.ends_with('/') || matches!(rest, [] | [b'/', ..]))
+            })
+        };
+        type Judged<'e> = Option<(&'e [u8], &'static str)>;
+        let first = |printed: &[u8], judged: &dyn Fn(&[u8]) -> Judged| {
+            let entries = printed.split(|&byte| byte == 0);
+            let mut named = entries.filter_map(judged).filter(|(name, _)| covered(name));
+            let found = named.find(|(name, _)| !name.is_empty());
+            found.map(|(name, how)| (String::from_utf8_lossy(name).into_owned(), how))
         };
         let differing = asked(&[&COMPARING[..], &[commit]].concat())?;
-        if let Some(file) = first(&differing, &|_| true) {
-            return Ok(Some((file, "differs from the base")));
+        if let Some(found) = first(&differing, &|file| Some((file, "differs from the base"))) {
+            return Ok(Some(found));
         }
-        if let Some(file) = first(&asked(&UNTRACKED)?, &|_| true) {
-            return Ok(Some((file, "is a file Git does not track")));
+        let untracked = asked(&UNTRACKED)?;
+        if let Some(found) = first(&untracked, &|file| {
+            Some((file, "is a file Git does not track"))
+        }) {
+            return Ok(Some(found));
         }
-        let marked = first(&asked(&MARKED)?, &|entry| !entry.starts_with(b"H "));
-        Ok(marked.map(|entry| {
-            let file = entry.get(2..).unwrap_or_default().to_owned();
+        Ok(first(&asked(&MARKED)?, &|entry| {
+            let at = entry.iter().position(|&byte| byte == b'\t')?;
+            let (stated, file) = (&entry[..at], &entry[at + 1..]);
+            if stated
+                .get(2..)
+                .is_some_and(|mode| mode.starts_with(SUBMODULE))
+            {
+                return Some((
+                    file,
+                    "is a submodule's entry, whose files no comparison reads",
+                ));
+            }
             let how = "stands in the index as unchanged, skipped or unmerged, so its bytes are not compared";
-            (file, how)
+            (!stated.starts_with(b"H ")).then_some((file, how))
         }))
     }
 }
@@ -266,20 +316,15 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// `reached` is the side of `commit`, an object id in 40 digits, where it is the whole id of a
-    /// commit the checkout's `HEAD` reaches, and `None` for any other id: an id the repository
-    /// lacks, an annotated tag's, and a part of an id where the repository's ids hold more
-    /// digits. Git resolves the text as a commit, and only an answer that repeats the text is the
-    /// commit it names. Both questions are asked of the checkout's own repository, as every Git
-    /// child of the rule is, so no repository above it vouches for the commit.
+    /// `commits` tells whether `id`, an object id in 40 digits, is the whole id of a commit of
+    /// the checkout's repository: Git resolves the text as a commit, and only an answer that
+    /// repeats the text is the commit it names.
     ///
     /// # Errors
     ///
-    /// `reached` returns the crash of a question Git cannot answer, and of a checkout whose top
-    /// cannot end Git's search.
-    pub(super) fn reached(self, commit: &'a str) -> Result<Option<Side<'a>>, Fault> {
-        let own = self.side;
-        let named = format!("{commit}^{{commit}}");
+    /// `commits` returns the crash of a question Git cannot answer.
+    pub(super) fn commits(self, id: &str) -> Result<bool, Fault> {
+        let named = format!("{id}^{{commit}}");
         let resolving = [
             "rev-parse",
             "--verify",
@@ -287,10 +332,24 @@ impl<'a> Tree<'a> {
             "--end-of-options",
             &named,
         ];
-        let resolved = own.answer(&resolving)?;
-        let whole = resolved.as_deref().map(<[u8]>::trim_ascii) == Some(commit.as_bytes());
-        let reached =
-            whole && (own.answer(&["merge-base", "--is-ancestor", commit, "HEAD"])?).is_some();
+        let resolved = self.side.answer(&resolving)?;
+        Ok(resolved.as_deref().map(<[u8]>::trim_ascii) == Some(id.as_bytes()))
+    }
+
+    /// `reached` is the side of `commit`, an object id in 40 digits, where it is the whole id of a
+    /// commit, by [`Tree::commits`], that the checkout's `HEAD` reaches, and `None` for any other
+    /// id: an id the repository
+    /// lacks, an annotated tag's, and a part of an id where the repository's ids hold more
+    /// digits. Both questions are asked of the checkout's own repository, as every Git
+    /// child of the rule is, so no repository above it vouches for the commit.
+    ///
+    /// # Errors
+    ///
+    /// `reached` returns the crash of a question Git cannot answer, and of a checkout whose top
+    /// cannot end Git's search.
+    pub(super) fn reached(self, commit: &'a str) -> Result<Option<Side<'a>>, Fault> {
+        let asked = ["merge-base", "--is-ancestor", commit, "HEAD"];
+        let reached = self.commits(commit)? && self.side.answer(&asked)?.is_some();
         Ok(reached.then(|| self.at(commit)))
     }
 
@@ -298,11 +357,6 @@ impl<'a> Tree<'a> {
     /// by the walk that [`Side::file`] reads a file with. It reads none of the file's bytes.
     pub(super) fn regular(&self, path: &str) -> Result<bool, Fault> {
         Ok(below(path) && matches!(self.side.walked(path)?, Reached::Opened(..)))
-    }
-
-    /// The checkout's top.
-    pub(super) fn top(&self) -> &'a Path {
-        self.side.top
     }
 
     /// `holds` tells whether the tree holds an entry of any kind at `path`, by the walk that

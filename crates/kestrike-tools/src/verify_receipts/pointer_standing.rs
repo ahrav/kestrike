@@ -10,11 +10,11 @@
 
 use super::fault::Fault;
 use super::pointer::shown;
-use super::pointer_frozen::{frozen, pathspec};
+use super::pointer_frozen::frozen;
 use super::pointer_items::{
     Items, Registered, differing, member_item, property_items, rest_items, row_items,
 };
-use super::pointer_ledgers::{Kind, Ledger, entries, entry, refused, shaped};
+use super::pointer_ledgers::{Kind, Ledger, entries, entry, olds, refused, shaped};
 use super::pointer_links::{HELD_BOUNDED, KEPT, UNCHECKED, check, linked, text};
 use super::pointer_sides::Tree;
 use super::report::Refusal;
@@ -68,21 +68,32 @@ fn standing(doc: &Value, kind: Kind) -> Vec<&str> {
 /// rule, and one that drops its link carries no `check`, no `bounds` and nothing at its record
 /// file's path. A property brings its own credit where it still links its record and its `check`
 /// names another commit than the base's, which the head's own rule holds to the working tree; a
-/// base's `check` that names no commit is no sign of another one.
-fn released(tree: &Registered, ledger: &Ledger, id: &str, old: &Object, new: &Object) -> bool {
+/// base's `check` that names no commit of the checkout's repository, by its whole id, is no sign
+/// of another one.
+///
+/// # Errors
+///
+/// `released` returns the crash of a question about the base's commit that Git cannot answer.
+fn released(
+    tree: &Registered,
+    ledger: &Ledger,
+    id: &str,
+    old: &Object,
+    new: &Object,
+) -> Result<bool, Fault> {
     let bare = |name: &str| new.get(name).is_none_or(|value| *value == Value::Null);
-    match ledger.kind {
+    let side = Tree { side: tree.side };
+    Ok(match ledger.kind {
         Kind::Verification => status(new) == Some(OPEN),
         Kind::Formal if status(new) == Some(UNCHECKED) => {
             let file = ledger.beside(&format!("records/properties/{id}.json"));
-            let unfiled = !Tree { side: tree.side }.holds(&file);
-            linked(new).is_some() || (bare("check") && bare("bounds") && unfiled)
+            linked(new).is_some() || (bare("check") && bare("bounds") && !side.holds(&file))
         }
-        Kind::Formal => {
-            let fresh = matches!((commit(old), commit(new)), (Some(was), Some(is)) if was != is);
-            linked(new).is_some() && fresh
-        }
-    }
+        Kind::Formal => match (commit(old), commit(new)) {
+            (Some(was), Some(is)) if was != is => linked(new).is_some() && side.commits(was)?,
+            _ => false,
+        },
+    })
 }
 
 /// `commit` is the commit that the `check` of `entry` names where it has the lane form.
@@ -107,7 +118,9 @@ fn items(kind: Kind, side: &Registered, doc: &Value, entry: &Object) -> Result<I
 }
 
 /// `kept` refuses each entry that stands at the base and that the head lacks, or holds with
-/// another item and does not release.
+/// another item and does not release. Each entry of the base that stands is held, an id the
+/// base holds twice among them. An entry whose id the head's reader takes from no ledger, an
+/// empty one or one with a control character, is none a head can hold, and asks nothing of it.
 fn kept(
     sides: (&Registered, &Registered),
     then: &Value,
@@ -117,12 +130,12 @@ fn kept(
     let (tree, base) = sides;
     let (kind, word) = (ledger.kind, ledger.kind.word());
     for (id, old) in entries(then, kind.member()) {
-        if !stands(kind, old) {
+        if !stands(kind, old) || id.is_empty() || id.contains(char::is_control) {
             continue;
         }
         let gap = match entry(&ledger.doc, kind.member(), id) {
             None => Some(format!("the head holds no such {word}")),
-            Some(new) if released(tree, ledger, id, old, new) => None,
+            Some(new) if released(tree, ledger, id, old, new)? => None,
             Some(new) => {
                 let was = items(kind, base, then, old)?;
                 let is = items(kind, tree, &ledger.doc, new)?;
@@ -149,7 +162,7 @@ fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
     let (kind, word) = (ledger.kind, ledger.kind.word());
     for (id, new) in entries(&ledger.doc, kind.member()) {
         let judged = kind == Kind::Verification || linked(new).is_some();
-        let enters = entry(then, kind.member(), id).is_none();
+        let enters = olds(then, kind.member(), id).next().is_none();
         if judged && enters && status(new) != Some(low(kind)) {
             let reason = format!(
                 "the base holds no such {word}, and it enters as {}, not {}",
@@ -164,8 +177,10 @@ fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
 /// `earned` refuses each row that the base holds under no credit and the head holds as
 /// `credited` where an item of its link differs between the merge base and the working tree:
 /// the record its judge names, or the expected outcome or the block of a case that record
-/// names. The change that credits a row changes nothing the credit rests on. The comparison
-/// sees the merge base, and not the commit a grader judged; a formal ledger holds no row.
+/// names. The change that credits a row changes nothing the credit rests on. A row whose id the
+/// base holds more than once comes to its credit where none of the base's rows of that id reads
+/// `credited`, and is held to each of them. The comparison sees the merge base, and not the
+/// commit a grader judged; a formal ledger holds no row.
 fn earned(
     sides: (&Registered, &Registered),
     then: &Value,
@@ -175,16 +190,21 @@ fn earned(
     let (tree, base) = sides;
     let member = Kind::Verification.member();
     for (id, new) in entries(&ledger.doc, member) {
-        let rose = |old: &&Object| status(new) == Some(CREDITED) && status(old) != Some(CREDITED);
-        let Some(old) = entry(then, member, id).filter(rose) else {
+        let before: Vec<&Object> = olds(then, member, id).collect();
+        let credited = |row: &&Object| status(row) == Some(CREDITED);
+        if !credited(&new) || before.iter().any(credited) {
             continue;
-        };
-        let (was, is) = (row_items(base, old)?, row_items(tree, new)?);
-        if let Some(item) = differing(&was, &is, |_| Ok(true))? {
-            let reason = format!(
-                "the row comes to read credited, and {item} differs from the base's: the change that credits a row changes no item its credit rests on"
-            );
-            refusals.push(ledger.refused(CHANGE, id, &reason));
+        }
+        let is = row_items(tree, new)?;
+        for old in before {
+            let was = row_items(base, old)?;
+            if let Some(item) = differing(&was, &is, |_| Ok(true))? {
+                let reason = format!(
+                    "the row comes to read credited, and {item} differs from the base's: the change that credits a row changes no item its credit rests on"
+                );
+                refusals.push(ledger.refused(CHANGE, id, &reason));
+                break;
+            }
         }
     }
     Ok(())
@@ -227,7 +247,8 @@ pub(super) struct Rise {
 fn risen(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) -> Rise {
     let (kind, member) = (ledger.kind, ledger.kind.member());
     let rises = |(id, new): &(&str, &Object)| {
-        stands(kind, new) && entry(then, member, id).is_some_and(|old| !stands(kind, old))
+        let mut before = olds(then, member, id).peekable();
+        stands(kind, new) && before.peek().is_some() && before.all(|old| !stands(kind, old))
     };
     let rising = entries(&ledger.doc, member).into_iter().find(rises);
     let rising = rising.map(|(id, _)| format!("the {} {id}", kind.word()));
@@ -284,11 +305,10 @@ fn thawed(
                 "the head's frozen_paths lack {entry}, which the base's list holds"
             )),
             None => {
-                let paths: Vec<&str> = entries.iter().map(|entry| pathspec(entry)).collect();
                 let named = |(file, how): (String, &str)| {
                     format!("{}, under the base's frozen_paths, {how}", shown(&file))
                 };
-                base.side.changed(&paths)?.map(named)
+                base.side.changed(&entries)?.map(named)
             }
         },
         Err(reason) => Some(format!(

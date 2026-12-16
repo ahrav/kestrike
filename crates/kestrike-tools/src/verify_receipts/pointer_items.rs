@@ -107,17 +107,20 @@ impl<'a> Registered<'a> {
         })
     }
 
-    /// `outcome` returns the entry of `case` under `cases` of the side's expected-outcome file.
+    /// `outcome` returns the entry of `case` under `cases` of the side's expected-outcome file,
+    /// where it is an entry the lane could hold: an object with a text `outcome`. Any other
+    /// value there is no expected outcome, as a missing entry is none.
     ///
     /// # Errors
     ///
     /// `outcome` returns the crash of [`Registered::declared`], and a crash where the working
-    /// tree's file holds no entry of the case: an outcome that both sides lack would compare
+    /// tree's file holds no such entry of the case: an outcome that both sides lack would compare
     /// equal, and a credit would stand on a case with no expected outcome.
     fn outcome(&self, case: &Text) -> Result<Option<&Value>, Fault> {
         let cases = self.declared("cases")?;
         let held = cases.and_then(|cases| cases.get_text(case));
-        let held = held.filter(|outcome| **outcome != Value::Null);
+        let pinned = |held: &&Value| matches!(held, Value::Object(pin) if matches!(pin.get("outcome"), Some(Value::String(_))));
+        let held = held.filter(pinned);
         if held.is_none() && self.lent.is_some() {
             let sentence = format!(
                 "the expected-outcome file of the working tree holds no outcome of the case {case}, which an entry under a credit names"
@@ -138,6 +141,51 @@ impl<'a> Registered<'a> {
             .declared("blocked")?
             .and_then(|blocked| blocked.get_text(case)))
     }
+
+    /// `blocked` is the first case of the Quint record `record` that the side's expected-outcome
+    /// file blocks, in the record's order, with the count of its cases that file blocks. It is
+    /// read from the one copy of the file the side's outcomes are read from, so a credit's
+    /// eligibility and its compared items rest on one reading of the declaration.
+    ///
+    /// # Errors
+    ///
+    /// `blocked` returns the crash of [`Registered::declared`].
+    pub(super) fn blocked<'r>(
+        &self,
+        record: &'r Object,
+    ) -> Result<Option<(&'r Text, usize)>, Fault> {
+        let mut gated = Vec::new();
+        for case in cases(record) {
+            if self.block(case)?.is_some() {
+                gated.push(case);
+            }
+        }
+        Ok(gated.first().map(|first| (*first, gated.len())))
+    }
+}
+
+/// `cases` lends each case that the Quint record `record` names, once, at its first place: its
+/// tests, then the test of each control. A case is taken by its name as the record writes it,
+/// whether or not that name reads as a text of the language, so one such name hides no other
+/// case.
+fn cases(record: &Object) -> Vec<&Text> {
+    let listed = |name: &str| match record.get(name) {
+        Some(Value::Array(listed)) => listed.as_slice(),
+        _ => &[],
+    };
+    let controls = listed("controls")
+        .iter()
+        .filter_map(|control| match control {
+            Value::Object(control) => control.get("test"),
+            _ => None,
+        });
+    let mut taken = std::collections::HashSet::new();
+    let named = listed("tests").iter().chain(controls);
+    let named = named.filter_map(|case| match case {
+        Value::String(case) => Some(case),
+        _ => None,
+    });
+    named.filter(|case| taken.insert(*case)).collect()
 }
 
 /// One compared item: a value of the entry or of its registries as bytes, or the file at a path,
@@ -175,9 +223,8 @@ pub(super) fn rest_items(row: &Object) -> Items {
 }
 
 /// `record_items` adds the record `id` names in the side's catalog, whole, and for a Quint
-/// record the expected outcome and the block of each case it names: its tests, then the test of
-/// each control. A case is taken by its name as the record writes it, whether or not that name
-/// reads as a text of the language, so one such name hides no other case.
+/// record the expected outcome and the block of each of its [`cases`]. The record's own item
+/// holds every place a case is named at, so a case named again adds no item.
 pub(super) fn record_items(
     side: &Registered,
     id: Option<&str>,
@@ -194,20 +241,7 @@ pub(super) fn record_items(
     if text(record, "job") != Some(QUINT) {
         return Ok(());
     }
-    let listed = |name: &str| match record.get(name) {
-        Some(Value::Array(listed)) => listed.as_slice(),
-        _ => &[],
-    };
-    let controls = listed("controls")
-        .iter()
-        .filter_map(|control| match control {
-            Value::Object(control) => control.get("test"),
-            _ => None,
-        });
-    for case in listed("tests").iter().chain(controls) {
-        let Value::String(case) = case else {
-            continue;
-        };
+    for case in cases(record) {
         let name = format!("the expected outcome of the case {case}");
         items.push((name, shown(side.outcome(case)?)));
         items.push((

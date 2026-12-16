@@ -617,6 +617,16 @@ const CONTROL_EDIT: &[Edit] = &[Set(
     r#""ok""#,
 )];
 const FROZEN: &str = "\"verification/e/statements/one.md\", under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds";
+/// The fixture's second row, credited and open, and the rows of its ledger with that row so.
+const ROW_HELD: &str = r#"{"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
+const ROW_FREE: &str = r#"{"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}"#;
+const ROWS_HELD: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}, {"id": "e-unit-one-holds", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}]"#;
+const ROWS_FREE: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}, {"id": "e-unit-one-holds", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one"}]"#;
+/// The fixture's target, a second target under its id with other bounds, and the fixture's
+/// target alone as the targets of its ledger.
+const TARGET_OWN: &str = r#"{"id": "e-binder-restore-model", "backend": "quint", "kind": "model", "artifact": "quint", "bounds": "two binders", "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}"#;
+const TARGET_TWICE: &str = r#"{"id": "e-binder-restore-model", "backend": "quint", "kind": "model", "artifact": "quint", "bounds": "three binders", "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}"#;
+const TARGETS_ONE: &str = r#"[{"id": "e-binder-restore-model", "backend": "quint", "kind": "model", "artifact": "quint", "bounds": "two binders", "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}]"#;
 const UNLINKED: &str = r#""the owner's statement""#;
 /// The credit of both properties of a ledger that holds [`SECOND`], at the tip commit.
 const CREDIT_BOTH: &[Edit] = &[
@@ -1316,7 +1326,8 @@ const CASES: &[Case] = &[
     Case { name: "a case of a credited row's record comes to be blocked",
         falsifier: "a credited row stands over a case the lane withholds from credit",
         base: &[&[Set(E, "rows/0/status", CREDITED)]], head: &[&[Set(EXPECTED, BLOCKED, r#""an external gate""#)]],
-        refused: &[("ledger-change", QUINT_ROW, "the block of the case binder-reach-guarded-unlink differs from the base's")], ..BASE_E },
+        refused: &[("ledger-link", QUINT_ROW, "holds a blocked case, which the lane withholds from credit"),
+            ("ledger-change", QUINT_ROW, "the block of the case binder-reach-guarded-unlink differs from the base's")], ..BASE_E },
     Case { name: "a complete reset that drops the link",
         falsifier: "PT4: a property that reads unchecked with no check, bounds or record file is held to its old link",
         base: &[CREDIT], head: &[MODEL_EDIT, &[Set(F, REF, UNLINKED), Set(F, STATUS, r#""unchecked""#), Set(F, NOTED, "null"),
@@ -1457,7 +1468,8 @@ const CASES: &[Case] = &[
     Case { name: "a row comes to read credited beside a case of its record that comes to be blocked",
         falsifier: "PT4: a row's first credit stands over a case the same change withholds from credit",
         head: &[&[Set(E, "rows/0/status", CREDITED), Set(EXPECTED, BLOCKED, r#""an external gate""#)]],
-        refused: &[("ledger-change", QUINT_ROW, "the row comes to read credited, and the block of the case binder-reach-guarded-unlink differs from the base's")], ..BASE_E },
+        refused: &[("ledger-link", QUINT_ROW, "holds a blocked case, which the lane withholds from credit"),
+            ("ledger-change", QUINT_ROW, "the row comes to read credited, and the block of the case binder-reach-guarded-unlink differs from the base's")], ..BASE_E },
     Case { name: "a row comes to read credited beside a change of a record it does not name",
         falsifier: "the rule's stated limit: a rising row is held to its own record's items",
         head: &[&[Set(E, "rows/0/status", CREDITED)], RECORD_EDIT], ..BASE_E },
@@ -1679,6 +1691,75 @@ const CASES: &[Case] = &[
             Set(F, "targets/0/paths/2", r#""formal/missing.md""#)]],
         refused: &[("ledger-link", "e-second", r#"its target's path "formal/missing.md" is no file of the tree"#)],
         notice: "the formal validator: e-unlink-only-after-restores, e-third", ..ON_F },
+    Case { name: "a named ledger the head deletes, whose base holds a row with no id beside a credited row",
+        falsifier: "PT3: a deleted ledger whose base holds an entry the head's reader would refuse passes as a path that names none",
+        base: &[ROW_CREDITED, &[Set(E, "rows/2", r#"{"status": "open"}"#)]], head: &[&[Remove(E)]], read: &[],
+        refused: &[("ledger-deleted", E, "the base holds this ledger")], ..BASE_E },
+    Case { name: "a listed ledger the head deletes, whose base holds a row with no id beside a credited row",
+        falsifier: "PT3: a deleted ledger whose base holds an entry the head's reader would refuse is refused as a listed path that is missing",
+        base: &[ROW_CREDITED, &[Write(LIST, "verification/e/ledger.json\n"), Set(E, "rows/2", r#"{"status": "open"}"#)]],
+        head: &[&[Remove(E)]], args: BASE,
+        refused: &[("ledger-deleted", E, "the base holds this ledger")], ..GOOD },
+    Case { name: "a base that holds a row's id twice, open then credited, beside a head that keeps the credited row",
+        falsifier: "PT4: the first of two base rows of one id decides whether a status rises, so a repair is refused by the order of the base's rows",
+        base: &[&[Set(E, "rows/2", ROW_HELD)]], head: &[&[Set(E, "rows", ROWS_HELD)]], ..BASE_E },
+    Case { name: "a base that holds a row's id twice, credited then open, beside a head that keeps the credited row",
+        falsifier: "PT4: the first of two base rows of one id decides whether a status rises, so a repair is refused by the order of the base's rows",
+        base: &[ROW_CREDITED, &[Set(E, "rows/2", ROW_FREE)]], head: &[&[Set(E, "rows", ROWS_HELD)]], ..BASE_E },
+    Case { name: "a base that holds a target's id twice, the held property's own first, beside a head that keeps that one",
+        falsifier: "PT4: the first of two base targets of one id supplies a held property's compared items",
+        base: &[CREDIT, &[Set(F, "targets/1", TARGET_TWICE)]], head: &[&[Set(F, "targets", TARGETS_ONE)]],
+        refused: &[("ledger-change", P, "its target's artifact differs from the base's")], ..BASE_F },
+    Case { name: "a base that holds a target's id twice, the held property's own second, beside a head that keeps that one",
+        falsifier: "PT4: the first of two base targets of one id supplies a held property's compared items",
+        base: &[CREDIT, &[Set(F, "targets/1", TARGET_OWN), Set(F, "targets/0", TARGET_TWICE)]], head: &[&[Set(F, "targets", TARGETS_ONE)]],
+        refused: &[("ledger-change", P, "its target's artifact differs from the base's")], ..BASE_F },
+    Case { name: "a base row that reads credited under an empty id, beside a head without it",
+        falsifier: "a base's credited entry under an id that no head's ledger can hold is demanded of every head",
+        base: &[&[Set(E, "rows/2", r#"{"id": "", "status": "credited", "judge": "a judge"}"#)]],
+        head: &[&[Set(E, "rows", ROWS_FREE)]], ..BASE_E },
+    Case { name: "a row comes to read credited over a record with a case that is blocked at the base and at the head",
+        falsifier: "PT4: a row's first credit stands over a case the lane withholds, since the block is the same on both sides",
+        base: &[&[Set(EXPECTED, BLOCKED, r#""an external gate""#)]], head: &[&[Set(E, "rows/0/status", CREDITED)]],
+        refused: &[("ledger-link", QUINT_ROW, "its record binder-unlink-only-after-restores-model holds a blocked case")], ..BASE_E },
+    Case { name: "a row reads credited at the base and at the head over a record with a case that is blocked on both",
+        falsifier: "PT4: a credited row stands over a case the lane withholds, since the block is the same on both sides",
+        base: &[&[Set(E, "rows/0/status", CREDITED), Set(EXPECTED, BLOCKED, r#""an external gate""#)]],
+        refused: &[("ledger-link", QUINT_ROW, "holds a blocked case, which the lane withholds from credit")], ..BASE_E },
+    Case { name: "a row comes to read credited over a record whose control's test is blocked on both sides",
+        falsifier: "PT4: a block of a control's test, which the lane withholds its record for, stands under a row's credit",
+        base: &[&[Set(EXPECTED, "blocked/binder-mutant-release-skips-network", r#""an external gate""#)]],
+        head: &[&[Set(E, "rows/0/status", CREDITED)]],
+        refused: &[("ledger-link", QUINT_ROW, "holds a blocked case")], ..BASE_E },
+    Case { name: "an open row over a record with a blocked case",
+        falsifier: "a blocked case refuses a row that claims no credit",
+        head: &[&[Set(EXPECTED, BLOCKED, r#""an external gate""#)]], ..ON_E },
+    Case { name: "a base's check of 40 digits that name no commit, beside a head's check at a commit that holds a changed item",
+        falsifier: "PT4: a base's check that names no commit of the repository releases the comparison as an earlier credit would",
+        base: &[&[Set(F, STATUS, HELD), Set(F, BOUNDS, r#""two binders""#), Set(F, NOTED, UNREACHED), Write(FILED, "{}")]],
+        tip: &[&[Set(F, "properties/0/name", r#""Another""#)]], head: &[&[Set(F, NOTED, CHECK_TIP), Write(FILED, RECORD_TIP)]],
+        refused: &[("ledger-change", P, "its name differs from the base's")], ..BASE_F },
+    Case { name: "a file of the name that a frozen entry for a directory holds without its slash",
+        falsifier: "PT4: an entry for a directory counts a file of the directory's own name, which is no file under it",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/others/\n")]],
+        head: &[&[Write("verification/e/others", "a file\n")]], ..BASE_E },
+    Case { name: "a file of the name that a frozen entry holds with no slash",
+        falsifier: "PT4: a row reads credited where a frozen file that Git does not track comes to stand",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/others\n")]],
+        head: &[&[Write("verification/e/others", "a file\n")]],
+        refused: &[("ledger-change", E, "\"verification/e/others\", under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
+    Case { name: "a file Git does not track whose name differs from a frozen file's by the case of its letters, in a repository that folds case",
+        falsifier: "PT4: a setting that folds the case of names hides a new file of a frozen directory from Git's listing",
+        base: &[ROW_CREDITED], index: &[&["config", "core.ignoreCase", "true"]],
+        head: &[&[Write("verification/e/statements/ONE.md", "another\n")]],
+        refused: &[("ledger-change", E, "\"verification/e/statements/ONE.md\", under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
+    Case { name: "a submodule's entry comes to stand under a frozen directory, where the configuration leaves submodules out of a comparison",
+        falsifier: "PT4: a setting hides a submodule's entry under a frozen path from Git's comparison, and the files under it are listed nowhere",
+        base: &[ROW_CREDITED],
+        index: &[&["config", "diff.ignoreSubmodules", "all"],
+            &["update-index", "--add", "--cacheinfo", "160000,0123456789012345678901234567890123456789,verification/e/statements/sub"]],
+        head: &[&[Write("verification/e/statements/sub/inner.md", "inner\n")]],
+        refused: &[("ledger-change", E, "\"verification/e/statements/sub\", under the base's frozen_paths, differs from the base")], ..BASE_E },
 ];
 
 #[test]
@@ -1866,6 +1947,40 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
     let reason = "holds no outcome of the case binder-reach-guarded-unlink";
     let named = missing.1.contains(reason) || missing.2.contains(reason);
     assert!(missing.0 == 2 && named, "{missing:?}");
+    // An entry that is no object with a text `outcome` is no expected outcome either: in the
+    // working tree alone; at the commit a check names and in the working tree alike, where the
+    // two entries would compare equal; and under a credited row, at the base and at the head.
+    const PIN: &str = "cases/binder-reach-guarded-unlink";
+    const AT_TIP: &[Edit] = &[
+        Set(F, STATUS, HELD),
+        Set(F, BOUNDS, r#""two binders""#),
+        Set(F, NOTED, CHECK_TIP),
+        Write(FILED, RECORD_TIP),
+    ];
+    let unusable = [
+        Case {
+            head: &[CREDIT, &[Set(EXPECTED, PIN, "{}")]],
+            ..ON_F
+        },
+        Case {
+            head: &[CREDIT, &[Set(EXPECTED, PIN, r#"{"outcome": 7}"#)]],
+            ..ON_F
+        },
+        Case {
+            tip: &[&[Set(EXPECTED, PIN, "{}")]],
+            head: &[AT_TIP],
+            ..ON_F
+        },
+        Case {
+            base: &[&[Set(E, "rows/0/status", CREDITED), Set(EXPECTED, PIN, "7")]],
+            ..BASE_E
+        },
+    ];
+    for case in &unusable {
+        let ended = ran(case);
+        let named = ended.1.contains(reason) || ended.2.contains(reason);
+        assert!(ended.0 == 2 && named, "{ended:?}");
+    }
 }
 
 /// The fixture's writer leaves the scratch checkout through no link. An edit below a linked
@@ -2211,4 +2326,84 @@ fn the_frozen_comparison_reads_no_index_that_the_environment_names() {
     let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
     let compared = stdout.contains("under the base's frozen_paths, differs from the base");
     assert!(code == 1 && compared, "exit {code}, report {stdout}");
+}
+
+/// `based` makes the fixture a repository whose one commit, the base that `origin/main` names,
+/// holds the fixture's second row as credited, with `staged` run as a Git command ahead of the
+/// commit, and returns the run of `admit` against that base over the first ledger, behind
+/// `left`, which leaves its change in the working tree; `after` runs behind the tool and ahead
+/// of the scratch directory's removal.
+fn based(staged: &[&str], left: impl FnOnce(&Path), after: impl FnOnce(&Path)) -> (u8, String) {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    fixture(&top);
+    let run = |words: &[&str]| {
+        git(&top, words).expect("git runs in the checkout");
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    apply(&top, &[ROW_CREDITED], &[]);
+    run(&["add", "-A"]);
+    if !staged.is_empty() {
+        run(staged);
+    }
+    run(&["commit", "-q", "-m", "the base"]);
+    run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    left(&top);
+    let args = ["admit", "--base", "origin/main", "--ledger", E].map(OsString::from);
+    let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+    let (code, stdout, _) = CommandLine.run(&top, &args, &environ);
+    after(&top);
+    (
+        code,
+        String::from_utf8(stdout).expect("the report is UTF-8"),
+    )
+}
+
+/// A submodule's entry under a frozen path is refused beside a credited row, with no change of
+/// the commit it names: Git lists the files under such an entry nowhere and compares none of
+/// them, so a file that comes to stand there would pass unseen.
+#[test]
+fn a_submodule_s_entry_under_a_frozen_path_is_refused_beside_a_credited_row() {
+    let entry = "160000,0123456789012345678901234567890123456789,verification/e/statements/sub";
+    let left = |top: &Path| write(top, "verification/e/statements/sub/inner.md", "inner\n");
+    let staged = ["update-index", "--add", "--cacheinfo", entry];
+    let (code, stdout) = based(&staged, left, |_| ());
+    let named = stdout.contains(
+        r#"\"verification/e/statements/sub\", under the base's frozen_paths, is a submodule's entry"#,
+    );
+    assert!(code == 1 && named, "exit {code}, report {stdout}");
+}
+
+/// A listing of Git that ends well and warns of a directory it could not read is no whole
+/// listing: a frozen directory with a directory inside it that the run may search and not list
+/// ends the run with a crash, where the listing's silence would pass the file that stands there.
+/// The case states nothing where the mode does not bind the process, as for the superuser.
+#[test]
+fn a_listing_that_warns_of_a_directory_it_could_not_read_is_a_crash() {
+    use std::os::unix::fs::PermissionsExt;
+    let closed = "verification/e/statements/closed";
+    let mode = |top: &Path, mode: u32| {
+        let closed = top.join(closed);
+        fs::set_permissions(closed, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    let mut bound = true;
+    let left = |top: &Path| {
+        write(top, &format!("{closed}/new.md"), "new\n");
+        mode(top, 0o311);
+        bound = fs::read_dir(top.join(closed)).is_err();
+    };
+    let (code, stdout) = based(&[], left, |top| mode(top, 0o755));
+    if !bound {
+        return;
+    }
+    let crashed = stdout.contains("git ls-files cannot compare with");
+    assert!(code == 2 && crashed, "exit {code}, report {stdout}");
 }

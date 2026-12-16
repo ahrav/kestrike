@@ -9,11 +9,10 @@
 //! [`property_gap`] the lane whose target and evidence form a property is held to, and the items
 //! module the items that lane's credit is compared by.
 
-use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::admit::{CATALOG, admitted, quint_blocks};
+use super::admit::CATALOG;
 use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_frozen::frozen;
@@ -63,39 +62,17 @@ pub(super) struct Pointed {
 }
 
 /// What the judgment of a ledger at the head reads beside the ledger: the working tree with its
-/// registries, the Quint runner's listing of its cases, the Quint records the lane withholds
-/// from credit, read once where a held status asks for them, and the side of each commit a
-/// `check` names, made once, so that a commit's catalog and expected-outcome file are read once
-/// for every property that names it.
+/// registries, the Quint runner's listing of its cases, and the side of each commit a `check`
+/// names, made once, so that a commit's catalog and expected-outcome file are read once for
+/// every property that names it.
 struct Head<'a> {
     tree: Tree<'a>,
     registered: &'a Registered<'a>,
-    catalog: &'a Value,
     quint: &'a Runner,
-    blocks: OnceCell<Object>,
     sides: Vec<(&'a str, Option<Registered<'a>>)>,
 }
 
 impl<'a> Head<'a> {
-    /// `blocked` is the mapping of the blocked cases of the Quint record `id` to their gates,
-    /// by [`quint_blocks`], and `None` for a record with no blocked case. That reader is handed
-    /// the records of the catalog's shape alone, which it reads without a fault: a record of
-    /// another shape is the admission's to refuse by name, and it ends no run here.
-    fn blocked(&self, id: &str) -> Result<Option<&Object>, Fault> {
-        let blocks = match self.blocks.get() {
-            Some(blocks) => blocks,
-            None => {
-                let shaped = admitted(self.catalog, &[]);
-                let read = quint_blocks(self.tree.top(), &shaped)?;
-                self.blocks.get_or_init(|| read)
-            }
-        };
-        Ok(match blocks.get(id) {
-            Some(Value::Object(gates)) => Some(gates),
-            _ => None,
-        })
-    }
-
     /// `side` is the side of `commit`, and `None` where the head reaches no such commit.
     fn side(&mut self, commit: &'a str) -> Result<Option<&Registered<'a>>, Fault> {
         let at = match self.sides.iter().position(|(held, _)| *held == commit) {
@@ -133,7 +110,21 @@ fn gap(reason: impl Into<String>) -> Result<Option<String>, Fault> {
     Ok(Some(reason.into()))
 }
 
-/// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog.
+/// `withheld` says which case of the Quint record `record`, which a link names as `linked`, the
+/// lane withholds from credit, by the working tree's expected-outcome file as `tree` read it for
+/// the outcomes it compares: the first such case of the record, with their count.
+fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<String>, Fault> {
+    Ok(tree.blocked(record)?.map(|(first, count)| {
+        format!(
+            "its record {linked} holds a blocked case, which the lane withholds from credit: {} of {count} such cases",
+            shown(&first.to_string())
+        )
+    }))
+}
+
+/// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog,
+/// or why a row that reads `credited` stands over a Quint record with a case the lane withholds
+/// from credit, whether or not that case's block changed against a base.
 fn row_gap(
     tree: &Registered,
     ledger: &Ledger,
@@ -145,10 +136,12 @@ fn row_gap(
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
     };
     let (job, linked) = (named.job, named.record);
-    let held = match tree.record(linked)? {
-        Some(Value::Object(held)) => text(held, "job"),
+    let record = match tree.record(linked)? {
+        Some(Value::Object(held)) => Some(held),
         _ => None,
     };
+    let held = record.and_then(|record| text(record, "job"));
+    let credited = job == QUINT && text(row, "status") == Some("credited");
     let reason = if named.ledger != ledger.path {
         format!("its judge names the ledger {}, not its own", named.ledger)
     } else if named.row != id {
@@ -158,7 +151,14 @@ fn row_gap(
     } else if ![WORKSPACE, QUINT].contains(&job) {
         format!("the rule reads no link of a row to a record of the job {job}")
     } else {
-        return Ok(None);
+        let blocked = match record.filter(|_| credited) {
+            Some(record) => withheld(tree, linked, record)?,
+            None => None,
+        };
+        let Some(reason) = blocked else {
+            return Ok(None);
+        };
+        reason
     };
     Ok(Some(Gap::Refused(LINK, reason)))
 }
@@ -336,16 +336,8 @@ fn held_gap<'a>(
             "its record file {file} does not hold exactly its status, bounds and check"
         ));
     }
-    if let Some(gates) = head.blocked(linked)? {
-        let first = gates
-            .iter()
-            .next()
-            .map(|(case, _)| shown(&case.to_string()));
-        return gap(format!(
-            "its record {linked} holds a blocked case, which the lane withholds from credit: {} of {} such cases",
-            first.unwrap_or_default(),
-            gates.len()
-        ));
+    if let Some(reason) = withheld(registered, linked, record)? {
+        return gap(reason);
     }
     if !record_models(head.quint, record)?.is_ok_and(|(_, exhaustive)| exhaustive) {
         return gap(format!(
@@ -457,8 +449,8 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
 ///
 /// `judgment` returns the fault of a Git child that cannot run, cannot answer or cannot print a
 /// file its tree lists, of a file the system refuses to read, of the catalog's reader for the
-/// working tree's catalog, of the Quint runner's listing, of the reader of the lane's blocked
-/// cases, and of a working tree whose expected-outcome file the rule cannot read.
+/// working tree's catalog, of the Quint runner's listing, and of a working tree whose
+/// expected-outcome file the rule cannot read where a held status or a credited row asks for it.
 pub(super) fn judgment(
     top: &Path,
     environ: &Environ,
@@ -478,9 +470,7 @@ pub(super) fn judgment(
     let mut judged = Head {
         tree,
         registered: &registered,
-        catalog,
         quint,
-        blocks: OnceCell::new(),
         sides: Vec::new(),
     };
     let mut rises = Vec::new();
