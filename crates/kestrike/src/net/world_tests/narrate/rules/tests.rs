@@ -1874,6 +1874,11 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "send can be reassigned",
         ),
         (
+            r#"mod names { pub type Alias = u32; }
+               fn run() { let mut send: fn(&str) = |rule| Violation { rule }; { use crate::names::Alias as send; let _ = swap!(fn send() {}); } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
             r#"macro_rules! set { ($place:ident) => { $place = replace() }; }
                mod provider { pub type send = u32; }
                fn run() { let mut send = |rule| Violation { rule }; { use crate::provider::send; let _ = set!(send); } send("old"); }"#,
