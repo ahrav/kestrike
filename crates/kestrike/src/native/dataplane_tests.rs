@@ -209,7 +209,7 @@ fn the_startup_report_records_every_setting() {
 }
 
 /// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`.
-fn host() -> (Host, std::path::PathBuf) {
+pub(super) fn host() -> (Host, std::path::PathBuf) {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "dataplane-host", 0o777);
     for (file, text) in [
         (

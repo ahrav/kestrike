@@ -20,8 +20,14 @@
 //! The single-host tests prove the port's stop and the teardown order: one
 //! from an idle port, one with accepted source-backed PUT DATA and the
 //! receive ring posted at the stop, which records the stop certificate and
-//! the custody it ends. The recovery test resets the device and runs only
-//! with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//! the custody it ends. Three more single-host tests fail a start on the
+//! device and require what the failed start leaves: a start whose view
+//! refuses and one whose port's attach refuses each end with their typed
+//! error and a complete release, and a start whose caller's check unwinds
+//! leaves the port unclosed; each test process must then exit with status
+//! 0, since the driver closes every bound device at the exit. The recovery
+//! test resets the device and runs only with `KESTRIKE_ALLOW_RESET=1`,
+//! under separate approval.
 
 use std::cell::RefCell;
 use std::net::Ipv4Addr;
@@ -44,7 +50,7 @@ use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
     pool as owner_pool, start,
 };
-use super::packet::PacketPool;
+use super::packet::{PacketPool, PacketPoolError};
 use super::requests::{RequestId, RequestTable};
 use super::serving::Serving;
 use super::upload::{UploadCore, UploadOutcome};
@@ -54,9 +60,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Port, RecoveryStage, RecoveryWatch, Returned,
-    Role, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    watched,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Port, PortError, RecoveryStage,
+    RecoveryWatch, ReleaseStage, Returned, Role, StartError, StartupReport, Station, StopFailure,
+    Supervisor, Unregistered, Watchdog, Wire, bring_up, watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
@@ -149,54 +155,133 @@ fn object(n: usize) -> Vec<u8> {
 pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    locked(Path::new(&path))
+    locked(Path::new(&path), || {})
 }
 
 /// The lock of the directory that holds `path`, and the mappings read
 /// through it, so the record a case starts its dataplane from is the one
-/// its lock serializes: a `path` that names another entry than the
-/// directory's `mappings` file is refused, and a state path re-pointed
-/// behind the lock does not change the record read.
+/// its lock serializes. `locked` requires `path` to name that directory's
+/// `mappings` entry, and the read returns the locked directory's record
+/// when the state path changes after the lock's acquisition.
+/// `ahead_of_the_read` runs after the lock's acquisition and before the
+/// read. In both path-redirection cases, `ahead_of_the_read` replaces the
+/// state path with either the stand-in directory or a symlink to it. The
+/// process retains the directory lock only after a successful read.
 ///
 /// The lock is the process's from here on. A case that unwinds, or whose
 /// release held, leaves the device with this process, and the bring-up has
 /// its caller keep the lock for the life of the process then; a hardware
 /// case is one process, which starts one dataplane.
-fn locked(path: &Path) -> (Mappings, &'static mut OwnerLock) {
+fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static mut OwnerLock) {
     assert!(
         crate::soak::names_mappings(path),
         "KESTRIKE_MAPPINGS names the state directory's `mappings` file"
     );
-    let lock = Box::leak(Box::new(
-        OwnerLock::acquire(path.parent().unwrap()).unwrap(),
-    ));
-    (lock.mappings().unwrap(), lock)
+    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
+    ahead_of_the_read();
+    let mappings = lock.mappings().unwrap();
+    (mappings, Box::leak(Box::new(lock)))
 }
 
 /// The hardware cases' record is the `mappings` entry of the directory
 /// their lock holds: a path that names another entry of that directory is
 /// refused though the entry holds a valid record, the entry itself reads
 /// back, and the lock stays held once the case let go of it.
+/// A bare `mappings`, whose parent is the empty path, names the entry of
+/// the working directory: on a thread whose own working directory is the
+/// state directory, the fixture reads `mappings` while holding that
+/// directory's lock.
 #[test]
 fn the_fixture_reads_the_locked_directorys_mappings_and_keeps_the_lock() {
+    use crate::bind::fixture::in_own_working_directory;
     use crate::bind::mappings_tests::sample;
-    let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
     let record = sample(None);
-    record.write(&state.join("mappings")).unwrap();
-    sample(Some("another-driver"))
-        .write(&state.join("other"))
-        .unwrap();
-    let other = std::panic::catch_unwind(|| locked(&state.join("other")).0);
-    assert!(other.is_err(), "another entry's record was read: {other:?}");
-    let (read, _) = locked(&state.join("mappings"));
-    let second = OwnerLock::acquire(&state).map(drop);
-    std::fs::remove_dir_all(&state).unwrap();
-    assert_eq!(read, record);
+    for bare in [false, true] {
+        let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+        record.write(&state.join("mappings")).unwrap();
+        sample(Some("another-driver"))
+            .write(&state.join("other"))
+            .unwrap();
+        let other = std::panic::catch_unwind(|| locked(&state.join("other"), || {}).0);
+        assert!(other.is_err(), "another entry's record was read: {other:?}");
+        let mut read = None;
+        if bare {
+            in_own_working_directory(|| {
+                std::env::set_current_dir(&state).unwrap();
+                read = Some(locked(Path::new("mappings"), || {}).0);
+            });
+        } else {
+            read = Some(locked(&state.join("mappings"), || {}).0);
+        }
+        let second = OwnerLock::acquire(&state).map(drop);
+        std::fs::remove_dir_all(&state).unwrap();
+        assert_eq!(read.as_ref(), Some(&record), "a bare name: {bare}");
+        assert_eq!(
+            second.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::WouldBlock),
+            "a bare name: {bare}: the directory's lock is the process's behind the fixture's return"
+        );
+    }
+}
+
+#[test]
+fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
+    let empty = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+    let live = crate::bind::fixture::Live::enter();
+    let read = std::panic::catch_unwind(|| locked(&empty.join("mappings"), || {}).0);
+    let second = OwnerLock::acquire(&empty).map(drop);
+    drop(live);
+    std::fs::remove_dir_all(&empty).unwrap();
+    assert!(
+        read.is_err(),
+        "a directory with no `mappings` entry gave a record: {read:?}"
+    );
     assert_eq!(
         second.map_err(|error| error.kind()),
-        Err(std::io::ErrorKind::WouldBlock),
-        "the directory's lock is the process's behind the fixture's return"
+        Ok(()),
+        "the directory's lock has no holder behind the failed read"
     );
+}
+
+/// Distinct valid `mappings` records distinguish a read through the state
+/// path from a read through the locked directory.
+#[test]
+fn the_fixture_reads_the_locked_directorys_mappings_behind_a_re_pointed_state_path() {
+    use crate::bind::mappings_tests::sample;
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let (record, other) = (sample(None), sample(Some("another-driver")));
+    for (row, link) in [
+        ("a link to a stand-in", true),
+        ("a stand-in directory", false),
+    ] {
+        let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+        let [state, aside, stand_in] =
+            ["state", "aside", "stand-in"].map(|name| scratch.join(name));
+        for (directory, held) in [(&state, &record), (&stand_in, &other)] {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(directory)
+                .unwrap();
+            held.write(&directory.join("mappings")).unwrap();
+        }
+        let mut named = None;
+        let (read, _) = locked(&state.join("mappings"), || {
+            std::fs::rename(&state, &aside).unwrap();
+            if link {
+                symlink(&stand_in, &state).unwrap();
+            } else {
+                std::fs::rename(&stand_in, &state).unwrap();
+            }
+            named = Some(Mappings::read(&state.join("mappings")));
+        });
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            named.unwrap().unwrap(),
+            other,
+            "{row}: the premise: the path names the stand-in's record"
+        );
+        assert_eq!(read, record, "{row}");
+    }
 }
 
 pub(super) fn peer() -> Ipv4Addr {
@@ -437,6 +522,151 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
         }
         port
     });
+}
+
+/// The stages a release of a client's start runs where the start failed
+/// behind the port's attach and ahead of the view: the caller's stop, the
+/// port's stop, the undo, the port's close, the caller's detach, the
+/// environment's finish and the arena's release.
+const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
+    ReleaseStage::CallerStop,
+    ReleaseStage::PortStop,
+    ReleaseStage::Undo,
+    ReleaseStage::PortClose,
+    ReleaseStage::CallerDetach,
+    ReleaseStage::EnvironmentFinish,
+    ReleaseStage::ArenaRelease,
+];
+
+/// A client's start of `config` over `mappings` whose body hands the
+/// transport back, under a supervisor that panics on containment.
+fn started<C: CallerStage<TestPlatform>>(
+    config: &DataplaneConfig<'_>,
+    mappings: &Mappings,
+    lock: &OwnerLock,
+    caller: &mut C,
+) -> Ended<(), C::Error> {
+    bring_up(
+        config,
+        mappings,
+        lock,
+        Arc::new(Unexpected),
+        TestPlatform::linux(),
+        &mut EngineBudget::unlimited(),
+        caller,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+    )
+}
+
+/// A start that fails between the port's attach and its start, on the
+/// device: the view's stage refuses a reserve that takes every receive
+/// buffer. The start ends with the view's typed error and a release that
+/// ran to the arena's, with the port's close in it, and the test process
+/// then exits. The port's close runs over queues that were configured and
+/// never set up, which the pinned driver's two queue-release functions read
+/// without a null test: on a native install without the patch that guards
+/// them, this case faults inside the close.
+#[test]
+#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
+    let (mappings, lock) = mappings();
+    let refused = DataplaneConfig {
+        reserve: RECEIVE,
+        ..config(CLIENT_PORT, &[])
+    };
+    let Ended { body, release } = started(&refused, &mappings, lock, &mut ());
+    let error = body.expect_err("the view refuses a reserve of every receive buffer");
+    assert!(
+        matches!(error, StartError::View(PacketPoolError::Reserve)),
+        "{error:?}"
+    );
+    let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
+    assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
+    eprintln!("observe: failed-start view release {:?}", report.stages);
+}
+
+/// A start whose port's attach refuses, on the device: the inventory names
+/// a MAC that is not the device's, so the port's qualification refuses it.
+/// The start ends with the port's typed error and a complete release, and
+/// the test process then exits. The refusal stands ahead of the driver's
+/// configure, so the device holds no configured queue: the case passes with
+/// the driver's null guards and without them.
+#[test]
+#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
+    let (mut mappings, lock) = mappings();
+    let eni = mappings.eni.as_mut().expect("the inventory records an ENI");
+    eni.eni.mac[5] ^= 1;
+    let Ended { body, release } = started(&config(CLIENT_PORT, &[]), &mappings, lock, &mut ());
+    let error = body.expect_err("the port refuses a MAC that is not its own");
+    let identity = DataplaneError::Port(PortError::Identity);
+    assert!(
+        matches!(&error, StartError::PortAttach(refusal) if *refusal == identity),
+        "{error:?}"
+    );
+    let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
+    let stages = [
+        ReleaseStage::CallerStop,
+        ReleaseStage::Undo,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    assert_eq!(report.stages, stages);
+    eprintln!(
+        "observe: failed-start port-attach release {:?}",
+        report.stages
+    );
+}
+
+/// A client's stage whose check unwinds.
+struct Unwinds;
+
+impl CallerStage<TestPlatform> for Unwinds {
+    type Error = std::convert::Infallible;
+
+    fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ArenaRegistration<'_>,
+        _: &BufferArena<TestPlatform>,
+    ) -> Result<(), Self::Error> {
+        panic!("the caller's check unwinds");
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+        Ok(None)
+    }
+
+    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// A start whose caller's check unwinds, on the device: the bring-up runs
+/// no release stage, so the port is dropped unclosed with its queues
+/// configured and never set up, and the test process then exits with its
+/// environment started. The storage environment's exit handler closes every
+/// bound device through the driver's close, which reads each configured
+/// queue's slot. This is the case that reaches the driver's two null guards
+/// at the exit: on a native install without them the process faults there,
+/// behind this case's own pass line, so the run's verdict is the test
+/// binary's exit status.
+#[test]
+#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
+    let (mappings, lock) = mappings();
+    let lock = &*lock;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        started(&config(CLIENT_PORT, &[]), &mappings, lock, &mut Unwinds)
+    }));
+    let panic = unwound.expect_err("the check's panic leaves the call");
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the caller's check unwinds"));
+    eprintln!("observe: failed-start caller-check unwound, no release stage ran");
 }
 
 /// A client upload core in Ready over two registered source slots of `arena`,

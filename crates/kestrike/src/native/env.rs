@@ -12,7 +12,9 @@
 //! whose one operation is drop. The first `initialize` past configuration
 //! checks latches the process, so every later `initialize` that passes
 //! configuration checks returns `AlreadyInitialized`, whatever the earlier
-//! outcome.
+//! outcome. A [`Reservation`] sets the same latch ahead of the
+//! initialization it admits, and clears it again where it is dropped
+//! unspent.
 
 use std::cell::Cell;
 use std::ffi::CString;
@@ -144,14 +146,60 @@ pub(crate) enum Finalizer {
 }
 
 /// The process's initialization latch. Only [`Native`] lends it, so only
-/// [`Environment::initialize`] writes it, once its configuration checks
-/// pass, and it stays set for the life of the process, so after any finish
-/// outcome a later `initialize` with a valid configuration returns
-/// `AlreadyInitialized`.
+/// [`Environment::initialize`] and a [`Reservation`] write it. An
+/// initialization sets it once its configuration checks pass, and it then
+/// stays set for the life of the process, so after any finish outcome a
+/// later `initialize` with a valid configuration returns
+/// `AlreadyInitialized`. A reservation sets it ahead of those checks and
+/// clears it only where no initialization spent the reservation.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-/// `LATCHING` keeps `initialize_with` from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
+/// `LATCHING` keeps a reservation from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
 static LATCHING: Mutex<()> = Mutex::new(());
+
+/// The one start a latch admits, held ahead of its initialization. While
+/// the value lives the latch is set, so no other reservation and no
+/// `initialize` passes it. [`Environment::initialize_reserved`] spends the
+/// value once its configuration checks pass, and the latch then stays set
+/// for the life of the process. Dropped unspent, the value clears the
+/// latch: no native step ran under it, so the process's one environment is
+/// unspent.
+#[derive(Debug)]
+pub(crate) struct Reservation<'l> {
+    latch: &'l AtomicBool,
+}
+
+impl<'l> Reservation<'l> {
+    /// Sets `latch` and returns its reservation; `None` where the latch is already set.
+    fn take(latch: &'l AtomicBool) -> Option<Self> {
+        let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        (!latch.swap(true, Ordering::AcqRel)).then(|| Self { latch })
+    }
+
+    /// Leaves the latch set for the life of the process.
+    fn spend(self) {
+        std::mem::forget(self);
+    }
+
+    /// A reservation of a test's own latch.
+    #[cfg(test)]
+    pub(crate) fn of(latch: &'l AtomicBool) -> Option<Self> {
+        Self::take(latch)
+    }
+
+    /// Spends the reservation as an initialization past its configuration
+    /// checks does, for a test's scripted environment stage.
+    #[cfg(test)]
+    pub(crate) fn spent(self) {
+        self.spend();
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.latch.store(false, Ordering::Release);
+    }
+}
 
 #[cfg(test)]
 fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
@@ -171,8 +219,9 @@ fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
 /// fills the options' defaults itself through `spdk_env_opts_init`, which
 /// writes only the structure it receives.
 trait EnvSteps {
-    /// The latch these steps initialize under. The coordinator sets it
-    /// before the first step, and a latch already set refuses the attempt.
+    /// The latch these steps initialize under. The coordinator reserves it
+    /// before the first step, unless the caller hands it a reservation, and
+    /// a latch already set refuses the attempt.
     fn latch(&self) -> &AtomicBool;
     /// Runs the pre-init hooks in order and returns the first failure.
     fn pre_init(&mut self) -> Result<(), i32>;
@@ -182,8 +231,8 @@ trait EnvSteps {
     /// # Safety
     ///
     /// Every string and array `opts` points to is valid and outlives the
-    /// call, and the swap that set [`latch`](Self::latch) admitted this
-    /// init.
+    /// call, and the reservation that set [`latch`](Self::latch) admitted
+    /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
@@ -434,6 +483,14 @@ pub struct Environment {
 }
 
 impl Environment {
+    /// Reserves the process's one start ahead of its initialization:
+    /// `None` where the process's latch is set, by an earlier
+    /// initialization or by a reservation that lives.
+    pub(crate) fn reserve() -> Option<Reservation<'static>> {
+        Reservation::take(&INITIALIZED)
+    }
+
+    #[cfg(test)]
     pub(crate) fn latched() -> bool {
         INITIALIZED.load(Ordering::Acquire)
     }
@@ -455,20 +512,38 @@ impl Environment {
     /// - `Core` returns after the timers and then the environment are
     ///   finalized.
     pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> {
-        Self::initialize_with(config, &mut Native)
+        Self::initialize_with(config, &mut Native, None)
+    }
+
+    /// [`initialize`](Self::initialize) under `reservation`, which the
+    /// caller took from [`reserve`](Self::reserve) ahead of what it
+    /// acquired before this call.
+    ///
+    /// # Errors
+    ///
+    /// As for [`initialize`](Self::initialize), without
+    /// `AlreadyInitialized`: the reservation admits this call. `Config`
+    /// drops the reservation unspent, which clears the latch.
+    pub(crate) fn initialize_reserved(
+        config: &EnvConfig<'_>,
+        reservation: Reservation<'static>,
+    ) -> Result<Self, EnvError> {
+        Self::initialize_with(config, &mut Native, Some(reservation))
     }
 
     /// [`initialize`](Self::initialize) with the native steps supplied,
     /// including the latch they lend. It validates `config` first, so a
     /// refused configuration leaves `steps.latch()` clear and calls no step.
-    /// It then sets that latch, and a latch already set refuses with
-    /// `AlreadyInitialized` before any step.
+    /// It then spends `reserved`, the caller's reservation of that latch,
+    /// or reserves the latch itself where the caller holds none, and a
+    /// latch already set refuses with `AlreadyInitialized` before any step.
     /// The steps run in order: pre-init, environment init, timer init, core
     /// identity. A timer failure finalizes the environment, and a wrong
     /// core finalizes the timers and then the environment.
     fn initialize_with(
         config: &EnvConfig<'_>,
         steps: &mut impl EnvSteps,
+        reserved: Option<Reservation<'_>>,
     ) -> Result<Self, EnvError> {
         let dir = config
             .hugepage_dir
@@ -480,12 +555,17 @@ impl Environment {
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
-        {
-            let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
-            if steps.latch().swap(true, Ordering::AcqRel) {
-                return Err(EnvError::AlreadyInitialized);
+        let reservation = match reserved {
+            Some(reservation) => {
+                debug_assert!(
+                    std::ptr::eq(reservation.latch, steps.latch()),
+                    "the reservation is of the steps' latch"
+                );
+                reservation
             }
-        }
+            None => Reservation::take(steps.latch()).ok_or(EnvError::AlreadyInitialized)?,
+        };
+        reservation.spend();
         steps.pre_init().map_err(EnvError::PreInit)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
             .allowed
@@ -517,8 +597,8 @@ impl Environment {
             allowed.as_mut_ptr()
         };
         // SAFETY: `dir`, `core_mask`, `allowed` and the two constants
-        // `opts` points to live to the end of this function, and the swap
-        // above set the steps' latch.
+        // `opts` points to live to the end of this function, and the
+        // reservation spent above set the steps' latch.
         let (rc, probe_log) = unsafe { steps.init(&opts) };
         if rc != 0 {
             return Err(EnvError::Init(rc));

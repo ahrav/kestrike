@@ -7,11 +7,13 @@
 //! registration count, the port's stop and close, and the arena's release.
 
 use std::cell::{Cell, RefCell};
+use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
@@ -19,31 +21,33 @@ use super::bringup::{
     Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, Unproven};
-use super::dataplane::{DataplaneError, StartupReport, allowed_devices, stations, stop_port};
-use super::dataplane_tests::mappings;
+use super::dataplane::{
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current, stations, stop_port,
+};
+use super::dataplane_tests::{host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
-use super::env::{EnvConfig, EnvError, Environment, Unfinished};
+use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
-use super::pci::Function;
+use super::pci::{BUS_MASTER, Function};
 use super::pci_tests::Dir;
 use super::recovery::RecoveryWatch;
 use super::registration::{
-    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
-    Unregistered,
+    ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
+    Retained, Unregistered,
 };
-use super::registration_tests::{Call, Fake, Recorder, register};
+use super::registration_tests::{Call, Fake, Recorder, new_arena, register};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::Mappings;
-use crate::net::{PacketPool, PacketPoolError};
+use crate::bind::{Host, Mappings};
+use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
-    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, HugepageSize,
-    InitError, NodeMask, OsCode, PoolKind, PoolSpec, Region, ReleaseBlocked, Released,
-    RetainedMapping, ValidatedBufferConfig,
+    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded,
+    HugepageSize, InitError, InitPhase, NodeMask, OsCode, PoolKind, PoolSpec, Region,
+    ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
 };
 
 /// The acquisition order.
@@ -128,18 +132,24 @@ pub(super) enum Plant {
     /// The burst's hand-back stops the port, as a burst that settles a
     /// quarantined chain does.
     SettledBack,
+    /// The caller's stop returns `None` and retains any held lease.
+    NoProof,
+    /// The caller's stop refuses, and the driver's stop fails where the
+    /// port, dropped unstopped behind that refusal, stops itself.
+    UnprovenDrop,
+    /// The script builds the header pool over the caller's device id.
+    ForeignPool,
+    /// The caller's stop returns a proof from another registration's device lease.
+    ForeignProof,
+    /// The port's stop stage returns a proof from another registration's device lease.
+    ForeignStop,
 }
 
 /// The calling thread's core under the script.
 const CORE: u32 = 5;
 
-/// The mapping [`Plant::KeptMapping`] reports kept.
-const KEPT: RetainedMapping = RetainedMapping {
-    region: Region::Buffers,
-    base: 1 << 21,
-    len: 1 << 21,
-    code: OsCode(libc::EBUSY),
-};
+/// The code the planted unmap refusals return.
+const KEPT: OsCode = OsCode(libc::EBUSY);
 
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
@@ -150,6 +160,10 @@ pub(super) struct Script {
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
+    /// The device the caller's stage leased.
+    caller: Cell<Option<DeviceId>>,
+    /// This host's station and the peers', as the last wire stage got them.
+    addressed: RefCell<Option<(Station, Vec<Station>)>>,
 }
 
 impl Script {
@@ -179,8 +193,14 @@ impl Script {
 /// The scripted stages of one process.
 pub(super) struct Scripted {
     script: Rc<Script>,
-    /// Set by the first environment stage, as the process's latch is.
-    latched: bool,
+    /// The process's latch: a start reserves it ahead of its arena, and the
+    /// environment stage spends the reservation, as the process's own does.
+    latch: &'static AtomicBool,
+    /// The scratch host the inventory is checked against, and its root.
+    host: (Host, PathBuf),
+    /// Runs once inside the next arena stage, ahead of its mapping: what
+    /// another thread of the process does while this start is under way.
+    inside_arena: Option<Box<dyn FnOnce()>>,
     fake: Fake,
     pci: Dir,
     /// The receive pool's mock, made at the view stage, the last ahead of it that gets the arena.
@@ -208,6 +228,12 @@ impl Scripted {
     }
 }
 
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.host.1);
+    }
+}
+
 fn refused(step: RegistrationStep) -> RegistrationError {
     RegistrationError {
         step,
@@ -215,6 +241,16 @@ fn refused(step: RegistrationStep) -> RegistrationError {
         page: None,
         retained: false,
     }
+}
+
+/// `foreign_proof` leaks the second registration, its arena, and its environment to keep them alive after returning its device lease's stop proof.
+fn foreign_proof() -> DeviceStopped {
+    let env = Box::leak(Box::new(Environment::detached()));
+    let arena = Box::leak(Box::new(new_arena()));
+    let mut other = register(env, arena, &Fake::iommu(), config().dma).unwrap();
+    let proof = other.device_attached().stopped();
+    std::mem::forget(other);
+    proof
 }
 
 /// A pool over `mock` that serves `lease`'s device, its kind claimed as a native pool's constructor claims it.
@@ -229,9 +265,37 @@ fn pool(mock: &MockPool, lease: &DeviceLease) -> PacketMempool<'static> {
     PacketMempool::mocked(mock.mp, state, lease.device())
 }
 
+/// The pair gives the refused dequeue count and the outstanding object count for the pool refused at `stage`, in that order.
+fn refusal(stage: ReleaseStage) -> (u64, u32) {
+    match stage {
+        ReleaseStage::ReceivePool => (1, 2),
+        ReleaseStage::HeaderPool => (2, 1),
+        _ => (3, 4),
+    }
+}
+
+fn occupy(state: &OpsState, refused: u64, out: u32) {
+    let mut slots = vec![MaybeUninit::uninit(); state.count() as usize + 1];
+    for _ in 0..refused {
+        assert!(!state.take(&mut slots), "a dequeue above the count");
+    }
+    if state.role() == Role::Header {
+        for _ in 0..out {
+            std::mem::forget(state.pool().acquire().expect("a free header buffer"));
+        }
+    } else {
+        assert!(state.take(&mut slots[..out as usize]), "free objects");
+    }
+    assert_eq!(state.outstanding(), out);
+}
+
 impl Stages<TestPlatform> for Scripted {
-    fn latched(&self) -> bool {
-        self.latched
+    fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        current(&self.host.0, mappings)
+    }
+
+    fn reserve(&mut self) -> Option<Reservation<'static>> {
+        Reservation::of(self.latch)
     }
 
     fn core(&mut self) -> Option<u32> {
@@ -244,18 +308,32 @@ impl Stages<TestPlatform> for Scripted {
         platform: TestPlatform,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<TestPlatform>, ArenaFailure> {
+        if let Some(overlap) = self.inside_arena.take() {
+            overlap();
+        }
         if self.script.up(Stage::Arena) {
-            let kept = self.script.plants(Plant::KeptMapping);
-            return Err(ArenaFailure {
-                error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
-                retained: kept.then_some(KEPT),
-            });
+            if !self.script.plants(Plant::KeptMapping) {
+                return Err(ArenaFailure {
+                    error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
+                    retained: None,
+                });
+            }
+            // The map succeeds, the first population fails, and the rollback's unmap is refused.
+            for (op, code) in [(Op::Populate, OsCode(libc::EIO)), (Op::Unmap, KEPT)] {
+                platform.fail_at(Fail {
+                    op,
+                    ordinal: 1,
+                    code,
+                    region: None,
+                });
+            }
+            return BufferArena::initialize(config, platform, budget);
         }
         if self.script.plants(Plant::Unmappable) {
             platform.fail_at(Fail {
                 op: Op::Unmap,
                 ordinal: 1,
-                code: KEPT.code,
+                code: KEPT,
                 region: None,
             });
         }
@@ -264,12 +342,16 @@ impl Stages<TestPlatform> for Scripted {
         Ok(arena)
     }
 
-    fn environment(&mut self, config: &EnvConfig<'_>) -> Result<Environment, EnvError> {
+    fn environment(
+        &mut self,
+        config: &EnvConfig<'_>,
+        reservation: Reservation<'static>,
+    ) -> Result<Environment, EnvError> {
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
         assert_eq!(config.allowed, allowed_devices(&mappings(false)));
         // The process latches at its first initialization past the configuration checks, whatever its outcome.
-        self.latched = true;
+        reservation.spent();
         if self.script.up(Stage::Environment) {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
@@ -307,9 +389,12 @@ impl Stages<TestPlatform> for Scripted {
             return Err(DataplaneError::NoEni);
         }
         assert_eq!(receive, config().receive, "the receive ring's bound");
-        let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop));
+        let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
+            || self.script.plants(Plant::UnprovenDrop);
         let function = Function::open(&self.pci.0).unwrap();
-        let port = EnaPort::detached(function, None, registration.id(), false, supervisor);
+        // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
+        let receive = Some(std::ptr::NonNull::dangling());
+        let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
@@ -357,14 +442,22 @@ impl Stages<TestPlatform> for Scripted {
         arena: &'a BufferArena<TestPlatform>,
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
-        _: &mut EngineBudget,
+        budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
         if self.script.up(Stage::HeaderPool) {
             return Err(MempoolError::Native(libc::ENOMEM));
         }
+        budget
+            .charge(POOL_CHARGES[0])
+            .map_err(MempoolError::Budget)?;
         // SAFETY: as for the receive pool's mock: this stage is the header kind's first user, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
+        if self.script.plants(Plant::ForeignPool) {
+            let caller = self.script.caller.get().expect("the caller leased");
+            assert!(mock.state.pool().claim_served());
+            return Ok(PacketMempool::mocked(mock.mp, mock.state, caller));
+        }
         Ok(pool(&mock, device))
     }
 
@@ -374,11 +467,14 @@ impl Stages<TestPlatform> for Scripted {
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
         descriptors: u32,
-        _: &mut EngineBudget,
+        budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
         if self.script.up(Stage::PayloadPool) {
             return Err(MempoolError::Count);
         }
+        budget
+            .charge(POOL_CHARGES[1])
+            .map_err(MempoolError::Budget)?;
         assert_eq!(descriptors, config().descriptors);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
@@ -390,11 +486,14 @@ impl Stages<TestPlatform> for Scripted {
         _: &'a PacketPool<'a>,
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
-        _: &mut EngineBudget,
+        budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
         if self.script.up(Stage::ReceivePool) {
             return Err(MempoolError::Kind);
         }
+        budget
+            .charge(POOL_CHARGES[2])
+            .map_err(MempoolError::Budget)?;
         let mock = self.receive.take().expect("the view stage made the mock");
         self.late = self.script.plants(Plant::LatePool).then_some(mock.state);
         Ok(pool(&mock, device))
@@ -446,6 +545,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::Wire) {
             return Err(WireError::Ports);
         }
+        *self.script.addressed.borrow_mut() = Some((local, peers.to_vec()));
         Wire::new(local, peers, budget)
     }
 
@@ -489,6 +589,9 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::NoRepeat) {
             return Err(Unproven);
         }
+        if self.script.plants(Plant::ForeignStop) {
+            return Ok(foreign_proof());
+        }
         stop_port(port)
     }
 
@@ -511,8 +614,11 @@ impl Stages<TestPlatform> for Scripted {
             // The release is recorded behind the arena's.
             return Ok(stopped);
         }
-        if self.script.down(stage) || stopped.device() != pool.device() || state.outstanding() != 0
-        {
+        if self.script.down(stage) {
+            let (refused, out) = refusal(stage);
+            occupy(state, refused, out);
+        }
+        if stopped.device() != pool.device() || state.outstanding() != 0 {
             return Err((pool, stopped));
         }
         let kept = stage == ReleaseStage::HeaderPool && self.script.plants(Plant::KeptPool);
@@ -616,7 +722,9 @@ impl CallerStage<TestPlatform> for Caller {
         if self.script.up(Stage::CallerAttach) {
             return Err(Refused);
         }
-        self.lease = Some(registration.device_attached());
+        let lease = registration.device_attached();
+        self.script.caller.set(Some(lease.device()));
+        self.lease = Some(lease);
         Ok(())
     }
 
@@ -633,8 +741,14 @@ impl CallerStage<TestPlatform> for Caller {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, Refused> {
-        if self.script.down(ReleaseStage::CallerStop) {
+        if self.script.down(ReleaseStage::CallerStop) || self.script.plants(Plant::UnprovenDrop) {
             return Err(Refused);
+        }
+        if self.script.plants(Plant::NoProof) {
+            return Ok(None);
+        }
+        if self.script.plants(Plant::ForeignProof) {
+            return Ok(Some(foreign_proof()));
         }
         Ok(self.lease.take().map(DeviceLease::stopped))
     }
@@ -698,25 +812,43 @@ pub(super) fn config() -> DataplaneConfig<'static> {
 /// What the scripted body charges the budget it is lent.
 const BODY_CHARGE: usize = 7;
 
+/// `POOL_CHARGES` lists byte charges in header, payload, and receive pool order.
+const POOL_CHARGES: [usize; 3] = [3, 5, 11];
+
 /// One process's scripted stages, its caller's stage and its supervisor.
 pub(super) struct Process {
     pub(super) script: Rc<Script>,
     pub(super) stages: Scripted,
     caller: Caller,
     pub(super) supervisor: Arc<Recorder>,
+    /// The inventory each start is given.
+    inventory: Mappings,
     /// The platform log of the last start's arena.
     memory: Option<Log>,
     /// What the last start's budget holds: the stages' charges and the body's.
     charged: usize,
+    limit: usize,
 }
 
 impl Process {
     pub(super) fn new() -> Self {
+        Self::under(Box::leak(Box::new(AtomicBool::new(false))))
+    }
+
+    /// Another thread's start in `self`'s process: its own stages and
+    /// script under the same latch.
+    fn beside(&self) -> Self {
+        Self::under(self.stages.latch)
+    }
+
+    fn under(latch: &'static AtomicBool) -> Self {
         let script = Rc::new(Script::default());
         Self {
             stages: Scripted {
                 script: Rc::clone(&script),
-                latched: false,
+                latch,
+                host: host(),
+                inside_arena: None,
                 fake: Fake::iommu(),
                 pci: Dir::new(0x0406, None),
                 receive: None,
@@ -729,9 +861,11 @@ impl Process {
                 lease: None,
             },
             supervisor: Arc::new(Recorder::new()),
+            inventory: mappings(false),
             script,
             memory: None,
             charged: 0,
+            limit: usize::MAX,
         }
     }
 
@@ -739,6 +873,11 @@ impl Process {
     fn unmaps(&self) -> usize {
         let log = self.memory.as_ref().expect("a start ran");
         log.calls(Op::Unmap).len()
+    }
+
+    /// Whether the process's one environment is reserved or spent.
+    fn latched(&self) -> bool {
+        self.stages.latch.load(Ordering::Acquire)
     }
 
     /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order.
@@ -759,11 +898,11 @@ impl Process {
         self.stages.armed = 0;
         let platform = TestPlatform::heap(4096);
         self.memory = Some(platform.log());
-        let mut budget = EngineBudget::unlimited();
+        let mut budget = EngineBudget::new(self.limit);
         let ended = run(
             &mut self.stages,
             config,
-            &mappings(false),
+            &self.inventory,
             self.supervisor.clone(),
             platform,
             &mut budget,
@@ -935,7 +1074,8 @@ fn stop_in_order(plant: Option<Plant>) {
     assert_eq!(process.unmaps(), 1);
     let armed = process.stages.armed;
     assert_eq!(armed, 1, "one teardown watchdog covers the release");
-    assert!(staged > 0, "the stages charged the budget the body got");
+    let total: usize = charges(PEERS.len()).iter().sum();
+    assert_eq!(staged, total, "the stages charged the body's budget");
     assert_eq!(process.charged, staged + BODY_CHARGE);
     assert_eq!(process.supervisor.requests(), 0);
 }
@@ -982,7 +1122,7 @@ fn negative_control_a_pool_recorded_behind_the_arena_fails_the_stop_s_order() {
 /// configuration checks is refused with its own error and calls no stage,
 /// whether the first start served or failed at that stage; a start refused
 /// at the arena leaves the environment unspent, so a later start runs. The
-/// latch here is the script's, set where the process's is.
+/// latch here is the script's, reserved and spent where the process's is.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1010,6 +1150,100 @@ fn a_second_start_is_refused_and_reaches_no_stage() {
     released(later.release);
 }
 
+/// A start that begins while another start of the process is inside its
+/// arena stage, ahead of the environment's, is refused as a second start:
+/// it calls no stage and maps nothing, whether the start it overlaps then
+/// serves or fails at its arena. A start that fails at its arena gives the
+/// process's one environment back, so a start behind it runs.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_overlaps_another_is_refused_and_reaches_no_stage() {
+    for fail in [None, Some(Stage::Arena)] {
+        let mut first = Process::new();
+        let mut second = first.beside();
+        let overlapped = Rc::new(RefCell::new(None));
+        let seen = Rc::clone(&overlapped);
+        first.stages.inside_arena = Some(Box::new(move || {
+            let (ended, log) = second.served(None, None);
+            let memory = second.memory.as_ref().expect("the start ran").all();
+            *seen.borrow_mut() = Some((ended.body.err(), ended.release, log, memory.len()));
+        }));
+        let (ended, _) = first.served(fail, None);
+        let (body, release, log, platform_calls) = overlapped
+            .take()
+            .expect("the second start ran inside the first's arena stage");
+        assert_eq!(body, Some(StartError::Second), "{fail:?}");
+        assert_eq!(release, Ok(super::ReleaseReport::default()));
+        assert_eq!(log, [], "{fail:?}: an overlapping start calls no stage");
+        assert_eq!(
+            platform_calls, 0,
+            "{fail:?}: an overlapping start maps nothing"
+        );
+        assert_eq!(ended.body.is_ok(), fail.is_none(), "{fail:?}");
+        released(ended.release);
+        let (later, _) = first.beside().served(None, None);
+        match fail {
+            None => assert_eq!(later.body, Err(StartError::Second)),
+            Some(_) => {
+                later
+                    .body
+                    .expect("a start refused at its arena gives the environment back");
+                released(later.release);
+            }
+        }
+    }
+}
+
+/// An inventory of another instance or another boot, and a host whose
+/// identity is unreadable, each refuse the start ahead of everything: no
+/// stage is called, so no environment probes a device the inventory names,
+/// nothing is mapped, the release has nothing to run, and the process's one
+/// environment is not reserved, so a start with this boot's inventory runs
+/// behind the refusal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
+    let mut other = mappings(false);
+    other.instance = "i-0fffffffffffffff0".into();
+    let mut earlier = mappings(false);
+    earlier.boot = "earlier".into();
+    for (inventory, check) in [(other, "instance"), (earlier, "boot")] {
+        let mut process = Process::new();
+        process.inventory = inventory;
+        let (ended, log) = process.served(None, None);
+        let stale = StartError::Inventory(DataplaneError::Inventory(check));
+        assert_eq!(stale.stage(), None);
+        assert_eq!(ended.body, Err(stale), "{check}");
+        assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+        assert_eq!(
+            log,
+            [],
+            "{check}: no acquisition, no probe and no release ran"
+        );
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{check}: nothing was mapped");
+        assert!(!process.latched(), "{check}: the start reserved nothing");
+        process.inventory = mappings(false);
+        let (current, _) = process.served(None, None);
+        current.body.expect("this boot's inventory starts");
+        released(current.release);
+    }
+    let mut process = Process::new();
+    std::fs::remove_dir_all(&process.stages.host.1).unwrap();
+    let (ended, log) = process.served(None, None);
+    let unread = StartError::Inventory(DataplaneError::Inventory("host"));
+    assert_eq!(ended.body, Err(unread));
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+    assert_eq!(log, []);
+    assert!(!process.latched(), "the start reserved nothing");
+}
+
 /// A start that cannot begin calls no stage: an unreadable core and an
 /// invalid arena configuration each return their error with nothing
 /// acquired and the environment unspent.
@@ -1031,7 +1265,7 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
     assert_eq!(ended.body, Err(unconfigured));
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
-    assert!(!process.stages.latched);
+    assert!(!process.latched());
 }
 
 /// Each refused release stage ends the release there with the stage, its
@@ -1044,6 +1278,8 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
 /// each asked the supervisor once; the watchdog's expiry holds ahead of the
 /// undo, of the port's close, of the caller's detach and of the
 /// environment's finish alike.
+/// Each refused pool reports its refused dequeue count and outstanding
+/// object count.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1058,7 +1294,13 @@ fn each_refused_release_stage_ends_the_release_there() {
             retained: true,
         })
     };
-    let pool = Cause::Pool(super::OpsReport::default());
+    let pool = |refused, outstanding| Cause::Pool {
+        report: super::OpsReport {
+            refused,
+            ..Default::default()
+        },
+        outstanding,
+    };
     let blocked = Cause::ReleaseBlocked {
         held: PoolKind::ALL.map(|kind| (kind, 0)),
         served: PoolKind::ALL.map(|kind| (kind, kind == PoolKind::PacketHeader)),
@@ -1073,6 +1315,12 @@ fn each_refused_release_stage_ends_the_release_there() {
             0,
         ),
         (
+            Plant::ForeignProof,
+            ReleaseStage::CallerStop,
+            Cause::Registration(refused(RegistrationStep::DeviceStop)),
+            0,
+        ),
+        (
             Plant::Refuse(ReleaseStage::PortStop),
             ReleaseStage::PortStop,
             Cause::Unproven,
@@ -1081,19 +1329,19 @@ fn each_refused_release_stage_ends_the_release_there() {
         (
             Plant::Refuse(ReleaseStage::ReceivePool),
             ReleaseStage::ReceivePool,
-            pool,
+            pool(1, 2),
             0,
         ),
         (
             Plant::Refuse(ReleaseStage::HeaderPool),
             ReleaseStage::HeaderPool,
-            pool,
+            pool(2, 1),
             0,
         ),
         (
             Plant::Refuse(ReleaseStage::PayloadPool),
             ReleaseStage::PayloadPool,
-            pool,
+            pool(3, 4),
             0,
         ),
         (
@@ -1151,6 +1399,12 @@ fn each_refused_release_stage_ends_the_release_there() {
             1,
         ),
         (Plant::KeptPool, ReleaseStage::ArenaRelease, blocked, 0),
+        (
+            Plant::UnprovenDrop,
+            ReleaseStage::CallerStop,
+            Cause::Caller(Refused),
+            1,
+        ),
     ];
     for (plant, stage, cause, contained) in rows {
         let mut process = Process::new();
@@ -1180,6 +1434,11 @@ fn each_refused_release_stage_ends_the_release_there() {
         let watched = u32::from(Some(at) >= undo);
         assert_eq!(process.stages.armed, watched, "{plant:?}: one watchdog");
         assert_eq!(process.supervisor.requests(), contained, "{plant:?}");
+        assert_eq!(
+            process.stages.pci.command() & BUS_MASTER,
+            0,
+            "{plant:?}: a port the release did not stop stops as its drop stops it"
+        );
     }
 }
 
@@ -1269,6 +1528,37 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     assert_eq!(downs(&log), [stop, port]);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
+
+    // The device mismatch blocks the header pool's release even with zero outstanding objects.
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, Some(Plant::ForeignPool));
+    assert_eq!(ended.body, Err(StartError::Burst(BurstError::Port)));
+    let (receive, header) = (ReleaseStage::ReceivePool, ReleaseStage::HeaderPool);
+    let foreign = Cause::Pool {
+        report: super::OpsReport::default(),
+        outstanding: 0,
+    };
+    let ran = [stop, port, receive];
+    assert_eq!(ended.release, Err(held(header, foreign, &ran)));
+    assert_eq!(downs(&log), [stop, port, receive, header]);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    // Failure at `Stage::Map` precedes pool acquisition, so the foreign port proof reaches the registration. The registration rejects the proof before teardown arms the watchdog or runs undo.
+    let mut process = Process::new();
+    let (ended, log) = process.served(Some(Stage::Map), Some(Plant::ForeignStop));
+    assert_eq!(ended.body, Err(planted(Stage::Map)));
+    let foreign = Cause::Registration(RegistrationError {
+        step: RegistrationStep::DeviceStop,
+        code: None,
+        page: None,
+        retained: false,
+    });
+    assert_eq!(ended.release, Err(held(undo, foreign, &[stop, port])));
+    assert_eq!(downs(&log), [stop, port]);
+    assert_eq!(process.stages.armed, 0, "no teardown watchdog");
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// A mapping the kernel keeps holds the release at the arena, whose stage
@@ -1281,40 +1571,59 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
 #[test]
 fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
     let arena = ReleaseStage::ArenaRelease;
+    let kept = |process: &Process| {
+        let memory = process.memory.as_ref().expect("a start ran");
+        let &[(base, len)] = memory.mapped().as_slice() else {
+            panic!("the start maps one range");
+        };
+        assert_eq!(memory.ranges(Op::Unmap), [(base, len)]);
+        RetainedMapping {
+            region: Region::Buffers,
+            base,
+            len,
+            code: KEPT,
+        }
+    };
     let mut process = Process::new();
     let (ended, log) = process.served(None, Some(Plant::Unmappable));
     ended.body.expect("the start reached its body");
-    let held = ended.release.expect_err("the kernel kept the mapping");
-    let kept = matches!(held.cause, Cause::Mapping(mapping) if mapping.code == KEPT.code);
-    assert!(kept, "{held:?}");
     let down = DOWN.map(|(stage, _)| stage);
-    assert_eq!((held.stage, &held.ran[..]), (arena, &down[..11]));
+    let held = Held {
+        stage: arena,
+        cause: Cause::Mapping(kept(&process)),
+        ran: down[..11].to_vec(),
+    };
+    assert_eq!(ended.release, Err(held));
     assert_eq!(downs(&log), down);
-    assert_eq!(process.unmaps(), 1, "the one unmap call was refused");
     assert_eq!(process.supervisor.requests(), 0);
 
     let mut process = Process::new();
     let (ended, log) = process.served(Some(Stage::Arena), Some(Plant::KeptMapping));
+    let kept = kept(&process);
     let failure = ArenaFailure {
-        error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
-        retained: Some(KEPT),
+        error: InitError::Os {
+            phase: InitPhase::Populate,
+            region: Region::Buffers,
+            code: OsCode(libc::EIO),
+        },
+        retained: Some(kept),
     };
     assert_eq!(ended.body, Err(StartError::Arena(failure)));
     let held = Held {
         stage: arena,
-        cause: Cause::Mapping(KEPT),
+        cause: Cause::Mapping(kept),
         ran: Vec::new(),
     };
     assert_eq!(ended.release, Err(held));
     assert_eq!(log, [Step::Up(Stage::Arena)]);
-    assert!(!process.stages.latched, "the environment stays unspent");
+    assert!(!process.latched(), "the environment stays unspent");
     assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// A body that unwinds runs no release stage: the caller's stage gets
 /// neither its stop nor its detach and the arena makes no unmap call. The
-/// scripted port was never started, so its drop runs no stop and nothing
-/// asks for containment.
+/// port stops as its drop stops it, which the function's cleared bus
+/// mastering shows, and its proven stop asks for no containment.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1340,6 +1649,11 @@ fn a_body_that_unwinds_runs_no_release_stage() {
     assert_eq!(downs(&log), []);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
+    assert_eq!(
+        process.stages.pci.command() & BUS_MASTER,
+        0,
+        "the dropped port cleared bus mastering"
+    );
 }
 
 /// The port's stop is callable apart from the release: a body that takes
@@ -1389,6 +1703,16 @@ fn a_port_the_body_stopped_releases_from_its_own_proof() {
     let called: Vec<_> = down.iter().copied().filter(unstopped).collect();
     assert_eq!(downs(&log), called, "the stopped port is not stopped again");
     assert_eq!(process.supervisor.requests(), 0);
+
+    // A port handed back running is stopped by the release, at its stage.
+    let mut process = Process::new();
+    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+        (Returned::Port(dataplane.transport.into_port()), ())
+    });
+    ended.body.expect("the start reached its body");
+    assert_eq!(released(ended.release), down, "no burst gave the port back");
+    assert_eq!(downs(&log), down, "the release stops the running port");
+    assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// The stop proof of a port the body hands back stays the port's: a body
@@ -1418,6 +1742,58 @@ fn a_body_that_takes_the_port_s_proof_holds_the_release_at_the_port_s_stop() {
     assert_eq!(downs(&log), called);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A caller's stage that keeps its lease holds the release at `CallerStop`
+/// whether `PortAttach` succeeds or fails: the cause counts the one lease,
+/// the caller's stop is the last stage called, the teardown watchdog stays
+/// unarmed and the arena stays mapped. The client's `()` stage completes
+/// its release behind a failed `PortAttach`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop() {
+    let stop = ReleaseStage::CallerStop;
+    let back = [ReleaseStage::PortBack];
+    for (fail, ran) in [(None, &back[..]), (Some(Stage::PortAttach), &[])] {
+        let mut process = Process::new();
+        let (ended, log) = process.served(fail, Some(Plant::NoProof));
+        assert_eq!(ended.body.err(), fail.map(planted), "{fail:?}");
+        let held = Held {
+            stage: stop,
+            cause: Cause::CallerUnstopped(1),
+            ran: ran.to_vec(),
+        };
+        assert_eq!(ended.release, Err(held), "{fail:?}");
+        let called: Vec<_> = ran.iter().copied().chain([stop]).collect();
+        assert_eq!(
+            downs(&log),
+            called,
+            "{fail:?}: no stage behind the caller's stop is called"
+        );
+        assert_eq!(process.stages.armed, 0, "{fail:?}: no teardown watchdog");
+        assert_eq!(process.unmaps(), 0, "{fail:?}");
+        assert_eq!(process.supervisor.requests(), 0, "{fail:?}");
+    }
+
+    let mut process = Process::new();
+    process.script.fail.set(Some(Stage::PortAttach));
+    let ended = run(
+        &mut process.stages,
+        &config(),
+        &mappings(false),
+        process.supervisor.clone(),
+        TestPlatform::heap(4096),
+        &mut EngineBudget::unlimited(),
+        &mut (),
+        |dataplane, ()| (Returned::Transport(dataplane.transport), ()),
+    );
+    let unattached = StartError::PortAttach(DataplaneError::NoEni);
+    assert_eq!(ended.body, Err(unattached));
+    let report = ended.release.expect("a client's release ran to its end");
+    assert_eq!(report.stages, release_of(&UP[..4]));
 }
 
 /// A client passes no caller's stage, and a start may name no peer: the
@@ -1450,6 +1826,53 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
     let own = |stage: &Stage| !matches!(stage, Stage::CallerAttach | Stage::CallerCheck);
     let log = process.script.log.take();
     assert_eq!(ups(&log), UP.into_iter().filter(own).collect::<Vec<_>>());
+    let (_, peers) = process.script.addressed.take().expect("the wire stage ran");
+    assert_eq!(peers, [], "no configured peer, no peer of the wire");
+}
+
+/// The wire gets this host's station at the configuration's base port and
+/// each peer's station in the configuration's order, which is the order of
+/// their `PeerId`s: a base port other than the fixture's, and two peers in
+/// an order that sorting by address, by port or by next-hop MAC would
+/// change.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_wire_gets_the_configured_base_port_and_the_peers_in_their_order() {
+    let far = (Ipv4Addr::new(10, 0, 2, 9), 9400, [0x0a, 0, 0, 0, 1, 9]);
+    let near = (PEERS[0].0, PEERS[0].1, [0x0a, 0, 0, 0, 1, 1]);
+    let mut process = Process::new();
+    let eni = process.inventory.eni.as_mut().expect("the fixture's ENI");
+    eni.next_hops.push((far.0, far.2));
+    let (ip, mac) = (eni.eni.ipv4, eni.eni.mac);
+    let peers = [(far.0, far.1), (near.0, near.1)];
+    let ordered = DataplaneConfig {
+        port: 7411,
+        peers: &peers,
+        ..config()
+    };
+    let (ended, _) = process.start(None, None, &ordered, |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    ended.body.expect("the start reached its body");
+    released(ended.release);
+    let station = |ip: Ipv4Addr, port, mac, ports| Station {
+        mac,
+        ip: ip.octets(),
+        port,
+        ports,
+    };
+    let addressed = process.script.addressed.take();
+    let expected = (
+        station(ip, 7411, mac, SOURCE_PORTS),
+        vec![
+            station(far.0, far.1, far.2, SOURCE_PORTS),
+            station(near.0, near.1, near.2, SOURCE_PORTS),
+        ],
+    );
+    assert_eq!(addressed, Some(expected));
 }
 
 /// A peer with no recorded next hop fails the start at the stations stage,
@@ -1476,4 +1899,198 @@ fn a_peer_without_a_next_hop_fails_the_start_at_its_stations() {
     );
     assert_eq!(ups(&log).last(), Some(&Stage::Stations));
     assert_eq!(released(ended.release), release_of(&UP[..13]));
+}
+
+/// The longest the native binding's case waits for the child that runs its body.
+const CHILD: Duration = Duration::from_secs(120);
+
+/// The process's own binding through the public entry, in a child process,
+/// since a spent latch lasts for the life of its process. An inventory that
+/// is not this host's is refused ahead of everything and reserves nothing.
+/// A start that an invalid arena configuration refuses gives the process's
+/// latch back. Once an environment's attempt spent the latch, a start over
+/// this host's own inventory is refused as a second start. No start here
+/// calls the platform, charges the budget or runs its body. Where the
+/// host's identity is unreadable, the inventory's check refuses every start,
+/// and the case ends behind its first part.
+#[test]
+fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired() {
+    let id = concat!(
+        "native::bringup_tests::",
+        "the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired",
+    );
+    crate::exact_child::run(id, CHILD, || {
+        let state = crate::scratch::own_dir(&std::env::temp_dir(), "bringup-native", 0o700);
+        let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
+        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+            let platform = TestPlatform::heap(4096);
+            let log = platform.log();
+            let mut budget = EngineBudget::unlimited();
+            let mut ran = false;
+            let ended = super::bring_up(
+                config,
+                inventory,
+                &lock,
+                Arc::new(Recorder::new()),
+                platform,
+                &mut budget,
+                &mut (),
+                |dataplane, ()| {
+                    ran = true;
+                    (Returned::Transport(dataplane.transport), ())
+                },
+            );
+            assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+            assert!(log.all().is_empty(), "the start called the platform");
+            assert_eq!(budget.used(), 0, "the start charged the budget");
+            assert!(!ran, "the body ran");
+            ended.body.err()
+        };
+        let stale = start(&config(), &mappings(false));
+        assert!(
+            matches!(
+                stale,
+                Some(StartError::Inventory(DataplaneError::Inventory(
+                    "host" | "instance" | "boot"
+                )))
+            ),
+            "the fixture's inventory is no running host's: {stale:?}"
+        );
+        assert!(
+            !Environment::latched(),
+            "a stale inventory reserves nothing"
+        );
+        if let Some((instance, boot)) = Host::system().instance_and_boot() {
+            let current = Mappings {
+                instance,
+                boot,
+                ..mappings(false)
+            };
+            let mut invalid = config();
+            invalid.arena.pools = &[];
+            assert_eq!(
+                start(&invalid, &current),
+                Some(StartError::Config(BufferConfigError::NoPools))
+            );
+            assert!(
+                !Environment::latched(),
+                "a refused configuration gives the process's latch back"
+            );
+            let refused = crate::native::refused_pre_init();
+            assert!(
+                matches!(refused, Some(EnvError::PreInit(_))),
+                "premise: the attempt ends at its pre-init hook: {refused:?}"
+            );
+            assert!(Environment::latched(), "premise: the attempt set the latch");
+            assert_eq!(start(&config(), &current), Some(StartError::Second));
+        }
+        drop(lock);
+        std::fs::remove_dir_all(&state).unwrap();
+    });
+}
+
+fn charges(peers: usize) -> [usize; 4] {
+    let arena = config().arena.validate().unwrap().charge();
+    let ahead = arena + POOL_CHARGES.iter().sum::<usize>();
+    let wire = Wire::charge(peers).unwrap();
+    let table = peers * size_of::<Station>();
+    let translations = POOLS[0].count as usize;
+    let burst = Burst::<EnaPort<'_>>::charge(translations, peers, config().batch).unwrap();
+    [ahead, wire, table, burst]
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_wire_stage_charges_the_station_table_to_the_caller_s_budget() {
+    let start = |limit: usize, peers: &[(Ipv4Addr, u16)]| {
+        let mut process = Process::new();
+        process.limit = limit;
+        let config = DataplaneConfig { peers, ..config() };
+        let (ended, log) = process.start(None, None, &config, |dataplane, _| {
+            (Returned::Transport(dataplane.transport), ())
+        });
+        released(ended.release);
+        (ended.body, ups(&log).last().copied(), process.charged)
+    };
+    let exceeded = |limit, used, requested| EngineBudgetExceeded {
+        limit,
+        used,
+        requested,
+    };
+    for peers in [&[][..], &PEERS[..]] {
+        let [ahead, wire, table, burst] = charges(peers.len());
+        let through = ahead + wire + table;
+        let (body, last, charged) = start(through, peers);
+        let short = BurstError::Budget(exceeded(through, through, burst));
+        assert_eq!(body, Err(StartError::Burst(short)), "{peers:?}");
+        assert_eq!((last, charged), (Some(Stage::Burst), through), "{peers:?}");
+
+        let (used, requested) = match table {
+            0 => (ahead, wire),
+            _ => (ahead + wire, table),
+        };
+        let (body, last, charged) = start(through - 1, peers);
+        let short = WireError::Budget(exceeded(through - 1, used, requested));
+        assert_eq!(body, Err(StartError::Wire(short)), "{peers:?}");
+        assert_eq!((last, charged), (Some(Stage::Wire), ahead), "{peers:?}");
+    }
+
+    // Station validation reports an unbound peer before the wire stage checks the remaining budget.
+    let [ahead, ..] = charges(1);
+    let stranger = Ipv4Addr::new(10, 0, 3, 3);
+    let (body, last, charged) = start(ahead, &[(stranger, 9000)]);
+    let unbound = DataplaneError::Peer(stranger);
+    assert_eq!(body, Err(StartError::Stations(unbound)));
+    assert_eq!((last, charged), (Some(Stage::Stations), ahead));
+
+    let crowd = vec![PEERS[0]; MAX_PEERS + 1];
+    let (body, last, charged) = start(usize::MAX, &crowd);
+    assert_eq!(body, Err(StartError::Wire(WireError::Peers)));
+    assert_eq!((last, charged), (Some(Stage::Wire), ahead));
+}
+
+/// A limit of `total + BODY_CHARGE` admits the start, and the body reads
+/// `total` as used. With a limit of `total - 1`, the burst returns
+/// `BurstError::Budget` and the release completes over the earlier stages.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_stages_charge_the_caller_s_budget_to_its_limit() {
+    let [ahead, wire, table, burst] = charges(PEERS.len());
+    let total = ahead + wire + table + burst;
+
+    let mut process = Process::new();
+    process.limit = total + BODY_CHARGE;
+    let (ended, _) = process.served(None, None);
+    assert_eq!(ended.body.ok(), Some(total));
+    released(ended.release);
+    assert_eq!(process.charged, total + BODY_CHARGE);
+
+    let mut process = Process::new();
+    process.limit = total - 1;
+    let entered = Cell::new(false);
+    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+        entered.set(true);
+        (Returned::Transport(dataplane.transport), ())
+    });
+    let short = EngineBudgetExceeded {
+        limit: total - 1,
+        used: total - burst,
+        requested: burst,
+    };
+    let refused = StartError::Burst(BurstError::Budget(short));
+    assert_eq!(ended.body, Err(refused));
+    assert!(!entered.get(), "the burst's refusal precedes the body");
+    assert_eq!(process.charged, total - burst);
+    let down = release_of(&UP[..15]);
+    assert!(down.contains(&ReleaseStage::EnvironmentFinish));
+    assert_eq!(released(ended.release), down);
+    assert_eq!(downs(&log), down);
+    assert_eq!(process.unmaps(), 1);
+    assert_eq!(process.supervisor.requests(), 0);
 }
