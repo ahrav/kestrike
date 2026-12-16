@@ -10819,6 +10819,30 @@ fn a_second_resolution_starts_only_inside_the_window_and_certifies_its_own_attri
 }
 
 #[test]
+fn an_attribute_answer_at_the_window_s_end_remains_pending_without_a_listing_read() {
+    use super::measure::{Unlocated, located_by};
+    use std::cell::Cell;
+
+    let open = Cell::new(true);
+    let listings = Cell::new(0);
+    let resolve = || {
+        open.set(false);
+        Err(Unlocated::told("Attribute(\"nsid\")".to_owned()))
+    };
+    let missing = |_: &str| {
+        listings.set(listings.get() + 1);
+        true
+    };
+    let (answer, listing) = located_by(resolve, missing, &|| open.get()).unwrap_err();
+    assert!(listing, "the window ended before classification: {answer}");
+    assert_eq!(
+        answer,
+        "the read's window ended before checking the listing: Attribute(\"nsid\")"
+    );
+    assert_eq!(listings.get(), 0);
+}
+
+#[test]
 fn listing_evidence_requires_a_complete_scan_and_a_directory_held_beneath_sysfs() {
     use super::measure::{NO_END, unlisted};
     let bound = Bound::on("nvme");
