@@ -542,6 +542,10 @@ fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
             "7:13: a macro's input declares the rule constant",
         ),
         (
+            "fn caller() {\nmacro_rules! hide { () => { use remote::HIDDEN as rule; }; }\nfn inner(rule: &str) {\nhide!();\nViolation { rule };\n}\ninner(\"old\");\n}",
+            "6:13: a macro's input declares the rule constant",
+        ),
+        (
             "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nfn inner(rule: &str) {\n{\nhide!();\nViolation { rule };\n}\n}\ninner(\"old\");\n}",
             "7:13: a macro's input declares the rule constant",
         ),
