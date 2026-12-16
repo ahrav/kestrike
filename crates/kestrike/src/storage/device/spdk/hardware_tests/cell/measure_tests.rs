@@ -151,6 +151,31 @@ fn a_bound_with_fewer_than_two_cpus_below_it_refuses_the_run_and_its_closure_sta
     assert_eq!(refused, Err(premise));
     let ran = ran.into_inner();
     assert!(!ran, "the refused run's closure ran");
+
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let lowest = low_cpus(&permitted, bound);
+    assert!(
+        !lowest.is_empty(),
+        "the row needs one permitted CPU below the driver's lcore bound {bound}: {permitted:?}"
+    );
+    let lone = CpuSet::from_cpus(&lowest[..1]).unwrap();
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let one = || {
+        lone.apply_current().unwrap();
+        let held = CpuSet::current().unwrap();
+        let run = || ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        (held, on_two_low_cpus(run))
+    };
+    let (held, refused) = std::thread::scope(|scope| scope.spawn(one).join().unwrap());
+    assert_eq!(held, lone, "the thread's mask holds one low CPU");
+    let premise = format!(
+        "the case needs two permitted CPUs below the driver's lcore bound {bound}: {lone:?} holds {:?}",
+        &lowest[..1]
+    );
+    assert_eq!(refused, Err(premise), "the helper on one low CPU");
+    let ran = ran.into_inner();
+    assert!(!ran, "the closure the helper refused ran");
+    assert_eq!(CpuSet::current().unwrap(), permitted, "the starter's mask");
 }
 
 pub(crate) fn inputs(state: &Path) -> Inputs {
@@ -3524,11 +3549,26 @@ fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_n
     let inputs = inputs(scratch.path());
     let mut ran = whole(&scratch);
     assert!(ran.cut.is_none() && ran.samples.whole());
+    let none = super::ops::Drained::default();
     let two = super::ops::Drained { hit: 2, other: 1 };
+    let five = super::ops::Drained { hit: 5, other: 0 };
     ran.drained = vec![
-        ("steady", super::ops::Drained::default()),
-        ("saturation", two),
+        ("load", none),
+        ("steady", two),
+        ("saturation", five),
+        ("restart", none),
+        ("refill", none),
     ];
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some() && stored.is_some());
+    let mut ran = shed(ran);
+    assert!(ran.samples.text().is_empty());
+    let names: Vec<&str> = ran.drained.iter().map(|&(phase, _)| phase).collect();
+    assert_eq!(
+        names,
+        super::phases::PHASES,
+        "the shed run's counts stand in the order the phases ran"
+    );
     let started = std::cell::Cell::new(false);
     let judge = || {
         started.set(true);
@@ -3538,8 +3578,16 @@ fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_n
     assert_eq!((end.exit, end.measures.len(), started.get()), (1, 0, false));
     assert_eq!(
         end.record["cut"],
-        "saturation: 2 of its hits reported from the draining state"
+        "steady: 2 of its hits reported from the draining state"
     );
+    let counted = serde_json::json!({
+        "load": {"hit": 0, "other": 0},
+        "steady": {"hit": 2, "other": 1},
+        "saturation": {"hit": 5, "other": 0},
+        "restart": {"hit": 0, "other": 0},
+        "refill": {"hit": 0, "other": 0},
+    });
+    assert_eq!(end.record["gets_reported_from_draining"], counted);
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&1.into(), &0.into())
