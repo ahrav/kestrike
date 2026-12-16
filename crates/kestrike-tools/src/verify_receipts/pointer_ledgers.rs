@@ -64,12 +64,18 @@ pub(super) struct Ledger {
     pub doc: Value,
 }
 
-/// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`.
+/// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`, in its
+/// quoted form where it holds a control character, so that the reason is one line.
 fn refusal(code: &'static str, record: &str, ledger: &str, reason: &str) -> Refusal {
+    let reason = if ledger.contains(char::is_control) {
+        format!("{ledger:?}: {reason}")
+    } else {
+        format!("{ledger}: {reason}")
+    };
     Refusal {
         code,
         record: Value::String(Text::from(record)),
-        reason: Text::from(format!("{ledger}: {reason}")),
+        reason: Text::from(reason),
     }
 }
 
@@ -100,28 +106,31 @@ impl Ledger {
     }
 }
 
-/// `entries` lends each object of the array `member` of `doc` that holds a text `id`, under
-/// that id and in the array's order.
-pub(super) fn entries<'a>(doc: &'a Value, member: &str) -> Vec<(&'a str, &'a Object)> {
+/// `each` lends each object of the array `member` of `doc` that holds a text `id`, under that id
+/// and in the array's order.
+fn each<'a>(doc: &'a Value, member: &str) -> impl Iterator<Item = (&'a str, &'a Object)> {
     let held = match doc {
         Value::Object(doc) => doc.get(member),
         _ => None,
     };
-    let Some(Value::Array(held)) = held else {
-        return Vec::new();
+    let held = match held {
+        Some(Value::Array(held)) => held.as_slice(),
+        _ => &[],
     };
-    let entry = |entry: &'a Value| match entry {
+    held.iter().filter_map(|entry| match entry {
         Value::Object(entry) => Some((text(entry, "id")?, entry)),
         _ => None,
-    };
-    held.iter().filter_map(entry).collect()
+    })
 }
 
-/// `entry` is the entry of `member` in `doc` whose id is `id`.
+/// `entries` is the list of [`each`] entry of `member` in `doc`.
+pub(super) fn entries<'a>(doc: &'a Value, member: &str) -> Vec<(&'a str, &'a Object)> {
+    each(doc, member).collect()
+}
+
+/// `entry` is the entry of `member` in `doc` whose id is `id`, found with no list made.
 pub(super) fn entry<'a>(doc: &'a Value, member: &str, id: &str) -> Option<&'a Object> {
-    let found = entries(doc, member)
-        .into_iter()
-        .find(|(held, _)| *held == id);
+    let found = each(doc, member).find(|(held, _)| *held == id);
     found.map(|(_, entry)| entry)
 }
 
@@ -178,11 +187,12 @@ fn lines(bytes: &[u8]) -> Result<Vec<String>, String> {
         return Err("its last line ends with no line feed".into());
     }
     let mut paths = Vec::new();
+    let mut held = HashSet::new();
     for line in text.split_terminator('\n') {
         if !plain(line) {
             return Err(format!("its line {line:?} {NO_PATH}"));
         }
-        if paths.iter().any(|held| held == line) {
+        if !held.insert(line) {
             return Err(format!("it names {line} twice"));
         }
         paths.push(line.to_owned());
@@ -190,11 +200,21 @@ fn lines(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
+/// `named` lends each path a base's list names, once: each run of its bytes between two line
+/// feeds that is UTF-8 and a [`plain`] path, as it is written. A line of another form names no
+/// path, whatever a reading that replaces its bytes or drops a carriage return would make of it.
+fn named(bytes: &[u8]) -> impl Iterator<Item = &str> {
+    let mut held = HashSet::new();
+    let lines = bytes.split(|&byte| byte == b'\n');
+    let paths = lines.filter_map(|line| str::from_utf8(line).ok());
+    paths.filter(move |path| plain(path) && held.insert(*path))
+}
+
 /// `listed` returns the paths of the head's list file, and none where the tree holds no list.
 /// It refuses a list that is no regular file or that [`lines`] cannot read, and reads no ledger
 /// from it. With a base it refuses each path the base's list names that the head's list lacks,
 /// so that a listed ledger leaves the list by no change the admission passes; the base's list is
-/// held by each of its lines that is a path, whatever the form of its other lines.
+/// held by each path that [`named`] reads of it, whatever the form of its other lines.
 fn listed(
     tree: &Tree,
     base: Option<&Side>,
@@ -216,9 +236,9 @@ fn listed(
         Some(base) => base.file(LIST)?,
         None => None,
     };
-    let before = String::from_utf8_lossy(before.as_deref().unwrap_or_default());
-    for path in before.lines().filter(|path| plain(path)) {
-        if !head.iter().any(|held| held == path) {
+    let listed: HashSet<&str> = head.iter().map(String::as_str).collect();
+    for path in named(before.as_deref().unwrap_or_default()) {
+        if !listed.contains(path) {
             let reason = format!("the base's list names {path} and the head's does not");
             refusals.push(refused(LISTED, LIST, &reason));
         }

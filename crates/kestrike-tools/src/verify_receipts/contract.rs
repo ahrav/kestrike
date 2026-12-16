@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Output, Stdio};
 
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
@@ -159,20 +159,15 @@ pub struct Base {
     pub rows: HashSet<Text>,
 }
 
-/// `git_read` starts `git -C <top> <args>` through [`git::spawned`] in `environ` without the
+/// `git_ended` starts `git -C <top> <args>` through [`git::spawned`] in `environ` without the
 /// `GIT_PLACES` variables, with piped standard output and standard error and the caller's standard
-/// input, waits for it once and returns its standard output when it exits 0, and `None` for any
-/// other end. The pointer rule reads each commit through it.
+/// input, waits for it once and returns its end: its exit status and both streams.
 ///
 /// # Errors
 ///
-/// `git_read` returns the crash `git <first argument> cannot run: <error>` when the start or the
+/// `git_ended` returns the crash `git <first argument> cannot run: <error>` when the start or the
 /// wait for the output fails.
-pub(super) fn git_read(
-    top: &Path,
-    environ: &Environ,
-    args: &[&OsStr],
-) -> Result<Option<Vec<u8>>, Crash> {
+pub(super) fn git_ended(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Output, Crash> {
     let mut given = environ.clone();
     for name in GIT_PLACES {
         remove(&mut given, name);
@@ -185,7 +180,7 @@ pub(super) fn git_read(
             .stderr(Stdio::piped());
         Ok(())
     });
-    let done = started.and_then(Child::wait_with_output).map_err(|error| {
+    started.and_then(Child::wait_with_output).map_err(|error| {
         let word = Text::from_os(args.first().copied().unwrap_or_default());
         Crash::new(text!(
             "git ",
@@ -193,7 +188,21 @@ pub(super) fn git_read(
             " cannot run: ",
             Fault::system(Path::new("git"), &error).reason()
         ))
-    })?;
+    })
+}
+
+/// `git_read` returns the standard output of [`git_ended`] when Git exits 0, and `None` for any
+/// other end. The pointer rule reads each commit through it.
+///
+/// # Errors
+///
+/// `git_read` returns the crash of [`git_ended`].
+pub(super) fn git_read(
+    top: &Path,
+    environ: &Environ,
+    args: &[&OsStr],
+) -> Result<Option<Vec<u8>>, Crash> {
+    let done = git_ended(top, environ, args)?;
     Ok(done.status.success().then_some(done.stdout))
 }
 
@@ -210,7 +219,7 @@ fn oversize() -> String {
 /// `listed_blob` returns the object id from a base-tree entry for a regular file of at most
 /// [`READ_LIMIT`] bytes. Its error is the reason the file is unreadable. A symbolic link's blob
 /// stores the target path.
-pub(super) fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
+fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
     if !entry.regular {
         return Err("it is no regular file".to_owned());
     }
@@ -221,8 +230,61 @@ pub(super) fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
     }
 }
 
-/// `held_json` reads `held`, the bytes of a file of a base's tree, as UTF-8 through
-/// [`strict_json`] with the [`READ_LIMIT`] bound. Its error is the reason the file is unreadable.
+/// Why a path that a commit's tree lists twice is unreadable.
+pub(super) const LISTED_TWICE: &str = "the tree lists it twice";
+
+/// `bound_blob` returns the bytes of the blob that `entry` lists for the path `name` of `commit`,
+/// read only as the one object the path names: a regular file of at most [`READ_LIMIT`] bytes
+/// whose listed id `rev-parse` gives for the path and `cat-file -t` calls a blob. A listing of
+/// another object, and an id that Git would peel to a blob, are therefore no file.
+///
+/// # Errors
+///
+/// `bound_blob` returns the crash `unreadable <name> at <commit>: <reason>` for an entry that
+/// fails one of those tests, `unreadable <name> at <commit>` where Git cannot print the blob, and
+/// the crash of [`git_read`].
+pub(super) fn bound_blob(
+    top: &Path,
+    environ: &Environ,
+    commit: &str,
+    name: &str,
+    entry: &Entry,
+) -> Result<Vec<u8>, Crash> {
+    let unreadable = || text!("unreadable ", name, " at ", commit);
+    let refused = |reason: &str| Crash::new(text!(unreadable(), ": ", reason));
+    let id = OsStr::from_bytes(listed_blob(entry).map_err(|reason| refused(&reason))?);
+    let answers = |words: &[&OsStr], answer: &[u8]| -> Result<bool, Crash> {
+        let said = git_read(top, environ, words)?;
+        Ok(said.as_deref().map(<[u8]>::trim_ascii) == Some(answer))
+    };
+    let path = format!("{commit}:{name}");
+    let named = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &path,
+    ]
+    .map(OsStr::new);
+    if !answers(&named, id.as_bytes())? {
+        return Err(refused(
+            "its path names another object than its listed entry",
+        ));
+    }
+    if !answers(&[OsStr::new("cat-file"), OsStr::new("-t"), id], b"blob")? {
+        return Err(refused("its listed object is no blob"));
+    }
+    let printed = git_read(
+        top,
+        environ,
+        &[OsStr::new("cat-file"), OsStr::new("blob"), id],
+    )?;
+    printed.ok_or_else(|| Crash::new(unreadable()))
+}
+
+/// `held_json` reads `held`, the bytes of a file of a commit's tree or of the working tree, as
+/// UTF-8 through [`strict_json`] with the [`READ_LIMIT`] bound. Its error is the reason the file
+/// is unreadable.
 pub(super) fn held_json(held: &[u8]) -> Result<Value, String> {
     if held.len() as u64 > READ_LIMIT {
         return Err(oversize());
@@ -316,34 +378,9 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         };
         let refused = |reason: String| Crash::new(text!(unreadable(name), ": ", reason));
         if found.next().is_some() {
-            return Err(refused("the tree lists it twice".to_owned()));
+            return Err(refused(LISTED_TWICE.to_owned()));
         }
-        let id = OsStr::from_bytes(listed_blob(entry).map_err(refused)?);
-        let answers = |words: &[&OsStr], answer: &[u8]| -> Result<bool, Crash> {
-            let said = git_read(top, environ, words)?;
-            Ok(said.as_deref().map(<[u8]>::trim_ascii) == Some(answer))
-        };
-        let path = format!("{commit}:{name}");
-        let named = [
-            OsStr::new("rev-parse"),
-            verify,
-            quiet,
-            end,
-            OsStr::new(&path),
-        ];
-        if !answers(&named, id.as_bytes())? {
-            let reason = "its path names another object than its listed entry";
-            return Err(refused(reason.to_owned()));
-        }
-        if !answers(&[OsStr::new("cat-file"), OsStr::new("-t"), id], b"blob")? {
-            return Err(refused("its listed object is no blob".to_owned()));
-        }
-        let bytes = git_read(
-            top,
-            environ,
-            &[OsStr::new("cat-file"), OsStr::new("blob"), id],
-        )?
-        .ok_or_else(|| Crash::new(unreadable(name)))?;
+        let bytes = bound_blob(top, environ, commit, name, entry)?;
         held_json(&bytes).map(Some).map_err(refused)
     };
     let mut invariants = HashMap::new();
@@ -368,12 +405,10 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
 }
 
 /// `Compared` holds the refusals of [`contract_command`], the report members `contract_base` and
-/// `contract_changes`, the merge base compared when the call had a base, and [`UNCOMPARED`] as the
-/// notice when it had none.
+/// `contract_changes`, and [`UNCOMPARED`] as the notice when the call had no base.
 pub struct Compared {
     pub refusals: Vec<Refusal>,
     pub extra: Object,
-    pub commit: Option<String>,
     pub notice: Option<&'static str>,
 }
 
@@ -402,7 +437,6 @@ pub fn contract_command(
         return Ok(Compared {
             refusals: Vec::new(),
             extra,
-            commit: None,
             notice: Some(UNCOMPARED),
         });
     };
@@ -420,12 +454,11 @@ pub fn contract_command(
             Value::Object(row)
         })
         .collect();
-    extra.insert("contract_base", Value::String(base.commit.clone()));
+    extra.insert("contract_base", Value::String(base.commit));
     extra.insert("contract_changes", Value::Array(changes));
     Ok(Compared {
         refusals,
         extra,
-        commit: Some(base.commit.to_string()),
         notice: None,
     })
 }

@@ -10,10 +10,10 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
-use super::json::{self, Value};
-use super::runner::{Seam, document, git, plant};
+use super::json::{self, Object, Value};
+use super::runner::{Seam, document, git, plant, snapshot};
 use super::{ADMIT, CommandLine};
-use Edit::{Bytes, Link, Remove, Set, Write};
+use Edit::{Bytes, Link, Remove, Set, Sparse, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
 /// from.
@@ -37,10 +37,18 @@ fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
     )
 }
 
+/// `planted` writes one entry below `top` through [`plant`], the replay runner's writer: a text
+/// or an array of bytes as a file, an object as the symbolic link to its `link` and `null` as a
+/// removal. That writer refuses a path below a symbolic link and replaces a link at the path
+/// itself, so no write of the fixture or of a case leaves the scratch checkout.
+fn planted(top: &Path, path: &str, value: Value) {
+    let mut files = Object::new();
+    files.insert(path, value);
+    plant(top, &files).unwrap_or_else(|refused| panic!("{refused}"));
+}
+
 fn write(top: &Path, path: &str, text: &str) {
-    let file = top.join(path);
-    fs::create_dir_all(file.parent().expect("a fixture path has a parent")).expect("a directory");
-    fs::write(file, text).expect("a fixture file is written");
+    planted(top, path, Value::String(text.into()));
 }
 
 fn copied(top: &Path, path: &str) {
@@ -112,7 +120,8 @@ fn fixture(top: &Path) {
 /// The formal ledger of the fixture: the binder's target as its first ledger entry states it,
 /// and one property that names the binder's record.
 const FORMAL: &str = r#"{"schema": 1, "hypotheses": [], "uncovered": [],
- "targets": [{"id": "e-binder-restore-model", "artifact": "quint", "bounds": "two binders",
+ "targets": [{"id": "e-binder-restore-model", "backend": "quint", "kind": "model",
+   "artifact": "quint", "bounds": "two binders",
    "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}],
  "properties": [{"id": "e-unlink-only-after-restores", "target": "e-binder-restore-model",
    "name": "UnlinkOnlyAfterRestores", "status": "unchecked", "bounds": null, "check": null,
@@ -155,10 +164,12 @@ fn set(value: &mut Value, path: &str, new: Value) {
 }
 
 /// One change of a checkout's files. A text may name a commit of the case: `{root}`, the root
-/// commit; `{apart}`, a commit on a branch off the root that `HEAD` does not reach; `{tag}`, the
-/// id of an annotated tag of the root commit; `{ahead}`, the commit `origin/main` names where
-/// the case holds edits for it, one past the merge base; and `{tip}`, the commit `HEAD` names
-/// where the case holds edits for it, one past the merge base on the head's line.
+/// commit; `{short}`, the first 40 digits of the root commit's id; `{apart}`, a commit on a
+/// branch off the root that `HEAD` does not reach; `{tag}`, the id of an annotated tag of the
+/// root commit; `{ahead}`, the commit `origin/main` names where the case holds edits for it,
+/// one past the merge base; `{side}`, the commit of a branch that the head's line merges, where
+/// the case holds edits for it; and `{tip}`, the commit `HEAD` names where the case holds edits
+/// for it, one past the merge base on the head's line.
 #[derive(Clone, Copy)]
 enum Edit {
     /// Sets the member at a path of [`set`] in a JSON file to a JSON text.
@@ -169,6 +180,8 @@ enum Edit {
     Remove(&'static str),
     /// Puts a symbolic link to the second path at the first, in the place of a file there.
     Link(&'static str, &'static str),
+    /// Writes a file of this many bytes, all zero, that holds no block on the disk.
+    Sparse(&'static str, u64),
 }
 
 fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
@@ -177,20 +190,33 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
         commits.iter().fold(text.to_owned(), place)
     };
     let read = |path: &str| fs::read_to_string(top.join(path)).expect("the edited file reads");
+    let parsed = |text: &str| json::parse(text).expect("an edit's value is JSON");
     for edit in edits.iter().copied().flatten() {
         match *edit {
             Set(path, at, new) => {
                 let mut value = json::parse(&read(path)).expect("the edited file is JSON");
-                let new = json::parse(&placed(new)).expect("the new member is JSON");
-                set(&mut value, at, new);
+                set(&mut value, at, parsed(&placed(new)));
                 write(top, path, &json::line(&value));
             }
             Write(path, text) => write(top, path, &placed(text)),
-            Bytes(path, bytes) => fs::write(top.join(path), bytes).expect("the bytes are written"),
-            Remove(path) => fs::remove_file(top.join(path)).expect("the removed file stood"),
+            Bytes(path, bytes) => {
+                let listed: Vec<String> = bytes.iter().map(u8::to_string).collect();
+                planted(top, path, parsed(&format!("[{}]", listed.join(", "))));
+            }
+            Remove(path) => {
+                let stood = fs::symlink_metadata(top.join(path)).is_ok();
+                assert!(stood, "{path}: the removed file stood");
+                planted(top, path, Value::Null);
+            }
             Link(path, target) => {
-                let _ = fs::remove_file(top.join(path));
-                std::os::unix::fs::symlink(target, top.join(path)).expect("the link is made");
+                planted(top, path, Value::Null);
+                planted(top, path, parsed(&format!(r#"{{"link": "{target}"}}"#)));
+            }
+            Sparse(path, length) => {
+                write(top, path, "");
+                let file = fs::File::options().write(true).open(top.join(path));
+                let sized = file.and_then(|file| file.set_len(length));
+                sized.expect("the sparse file takes its length");
             }
         }
     }
@@ -209,6 +235,11 @@ struct Case {
     ahead: &'static [&'static [Edit]],
     /// Committed behind the base on the head's own line, as `HEAD`.
     tip: &'static [&'static [Edit]],
+    /// Committed on a branch off the base that the head's line then takes in by a merge commit,
+    /// so that `HEAD` reaches the branch's commit through its second parent alone.
+    side: &'static [&'static [Edit]],
+    /// Whether the repository names its objects by SHA-256, where 40 digits are a part of an id.
+    long: bool,
     /// Left in the working tree.
     head: &'static [&'static [Edit]],
     /// The arguments behind `admit`.
@@ -244,21 +275,28 @@ fn ran(case: &Case) -> Ran {
         run(&["commit", "-q", "--allow-empty", "-m", message]);
         run(&["rev-parse", "HEAD"])
     };
+    let format = if case.long { "sha256" } else { "sha1" };
     run(&[
         "init",
         "-q",
         "-b",
         "main",
-        "--object-format=sha1",
+        &format!("--object-format={format}"),
         "--template=",
     ]);
     let root = committed("the root");
+    let short = root[..40].to_owned();
     run(&["checkout", "-q", "-b", "apart"]);
     let apart = committed("a commit apart");
     run(&["checkout", "-q", "main"]);
     run(&["tag", "-a", "-m", "the tag", "tagged", &root]);
     let tag = run(&["rev-parse", "tagged"]);
-    let mut commits = vec![("{root}", root), ("{apart}", apart), ("{tag}", tag)];
+    let mut commits = vec![
+        ("{root}", root),
+        ("{short}", short),
+        ("{apart}", apart),
+        ("{tag}", tag),
+    ];
     apply(&top, case.base, &commits);
     committed("the base");
     if !case.ahead.is_empty() {
@@ -268,11 +306,23 @@ fn ran(case: &Case) -> Ran {
     }
     run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     run(&["checkout", "-q", "main"]);
+    if !case.side.is_empty() {
+        run(&["checkout", "-q", "-b", "side"]);
+        apply(&top, case.side, &commits);
+        commits.push(("{side}", committed("a commit of a side branch")));
+        run(&["checkout", "-q", "main"]);
+        run(&["merge", "-q", "--no-ff", "-m", "the merge", "side"]);
+    }
     if !case.tip.is_empty() {
         apply(&top, case.tip, &commits);
         commits.push(("{tip}", committed("the tip")));
     }
     apply(&top, case.head, &commits);
+    // A reader leaves the checkout as it found it. A sparse file past the read limit is not
+    // read here either.
+    let sparse = |edit: &Edit| matches!(edit, Sparse(..));
+    let watched = !case.head.iter().copied().flatten().any(sparse);
+    let before = watched.then(|| snapshot(&top));
     let word = |word: &str| match word {
         NO_UTF8 => OsString::from_vec(b"verification/e/ledger\xff.json".to_vec()),
         word => OsString::from(word),
@@ -283,6 +333,14 @@ fn ran(case: &Case) -> Ran {
         .collect();
     let (code, stdout, stderr) =
         CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
+    if let Some(before) = before {
+        let after = snapshot(&top);
+        assert!(
+            after == before,
+            "{}: the run changed the checkout",
+            case.name
+        );
+    }
     let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
     Ran(
         code,
@@ -292,7 +350,10 @@ fn ran(case: &Case) -> Ran {
 }
 
 /// `difference` says how a run of `case` departs from what the case states, and `None` where it
-/// holds each of the case's refusals in order, by code, record and reason, and no other.
+/// holds each of the case's refusals in order, by code, record and reason, and no other. The
+/// report is the admission's: its `command`, the exit status as its `code`, `credited` for a run
+/// with no refusal alone and `refusals` as an array. No reason holds a control character, so
+/// each refusal prints as one line, and a stated notice is the run's one `ledger-left` line.
 fn difference(case: &Case, Ran(code, stdout, stderr): &Ran) -> Option<String> {
     let report = &json::parse(stdout).unwrap_or(Value::Null);
     let text = |value: &Value| match value {
@@ -304,6 +365,10 @@ fn difference(case: &Case, Ran(code, stdout, stderr): &Ran) -> Option<String> {
         _ => Vec::new(),
     };
     let refusals = list("refusals");
+    let headed = member(report, "command") == &Value::String("admit".into())
+        && json::line(member(report, "code")) == code.to_string()
+        && member(report, "credited") == &Value::Bool(*code == 0)
+        && matches!(member(report, "refusals"), Value::Array(_));
     let found: Vec<(String, String)> = refusals
         .iter()
         .map(|refusal| {
@@ -326,19 +391,24 @@ fn difference(case: &Case, Ran(code, stdout, stderr): &Ran) -> Option<String> {
         .iter()
         .zip(case.refused)
         .all(|(refusal, (_, _, part))| held(&text(member(refusal, "reason")), part));
+    let lined = refusals
+        .iter()
+        .all(|refusal| !text(member(refusal, "reason")).contains(char::is_control));
     let read: Vec<String> = list("ledgers").iter().map(text).collect();
     let unread = case.read.is_empty() && member(report, "ledgers") != &Value::Null;
+    let left = stderr.lines().filter(|line| line.contains("ledger-left"));
     let noticed = match case.notice {
-        "" => !stderr.contains("ledger-left"),
-        part => stderr.contains(part),
+        "" => left.count() == 0,
+        part => stderr.contains(part) && left.count() == 1,
     };
     let holds = found == stated
         && reasons
+        && lined
         && read == case.read
         && !unread
         && noticed
         && *code == u8::from(!case.refused.is_empty())
-        && member(report, "code") != &Value::Null
+        && headed
         && member(report, "crash") == &Value::Null;
     (!holds).then(|| {
         format!(
@@ -366,6 +436,17 @@ const CHECK_JOB: &str = r#""workspace:binder-unlink-only-after-restores-model@{r
 const CHECK_AHEAD: &str = r#""quint:binder-unlink-only-after-restores-model@{ahead}""#;
 const CHECK_TIP: &str = r#""quint:binder-unlink-only-after-restores-model@{tip}""#;
 const RECORD_TIP: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{tip}"}"#;
+const CHECK_SHORT: &str = r#""quint:binder-unlink-only-after-restores-model@{short}""#;
+const RECORD_SHORT: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{short}"}"#;
+const CHECK_SIDE: &str = r#""quint:binder-unlink-only-after-restores-model@{side}""#;
+const RECORD_SIDE: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{side}"}"#;
+/// A second property, which links the binder's record, and a third, which links none.
+const SECOND: &str = r#"{"id": "e-second", "target": "e-binder-restore-model", "name": "Second", "status": "unchecked", "bounds": null, "check": null, "intent": {"kind": "design-doc", "ref": "verification/obligations.json, record binder-unlink-only-after-restores-model"}}"#;
+const THIRD: &str = r#"{"id": "e-third", "target": "e-binder-restore-model", "name": "Third", "status": "unchecked", "bounds": null, "check": null, "intent": {"kind": "design-doc", "ref": "another statement"}}"#;
+/// A case of the binder's record where the expected-outcome file's `blocked` member names it.
+const BLOCKED: &str = "blocked/binder-reach-guarded-unlink";
+/// One byte more than the verifier reads of a file.
+const PAST_LIMIT: u64 = (1 << 30) + 1;
 /// An id whose record file's name passes the length a file's name may have.
 const LONG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LONG_ID: &str = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"";
@@ -387,7 +468,7 @@ const BASE: &[&str] = &["--base", "origin/main"];
 /// or behind the base: each row of the table starts from one of them.
 #[rustfmt::skip]
 const GOOD: Case = Case {
-    name: "", falsifier: "", base: &[], ahead: &[], tip: &[], head: &[], args: &[], refused: &[], read: &[], notice: "",
+    name: "", falsifier: "", base: &[], ahead: &[], tip: &[], side: &[], long: false, head: &[], args: &[], refused: &[], read: &[], notice: "",
 };
 const ON_E: Case = Case {
     args: &["--ledger", E],
@@ -551,7 +632,7 @@ const CASES: &[Case] = &[
         refused: &[("ledger-held", P, "does not hold exactly its status, bounds and check")], ..ON_F },
     Case { name: "an unchecked property with a link at its record file's path",
         falsifier: "PT2: an unchecked property keeps a record file that stands elsewhere",
-        head: &[&[Write("formal/records/properties/another.json", "{}"), Link(FILED, "nowhere.json")]],
+        head: &[&[Write("formal/records/properties/another.json", "{}"), Link(FILED, "another.json")]],
         refused: &[("ledger-held", P, "reads unchecked and carries")], ..ON_F },
     Case { name: "a held status whose bounds are blank",
         falsifier: "PT2: a held status passes on a bounds text that states nothing",
@@ -582,7 +663,7 @@ const CASES: &[Case] = &[
     Case { name: "an unchecked property whose id gives a name the system refuses",
         falsifier: "an id ends the judgment with no report",
         head: &[&[Write("formal/records/properties/another.json", "{}"), Set(F, "properties/0/id", LONG_ID)]],
-        refused: &[("ledger-held", LONG, "reads unchecked and carries")], ..ON_F },
+        refused: &[("ledger-held", LONG, "which is no path the rule reads")], ..ON_F },
     Case { name: "an entry whose id holds a line feed",
         falsifier: "a refusal or a notice that names an entry prints a line of the entry's own",
         head: &[&[Set(E, "rows/1/id", r#""a\nverify-receipts: another line""#)]], args: &["--ledger", E],
@@ -817,6 +898,90 @@ const CASES: &[Case] = &[
     Case { name: "the base ref lists a ledger behind the merge base",
         falsifier: "the list is held to the tip of the base ref, which the head does not reach",
         ahead: &[&[Write(LIST, "verification/b/ledger.json\n")]], args: BASE, ..GOOD },
+    Case { name: "a base's list with a line that is no UTF-8 and a line that ends in a carriage return",
+        falsifier: "a line the base's list never named as a path is held as one, and a head that keeps each path is refused",
+        base: &[&[Bytes(LIST, b"verification/e/ledger.json\nverification/b\xff/ledger.json\nverification/b/ledger.json\r\n")]],
+        head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
+    Case { name: "an unchecked property whose target holds a file past the read limit",
+        falsifier: "a file's presence is judged by reading it whole, and a large file ends the judgment with no report",
+        head: &[&[Sparse("formal/large.bin", PAST_LIMIT), Set(F, "targets/0/paths/2", r#""formal/large.bin""#)]], ..ON_F },
+    Case { name: "the target states another backend than the lane of its property's record",
+        falsifier: "PT2: a property passes on a Quint record while its target is another backend's",
+        head: &[&[Set(F, "targets/0/backend", r#""kani""#), Set(F, "targets/0/kind", r#""code""#)]],
+        refused: &[("ledger-link", P, "its target's backend is not quint")], ..ON_F },
+    Case { name: "the target holds another model than the one its record's cases check",
+        falsifier: "PT2: a property passes on a target that holds no model of its record",
+        head: &[&[Set(F, "targets/0/paths/0", r#""quint/keyops.qnt""#)]],
+        refused: &[("ledger-link", P, "quint/binder.qnt")], ..ON_F },
+    Case { name: "a held status whose bounds are another text than its target's",
+        falsifier: "PT2: a held status passes with bounds its target does not state",
+        head: &[CREDIT, &[Set(F, BOUNDS, r#""three binders""#), Set(FILED, "bounds", r#""three binders""#)]],
+        refused: &[("ledger-held", P, "its bounds are not its target's bounds text")], ..ON_F },
+    Case { name: "a held status on a record with a blocked case",
+        falsifier: "a held status passes on a record the credit job withholds",
+        head: &[CREDIT, &[Set(EXPECTED, BLOCKED, r#""an external gate""#)]],
+        refused: &[("ledger-held", P, "blocked")], ..ON_F },
+    Case { name: "an unchecked property on a record with a blocked case",
+        falsifier: "a blocked case refuses a property that claims no credit",
+        head: &[&[Set(EXPECTED, BLOCKED, r#""an external gate""#)]], ..ON_F },
+    Case { name: "a property's intent.ref names a file whose name only opens with the catalog's path",
+        falsifier: "a property the formal validator owns is refused for a text that names another file",
+        head: &[&[Set(F, REF, r#""verification/obligations.json.md, section 2""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a property's intent.ref names a path that only ends in the catalog's path",
+        falsifier: "a property the formal validator owns is refused for a text that names another file",
+        head: &[&[Set(F, REF, r#""docs/verification/obligations.json""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a property with no link whose check names no job a workflow holds",
+        falsifier: "a check that is no lane's is read as one, and a property the formal validator owns is refused",
+        head: &[&[Set(F, REF, r#""the owner's statement""#), Set(F, NOTED, r#""manual review:note@0123456789012345678901234567890123456789""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a check of 40 digits in a repository whose ids hold 64",
+        falsifier: "PT2: a part of a commit's id passes as the commit",
+        long: true,
+        head: &[&[Set(F, STATUS, HELD), Set(F, BOUNDS, r#""two binders""#), Set(F, NOTED, CHECK_SHORT), Write(FILED, RECORD_SHORT)]],
+        refused: &[("ledger-held", P, "which is no commit the head reaches")], ..ON_F },
+    Case { name: "a check that names a commit the head reaches through a merge's second parent",
+        falsifier: "PT2: a commit the head reaches is refused where it stands off the head's first parents",
+        side: &[&[Write("notes.md", "a side note\n")]],
+        head: &[&[Set(F, STATUS, HELD), Set(F, BOUNDS, r#""two binders""#), Set(F, NOTED, CHECK_SIDE), Write(FILED, RECORD_SIDE)]], ..ON_F },
+    Case { name: "a target's path that holds a space",
+        falsifier: "PT2: a file of the tree is refused for a space in its name",
+        head: &[&[Write("formal/case notes.md", "notes\n"), Set(F, "targets/0/paths/2", r#""formal/case notes.md""#)]], ..ON_F },
+    Case { name: "a target's path under the repository's own directory",
+        falsifier: "PT2: a file Git keeps for itself counts as a file of the tree",
+        head: &[&[Set(F, "targets/0/paths/2", r#"".git/HEAD""#)]],
+        refused: &[("ledger-link", P, r#"its target's path ".git/HEAD" is no file of the tree"#)], ..ON_F },
+    Case { name: "an unchecked property whose id gives a name the system refuses, with no directory of records",
+        falsifier: "an id passes while no record stands and is refused once one does",
+        head: &[&[Set(F, "properties/0/id", LONG_ID)]],
+        refused: &[("ledger-held", LONG, "which is no path the rule reads")], ..ON_F },
+    Case { name: "a property whose id holds a slash, with a file at the nested path",
+        falsifier: "an id names a record file in a directory below the records' own",
+        head: &[&[Set(F, "properties/0/id", r#""e/unlink""#), Write("formal/records/properties/e/unlink.json", "{}")]],
+        refused: &[("ledger-held", "e/unlink", "which is no path the rule reads")], ..ON_F },
+    Case { name: "an entry whose id is empty",
+        falsifier: "an entry no refusal can name is judged",
+        head: &[&[Set(E, "rows/1/id", r#""""#)]], args: &["--ledger", E],
+        refused: &[("ledger-file", E, "empty or with a control character")], ..GOOD },
+    Case { name: "a property whose intent.ref names a record id with a line feed",
+        falsifier: "a refusal that names a record prints a line of the record's own",
+        head: &[&[Set(F, REF, r#""verification/obligations.json, record a\nverify-receipts: another line""#)]],
+        refused: &[("ledger-no-link", P, "its intent.ref names the catalog and is not")], ..ON_F },
+    Case { name: "a named path with a line feed",
+        falsifier: "a refusal that names a path prints a line of the path's own",
+        args: &["--ledger", "verification/e\nverify-receipts: another line"],
+        refused: &[("ledger-argument", "verification/e\nverify-receipts: another line", "is no path below the checkout's top")], ..GOOD },
+    Case { name: "an unchecked property with a link to nothing at its record file's path",
+        falsifier: "PT2: an unchecked property keeps an entry at its record file's path",
+        head: &[&[Link(FILED, "nowhere.json")]],
+        refused: &[("ledger-held", P, "reads unchecked and carries")], ..ON_F },
+    Case { name: "three properties: one refused between two the rule leaves",
+        falsifier: "the rule judges the first property alone, or names one of the properties it leaves",
+        head: &[&[Set(F, REF, r#""the owner's statement""#), Set(F, "properties/1", SECOND), Set(F, "properties/2", THIRD),
+            Set(F, "targets/0/paths/2", r#""formal/missing.md""#)]],
+        refused: &[("ledger-link", "e-second", r#"its target's path "formal/missing.md" is no file of the tree"#)],
+        notice: "the formal validator: e-unlink-only-after-restores, e-third", ..ON_F },
 ];
 
 #[test]
@@ -873,6 +1038,24 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
     assert!(difference(&Case { read: &[], ..case }, &unread).is_some());
     let silent = Ran(0, "no report".into(), String::new());
     assert!(difference(&GOOD, &silent).is_some());
+    for (was, is) in [
+        (r#""code": 1"#, r#""code": 0"#),
+        (r#""credited": false"#, r#""credited": true"#),
+        (r#""command": "admit""#, r#""command": "gate""#),
+        (r#""refusals": ["#, r#""refused": ["#),
+        (": row e-unit-one-holds", r":\nrow e-unit-one-holds"),
+    ] {
+        let other = run.1.replace(was, is);
+        assert_ne!(other, run.1, "{was}");
+        let other = Ran(run.0, other, run.2.clone());
+        assert!(difference(&case, &other).is_some(), "{was}");
+    }
+    let left = CASES.iter().find(|case| !case.notice.is_empty());
+    let left = left.expect("a case states a notice");
+    let run = ran(left);
+    assert_eq!(difference(left, &run), None);
+    let twice = Ran(run.0, run.1.clone(), format!("{0}{0}", run.2));
+    assert!(difference(left, &twice).is_some());
     const SWAPPED: &[(&str, &str, &str)] = &[
         ("ledger-link", ROW, "holds no record unit-nine"),
         ("ledger-no-link", "e-release-keeps-the-record", ""),
@@ -907,4 +1090,132 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
         assert!(!broken.1.contains("ledgers"), "{broken:?}");
         assert_eq!(broken.2.is_empty(), !args.is_empty(), "{broken:?}");
     }
+}
+
+/// The fixture's writer leaves the scratch checkout through no link. An edit below a linked
+/// directory is refused before it writes or removes anything, and a write at a link replaces the
+/// link, so the file the link names stands as it was.
+#[test]
+fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let (top, outside) = (scratch.join("checkout"), scratch.join("outside"));
+    for directory in [&top, &outside] {
+        fs::create_dir(directory).expect("a scratch directory is made");
+    }
+    let kept = outside.join("kept.txt");
+    fs::write(&kept, "kept").expect("the file outside is written");
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(target, top.join(name)).expect("the link is made");
+    };
+    link("../outside", "formal");
+    link("../outside/kept.txt", "leaf");
+    let below = [
+        Write("formal/ledger.json", "{}"),
+        Bytes("formal/bytes", b"\xff"),
+        Remove("formal/kept.txt"),
+        Link("formal/link", "kept.txt"),
+        Sparse("formal/sparse", 1),
+    ];
+    for edit in below {
+        let refused = std::panic::catch_unwind(|| apply(&top, &[&[edit]], &[]));
+        assert!(refused.is_err(), "an edit below a link is refused");
+    }
+    let held = fs::read_dir(&outside).expect("the directory outside lists");
+    assert_eq!(held.count(), 1, "the directory outside holds its one file");
+    write(&top, "leaf", "new");
+    let read = |file: &Path| fs::read_to_string(file).expect("the file reads");
+    assert_eq!(
+        (read(&kept), read(&top.join("leaf"))),
+        ("kept".into(), "new".into())
+    );
+    let leaf = fs::symlink_metadata(top.join("leaf")).expect("the leaf stands");
+    assert!(leaf.is_file(), "the write replaced the link");
+}
+
+/// A checkout that holds no repository of its own and stands inside another one is judged by no
+/// commit of that other repository. Git's search for a repository ends at the checkout's top, so
+/// a held status whose check names a commit that the enclosing repository's `HEAD` reaches ends
+/// the run with a crash and never passes.
+#[test]
+fn a_checkout_inside_another_repository_is_judged_by_no_commit_of_it() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    fixture(&top);
+    let run = |words: &[&str]| {
+        let printed = git(&scratch, words).expect("git runs in the enclosing directory");
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the enclosing repository's commit"]);
+    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
+    apply(&top, &[CREDIT], &[("{root}", root)]);
+    let args = ["admit", "--ledger", F].map(OsString::from);
+    let (code, stdout, _) =
+        CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(&stdout).unwrap_or(Value::Null);
+    let crash = json::line(member(&report, "crash"));
+    assert!(
+        code == 2 && crash.contains("git rev-parse"),
+        "exit {code}, report {stdout}"
+    );
+}
+
+/// A question that Git cannot answer is a crash and no answer: where the test of a check's
+/// commit against `HEAD` fails, the run ends with a crash that names the question, and with no
+/// refusal that calls the commit one the head does not reach. The stand-in for Git fails that
+/// one question and hands every other to Git.
+#[test]
+fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
+    use std::os::unix::fs::PermissionsExt;
+    let credited = Case {
+        head: &[CREDIT],
+        ..ON_F
+    };
+    assert_eq!(difference(&credited, &ran(&credited)), None);
+    let (scratch, _removed) = CommandLine.scratch();
+    let (top, bin) = (scratch.join("checkout"), scratch.join("bin"));
+    for directory in [&top, &bin] {
+        fs::create_dir(directory).expect("a scratch directory is made");
+    }
+    fixture(&top);
+    let run = |words: &[&str]| {
+        let printed = git(&top, words).expect("git runs in the checkout");
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the root"]);
+    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
+    apply(&top, &[CREDIT], &[("{root}", root)]);
+    let stand_in = "#!/bin/sh\ncase \"$*\" in *'merge-base --is-ancestor'*) echo 'fatal: a failed read' >&2; exit 128;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n";
+    let script = bin.join("git");
+    fs::write(&script, stand_in).expect("the stand-in is written");
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(&script, mode).expect("the stand-in may run");
+    let mut search = bin.into_os_string();
+    search.push(":/usr/bin:/bin");
+    let args = ["admit", "--ledger", F].map(OsString::from);
+    let (code, stdout, _) = CommandLine.run(&top, &args, &[("PATH".into(), search)]);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(&stdout).unwrap_or(Value::Null);
+    let crash = json::line(member(&report, "crash"));
+    let held = code == 2 && crash.contains("git merge-base cannot answer: fatal: a failed read");
+    assert!(held, "exit {code}, report {stdout}");
 }
