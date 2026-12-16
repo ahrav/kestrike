@@ -1,8 +1,8 @@
 //! The fill write path's in-flight right and its write-set array over the simulated device: a set's first command of an interval with nothing outstanding installs the set's one right from a zero count on its `Filling` slot before the driver call, in the set's first interval and again in a second one, and panics before that call when the slot's word refuses the install; and when the array is full while an ended fill's write is still at the device, a new fill's first receive leaves two sets in the array, where it leaves one when that write completed first, and once the held write and the new fill's tail write have reached their terminals the ended fill's slot counts no right and the new fill's progress holds its tail's units as completed.
 //!
-//! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, ahead of the first service pass or behind it, where one failed and one written terminal find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. In the two stale-attempt tests and their control, which run the written arm and ask for the landing, the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract; no other run lands it. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. The scenario asserts its premises, judges in place fill B's read-back, the bindings behind the refill and the keyed read of the refill's key, and returns its other readings; each test judges the readings of its property:
+//! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Each run installs one of two fixed pairs of hash keys ([`Layout`]) ahead of its first publication, so the index routes and the slots' placement are the same in every run under a pair; the property tests run under both pairs and each control under the first. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, ahead of the first service pass or behind it, where one failed and one written terminal find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. In the two stale-attempt tests and their control, which run the written arm and ask for the landing, the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract; no other run lands it. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. The scenario asserts its premises, judges in place fill B's read-back, the bindings behind the refill and the keyed read of the refill's key, and returns its other readings; each test judges the readings of its property:
 //! - until the held command's terminal the slot counts one right, service holds the slot and no reservation receives a unit of the extent, whether its siblings' terminals precede the fill's end or follow it; the terminal, of either status, releases the right, and the extent is granted again;
-//! - a terminal behind the fill's end changes nothing a recovery reads: the metadata region's bytes, the index's sequence word, count of visible keys and bindings, the membership with its entries and the neighbour's bytes are equal before and after it; a written terminal changes the bytes of its own command's range alone, and a terminal of the injected failed status moves no byte;
+//! - no terminal behind the fill's end changes what a recovery reads: the metadata region's bytes, the index's sequence word, count of visible keys and bindings, the membership with its entries and the neighbour's bytes are equal ahead of the first of those terminals and behind the service after the last; a written terminal changes the bytes of its own command's range alone, and a terminal of the injected failed status moves no byte;
 //! - after the landing one held slot names the extent, fill B's read, through its lease and by its key, ends in the header's identity refusal with no byte delivered, and the neighbour reads its own bytes.
 
 use std::ops::Range;
@@ -15,6 +15,7 @@ use super::super::budget::WorkBudget;
 use super::super::device::sim::{Attempt, Fault};
 use super::super::device::{DeviceStatus, IO_UNIT, Operation, PoolKind};
 use super::super::extent::ExtentLocator;
+use super::super::free::WINDOW;
 use super::super::grace_tests::refs;
 use super::super::hit_tests::published;
 use super::super::ledger::SlotPartition;
@@ -35,7 +36,7 @@ use super::super::{CacheVersion, LookupError, RawPartition, ReserveError};
 use super::volume_tests::{TICK, TestVolume, arena, attach, storage, write, write_set};
 use super::write_guard::{self, Guarded};
 use super::{KeyReadError, RawRead, ReadStatus};
-use crate::index::{Identity, Key, ShardIndex, summary_bits};
+use crate::index::{Identity, Key, KeyHasher, ShardIndex, summary_bits};
 
 /// The panic `Volume::write_at` raises when the slot's word refuses the install.
 const REFUSED: &str = "a filling slot's count is nonzero or its word names another object";
@@ -505,6 +506,66 @@ const A_KEY: u8 = 1;
 /// clears to.
 const NEAR_VERSION: CacheVersion = CacheVersion(0x5EED);
 
+/// The count of a slot that a lease publication with no follower published, while its publisher holds the lease:
+/// the anchor's right and the publisher's. The scenario holds the neighbour's lease and fill B's to its end, and
+/// every lease a lookup or a read takes beside them is returned before a count is read.
+const PUBLISHED: usize = 2;
+
+/// A snapshot's phase, as a refused lookup names it: ahead of the first terminal behind the fill's end.
+const AHEAD: &str = "ahead of the terminals";
+
+/// The phase behind the service after the late terminal.
+const SERVED: &str = "behind the service";
+
+/// The phase behind the refill.
+const REFILLED: &str = "behind the refill";
+
+/// The pair of hash keys a run installs, named by the slot layout it gives. The pool's eight slots are two
+/// placement windows of [`WINDOW`] slots, and a keyed reservation takes the lowest free slot of the window its
+/// key's fingerprint names. The keyed hash therefore decides whether fill A's slot is the one behind the
+/// neighbour's and whether a refill under another key takes fill A's slot again. Each pair fixes one layout, which
+/// the scenario asserts as a premise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// The neighbour's key, fill A's key and the other key name one window: fill A's slot is the one behind the
+    /// neighbour's, and fill B takes fill A's slot again under either key.
+    Shared,
+    /// Fill A's key names one window and the neighbour's key and the other key name the other: the neighbour's
+    /// slot lies outside fill A's window, and fill B under the other key takes a slot of the neighbour's window,
+    /// which leaves fill A's slot free. Under fill A's key fill B takes fill A's slot again.
+    Apart,
+}
+
+impl Layout {
+    /// The layout's pair of hash keys.
+    fn hash_keys(self) -> (u64, u64) {
+        match self {
+            Self::Shared => (0x5EED_0008, 0x5EED_1008),
+            Self::Apart => (0x5EED_0000, 0x5EED_1000),
+        }
+    }
+}
+
+/// Runs `case` under each layout. A case that fails unwinds through a guard that names its layout on the error
+/// stream, so the failure of a test that runs both layouts names the one it failed under.
+fn under_each_layout(case: impl Fn(Layout)) {
+    /// Names its layout when an unwind drops it.
+    struct Named(Layout);
+
+    impl Drop for Named {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("the failing case ran under {:?}", self.0);
+            }
+        }
+    }
+
+    for layout in [Layout::Shared, Layout::Apart] {
+        let _named = Named(layout);
+        case(layout);
+    }
+}
+
 /// The status of the late terminal that ends fill A's held write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Late {
@@ -541,8 +602,9 @@ enum Mode {
     /// A control: behind the service after the late terminal the neighbour's byte tail is changed by hand, a field
     /// of its entry that a capture copies and that no other reading of the snapshot holds.
     TailChanged,
-    /// A control: behind that service an index pair for fill A's key that names fill A's ended allocation is
-    /// planted by hand, so a lookup of the key is refused and proves no absence.
+    /// A control: behind that service a lookup proves fill A's key absent, and an index pair for the key that names
+    /// fill A's ended allocation is then planted by hand, so the lookup of the key in the next snapshot is refused
+    /// and proves no absence. The run ends behind that snapshot.
     StalePair,
 }
 
@@ -593,7 +655,7 @@ struct Snapshot {
     index: (u64, usize),
     /// What a lookup of the neighbour's key, of fill A's key and of the other key answers: the allocation of the
     /// lease it grants, or none where it proves that the key has no object (`LookupError::Missing`). Any other
-    /// refusal proves neither, and the snapshot fails on it.
+    /// refusal proves neither, and the snapshot fails on it with its phase and the probed key.
     bindings: [Option<AllocationId>; 3],
     /// Each member slot, by its nonzero step word, as one short hold of the pool gate reads it.
     entries: Vec<Member>,
@@ -637,7 +699,7 @@ struct Landing {
     /// lease fill B's publication returned, or the stale-identity control's raw read.
     read: (ReadStatus, usize),
     /// The same for the keyed read, a fresh lookup of the refill's key and the read of the object it finds, or
-    /// the refusal that began no read. The stale-identity control takes none.
+    /// the volume's refusal ahead of the device read. The stale-identity control takes none.
     keyed: Option<Result<(ReadStatus, usize), KeyReadError>>,
     /// How the neighbour's read ended, and whether it delivered the neighbour's payload.
     neighbour: (ReadStatus, bool),
@@ -653,7 +715,8 @@ struct Landing {
 /// command's terminal would then release a right the slot no longer counts or find no write set to end. It ends
 /// at the service after the terminal when that service leaves the slot held or the partitions short of their
 /// reading before the fill, since fill B then has no freed extent to take. It ends behind fill B's read where
-/// `mode` asks for no landing and in the failed arm, which records no attempt to land.
+/// `mode` asks for no landing and in the failed arm, which records no attempt to land. The stale-pair control's
+/// run returns no readings: it fails at the snapshot behind its plant, or behind that snapshot where it returned.
 struct Run {
     hold: Hold,
     /// The readings from the late terminal on, of a run whose hold kept.
@@ -664,9 +727,12 @@ struct Run {
 
 /// Runs the held-write scenario on one storage of eight slots and [`UNITS`] payload units and one simulated device
 /// that records its write attempts once the volume is bootstrapped, with the late terminal `late` names and fill B
-/// under the key `refill`, and returns its readings. Fill A's key is `key(A_KEY)`. `sibling` says whether the
+/// under the key `refill`, and returns its readings. The storage's keyed hash is `layout`'s fixed pair, installed
+/// ahead of the device and of the first publication. Fill A's key is `key(A_KEY)`. `sibling` says whether the
 /// terminals of fill A's two payload commands precede the fill's end or follow it, and `mode` whether step 8 runs
-/// and which state a negative control plants. The steps:
+/// and which state a negative control plants. Wherever the scenario reads the count of fill A's slot it asserts
+/// that the neighbour's slot counts [`PUBLISHED`] rights, and behind the refill's reads that fill B's slot counts
+/// as many. The steps:
 /// 1. One neighbour object is published, under the cache version [`NEAR_VERSION`].
 /// 2. Fill A receives its whole payload and submits its record as three write commands. A payload command is given
 ///    a failed status and the command that writes the header at the extent's first byte is held. Under
@@ -674,26 +740,34 @@ struct Run {
 ///    [`Sibling::AfterEnd`] and [`Sibling::AfterService`] both payload commands are held as well, so all three
 ///    stay outstanding.
 /// 3. The owner aborts the fill. Where the payload commands are held, a snapshot of what a recovery reads is taken
-///    and the payload commands are released, so a failed and a written terminal reach the set of an ended fill and
-///    leave the held command alone outstanding: ahead of the service under [`Sibling::AfterEnd`], and under
-///    [`Sibling::AfterService`] behind a first service pass and ahead of a second. Service runs, and reservations
-///    are taken until the storage refuses one; the reservations are then cancelled, which returns their extents.
+///    and the payload commands are released together, so a failed and a written terminal reach the set of an ended
+///    fill in one poll of the volume and leave the held command alone outstanding: ahead of the service under
+///    [`Sibling::AfterEnd`], and under [`Sibling::AfterService`] behind a first service pass and ahead of a
+///    second. Service runs, and reservations are taken until the storage refuses one; the reservations are then
+///    cancelled, which returns their extents.
 /// 4. Under [`Sibling::BeforeEnd`], a snapshot of what a recovery reads.
 /// 5. The late terminal: the hold ends and the command executes, or it is first given a failed status and moves no
 ///    byte.
-/// 6. Once the device settles: the count, the write sets, a second service, the ledger and a second snapshot.
+/// 6. Once the device settles: the count, the write sets, a second service, the ledger and a second snapshot. The
+///    stale-pair control plants its pair ahead of that snapshot, behind a lookup that proves fill A's key absent,
+///    and its run fails behind the snapshot where the snapshot returns.
 /// 7. The fill service releases fill A's attempt record. Fill B of A's size takes A's extent, is published and
-///    reads back its own bytes through the lease its publication returned. A third snapshot reads the bindings
-///    behind the refill: the refill's key bound to fill B, the neighbour's key to the neighbour, and no other
-///    key. A keyed read of the refill's key then delivers fill B's own bytes. The scenario judges these in place.
+///    reads back its own bytes through the lease its publication returned. A third snapshot reads two visible
+///    keys and the bindings of the three probed keys behind the refill: the refill's key bound to fill B, the
+///    neighbour's key to the neighbour, and the remaining probed key to no object. A keyed read of the refill's
+///    key then delivers fill B's own bytes. The scenario judges these in place.
 /// 8. In the written arm, where `mode` asks for it, the attempt the device recorded for the held command lands on
 ///    the media again, and fill B's object, through its lease and by its key, and the neighbour are read.
-fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
+fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     use super::super::volume_fixture::BUFFER;
     /// The failed status of the sibling's terminal and of the late terminal's failed arm.
     const FAILED: Fault = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
 
-    let storage = wide_over(4, 8, UNITS);
+    let mut storage = wide_over(4, 8, UNITS);
+    // The index holds no key yet, so the fixed pair places every key of the run.
+    let (k0, k1) = layout.hash_keys();
+    storage.install_hasher(KeyHasher::with_key_pair(k0, k1));
+    let storage = storage;
     let buffers = arena_with(4, 5);
     let mut dev = Device::new(&storage, &buffers);
     dev.control.record_attempts();
@@ -702,7 +776,14 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     // key than fill A's, else a third key that nothing is published under.
     let other = if refill == key(A_KEY) { key(2) } else { refill };
     let keys = [key(9), key(A_KEY), other];
-    let snapshot = |dev: &Device<'_, '_>| {
+    // Each probed key as a refused lookup names it.
+    let third = if refill == key(A_KEY) {
+        "the unpublished key"
+    } else {
+        "the refill's key"
+    };
+    let probes = ["the neighbour's key", "fill A's key", third];
+    let snapshot = |dev: &Device<'_, '_>, phase: &str| {
         let shard = storage.shard_report(ShardIndex(0)).expect("a shard");
         let steps: Vec<u64> = (pool.steps().iter())
             .map(|step| step.load(Ordering::Relaxed))
@@ -724,13 +805,14 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
         Snapshot {
             media: dev.control.device(0, MEDIA as usize),
             index: (shard.sequence, shard.visible),
-            bindings: keys.map(|key| {
-                match lookup(&mut reader, &key, RETRIES) {
+            bindings: std::array::from_fn(|probe| {
+                match lookup(&mut reader, &keys[probe], RETRIES) {
                     Ok(lease) => Some(lease.id()),
                     Err(LookupError::Missing) => None,
                     Err(refusal) => panic!(
-                        "the lookup of key {key:?} was refused {refusal:?}, which grants no lease and proves no \
-                         absence, so the snapshot has no binding to read for the key"
+                        "the snapshot {phase}: the lookup of {} was refused {refusal:?}, which grants no lease and \
+                         proves no absence, so the snapshot has no binding to read for the key",
+                        probes[probe]
                     ),
                 }
             }),
@@ -757,6 +839,16 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     let neighbour = fill
         .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
         .expect("premise: the neighbour is published");
+    let near_slot = neighbour.id().slot_index();
+    // Asserts that each of `slots`, published with its publisher's lease held, counts that publication's rights.
+    let counts_published = |slots: &[usize], at: &str| {
+        let counts: Vec<usize> = slots.iter().map(|slot| pool.refs(*slot)).collect();
+        assert!(
+            counts.iter().all(|count| *count == PUBLISHED),
+            "{at} a published slot whose publisher holds its lease counts {counts:?}, another number of rights than \
+             its anchor's and its publisher's"
+        );
+    };
     let before_fill = partition(&storage);
 
     // Step 2.
@@ -764,6 +856,15 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     let stale_payload = bytes(len, 1);
     let mut a = reserve(&storage, &key(A_KEY), 4, len - 4).expect("premise: fill A's reservation");
     let (slot, stale) = (a.id().slot_index(), a.id().record_tag());
+    let placed = match layout {
+        Layout::Shared => slot == near_slot + 1,
+        Layout::Apart => slot / WINDOW != near_slot / WINDOW,
+    };
+    assert!(
+        placed,
+        "premise: the layout's hash keys place fill A's slot behind the neighbour's, or outside the neighbour's \
+         window"
+    );
     let extent = of_slot(slot);
     assert_eq!(
         a.receive(&mut dev.volume, &stale_payload, &mut ample_io()),
@@ -809,6 +910,7 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
          or beside its two held siblings"
     );
     let held_count = pool.refs(slot);
+    counts_published(&[near_slot], "ahead of the abort");
     if mode == Mode::ZeroCount {
         pool.set_refs(slot, 0);
     }
@@ -817,25 +919,20 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     a.abort();
     let ended_at = dev.volume.report();
     // What a recovery reads, with the count of write attempts the device has recorded.
-    let reading = |dev: &Device<'_, '_>| (snapshot(dev), dev.control.attempts().len());
+    let reading = |dev: &Device<'_, '_>| (snapshot(dev, AHEAD), dev.control.attempts().len());
     let ahead = behind.then(|| reading(&dev));
-    // Releases the two payload commands and steps the device until their terminals have reached the volume.
+    // Releases the two payload commands together and steps the device once: one tick posts both terminals, in the
+    // order the device picks. That step's poll of the volume is the one poll ahead of the premise on the volume's
+    // counters below, which therefore reads both terminals applied by it.
     let deliver_siblings = |dev: &mut Device<'_, '_>| {
         dev.control.release(faulted);
         dev.control.release(plain);
-        let mut out = Vec::with_capacity(16);
-        for _ in 0..64 {
-            if dev.control.outstanding() == 1 {
-                break;
-            }
-            step(&mut dev.volume, &dev.control, &mut out);
-            out.clear();
-        }
+        step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
         assert_eq!(
             dev.control.outstanding(),
             1,
-            "premise: the device delivers the siblings' terminals behind the fill's end and keeps the held command \
-             alone"
+            "premise: one step of the device delivers both siblings' terminals behind the fill's end and keeps \
+             the held command alone"
         );
     };
     let serve = || {
@@ -865,6 +962,10 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
         (others.iter())
             .all(|other| other.locator() == pool.records()[other.id().slot_index()].locator()),
         "premise: each reservation's locator is its slot record's"
+    );
+    counts_published(
+        &[near_slot],
+        "behind the abort, the service and the reservations",
     );
     let hold = Hold {
         count: [held_count, pool.refs(slot)],
@@ -953,6 +1054,7 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
 
     // Step 6.
     let released = (pool.refs(slot), dev.volume.write_sets());
+    counts_published(&[near_slot], "behind the late terminal");
     let last_pass = storage
         .service(&mut WorkBudget::new(1 << 12))
         .expect("service");
@@ -964,6 +1066,14 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
             access.release();
         }
         Mode::StalePair => {
+            let mut reader = storage.register().expect("a registration");
+            assert!(
+                matches!(
+                    lookup(&mut reader, &key(A_KEY), RETRIES),
+                    Err(LookupError::Missing)
+                ),
+                "premise: ahead of the plant a lookup proves that fill A's key has no object"
+            );
             let gone = AllocationId::new(SlotIndex(slot), stale as u32);
             plant_stale_pair(&storage, &key(A_KEY), gone);
         }
@@ -975,13 +1085,19 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
         pass: (last_pass.serviced, last_pass.held),
         state: storage.slot_state(SlotIndex(slot)).expect("a slot").0,
         ledger: [before_fill, partition(&storage)],
-        recovery: [before, snapshot(&dev)],
+        recovery: [before, snapshot(&dev, SERVED)],
         metadata: 0..pool.descriptor().geometry.metadata_units() as usize * IO_UNIT,
         neighbour: of_slot(neighbour.id().slot_index()),
         near: neighbour.id(),
         attempt,
         siblings,
     };
+    // A later snapshot's refusal is none of the plant's: the control's run ends here where the snapshot behind the
+    // plant returned.
+    assert!(
+        mode != Mode::StalePair,
+        "the snapshot behind the planted pair returned, so no lookup of it was refused"
+    );
     if (ended.pass, ended.state) != FREED || ended.ledger[0] != ended.ledger[1] {
         return Run {
             hold,
@@ -1001,23 +1117,32 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
         extent,
         "premise: fill B takes fill A's extent"
     );
+    assert_eq!(
+        owner.slot_index() == slot,
+        layout == Layout::Shared || refill == key(A_KEY),
+        "premise: fill B takes fill A's slot again under fill A's key and where the layout places the other key \
+         in fill A's window, and a slot of the neighbour's window elsewhere"
+    );
     let own = read_back(&mut dev.volume, &dev.control, &lease);
     assert_eq!(
         (own.status, own.bytes == payload),
         (ReadStatus::Complete, true),
         "fill B, on the freed extent, reads back its own bytes"
     );
-    let behind_fill = snapshot(&dev);
+    let behind_fill = snapshot(&dev, REFILLED);
     let behind_service = &ended.recovery[1];
     assert_eq!(
-        behind_fill.bindings,
-        keys.map(|key| match key {
-            key if key == refill => Some(owner),
-            key if key == keys[0] => Some(neighbour.id()),
-            _ => None,
-        }),
-        "behind the refill the index binds the refill's key to fill B and the neighbour's key to the neighbour, \
-         and binds no other key"
+        (behind_fill.index.1, behind_fill.bindings),
+        (
+            2,
+            keys.map(|key| match key {
+                key if key == refill => Some(owner),
+                key if key == keys[0] => Some(neighbour.id()),
+                _ => None,
+            }),
+        ),
+        "behind the refill the index holds two visible keys and, of the three probed keys, binds the refill's key \
+         to fill B, the neighbour's key to the neighbour and the remaining one to no object"
     );
     assert!(
         behind_fill.index.0 != behind_service.index.0
@@ -1036,6 +1161,10 @@ fn held_write(late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
         Ok((ReadStatus::Complete, true)),
         "a keyed read of the refill's key, a fresh lookup and the read of the object it finds, delivers fill B's \
          own bytes"
+    );
+    counts_published(
+        &[near_slot, owner.slot_index()],
+        "behind the refill and its reads",
     );
 
     // Step 8.
@@ -1179,9 +1308,20 @@ fn held_until_its_terminal(run: &Run) -> &Ended {
 
 /// Judges that no terminal behind the fill's end changed what a recovery reads: the metadata region's bytes, the
 /// neighbour's bytes, the index's sequence word, count of visible keys and bindings, and the membership with its
-/// entries are equal before the first of those terminals and after the service behind the last.
+/// entries are equal before the first of those terminals and after the service behind the last. A snapshot copies
+/// each slot of a nonzero step word, and a capture copies the members whose step lies in 1 to the insert step it
+/// is cut at; the premise holds each reading's step words to the insert step that reading read, so the two sets
+/// are one.
 fn recovery_reads_the_same(ended: &Ended) {
     let [before, after] = &ended.recovery;
+    for reading in [before, after] {
+        let [_, _, inserted] = reading.counts;
+        assert!(
+            (reading.steps.iter()).all(|step| *step <= inserted),
+            "premise: each member's step word lies in 1 to the insert step its snapshot read, so the snapshot \
+             copied the members a capture cut at that step copies"
+        );
+    }
     let ((_, visible), [members, _, _]) = (before.index, before.counts);
     assert_eq!(
         (visible, members),
@@ -1217,9 +1357,13 @@ fn recovery_reads_the_same(ended: &Ended) {
         "a terminal behind the fill's end changed the index's sequence word, its count of visible keys or a binding"
     );
     assert_eq!(
-        (&after.steps, after.counts, &after.entries),
-        (&before.steps, before.counts, &before.entries),
-        "a terminal behind the fill's end changed the membership or a member's entry"
+        (&after.steps, after.counts),
+        (&before.steps, before.counts),
+        "a terminal behind the fill's end changed a slot's step word or a count of the membership"
+    );
+    assert_eq!(
+        after.entries, before.entries,
+        "a terminal behind the fill's end changed a member's entry"
     );
 }
 
@@ -1252,26 +1396,36 @@ fn landed(run: &Run) -> &Landing {
         .expect("premise: the held write ended written and released its extent, so its attempt landed again")
 }
 
-/// Step 8's judge: each read of the reused extent, through the lease and by the refill's key, delivered no byte
-/// and ended in `refusal`, the header's identity refusal. A keyed read that began no read fails it: the lookup of
-/// the refill's key then found no object to read.
+/// Judges one read of the reused extent behind the landing: it delivered no byte and ended in `refusal`, the
+/// header's identity refusal.
+fn read_refused_by_identity((status, delivered): (ReadStatus, usize), refusal: HeaderMismatch) {
+    assert_eq!(
+        delivered, 0,
+        "a read of the reused extent was not refused by identity with no byte delivered: it ended {status:?}"
+    );
+    assert_eq!(
+        status,
+        ReadStatus::HeaderMismatch(refusal),
+        "the read of the reused extent delivered no byte and ended in another status than its identity refusal"
+    );
+}
+
+/// Step 8's judge of the stale-attempt tests: the read through the lease and the keyed read of the refill's key
+/// were each refused by identity. A landing that holds no keyed read fails it. So does a keyed read that the
+/// volume refused ahead of the device read, at its registration, its lookup or the read's admission: no header
+/// was checked, so no identity refused it.
 fn refused_by_identity(landing: &Landing, refusal: HeaderMismatch) {
-    let keyed = landing.keyed.map(|keyed| {
-        keyed.unwrap_or_else(|error| {
-            panic!("after the landing the keyed read of the refill's key began no read: {error:?}")
-        })
+    let keyed = (landing.keyed).expect(
+        "the landing holds no keyed read of the refill's key for the refusal judgment to read",
+    );
+    let keyed = keyed.unwrap_or_else(|error| {
+        panic!(
+            "after the landing the keyed read of the refill's key was refused ahead of the device read, so no \
+             header was checked: {error:?}"
+        )
     });
-    for (status, delivered) in [Some(landing.read), keyed].into_iter().flatten() {
-        assert_eq!(
-            delivered, 0,
-            "a read of the reused extent was not refused by identity with no byte delivered: it ended {status:?}"
-        );
-        assert_eq!(
-            status,
-            ReadStatus::HeaderMismatch(refusal),
-            "the read of the reused extent delivered no byte and ended in another status than its identity refusal"
-        );
-    }
+    read_refused_by_identity(landing.read, refusal);
+    read_refused_by_identity(keyed, refusal);
 }
 
 /// Judges that the extent has one owner at the landing and that the landing reached no other object: fill B's slot
@@ -1298,14 +1452,22 @@ fn gains_no_owner(landing: &Landing) {
 /// command's recorded attempt alone.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_ends() {
-    let run = held_write(Late::Written, key(2), Sibling::BeforeEnd, Mode::Reuse);
-    let ended = held_until_its_terminal(&run);
-    recovery_reads_the_same(ended);
-    assert!(
-        ended.attempt.is_some(),
-        "premise: the written arm records one attempt"
-    );
-    terminals_move_their_own_bytes_alone(ended);
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(2),
+            Sibling::BeforeEnd,
+            Mode::Reuse,
+        );
+        let ended = held_until_its_terminal(&run);
+        recovery_reads_the_same(ended);
+        assert!(
+            ended.attempt.is_some(),
+            "premise: the written arm records one attempt"
+        );
+        terminals_move_their_own_bytes_alone(ended);
+    });
 }
 
 /// The failed arm: the held write ends in the failed status the test injects, a fault under which the device moves
@@ -1313,10 +1475,18 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
 /// byte of the media.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_fails() {
-    let run = held_write(Late::Failed, key(A_KEY), Sibling::BeforeEnd, Mode::Reuse);
-    let ended = held_until_its_terminal(&run);
-    recovery_reads_the_same(ended);
-    terminals_move_their_own_bytes_alone(ended);
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Failed,
+            key(A_KEY),
+            Sibling::BeforeEnd,
+            Mode::Reuse,
+        );
+        let ended = held_until_its_terminal(&run);
+        recovery_reads_the_same(ended);
+        terminals_move_their_own_bytes_alone(ended);
+    });
 }
 
 /// The siblings' terminals behind the fill's end. Both payload commands are held beside the header's and released
@@ -1328,10 +1498,12 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
 /// the media differs from its reading ahead of them by the written sibling's recorded attempt alone.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_terminals() {
-    let run = held_write(Late::Failed, key(2), Sibling::AfterEnd, Mode::Reuse);
-    let ended = held_until_its_terminal(&run);
-    recovery_reads_the_same(ended);
-    terminals_move_their_own_bytes_alone(ended);
+    under_each_layout(|layout| {
+        let run = held_write(layout, Late::Failed, key(2), Sibling::AfterEnd, Mode::Reuse);
+        let ended = held_until_its_terminal(&run);
+        recovery_reads_the_same(ended);
+        terminals_move_their_own_bytes_alone(ended);
+    });
 }
 
 /// The siblings' terminals behind the first service pass. Both payload commands are held beside the header's
@@ -1344,55 +1516,81 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_
 /// recorded attempts of the written sibling and of the held command alone.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_behind_a_service() {
-    let run = held_write(
-        Late::Written,
-        key(A_KEY),
-        Sibling::AfterService,
-        Mode::Reuse,
-    );
-    let ended = held_until_its_terminal(&run);
-    recovery_reads_the_same(ended);
-    assert_eq!(
-        (ended.siblings.len(), ended.attempt.is_some()),
-        (1, true),
-        "premise: the written sibling and the held command each record one attempt"
-    );
-    terminals_move_their_own_bytes_alone(ended);
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(A_KEY),
+            Sibling::AfterService,
+            Mode::Reuse,
+        );
+        let ended = held_until_its_terminal(&run);
+        recovery_reads_the_same(ended);
+        assert_eq!(
+            (ended.siblings.len(), ended.attempt.is_some()),
+            (1, true),
+            "premise: the written sibling and the held command each record one attempt"
+        );
+        terminals_move_their_own_bytes_alone(ended);
+    });
 }
 
-/// The held write's recorded attempt lands again on the extent fill B reused under another key. The header on the
-/// extent's first unit then names fill A's key, so fill B's read ends `HeaderMismatch::Key` with no byte
+/// The held write's recorded attempt lands again on the extent fill B reused under another key, in fill A's slot
+/// under one layout and in a slot of the other window, with fill A's slot free, under the other. The header on
+/// the extent's first unit then names fill A's key, so fill B's read ends `HeaderMismatch::Key` with no byte
 /// delivered; one held slot names the extent and the neighbour reads its own bytes. Fill B's allocation differs
 /// from fill A's as well and the refusal names the key first, so this case does not isolate the key comparison;
 /// the same-key case isolates the allocation's.
 #[test]
 fn a_stale_attempt_on_an_extent_reused_under_another_key_is_refused_by_key_and_serves_no_byte() {
-    let run = held_write(Late::Written, key(2), Sibling::BeforeEnd, Mode::Landing);
-    let landing = landed(&run);
-    refused_by_identity(landing, HeaderMismatch::Key);
-    gains_no_owner(landing);
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(2),
+            Sibling::BeforeEnd,
+            Mode::Landing,
+        );
+        let landing = landed(&run);
+        refused_by_identity(landing, HeaderMismatch::Key);
+        gains_no_owner(landing);
+    });
 }
 
-/// The same landing on the extent fill B reused under fill A's key. The stale header names the key the index entry
-/// names and fill A's allocation, so fill B's read ends `HeaderMismatch::Allocation`, naming both allocations,
-/// with no byte delivered.
+/// The same landing on the extent fill B reused under fill A's key, in fill A's slot under its next incarnation.
+/// The stale header names the key the index entry names and fill A's allocation, so fill B's read ends
+/// `HeaderMismatch::Allocation`, naming both allocations, with no byte delivered.
 #[test]
 fn a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_and_serves_no_byte() {
-    let run = held_write(Late::Written, key(A_KEY), Sibling::BeforeEnd, Mode::Landing);
-    let landing = landed(&run);
-    let refusal = HeaderMismatch::Allocation {
-        expected: landing.owner.record_tag(),
-        found: landing.stale,
-    };
-    refused_by_identity(landing, refusal);
-    gains_no_owner(landing);
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(A_KEY),
+            Sibling::BeforeEnd,
+            Mode::Landing,
+        );
+        let landing = landed(&run);
+        let refusal = HeaderMismatch::Allocation {
+            expected: landing.owner.record_tag(),
+            found: landing.stale,
+        };
+        refused_by_identity(landing, refusal);
+        gains_no_owner(landing);
+    });
 }
 
 /// Runs the scenario with the slot's count set to zero while the held command is outstanding and judges step 3's
 /// no-overlap reading, which that state fails: service returns the slot under the write, and a reservation
 /// receives units of the fill's extent.
 fn count_planted_to_zero(sibling: Sibling) {
-    let run = held_write(Late::Written, key(2), sibling, Mode::ZeroCount);
+    let run = held_write(
+        Layout::Shared,
+        Late::Written,
+        key(2),
+        sibling,
+        Mode::ZeroCount,
+    );
     assert_eq!(
         (run.hold.count[0], run.hold.pass),
         (1, (1, 0)),
@@ -1421,29 +1619,55 @@ fn negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_ov
 
 /// The read after the landing expects the stale image's own identity, fill A's key and allocation, the state in
 /// which the header's identity check admits the stale image: the read delivers bytes of fill A's payload from the
-/// extent fill B owns, which the scenario asserts as the control's premise.
+/// extent fill B owns, which the scenario asserts as the control's premise. The control takes that one read and
+/// no keyed read, so it judges the read alone.
 #[test]
 #[should_panic(expected = "a read of the reused extent was not refused by identity with no byte")]
 fn negative_control_a_read_that_expects_the_stale_identity_fails_the_refusal_judgment() {
     let run = held_write(
+        Layout::Shared,
         Late::Written,
         key(2),
         Sibling::BeforeEnd,
         Mode::StaleIdentity,
     );
+    let landing = landed(&run);
+    assert!(
+        landing.keyed.is_none(),
+        "premise: the control's landing holds the raw read alone"
+    );
+    read_refused_by_identity(landing.read, HeaderMismatch::Key);
+}
+
+/// The proof that the refusal judgment of the stale-attempt tests requires its keyed read. A run passes the
+/// judgment, which the control asserts as its premise by judging it; the keyed read is then withheld from the
+/// run's readings, and the judgment fails on the missing observation where it would pass on the lease's read
+/// alone.
+#[test]
+#[should_panic(expected = "the landing holds no keyed read of the refill's key")]
+fn negative_control_a_landing_without_its_keyed_read_fails_the_refusal_judgment() {
+    let mut run = held_write(
+        Layout::Shared,
+        Late::Written,
+        key(2),
+        Sibling::BeforeEnd,
+        Mode::Landing,
+    );
     refused_by_identity(landed(&run), HeaderMismatch::Key);
+    let landing = (run.landing.as_mut()).expect("premise: the run reached its landing");
+    landing.keyed = None;
+    refused_by_identity(landing, HeaderMismatch::Key);
 }
 
 /// The proof that the recovery judgment reads a member as a capture copies it. Behind the service after the late
 /// terminal the neighbour's byte tail is changed by hand. The membership's step words and counts, the index's
-/// words and the bindings are as they were, which the control asserts as its premise, and the judgment fails on
-/// the member's entry.
+/// words and the bindings are as they were, and the one member's entry differs from its earlier reading in its
+/// byte tail alone; the control asserts both as its premise, and the judgment fails on the member's entry.
 #[test]
-#[should_panic(
-    expected = "a terminal behind the fill's end changed the membership or a member's entry"
-)]
+#[should_panic(expected = "a terminal behind the fill's end changed a member's entry")]
 fn negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recovery_judgment() {
     let run = held_write(
+        Layout::Shared,
         Late::Failed,
         key(A_KEY),
         Sibling::BeforeEnd,
@@ -1456,15 +1680,37 @@ fn negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recove
             == (&before.steps, before.counts, before.index, before.bindings),
         "premise: the plant changes no step word, count, index word or binding"
     );
+    let ([was], [is]) = (&before.entries[..], &after.entries[..]) else {
+        panic!("premise: each reading holds one member, the neighbour");
+    };
+    let planted = CaptureEntry {
+        tail: was.entry.tail ^ 1,
+        ..was.entry.clone()
+    };
+    assert!(
+        was.entry.slot() == ended.near.slot_index()
+            && is.identity == was.identity
+            && is.entry == planted,
+        "premise: the two readings' entries differ in the neighbour's byte tail alone"
+    );
     recovery_reads_the_same(ended);
 }
 
 /// The proof that the snapshot reads an absent binding from a lookup's proof alone. Behind the service after the
-/// late terminal an index pair for fill A's key that names fill A's ended allocation is planted by hand. The
-/// lookup of the key is then refused `Contended`, which grants no lease and proves no absence, and the snapshot
-/// fails on it where a reading of every refusal as an absent binding would find the two snapshots equal.
+/// late terminal a lookup proves fill A's key absent, and an index pair for that key that names fill A's ended
+/// allocation is then planted by hand. The lookup of the key in the snapshot behind the plant is refused
+/// `Contended`, which grants no lease and proves no absence, and the snapshot fails on it where a reading of every
+/// refusal as an absent binding would find the two snapshots equal. The expected text names that snapshot's phase
+/// and fill A's key, so a refusal of another snapshot or of another probed key fails the control; a run whose
+/// snapshot behind the plant returns ends in another failure.
 #[test]
-#[should_panic(expected = "was refused Contended, which grants no lease and proves no absence")]
+#[should_panic(expected = "behind the service: the lookup of fill A's key was refused Contended")]
 fn negative_control_a_stale_pair_for_the_ended_fill_s_key_fails_the_snapshot() {
-    held_write(Late::Failed, key(2), Sibling::BeforeEnd, Mode::StalePair);
+    held_write(
+        Layout::Shared,
+        Late::Failed,
+        key(2),
+        Sibling::BeforeEnd,
+        Mode::StalePair,
+    );
 }

@@ -5005,6 +5005,7 @@
             "storage::volume::write_tests::a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_and_serves_no_byte",
             "storage::volume::write_tests::negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_overlap_judgment",
             "storage::volume::write_tests::negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment",
+            "storage::volume::write_tests::negative_control_a_landing_without_its_keyed_read_fails_the_refusal_judgment",
             "storage::volume::write_tests::negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recovery_judgment",
             "storage::volume::write_tests::negative_control_a_read_that_expects_the_stale_identity_fails_the_refusal_judgment",
             "storage::volume::write_tests::negative_control_a_reclaimed_set_whose_write_the_check_holds_fails_the_set_count",
