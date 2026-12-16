@@ -2,8 +2,9 @@
 //!
 //! A run may open the tenure's suffix log over a delta region of a set length. Each turn then advances the storage's clock by one, so the log's flush interval counts turns, and a stand-in for the store step certifies the durable prefix and reserves blocks past the head. Such a run also reports the delta blocks the log sealed for each fill, and ends when the log's head reaches the tenure's bound. It may seal the log's open block once retired units reach a share of the retired allowance.
 //!
-//! Five cases run with the crate's cases on a 256 MiB pool and assert the full pool's readings, four of them with the suffix log open. The other case takes its settings from the environment and runs when `OUTSIDE_PROBE` is set.
+//! A run may place an admission control between a miss and its fill: a fill probability, a fill at a key's second miss, or an in-memory queue ahead of the device. Such a run counts its windows in requests and reports the hit share and the device bytes written per request.
 
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use super::ops::{Class, JOURNALED, Local, Op, Ops, Outcome, REFUSAL, Request};
@@ -26,10 +27,13 @@ struct Keys {
     draws: Draws,
     universe: u64,
     cdf: Option<Vec<f64>>,
+    /// With positive `drift`, the mapping rotates every `drift` draws: the last rank's key moves to rank 0, and each other rank's key moves to the next rank.
+    drift: u64,
+    drawn: u64,
 }
 
 impl Keys {
-    fn new(universe: u64, exponent: Option<f64>, seed: u64) -> Self {
+    fn new(universe: u64, exponent: Option<f64>, seed: u64, drift: u64) -> Self {
         assert!(!universe.is_multiple_of(7919));
         let cdf = exponent.map(|exponent| {
             let weights: Vec<f64> = (1..=universe)
@@ -49,16 +53,155 @@ impl Keys {
             draws: Draws(SplitMix64::new(seed)),
             universe,
             cdf,
+            drift,
+            drawn: 0,
         }
     }
 
     fn next(&mut self) -> u64 {
+        self.drawn += 1;
         match &self.cdf {
             None => self.draws.0.next_u64() % self.universe,
             Some(cdf) => {
                 let draw = self.draws.unit();
-                let rank = cdf.partition_point(|&sum| sum < draw) as u64;
-                (rank.min(self.universe - 1) * 7919) % self.universe
+                let rank = (cdf.partition_point(|&sum| sum < draw) as u64).min(self.universe - 1);
+                let steps = match self.drift {
+                    0 => 0,
+                    drift => (self.drawn / drift) % self.universe,
+                };
+                ((rank + self.universe - steps) % self.universe * 7919) % self.universe
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Admit {
+    /// `Storage::decide_admission` admits every eligible candidate.
+    All,
+    /// The probability of a fill behind a miss, in thousandths.
+    Coin(u64),
+    /// The capacity of the list of recently refused keys, as a multiple of the objects the payload holds at the mean charge. A miss is filled when its key is listed; any other miss lists its key.
+    Second(f64),
+    /// The byte capacity of an in-memory queue, in thousandths of the payload. A miss enters the queue, which serves later requests for its key. An object leaving the queue is written to the device if it was requested while queued.
+    Front(u64),
+    /// `Both` sizes the `Front` queue in thousandths of payload bytes and the `Second` list in multiples of `fit` keys. A listed miss consumes the listing and triggers an immediate fill. The list records keys that receive no repeat request before queue eviction.
+    Both(u64, f64),
+}
+
+impl Admit {
+    fn parse(text: &str) -> Self {
+        let (name, value) = text.split_once(':').unwrap_or((text, ""));
+        match name {
+            "all" => Self::All,
+            "coin" => Self::Coin(value.parse().expect("a coin's thousandths")),
+            "second" => Self::Second(value.parse().expect("a list's multiple")),
+            "front" => Self::Front(value.parse().expect("a queue's thousandths")),
+            "both" => {
+                let (queue, list) = value.split_once(':').expect("a queue and a list");
+                Self::Both(
+                    queue.parse().expect("a queue's thousandths"),
+                    list.parse().expect("a list's multiple"),
+                )
+            }
+            other => panic!("admission: {other}"),
+        }
+    }
+}
+
+/// `requests` of zero ends the run by its published bytes. `window` of zero makes a window half a payload of published bytes. `drift` is the key law's draws per rank rotation, and zero disables rotation.
+#[derive(Debug, Clone, Copy)]
+struct Admission {
+    control: Admit,
+    requests: u64,
+    window: u64,
+    drift: u64,
+}
+
+impl Default for Admission {
+    fn default() -> Self {
+        Self {
+            control: Admit::All,
+            requests: 0,
+            window: 0,
+            drift: 0,
+        }
+    }
+}
+
+/// A bounded list of recently refused keys. Eviction removes a key only when the queue entry's stamp matches the key's current stamp.
+struct Listed {
+    most: usize,
+    stamps: HashMap<u64, u64>,
+    order: VecDeque<(u64, u64)>,
+    stamp: u64,
+}
+
+impl Listed {
+    fn new(most: usize) -> Self {
+        Self {
+            most: most.max(1),
+            stamps: HashMap::new(),
+            order: VecDeque::new(),
+            stamp: 0,
+        }
+    }
+
+    fn take(&mut self, key: u64) -> bool {
+        self.stamps.remove(&key).is_some()
+    }
+
+    fn list(&mut self, key: u64) {
+        self.stamp += 1;
+        self.stamps.insert(key, self.stamp);
+        self.order.push_back((key, self.stamp));
+        while self.stamps.len() > self.most {
+            let (old, stamp) = self.order.pop_front().expect("a listed key");
+            if self.stamps.get(&old) == Some(&stamp) {
+                self.stamps.remove(&old);
+            }
+        }
+    }
+}
+
+/// An in-memory FIFO of missed objects bounded by `most` charged bytes. `again` records whether each queued key was requested while queued.
+struct Front {
+    most: u64,
+    held: u64,
+    again: HashMap<u64, bool>,
+    order: VecDeque<(u64, u64)>,
+}
+
+impl Front {
+    fn new(most: u64) -> Self {
+        Self {
+            most,
+            held: 0,
+            again: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    /// Returns whether `key` is queued, and marks a queued key as requested.
+    fn asked(&mut self, key: u64) -> bool {
+        self.again
+            .get_mut(&key)
+            .map(|again| *again = true)
+            .is_some()
+    }
+
+    /// `missed` evicts in FIFO order to keep queued objects within `most` charged bytes. For each eviction, it appends the key to `leave` after a repeat request while queued, or to `gone` otherwise.
+    fn missed(&mut self, key: u64, bytes: u64, leave: &mut Vec<u64>, gone: &mut Vec<u64>) {
+        self.again.insert(key, false);
+        self.order.push_back((key, bytes));
+        self.held += bytes;
+        while self.held > self.most {
+            let (old, bytes) = self.order.pop_front().expect("a queued object");
+            self.held -= bytes;
+            if self.again.remove(&old).expect("a queued key") {
+                leave.push(old);
+            } else {
+                gone.push(old);
             }
         }
     }
@@ -69,6 +212,11 @@ struct Window {
     requests: u64,
     hits: [u64; 4],
     misses: [u64; 4],
+    /// The counters distinguish front-queue hits, bypassed misses, device writes on queue eviction, and queue drops.
+    front_hits: u64,
+    declined: u64,
+    promoted: u64,
+    dropped: u64,
     fills: u64,
     published: u64,
     refused: u64,
@@ -372,6 +520,21 @@ impl Run<'_> {
             window.maintain_ns as f64 / 1e3 / window.fills.max(1) as f64,
             window.maintain_refused,
         );
+        let asked = window.requests.max(1) as f64;
+        println!(
+            "FULL {name} admit requests={} hits_all={:.4} front_hits={} declined={} promoted={} dropped={} fills_per_request={:.5} bytes_per_request={:.1} evicted_per_request={:.5} reads_per_request={:.4} writes_per_request={:.4}",
+            window.requests,
+            (hits + window.front_hits) as f64 / asked,
+            window.front_hits,
+            window.declined,
+            window.promoted,
+            window.dropped,
+            window.fills as f64 / asked,
+            window.published as f64 / asked,
+            window.evicted as f64 / asked,
+            window.read_commands.iter().sum::<u64>() as f64 / asked,
+            window.write_commands.iter().sum::<u64>() as f64 / asked,
+        );
         if self.journal.is_some() {
             println!(
                 "FULL {name} journal turns={} delta_writes={} prefix_writes={} pressure_seals={} delta_per_fill={:.4} fills_per_block={:.3} head={} durable={} bound={} fills_total={}",
@@ -390,6 +553,9 @@ impl Run<'_> {
         let sealed = self.log.0 - self.sealed;
         self.sealed = self.log.0;
         Reading {
+            requests: window.requests,
+            hits: hits + window.front_hits,
+            bytes: window.published,
             fills: window.fills,
             refused: window.refused,
             sealed,
@@ -410,6 +576,11 @@ struct Flying {
 
 /// One window's reading: its acknowledged fills, its refusals (one for each refused try of a fill), the delta blocks the suffix log sealed in it, whether the log's head stands at the tenure's bound, the share of the payload that held extents take, the victims per fill, the share of writes that start at the previous write's end, and the most refusals one fill took.
 struct Reading {
+    requests: u64,
+    /// Window hits include device and front-queue hits.
+    hits: u64,
+    /// Write bytes count device fills.
+    bytes: u64,
     fills: u64,
     refused: u64,
     sealed: u64,
@@ -435,6 +606,7 @@ struct Settings {
     allowance: u64,
     flight: usize,
     journal: Option<Journal>,
+    admission: Admission,
 }
 
 /// The header bytes of a record of one extent, as the workload's fourth class shows: 8,076 body bytes fill two units.
@@ -498,6 +670,12 @@ fn outside_probe_runs_a_full_pool() {
             uncertified: setting("OUTSIDE_JOURNAL_UNCERTIFIED", 64),
             seal: setting("OUTSIDE_JOURNAL_SEAL", 0),
         }),
+        admission: Admission {
+            control: Admit::parse(&setting("OUTSIDE_ADMIT", "all".to_owned())),
+            requests: setting("OUTSIDE_ADMIT_REQUESTS", 0),
+            window: setting("OUTSIDE_ADMIT_WINDOW", 0),
+            drift: setting("OUTSIDE_ADMIT_DRIFT", 0),
+        },
     });
 }
 
@@ -519,6 +697,7 @@ fn outside_probe_a_full_pool_holds_its_units_and_scatters_its_writes() {
         allowance: 1,
         flight: 1,
         journal: None,
+        admission: Admission::default(),
     });
     let (first, last) = (&readings[0], &readings[readings.len() - 1]);
     assert!(first.adjacent_share > 0.99, "{}", first.adjacent_share);
@@ -557,6 +736,7 @@ fn journaled(payloads: f64, allowance: u64, blocks: u64) -> Settings {
             uncertified: 64,
             seal: 0,
         }),
+        admission: Admission::default(),
     }
 }
 
@@ -629,6 +809,47 @@ fn outside_probe_a_seal_at_half_the_allowance_keeps_the_fills_under_a_long_flush
     assert!(sealed * 2 < fills, "{sealed} of {fills}");
 }
 
+/// On a pool of 256 MiB with a power law of 0.9 over eight times the objects the pool holds, filling a key at its second miss writes less than half of admit-all's device bytes over the last 100,000 of 200,000 requests and serves at least as many hits. When the law's ranks rotate every ten draws, the same control still writes less than half the bytes, and it serves fewer hits than admit-all by more than five for every hundred requests.
+#[test]
+fn outside_probe_a_fill_at_the_second_miss_halves_the_bytes_and_costs_hits_under_moving_ranks() {
+    let last = |control, drift| {
+        let readings = full_pool(Settings {
+            mib: 256,
+            payloads: 0.0,
+            spread: 8.0,
+            exponent: 0.9,
+            wide: true,
+            waits: 64,
+            settle: 0,
+            trace: String::new(),
+            seed: SEED,
+            set: "four".to_owned(),
+            promises: 1,
+            allowance: 4,
+            flight: 1,
+            journal: None,
+            admission: Admission {
+                control,
+                requests: 200_000,
+                window: 50_000,
+                drift,
+            },
+        });
+        let half = readings.get(2..).expect("four windows");
+        let sum = |count: fn(&Reading) -> u64| half.iter().map(count).sum::<u64>();
+        assert_eq!(sum(|reading| reading.requests), 100_000);
+        (sum(|reading| reading.hits), sum(|reading| reading.bytes))
+    };
+    let (all_hits, all_bytes) = last(Admit::All, 0);
+    let (hits, bytes) = last(Admit::Second(1.0), 0);
+    assert!(bytes * 2 < all_bytes, "{bytes} of {all_bytes}");
+    assert!(hits >= all_hits, "{hits} of {all_hits}");
+    let (all_hits, all_bytes) = last(Admit::All, 10);
+    let (hits, bytes) = last(Admit::Second(1.0), 10);
+    assert!(bytes * 2 < all_bytes, "{bytes} of {all_bytes}");
+    assert!(hits + 5_000 < all_hits, "{hits} of {all_hits}");
+}
+
 fn full_pool(settings: Settings) -> Vec<Reading> {
     let Settings {
         mib,
@@ -645,7 +866,15 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         allowance,
         flight,
         journal,
+        admission,
     } = settings;
+    let Admission {
+        control: admit,
+        requests,
+        window,
+        drift,
+    } = admission;
+    assert!(flight == 1 || (admit == Admit::All && requests == 0));
     let classes = class_set(&set);
     let groups = if set == "four" { 4 } else { classes.len() };
     let record = wide.then_some(
@@ -674,7 +903,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     let universe = ((fit as f64 * spread) as u64).next_multiple_of(classes.len() as u64);
     let law = (exponent > 0.0).then_some(exponent);
     let name = format!(
-        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance} flight={flight} journal={}",
+        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance} flight={flight} admit={admit:?} drift={drift} journal={}",
         law.map_or("uniform".to_owned(), |exponent| format!("zipf{exponent}")),
         if wide { "buf256k" } else { "cell" },
         journal.map_or("none".to_owned(), |journal| format!(
@@ -755,7 +984,20 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         exhausted: false,
         sealed: 0,
     };
-    let mut keys = Keys::new(universe, law, seed);
+    let mut keys = Keys::new(universe, law, seed, drift);
+    let mut coin = SplitMix64::new(seed ^ 0x5eed_c017);
+    let mut listed = match admit {
+        Admit::Second(pools) | Admit::Both(_, pools) => {
+            Some(Listed::new((fit as f64 * pools) as usize))
+        }
+        _ => None,
+    };
+    let mut front = match admit {
+        Admit::Front(share) | Admit::Both(share, _) => Some(Front::new(payload / 1000 * share)),
+        _ => None,
+    };
+    let mut gone = Vec::new();
+    let (mut drawn, mut next, mut leave) = (0u64, window, Vec::new());
     let mut versions = vec![0u64; universe as usize];
     let (mut total, mut id) = (0u64, 0u64);
     let step = payload / 2;
@@ -850,68 +1092,120 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
             readings.push(run.print(&name, payload, total));
         }
     }
-    'requests: while flight == 1 && total < goal && !run.exhausted {
+    'requests: while flight == 1
+        && !run.exhausted
+        && (if requests > 0 {
+            drawn < requests
+        } else {
+            total < goal
+        })
+    {
         let key = keys.next();
         let class = (key % classes.len() as u64) as usize;
         let group = class * 4 / groups;
-        let request = |op, version| Request {
-            op,
-            key,
-            version,
-            class,
-        };
-        id += 1;
+        drawn += 1;
         run.window.requests += 1;
-        match run.one(&mut ops, &control, id, request(Op::Get, 1)) {
-            Outcome::Hit => {
-                run.window.hits[group] += 1;
-                continue;
-            }
-            Outcome::Miss => run.window.misses[group] += 1,
-            other => panic!("get {key}: {other:?}"),
-        }
-        versions[key as usize] += 1;
-        run.settle(&mut ops, settle);
-        let mut tries = 0u32;
-        loop {
+        leave.clear();
+        if front.as_mut().is_some_and(|front| front.asked(key)) {
+            run.window.front_hits += 1;
+        } else {
             id += 1;
-            match run.one(
-                &mut ops,
-                &control,
-                id,
-                request(Op::Fill, versions[key as usize]),
-            ) {
-                Outcome::Acked => break,
-                Outcome::Refused => {
-                    run.window.refused += 1;
-                    run.window.refused_by_class[group] += 1;
-                    run.reasoned();
-                    if run.printed < 12 && total > payload {
-                        run.printed += 1;
-                        println!("FULLREF {name} class={class} try={tries} {:?}", run.domain);
+            let get = Request {
+                op: Op::Get,
+                key,
+                version: 1,
+                class,
+            };
+            match run.one(&mut ops, &control, id, get) {
+                Outcome::Hit => run.window.hits[group] += 1,
+                Outcome::Miss => {
+                    run.window.misses[group] += 1;
+                    versions[key as usize] += 1;
+                    let fill = match admit {
+                        Admit::All => true,
+                        Admit::Coin(share) => coin.next_u64() % 1000 < share,
+                        Admit::Second(_) => {
+                            let list = listed.as_mut().expect("a list");
+                            let fill = list.take(key);
+                            if !fill {
+                                list.list(key);
+                            }
+                            fill
+                        }
+                        Admit::Front(_) | Admit::Both(..) => {
+                            let fill = listed.as_mut().is_some_and(|list| list.take(key));
+                            if !fill {
+                                gone.clear();
+                                let queue = front.as_mut().expect("a queue");
+                                let bytes = charged(&classes[class]);
+                                queue.missed(key, bytes, &mut leave, &mut gone);
+                                run.window.dropped += gone.len() as u64;
+                                run.window.promoted += leave.len() as u64;
+                                if let Some(list) = listed.as_mut() {
+                                    gone.iter().for_each(|&key| list.list(key));
+                                }
+                            }
+                            fill
+                        }
+                    };
+                    if fill {
+                        leave.push(key);
+                    } else if front.is_none() {
+                        run.window.declined += 1;
                     }
-                    tries += 1;
-                    if run.exhausted {
-                        break 'requests;
-                    }
-                    assert!(
-                        tries <= waits,
-                        "fill {key}: refused {tries} times; {:?}",
-                        run.domain
-                    );
-                    run.idle(&mut ops);
                 }
-                other => panic!("fill {key}: {other:?}"),
+                other => panic!("get {key}: {other:?}"),
             }
         }
-        run.window.fills += 1;
-        run.fills += 1;
-        run.window.refused_fills += u64::from(tries > 0);
-        run.window.most_tries = run.window.most_tries.max(tries);
-        run.window.stalled += u64::from(tries > 8);
+        for &key in &leave {
+            let class = (key % classes.len() as u64) as usize;
+            let group = class * 4 / groups;
+            let request = Request {
+                op: Op::Fill,
+                key,
+                version: versions[key as usize],
+                class,
+            };
+            run.settle(&mut ops, settle);
+            let mut tries = 0u32;
+            loop {
+                id += 1;
+                match run.one(&mut ops, &control, id, request) {
+                    Outcome::Acked => break,
+                    Outcome::Refused => {
+                        run.window.refused += 1;
+                        run.window.refused_by_class[group] += 1;
+                        run.reasoned();
+                        if run.printed < 12 && total > payload {
+                            run.printed += 1;
+                            println!("FULLREF {name} class={class} try={tries} {:?}", run.domain);
+                        }
+                        tries += 1;
+                        if run.exhausted {
+                            break 'requests;
+                        }
+                        assert!(
+                            tries <= waits,
+                            "fill {key}: refused {tries} times; {:?}",
+                            run.domain
+                        );
+                        run.idle(&mut ops);
+                    }
+                    other => panic!("fill {key}: {other:?}"),
+                }
+            }
+            run.window.fills += 1;
+            run.fills += 1;
+            run.window.refused_fills += u64::from(tries > 0);
+            run.window.most_tries = run.window.most_tries.max(tries);
+            run.window.stalled += u64::from(tries > 8);
+        }
         run.window.published += run.written - total;
         total = run.written;
-        if total >= due {
+        if window > 0 && drawn >= next {
+            next += window;
+            readings.push(run.print(&name, payload, total));
+        } else if window == 0 && total >= due {
             due += step;
             readings.push(run.print(&name, payload, total));
         }
