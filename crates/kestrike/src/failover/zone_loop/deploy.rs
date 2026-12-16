@@ -83,17 +83,18 @@
 //!   controller's standing moves, and a successor in a new process waits for the controller's standing moves. A
 //!   loop under [`Controller::Absent`] reads the known empty set of moves until an `open_deploy` reaches it. That
 //!   open is refused `Unserved` and latches the loop: its phase stays closed, and it reads `Moves::Unknown` for the
-//!   rest of its life, so a loop a controller has reached gives no host a new role and flips no replacement
-//!   whatever its configuration names. The latch starts at the open the loop refuses: the roles a loop under
-//!   [`Controller::Absent`] gave ahead of that open stand, and a successor in a new process under the same
-//!   configuration reads the known empty set until an `open_deploy` reaches it. A zone therefore leaves
-//!   [`Controller::Serves`] only while the controller's record holds no standing move.
+//!   rest of its life, blocking new host roles and replacement flips.
+//!   Roles granted by a loop under [`Controller::Absent`] before the refused open remain valid.
+//!   A successor in a new process under that configuration reads the known empty set until `open_deploy` reaches it.
+//!   A zone therefore leaves [`Controller::Serves`] only while the controller's record holds no standing move.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
 //!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
 //!   (PLANNED-HOST in `zone_loop::replace`). A hosted step counts unless `plan::inert` holds on the survey's
 //!   records of its shard: another spare supersedes the replacement, whose step raises `Spare`, or the
-//!   replacement's record reads `Retired` or `Deleted`, whose step raises `Foreign`. A hosted step counts where
+//!   replacement's record reads `Retired` or `Deleted`, whose step attaches, names and flips nothing, whether it
+//!   raises `Foreign` or goes to the abandon of that volume (ABANDON-ENTRY and ABANDON-OWED in
+//!   `zone_loop::replace`). A hosted step counts where
 //!   the survey lacks its shard's records; a created volume whose record the survey lacks reads short of retired.
 //!   A hosted step also counts as none where the survey's records stop it ahead of its attach, naming and flip:
 //!   its receipt names a generation past the shard record's next (`plan::next_generation`),
@@ -259,6 +260,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `zone_loop::actuate`): that survey's plan read the earlier gate, so [`ZoneLoop::actuate`] refuses it
     /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
     /// gate and withdraws nothing, and neither does an open the loop refuses.
+    ///
+    /// Reopening a `Halted` gate with `open_deploy` replaces the gate and clears its latched halt.
+    /// To preserve a `Halted` gate during repair, the caller must defer `open_deploy` until the repair is complete.
     ///
     /// # Errors
     ///
