@@ -779,6 +779,39 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     };
     assert_eq!(hosts::situations(&legal), both(true));
     assert_eq!(hosts::fallback_witnesses(&legal, true), both(true));
+    let uncounted = altered(&|report| {
+        let mut second = report.evidence.drops[0];
+        second.version += 1;
+        second.cause = crate::oracle::LoadCause::Clock;
+        report.evidence.drops.push(second);
+    });
+    assert_eq!(
+        hosts::fallback_witnesses(&uncounted, true),
+        both(false),
+        "a second recorded drop of the clearing tenure, at another store version, whose cause does not count"
+    );
+    let next_shard = legal.shards[(FAULTED + 1) % legal.shards.len()]
+        .placement
+        .shard;
+    assert!(next_shard.get() > shard, "the next shard's history follows");
+    let neighbouring = altered(&|report| {
+        let mut second = report.evidence.drops[0];
+        second.shard = next_shard;
+        report.evidence.drops.push(second);
+    });
+    assert_eq!(
+        hosts::fallback_witnesses(&neighbouring, true),
+        both(true),
+        "a recorded drop of the next shard that names a tenure of the clearing tenure's number"
+    );
+    assert_eq!(
+        hosts::checkpoint_outcome(&neighbouring),
+        Some(Verdict::Fail(
+            checkpoint,
+            format!("shard {}", next_shard.get())
+        )),
+        "the next shard's receipt stands behind no clear of that shard, and the faulted shard's drop stays admitted"
+    );
     let preceded = |generation: crate::net::ownership::ShardGeneration| {
         altered(&|report| {
             let ahead = ShardRecord {
@@ -994,6 +1027,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
 
 #[test]
 fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered_one_fails() {
+    type Edit<'e> = &'e dyn Fn(&mut Report);
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
     assert_eq!(hosts::checkpoint_outcome(&legal), None);
     let seed = versions(&legal)[0].checkpoint.expect("a seeded checkpoint");
@@ -1188,6 +1222,16 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         };
         append(report, &[copy]);
     };
+    let fallen_to_the_name_its_generation_held = |report: &mut Report| {
+        report.evidence.histories[FAULTED].1.truncate(2);
+        report.evidence.shard_versions[FAULTED].1.truncate(2);
+        report.evidence.drops.clear();
+        let held = versions(report)[1];
+        let named = published_behind_a_flip(report);
+        assert!(held.checkpoint.is_some() && named.checkpoint.is_some());
+        assert_ne!(held.checkpoint, named.checkpoint);
+        append(report, &[held]);
+    };
     let held_through_a_flip = |report: &mut Report| {
         report.evidence.histories[FAULTED].1.truncate(2);
         report.evidence.shard_versions[FAULTED].1.truncate(2);
@@ -1201,7 +1245,11 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         None,
         "a flip's record, which names none, ahead of a record that keeps the name its generation last held"
     );
-    let boundaries: [(&str, Edit<'_>); 4] = [
+    let boundaries: [(&str, Edit<'_>); 5] = [
+        (
+            "a replacement's published checkpoint ahead of a record of the seeded generation that keeps the other name its generation last held",
+            &fallen_to_the_name_its_generation_held,
+        ),
         (
             "a replacement's published checkpoint ahead of an unnamed record of the seeded generation",
             &fallen,
@@ -1473,7 +1521,6 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         refused.extend(Some((name, rule(edit))).filter(|(_, judged)| judged.is_some()));
     }
     assert!(refused.is_empty(), "{refused:#?}");
-    type Edit<'e> = &'e dyn Fn(&mut Report);
     let edits: [(&str, Edit<'_>); 18] = [
         (
             "a clear in a run behind a higher generation, its checkpoint published",
@@ -1682,7 +1729,17 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
     let mut misfiled_first = repeated.clone();
     assert!(misfiled_first.evidence.histories[beside].1.len() >= 3);
     misfiled_first.evidence.histories[beside].1[0].shard = faulted;
+    let mut recapped = records.clone();
+    let last = recapped.last_mut().expect("a record");
+    last.page_cap = last.page_cap.saturating_add(1);
+    assert_eq!(recapped.len(), records.len());
+    let mut twin_but_one = legal.clone();
+    twin_but_one.evidence.histories.push((*next, recapped));
     let reports = [
+        (
+            "the next shard's history row filed twice, the second with its last record under another page cap",
+            &twin_but_one,
+        ),
         (
             "the next shard's last record again under the faulted shard's id, in the next shard's history row with its store version",
             &misfiled,

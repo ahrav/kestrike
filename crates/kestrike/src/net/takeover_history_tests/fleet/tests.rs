@@ -698,9 +698,12 @@ fn a_report_whose_settle_rows_are_not_one_a_shard_fails_the_settle_verdict_and_i
         report.verdicts = report.judged();
         report
     };
+    let rows =
+        "the settle rows of a run with no reconciler are not one for each shard of its shape";
+    assert_eq!(rows, oracles::SETTLE_ROWS);
     let unrostered = |held: &[u32], shards: u32| {
         let at = format!("settle rows of shards {held:?} in a shape of {shards}");
-        Verdict::Fail(oracles::SETTLE_ROWS, at)
+        Verdict::Fail(rows, at)
     };
 
     let restarts = passing(&Config::six(1));
