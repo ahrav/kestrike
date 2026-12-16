@@ -140,9 +140,10 @@ the volume on the CPUs it is given. In `cell/binding_start.rs` it writes the fie
 `test_volume_with` out with the recovery on the CPUs it is given, since the fixture of the start commit takes no
 CPU set and reads the calling thread's affinity mask itself. The case
 `binding_tests::the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume` holds each form's volume, on a thread
-whose mask reads, to the volume of `test_volume_with` in the tree it is built in. Neither form reads the mask, so
-the plan of a shape that holds a pair makes the same calls in both forms, and a baseline and a run differ by no
-read of the mask there. The measure command's input check reads the thread's CPUs as its first step in both forms,
+whose mask reads, to the volume of `test_volume_with` in the tree it is built in. Neither form reads the mask in
+the plan of a shape that holds a pair, so a baseline and a run differ by no read of the mask there. The two forms
+build that volume by different calls: the head form calls the fixture's entry, and the start form writes the
+fields out. The measure command's input check reads the thread's CPUs as its first step in both forms,
 and the exercise's `owner` command reads them ahead of its plan in both, so a failed read is refused ahead of the
 plan in both.
 

@@ -2930,7 +2930,7 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     assert!(!pair.recovery().is_empty(), "{pair:?}");
 }
 
-/// The owner reports `recovery-cpus` before checking `KESTRIKE_CELL_STATE_ID` if the affinity read fails or the mask permits only one CPU. With two permitted CPUs, the owner serves valid inputs and reports `KESTRIKE_CELL_STATE_ID` if it identifies another directory.
+/// The owner reports `recovery-cpus` before comparing a well-formed `KESTRIKE_CELL_STATE_ID` with the state directory if the affinity read fails or the mask permits only one CPU. With two permitted CPUs, the owner serves valid inputs and reports `KESTRIKE_CELL_STATE_ID` if the ID identifies another directory.
 #[test]
 fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2() {
     const ROW: &str = "KESTRIKE_CELL_CASE_UNREAD_OWNER";
