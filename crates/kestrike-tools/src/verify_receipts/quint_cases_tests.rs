@@ -67,6 +67,7 @@ pub(super) fn case(name: &str, family: &str, members: &str) -> String {
         ("temporal", "null"),
         ("extra", "\"\""),
         ("mutations", "[]"),
+        ("recipe", "[]"),
         ("inputs", "{}"),
         ("module", "null"),
     ];
@@ -161,7 +162,8 @@ fn family() -> String {
 }
 
 /// A case passes where it is a `tlc` or `simulate` case that expects `ok` and applies no
-/// mutation, and is an exhaustive check where it is the `tlc` case of those. The runner reads the texts of the passing cases it is given from one start that
+/// mutation, and is an exhaustive check where it is the `tlc` case of those and follows no
+/// recipe. The runner reads the texts of the passing cases it is given from one start that
 /// names each of them, in their order, and an empty selection starts nothing.
 #[test]
 fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
@@ -203,6 +205,28 @@ fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
             start("--case simulated")
         ]
     );
+}
+
+/// A `tlc` case that follows a recipe passes and is no exhaustive check: the runner checks it
+/// along the one trace its recipe scripts, so it stands for no check of every state within the
+/// case's bounds.
+#[test]
+fn a_case_that_follows_a_recipe_passes_and_is_no_exhaustive_check() {
+    let scratch = Scratch::new("quint-cases");
+    let scripted = format!(r#""recipe": ["seal", "open"], {TEXTS}"#);
+    let cases = format!(
+        "[{}, {}]",
+        case("kept", "a", TEXTS),
+        case("scripted", "a", &scripted)
+    );
+    let runner = listing(&scratch, &cases);
+    let read: Vec<_> = runner
+        .cases()
+        .unwrap()
+        .iter()
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
+        .collect();
+    assert_eq!(read, [("kept", true, true), ("scripted", true, false)]);
 }
 
 /// Two cases under one name are named once, and the texts are those of the one that passes.
@@ -306,6 +330,10 @@ fn an_output_that_lists_no_cases_is_a_crash() {
         ("{}", "it holds no JSON array"),
         ("[7]", "a case is no object"),
         (r#"[{"name": "a"}]"#, "a case holds no mutations"),
+        (
+            &case("a", "a", r#""recipe": 7"#),
+            "a case's recipe is no array",
+        ),
         (
             &case("a", "a", r#""command": 7"#),
             "a case's command is no text",

@@ -87,7 +87,8 @@ block device.
   record of `verification/obligations.json` does not resolve, a held status
   of a lane-backed formal property without its bounds, its record file, its
   check at a commit the head reaches and, among its record's tests, a `tlc`
-  case that passes with no mutation, a held property one of whose
+  case that expects `ok`, applies no mutation and follows no recipe, a held
+  property one of whose
   compared items differs from that commit's, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. Against
   the merge base it also refuses a change under a standing credit: a

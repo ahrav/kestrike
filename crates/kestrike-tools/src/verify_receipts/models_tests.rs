@@ -69,6 +69,8 @@ fn dispatched(top: &Path, family: &str) -> String {
             "mutations",
             Value::Array(fields.mutations.iter().map(pair).collect()),
         );
+        let steps = fields.recipe.iter().map(|step| text(step));
+        members.insert("recipe", Value::Array(steps.collect()));
         members.insert("inputs", Value::Object(inputs));
         members.insert("module", Value::Null);
         listed.push(Value::Object(members));

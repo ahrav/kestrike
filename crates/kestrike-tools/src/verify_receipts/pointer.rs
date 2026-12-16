@@ -165,11 +165,17 @@ fn row_gap(
 
 /// `record_models` is the model file of each family that a case of `record` belongs to, by the
 /// Quint runner's listing of its cases: `quint/<family>.qnt`, and the one file of the joined
-/// model for the family of its projections. A record names its cases as the texts of its
-/// `tests` and the `test` of each of its `controls`, both lists: where one of the two is no
-/// list, one of the names is no text, or the runner does not list it, no model stands for it,
-/// and the error says which, the first in the record's order.
-fn record_models(quint: &Runner, record: &Object) -> Result<Result<Vec<String>, String>, Fault> {
+/// model for the family of its projections; and beside the models, whether one of the record's
+/// tests is a case the runner lists as an exhaustive check. A record names its cases as the
+/// texts of its `tests` and the `test` of each of its `controls`, both lists: where one of the
+/// two is no list, one of the names is no text, or the runner lists it not once, no model
+/// stands for it, and the error says which, the first in the record's order. Each name is
+/// resolved to its one listed case here, and no other reading of a record's cases stands
+/// beside this one at the head.
+fn record_models(
+    quint: &Runner,
+    record: &Object,
+) -> Result<Result<(Vec<String>, bool), String>, Fault> {
     const UNREAD: &str = "its record's tests, or the tests of its controls, are no lists of texts";
     let (Some(Value::Array(controls)), Some(tests)) =
         (record.get("controls"), texts(record.get("tests")))
@@ -181,17 +187,23 @@ fn record_models(quint: &Runner, record: &Object) -> Result<Result<Vec<String>, 
         _ => None,
     });
     let listed = quint.cases()?;
-    let mut models = Vec::new();
-    for case in tests.into_iter().map(Some).chain(controls) {
+    let (count, mut models, mut exhaustive) = (tests.len(), Vec::new(), false);
+    for (at, case) in tests.into_iter().map(Some).chain(controls).enumerate() {
         let Some(case) = case else {
             return Ok(Err(UNREAD.into()));
         };
-        let Some(found) = listed.iter().find(|listed| listed.name == case) else {
-            let case = shown(case);
-            return Ok(Err(format!(
-                "its record names the case {case}, which the Quint runner does not list"
-            )));
+        let mut named = listed.iter().filter(|listed| listed.name == case);
+        let found = match (named.next(), named.next()) {
+            (Some(found), None) => found,
+            (found, _) => {
+                let how = found.map_or("does not list", |_| "lists more than once");
+                let case = shown(case);
+                return Ok(Err(format!(
+                    "its record names the case {case}, which the Quint runner {how}"
+                )));
+            }
         };
+        exhaustive |= at < count && found.exhaustive;
         let stem = if found.family == JOIN {
             JOINS
         } else {
@@ -202,7 +214,7 @@ fn record_models(quint: &Runner, record: &Object) -> Result<Result<Vec<String>, 
             models.push(model);
         }
     }
-    Ok(Ok(models))
+    Ok(Ok((models, exhaustive)))
 }
 
 /// `quint_target_gap` says why the target of a property that links the Quint record `record`
@@ -252,7 +264,7 @@ fn quint_target_gap(
         ));
     }
     let models = match record_models(head.quint, record)? {
-        Ok(models) => models,
+        Ok((models, _)) => models,
         Err(reason) => return gap(reason),
     };
     if models.is_empty() {
@@ -335,16 +347,9 @@ fn held_gap<'a>(
             gates.len()
         ));
     }
-    let listed = head.quint.cases()?;
-    let tests = texts(record.get("tests")).unwrap_or_default();
-    let checks = |test: &&str| {
-        listed
-            .iter()
-            .any(|case| case.exhaustive && case.name == *test)
-    };
-    if !tests.iter().any(checks) {
+    if !record_models(head.quint, record)?.is_ok_and(|(_, exhaustive)| exhaustive) {
         return gap(format!(
-            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok and applies no mutation"
+            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok, applies no mutation and follows no recipe"
         ));
     }
     let Some(at) = head.side(commit)? else {

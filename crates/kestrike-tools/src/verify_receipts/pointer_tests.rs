@@ -156,10 +156,11 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
 }
 
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
-/// without a `./` that opens it, and not where that path is a part of another file's path or
-/// name: a file of another directory, of a parent directory or of an address, an absolute path,
-/// and a name that goes on with a letter of any script, a `~` or a `+`. A surrogate beside the
-/// path joins it to nothing.
+/// without a run of `./` that opens it, and not where that path is a part of another file's
+/// path or name: a file of another directory, of a parent directory or of an address, an
+/// absolute path, a path with a `~`, a `+` or a `@` ahead of it, and a name that goes on with a
+/// letter of any script, a `~` or a `+`. A `=` or a `@` behind the path still names the catalog:
+/// there the rule errs to the refusal. A surrogate beside the path joins it to nothing.
 #[test]
 fn a_text_names_the_catalog_by_its_whole_path_alone() {
     for named in [
@@ -170,6 +171,10 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
         "verification/obligations.json.",
         "verification/obligations.json.md and verification/obligations.json",
         "./verification/obligations.json",
+        "././verification/obligations.json",
+        "see ././verification/obligations.json, record a-record",
+        "verification/obligations.json@draft",
+        "verification/obligations.json=draft",
         "see ./verification/obligations.json, record a-record",
         "(./verification/obligations.json)",
         "\u{e9} verification/obligations.json",
@@ -200,6 +205,10 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
         "verification/obligations.jso",
         "../verification/obligations.json",
         "docs/./verification/obligations.json",
+        "docs/././verification/obligations.json",
+        ".././verification/obligations.json",
+        "docs@verification/obligations.json",
+        "docs@./verification/obligations.json",
         "docs./verification/obligations.json",
         ".../verification/obligations.json",
         "https://example.com/verification/obligations.json",
@@ -610,4 +619,77 @@ fn a_commit_s_file_is_read_as_the_one_blob_its_path_names_or_is_a_crash() {
         crash(failed),
         format!("Crash: unreadable {ABSENT} at {base}")
     );
+}
+
+/// The rule's Git children name each path as it is written, whatever pathspec mode the
+/// environment of the run sets. Git refuses the literal mode beside the glob mode and beside the
+/// mode that folds case, so under either variable the rule's read of a commit's file, here the
+/// base's list of ledgers, would end in a crash; the rule hands neither variable to a child.
+#[test]
+fn a_pathspec_mode_of_the_environment_reaches_no_git_child_of_the_rule() {
+    let files: [(&str, &[u8]); 2] = [
+        (LIST, b"verification/e/ledger.json\n"),
+        (LINE, br#"{"rows": []}"#),
+    ];
+    let scratch = repository("pointer-modes", &files);
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    fs::write(
+        top.join("verification/e/project.yaml"),
+        "frozen_paths:\n  - a\n",
+    )
+    .unwrap();
+    let bin = Scratch::new("pointer-modes-bin");
+    for mode in ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"] {
+        let mut given = stand_in(&bin.0, &bin.0.join("git.log"), "");
+        given.push((mode.into(), "1".into()));
+        assert_eq!(said(top, &given, &[], &base).unwrap(), [""; 0], "{mode}");
+    }
+}
+
+/// A record's case is resolved to the one case the Quint runner lists under its name: a name
+/// the runner lists more than once stands for no model and no exhaustive check, since its first
+/// case would give the model and any of them the check, and the property that links the record
+/// is refused by the case's name. The same record with the name's one case passes.
+#[test]
+fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
+    use super::quint_cases_tests::{case, listing};
+    let scratch = Scratch::new("pointer-cases");
+    let top = scratch.0.as_path();
+    let files = [
+        (
+            "formal/ledger.json",
+            r#"{"targets": [{"id": "t", "backend": "quint", "artifact": "quint", "bounds": "b",
+              "paths": ["quint/a.qnt", "crates/kestrike-tools/src/quint_check/a.rs"]}],
+             "properties": [{"id": "p", "target": "t", "name": "P", "status": "unchecked",
+              "bounds": null, "check": null,
+              "intent": {"ref": "verification/obligations.json, record m"}}]}"#,
+        ),
+        ("quint/a.qnt", "module a {}\n"),
+        ("crates/kestrike-tools/src/quint_check/a.rs", "\n"),
+    ];
+    for (path, text) in files {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    }
+    let catalog = json::parse(
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["kept"],
+            "controls": [{"test": "twice"}]}]}"#,
+    )
+    .unwrap();
+    let said = |cases: &[String]| {
+        let listed = Scratch::new("pointer-cases-runner");
+        let quint = listing(&listed, &format!("[{}]", cases.join(", ")));
+        let named = [OsString::from("formal/ledger.json")];
+        let pointed = judgment(top, &Environ::new(), &catalog, &quint, &named, None).unwrap();
+        let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+        pointed.refusals.iter().map(said).collect::<Vec<_>>()
+    };
+    let (kept, twice) = (case("kept", "a", ""), case("twice", "a", ""));
+    assert_eq!(said(&[kept.clone(), twice.clone()]), [""; 0]);
+    let other = case("twice", "b", r#""command": "simulate""#);
+    let refused = said(&[kept, twice, other]);
+    let reason = r#"ledger-link: formal/ledger.json: property p: its record names the case "twice", which the Quint runner lists more than once"#;
+    assert_eq!(refused, [reason]);
 }

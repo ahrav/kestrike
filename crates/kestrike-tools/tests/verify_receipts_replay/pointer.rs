@@ -91,6 +91,13 @@ fn fixture(top: &Path) {
     let Some(Value::Object(checkout)) = recorded.get("checkout") else {
         panic!("the recorded file holds its checkout");
     };
+    built(top, checkout);
+}
+
+/// `built` writes the good checkout over the recorded `checkout`. It reads each file it planted
+/// through [`beneath`], so a link that a recorded checkout holds leads no read of the fixture
+/// out of the scratch checkout; the checkout's own sources under [`REAL`] are read as they are.
+fn built(top: &Path, checkout: &Object) {
     plant(top, checkout).expect("the recorded checkout is written");
     for entry in fs::read_dir(Path::new(REAL).join("quint")).expect("the models list") {
         let name = entry.expect("the models list").file_name();
@@ -101,11 +108,11 @@ fn fixture(top: &Path) {
     }
     copied(top, EXPECTED);
     copied(top, RUNNER);
-    let read = |top: &Path| {
-        let text = fs::read_to_string(top.join(CATALOG)).expect("a catalog");
-        json::parse(&text).expect("a catalog is JSON")
-    };
-    let (mut catalog, real) = (read(top), read(Path::new(REAL)));
+    let planted =
+        |path: &str| fs::read_to_string(beneath(top, path, true)).expect("the planted file reads");
+    let read = |text: &str| json::parse(text).expect("a catalog is JSON");
+    let real = fs::read_to_string(Path::new(REAL).join(CATALOG)).expect("a catalog");
+    let (mut catalog, real) = (read(&planted(CATALOG)), read(&real));
     let Value::Array(records) = member(&real, "records") else {
         panic!("the catalog holds its records");
     };
@@ -120,7 +127,7 @@ fn fixture(top: &Path) {
         binder.expect("the binder's record").clone(),
     );
     write(top, CATALOG, &json::line(&catalog));
-    let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("a workflow");
+    let workflow = planted(WORKFLOW);
     let with_job = workflow.replace("  quint:\n    steps:\n", QUINT_JOB);
     let gated = with_job.replace("asan, qemu]", "asan, qemu, quint]");
     assert_ne!(
@@ -341,6 +348,12 @@ fn ran(case: &Case) -> Ran {
         run(&["rev-parse", "HEAD"])
     };
     let format = if case.long { "sha256" } else { "sha1" };
+    let made = fs::symlink_metadata(top.join(".git")).is_err();
+    assert!(
+        made,
+        "{}: the harness alone makes the repository",
+        case.name
+    );
     run(&[
         "init",
         "-q",
@@ -1468,6 +1481,14 @@ const CASES: &[Case] = &[
         falsifier: "PT2: the catalog's path behind ./ is read as another file's, and the property is left to the formal validator",
         head: &[&[Set(F, REF, r#""./verification/obligations.json, record binder-unlink-only-after-restores-model""#)]],
         refused: &[("ledger-no-link", P, "its intent.ref names the catalog and is not")], ..ON_F },
+    Case { name: "a property whose intent.ref names the catalog behind ././",
+        falsifier: "PT2: the catalog's path behind a run of ./ is read as another file's, and the property is left to the formal validator",
+        head: &[&[Set(F, REF, r#""././verification/obligations.json, record binder-unlink-only-after-restores-model""#)]],
+        refused: &[("ledger-no-link", P, "its intent.ref names the catalog and is not")], ..ON_F },
+    Case { name: "a property whose intent.ref names a file of a directory whose name ends in @",
+        falsifier: "a text that names another file, with @ ahead of the catalog's path, is refused as a link to the catalog",
+        head: &[&[Set(F, REF, r#""docs@verification/obligations.json, record binder-unlink-only-after-restores-model""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
     Case { name: "a property whose intent.ref names a file of an address that ends in the catalog's path",
         falsifier: "a text that names another file is refused as a link to the catalog",
         head: &[&[Set(F, REF, r#""https://example.com/verification/obligations.json""#)]],
@@ -1476,6 +1497,20 @@ const CASES: &[Case] = &[
         falsifier: "PT2: a held status stands on a record with no exhaustive check that passes",
         head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["standbys-replay"]"#), Set(F, "targets/0/paths/2", r#""quint/standbys.qnt""#)]],
         refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "a held status on a record whose one test is a run along a recipe",
+        falsifier: "PT2: a held status stands on a tlc case that checks the one trace its recipe scripts",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["binder-campaign"]"#)]],
+        refused: &[("ledger-held", P, "a tlc case that expects ok, applies no mutation and follows no recipe$")], ..ON_F },
+    Case { name: "a record whose tests hold a name that is no text of the language",
+        falsifier: "PT2: one test name with a lone surrogate empties the list of tests, and the record's other cases pass",
+        head: &[&[Set(CATALOG, "records/4/tests/3", r#""binder-safety\ud800""#)]],
+        refused: &[("nonexistent-test", RECORD, ""),
+            ("ledger-link", P, "its record's tests, or the tests of its controls, are no lists of texts")], ..ON_F },
+    Case { name: "a record whose tests and controls are both empty lists",
+        falsifier: "PT2: a record that names no case passes with an empty set of models",
+        head: &[&[Set(CATALOG, "records/4/tests", "[]"), Set(CATALOG, "records/4/controls", "[]")]],
+        refused: &[("malformed-record", RECORD, "needs a test or a control"), ("uncovered-lane", "quint", ""),
+            ("ledger-link", P, "its record names no case that the Quint runner lists$")], ..ON_F },
     Case { name: "a held status on a record whose tests are witnesses of a reached state alone",
         falsifier: "PT2: a held status stands on cases that expect a violation",
         head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["binder-reach-guarded-unlink", "binder-reach-unlink-with-nothing-to-unbind"]"#)]],
@@ -1976,44 +2011,115 @@ fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
     );
 }
 
-/// A checkout below a directory whose name holds a colon cannot end Git's search at its top,
-/// since the variable that ends it separates its entries by colons. A held status there, whose
-/// commit the rule would ask Git about, ends the run with a crash that names the directory, and
-/// with no pass and no refusal.
+/// A checkout below a directory whose name holds a colon cannot end Git's search at its top by
+/// the variable that ends it, which separates its entries by colons. The rule then asks Git
+/// which repository it finds from the top. A checkout with a repository of its own is judged as
+/// any other: a held status at its root commit passes, and so does a run with a base and no
+/// ledger. A checkout there with no repository of its own, inside another one, is judged by no
+/// commit of that other repository: a held status ends the run with a crash that names the
+/// directory, and with no pass and no refusal.
 #[test]
-fn a_checkout_whose_top_cannot_end_git_s_search_is_a_crash_where_git_is_asked() {
+fn a_checkout_below_a_directory_with_a_colon_is_judged_in_its_own_repository_alone() {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("a:b").join("checkout");
+    let bare = scratch.join("c:d").join("checkout");
+    let path: OsString = "/usr/bin:/bin".into();
+    let committed = |at: &Path| {
+        let run = |words: &[&str]| {
+            let printed = git(at, words).expect("git runs");
+            String::from_utf8(printed).expect("git prints UTF-8")
+        };
+        run(&[
+            "init",
+            "-q",
+            "-b",
+            "main",
+            "--object-format=sha1",
+            "--template=",
+        ]);
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "the root"]);
+        run(&["rev-parse", "HEAD"]).trim().to_owned()
+    };
+    let ran = |at: &Path, args: &[&str]| {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let (code, stdout, _) = CommandLine.run(at, &args, &[("PATH".into(), path.clone())]);
+        (
+            code,
+            String::from_utf8(stdout).expect("the report is UTF-8"),
+        )
+    };
     fs::create_dir_all(&top).expect("the checkout's directory is made");
     fixture(&top);
-    let run = |words: &[&str]| {
-        let printed = git(&top, words).expect("git runs in the checkout");
-        String::from_utf8(printed).expect("git prints UTF-8")
-    };
-    run(&[
-        "init",
-        "-q",
-        "-b",
-        "main",
-        "--object-format=sha1",
-        "--template=",
-    ]);
-    run(&["add", "-A"]);
-    run(&["commit", "-q", "-m", "the root"]);
-    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
-    let path: OsString = "/usr/bin:/bin".into();
-    let unheld = ["admit", "--ledger", F].map(OsString::from);
-    let (code, ..) = CommandLine.run(&top, &unheld, &[("PATH".into(), path.clone())]);
-    assert_eq!(code, 0, "a run that asks Git nothing passes");
-    apply(&top, &[CREDIT], &[("{root}", root)]);
-    let (code, stdout, _) = CommandLine.run(&top, &unheld, &[("PATH".into(), path)]);
-    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let root = committed(&top);
+    apply(&top, &[CREDIT], &[("{root}", root.clone())]);
+    let (code, stdout) = ran(&top, &["admit", "--ledger", F]);
+    assert_eq!(
+        code, 0,
+        "a held status in the checkout's own repository: {stdout}"
+    );
+    let (code, stdout) = ran(&top, &["admit", "--base", &root]);
+    assert_eq!(code, 0, "a base and no ledger: {stdout}");
+    fs::create_dir_all(&bare).expect("the checkout's directory is made");
+    fixture(&bare);
+    let above = committed(&scratch.join("c:d"));
+    apply(&bare, &[CREDIT], &[("{root}", above)]);
+    let (code, stdout) = ran(&bare, &["admit", "--ledger", F]);
     let report = json::parse(&stdout).unwrap_or(Value::Null);
     let crash = json::line(member(&report, "crash"));
     assert!(
         code == 2 && crash.contains("holds a colon"),
         "exit {code}, report {stdout}"
     );
+}
+
+/// The fixture's writer plants no entry of a repository's own directory: a recorded name with a
+/// `.git` part, in any case of its letters, is refused before anything is written, so the Git
+/// commands of a fixture run in the repository the harness itself makes and write in no other.
+#[test]
+fn the_fixture_s_writer_plants_no_entry_of_a_repository_s_own_directory() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    for name in [".git", ".git/config", "formal/.git", "formal/.GIT/HEAD"] {
+        let mut files = Object::new();
+        files.insert(name, Value::String("gitdir: ../outside\n".into()));
+        let refused = plant(&top, &files).expect_err("an entry of the repository's own");
+        assert!(
+            refused.contains("the repository's own directory"),
+            "{refused}"
+        );
+    }
+    let held = fs::read_dir(&top).expect("the checkout lists").count();
+    assert_eq!(held, 0, "a refused name writes nothing");
+}
+
+/// The fixture reads each file it planted through no link: a recorded checkout whose catalog is
+/// a link to a file outside the scratch checkout ends the fixture at that read, before a byte
+/// of the file outside is taken.
+#[test]
+fn the_fixture_reads_its_planted_files_through_no_link() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let (top, outside) = (scratch.join("checkout"), scratch.join("outside"));
+    for directory in [&top, &outside] {
+        fs::create_dir(directory).expect("a scratch directory is made");
+    }
+    fs::write(outside.join("kept.json"), "{}").expect("the file outside is written");
+    let Value::Object(recorded) = document(ADMIT) else {
+        panic!("the recorded file holds an object");
+    };
+    let Some(Value::Object(checkout)) = recorded.get("checkout") else {
+        panic!("the recorded file holds its checkout");
+    };
+    let mut checkout = checkout.clone();
+    let link = json::parse(r#"{"link": "../../outside/kept.json"}"#).expect("a link");
+    checkout.insert(CATALOG, link);
+    let reading = std::panic::AssertUnwindSafe(|| built(&top, &checkout));
+    let refused = std::panic::catch_unwind(reading);
+    let refused = refused.expect_err("a read through a link is refused");
+    let said = refused.downcast_ref::<String>().map(String::as_str);
+    let by_read = said.is_some_and(|said| said.contains("is reached through the symbolic link"));
+    assert!(by_read, "the read refuses the link: {said:?}");
 }
 
 /// A question that Git cannot answer is a crash and no answer: where the test of a check's

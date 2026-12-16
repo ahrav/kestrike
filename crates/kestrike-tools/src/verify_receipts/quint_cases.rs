@@ -37,8 +37,9 @@ pub(super) struct Listed {
     pub property: Option<String>,
     /// Whether the case is a `tlc` or `simulate` case that expects `ok` and applies no mutation.
     pub passes: bool,
-    /// Whether the case is a `tlc` case among those: a check of every state within its bounds,
-    /// where a `simulate` case samples them.
+    /// Whether the case is a `tlc` case among those that follows no recipe: a check of every
+    /// state within its bounds, where a `simulate` case samples them and a case with a recipe
+    /// checks the one trace its recipe scripts.
     pub exhaustive: bool,
 }
 
@@ -106,6 +107,9 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let Value::Array(mutations) = held(case, "mutations")? else {
         return Err(unlisted("a case's mutations are no array"));
     };
+    let Value::Array(recipe) = held(case, "recipe")? else {
+        return Err(unlisted("a case's recipe is no array"));
+    };
     let (command, expected) = (word(case, "command")?, word(case, "expected")?);
     let checks = matches!(command.as_str(), "tlc" | "simulate") && expected == "ok";
     let invariant = optional(case, "invariant")?.filter(|name| !name.is_empty());
@@ -114,7 +118,7 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
         family: word(case, "family")?,
         property: invariant.or(optional(case, "temporal")?),
         passes: checks && mutations.is_empty(),
-        exhaustive: command == "tlc" && expected == "ok" && mutations.is_empty(),
+        exhaustive: command == "tlc" && checks && mutations.is_empty() && recipe.is_empty(),
         expected,
     };
     let texts = fields.passes.then(|| passing(case)).transpose()?;

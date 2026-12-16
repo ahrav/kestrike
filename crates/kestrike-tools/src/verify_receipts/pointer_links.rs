@@ -113,8 +113,9 @@ pub(super) fn linked(property: &Object) -> Option<&str> {
 }
 
 /// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, holds the
-/// catalog's path as a path of its own: no part of a longer path stands ahead of it but a `./`
-/// that opens the path, and none of a longer name behind it, an extension, a `~` and a `+`
+/// catalog's path as a path of its own: no part of a longer path stands ahead of it but a run
+/// of `./` that opens the path, a `~`, a `+` or a `@` there joining it to a longer one, and none
+/// of a longer name behind it, an extension, a `~` and a `+`
 /// among them. A text that names another file whose path only holds the catalog's, a file of
 /// another directory or of an address among them, is none of the rule's. The path is found in
 /// the text's bytes, and only the characters beside a place it stands at are read, so a long
@@ -130,13 +131,15 @@ pub(super) fn names_catalog(named: &Text) -> bool {
         let mut behind = read.chars();
         let (next, second) = (behind.next(), behind.next());
         let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
-        let front = &held[at.saturating_sub(12)..at];
+        let mut start = at;
+        while held[..start].ends_with(b"./") {
+            start -= 2;
+        }
+        let front = &held[start.saturating_sub(4)..start];
         let read = front.utf8_chunks().last();
         let read = read.filter(|chunk| chunk.invalid().is_empty());
-        let mut ahead = read.map_or("", |chunk| chunk.valid()).chars().rev();
-        let (one, two, three) = (ahead.next(), ahead.next(), ahead.next());
-        let opened = one == Some('/') && two == Some('.') && !joined(three, "._-/~+");
-        !longer && (opened || !joined(one, "._-/~+"))
+        let one = read.map_or("", |chunk| chunk.valid()).chars().next_back();
+        !longer && !joined(one, "._-/~+@")
     };
     let mut places = held.windows(path.len()).enumerate();
     places.any(|(at, part)| part == path && stands(at))
