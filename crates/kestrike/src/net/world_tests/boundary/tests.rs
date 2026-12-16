@@ -324,8 +324,10 @@ fn restart_ran(
 /// and the restore judgment. The look-up's turn is given only where a turn
 /// of that step behind the relaunch's and ahead of the look-up's own, a
 /// turn on which the step stayed, collected client 0's GET as complete:
-/// a GET that passes the read check is collected on a turn on which the
-/// step stays, and the step advances on a later one. The warm-load state
+/// a GET that ends `Complete` or `Missing` and passes the read check is
+/// collected on a turn on which the step stays, and the step advances on a
+/// later one; any other GET advances the step on the turn that collects
+/// it. The warm-load state
 /// keeps its index of the next key across the relaunch: after an earlier
 /// step ran the look-up through every published key while the first
 /// tenure lived, the `look-up` step behind the relaunch finds no key left
