@@ -912,7 +912,9 @@ fn a_restarts_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a
     };
     let unlisted: Edit<'_> = &|report| report.evidence.settle[2].rounds.clear();
     let surplus: Edit<'_> = &|report| report.evidence.settle[2].rounds.push(1);
-    let unbacked = Verdict::Fail(oracles::UNTIMED, "shard 3".to_string());
+    let untimed = "a settle row of a run with no reconciler holds other rounds than its shard's recoveries after a crash";
+    assert_eq!(untimed, oracles::UNTIMED);
+    let unbacked = Verdict::Fail(untimed, "shard 3".to_string());
     let forms: [(&str, Edit<'_>); 5] = [
         (
             "a recovery past the bound beside its shard's unchanged settle row",
@@ -976,17 +978,70 @@ fn a_restarts_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a
         (Verdict::Pass, Verdict::Pass),
         "a boot recovery, which follows no crash, past the bound"
     );
+}
 
+#[test]
+fn a_host_runs_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a_crash() {
+    type Edit<'e> = &'e dyn Fn(&mut Report);
+    let judged = |legal: &Report, edit: Edit<'_>| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        report.verdicts = report.judged();
+        (report.verdicts.settles.clone(), report.credit())
+    };
+    let untimed = "a settle row of a run with no reconciler holds other rounds than its shard's recoveries after a crash";
+    assert_eq!(untimed, oracles::UNTIMED);
+    let unbacked = |shard: u32| {
+        let failed = Verdict::Fail(untimed, format!("shard {shard}"));
+        (failed.clone(), failed)
+    };
     let hosted = passing(&Config::host_loss(1));
+    assert!(hosted.config.scenario.hosted() && !hosted.config.scenario.repairs());
     let unrun = Verdict::Unrun(oracles::NO_RECONCILER);
     assert_eq!(hosted.verdicts.settles, unrun);
-    let padded = judged(&hosted, &|report| {
-        report.evidence.settle[3].rounds.push(late)
-    });
+    let taken = hosted.shards[2].recoveries[1];
+    assert!(taken.after_crash);
+    let rows = &hosted.evidence.settle;
     assert_eq!(
-        (padded.verdicts.settles.clone(), padded.credit()),
+        (&rows[2].rounds[..], &rows[3].rounds[..]),
+        (&[taken.rounds][..], &[][..])
+    );
+    let withdrawn: Edit<'_> = &|report| report.evidence.settle[2].withdrawals = 1;
+    let stopped = Verdict::Fail(oracles::WITHDRAWN, "shard 3 1 tenures".to_string());
+    assert_eq!(
+        judged(&hosted, withdrawn),
+        (stopped.clone(), stopped),
+        "a withdrawn tenure of a shard a standby took over"
+    );
+    let relabeled: Edit<'_> = &|report| {
+        withdrawn(report);
+        let shard = report.evidence.settle[2].shard;
+        report.evidence.settle[2] = Settle {
+            shard,
+            ..report.evidence.settle[3].clone()
+        };
+    };
+    assert_eq!(
+        judged(&hosted, relabeled),
+        unbacked(3),
+        "that shard's settle row replaced by a copy, under its id, of the row of a shard that no crash reached"
+    );
+    let late = SETTLE_ROUNDS + 1;
+    assert_eq!(
+        judged(&hosted, &|report| report.evidence.settle[3]
+            .rounds
+            .push(late)),
+        unbacked(4),
+        "a settle row that holds a round its shard's recoveries do not"
+    );
+    let slow: Edit<'_> = &|report| {
+        report.shards[2].recoveries[1].rounds = late;
+        report.evidence.settle[2].rounds = vec![late];
+    };
+    assert_eq!(
+        judged(&hosted, slow),
         (unrun, Verdict::Pass),
-        "a host run's settle verdict judges no rounds"
+        "a takeover past the restart's bound that its settle row holds: a host run's settle verdict judges no bound"
     );
 }
 

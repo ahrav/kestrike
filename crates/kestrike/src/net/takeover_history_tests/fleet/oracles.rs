@@ -53,8 +53,7 @@ pub(crate) const LATE: &str = "a recovery passed the settle bound";
 pub(crate) const WITHDRAWN: &str = "a tenure that no fault deposed stopped serving";
 pub(crate) const SETTLE_ROWS: &str =
     "the settle rows of a run with no reconciler are not one for each shard of its shape";
-pub(crate) const UNTIMED: &str =
-    "a restart run's settle row holds other rounds than its shard's recoveries after a crash";
+pub(crate) const UNTIMED: &str = "a settle row of a run with no reconciler holds other rounds than its shard's recoveries after a crash";
 
 pub(crate) const ROLES: &str = "a host's roles exceed the owners its recovery share divides over";
 pub(crate) const READS: &str = "a host's recovery reads passed twice its share";
@@ -289,8 +288,6 @@ fn withdrawn(settle: &Settle) -> Option<Verdict> {
     (settle.withdrawals > 0).then(|| fail(WITHDRAWN, at()))
 }
 
-/// The settle verdict of a run with no reconciler: the withdrawn rule alone is judged, and a run that keeps it
-/// reads `Unrun`.
 pub(crate) fn unsettled(shards: &[Settle]) -> Verdict {
     let failed = shards.iter().find_map(withdrawn);
     failed.unwrap_or(Verdict::Unrun(NO_RECONCILER))

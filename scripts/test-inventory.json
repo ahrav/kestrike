@@ -2994,6 +2994,7 @@
             "net::takeover_history_tests::fleet::tests::a_fourth_live_attach_on_any_committed_volume_version_fails_the_attach_cap",
             "net::takeover_history_tests::fleet::tests::a_fresh_retry_is_not_due_again_after_the_shard_left_its_owner_and_came_back",
             "net::takeover_history_tests::fleet::tests::a_hold_that_is_no_activation_s_sets_and_keeps_no_retry_boundary",
+            "net::takeover_history_tests::fleet::tests::a_host_runs_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a_crash",
             "net::takeover_history_tests::fleet::tests::a_hostile_profile_whose_plant_changes_nothing_earns_no_credit",
             "net::takeover_history_tests::fleet::tests::a_hosts_use_takes_each_shards_largest_attach_peak_and_every_share",
             "net::takeover_history_tests::fleet::tests::a_legal_run_earns_credit_only_when_every_shard_restarted_twice_with_no_blocker",

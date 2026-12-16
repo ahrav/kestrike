@@ -2362,7 +2362,7 @@ fn judge(
         retained,
         settles: match (config.scenario.hosted(), repairs) {
             (_, true) => oracles::settled(&evidence.settled, recon, faults),
-            (true, false) => by_roster(oracles::unsettled(&evidence.settle)),
+            (true, false) => by_recoveries(by_roster(oracles::unsettled(&evidence.settle))),
             (false, false) => by_recoveries(by_roster(restarted())),
         },
         within_share: oracles::within_share(&evidence.host_use),
