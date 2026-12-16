@@ -6,8 +6,10 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::fs::Permissions;
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,10 +20,11 @@ use super::bringup::{ReleaseStage, Stage};
 use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Free, Given, Kind, START_WORDS, Start, Step, check, free_hugepages, guarded, notified, parse,
-    started,
+    Free, Given, Kind, Locked, START_WORDS, Start, Step, check, free_hugepages, guarded, notified,
+    parse, started,
 };
-use crate::bind::{HeldDirectory, Mappings};
+use crate::bind::{HeldDirectory, Mappings, OwnerLock};
+use crate::net::serving::Serving;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{HugepageSize, PoolKind};
 
@@ -30,6 +33,8 @@ const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
+const UNGUARDED: &str =
+    "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A peer the fixture's inventory records a next hop for, and one it records none for.
@@ -217,6 +222,8 @@ fn run_over(
         |_| {
             ready_at = Some(script.steps());
             ready
+                .then_some(())
+                .ok_or_else(|| "the case's ready step reports none".to_owned())
         },
     );
     assert!(counts.is_empty(), "the start read every scripted count");
@@ -515,14 +522,15 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
         "second",
         "third",
         "stayed",
-        "ok",
     ];
     let timed: Vec<_> = bringup_tests::UP
         .map(|stage| format!("us.{stage:?}"))
         .to_vec();
+    // The verdict is the record's last pair, behind the stages' times.
     let expected: Vec<_> = head
         .into_iter()
         .chain(timed.iter().map(String::as_str))
+        .chain(["ok"])
         .collect();
     assert_eq!(keys, expected, "the end record's keys, in order");
     let read = |key| value(&end, key);
@@ -876,6 +884,11 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
             [one, one],
         ),
         (
+            [1024, 1015, 1014, 1022, 1023].map(free),
+            "the second count is above the count behind the arena's stage",
+            [one, one],
+        ),
+        (
             [1024, 1015, 1014, 1013, 1025].map(free),
             "the third count is above the first",
             [one, unread],
@@ -934,7 +947,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let line = |state: &Path, host: Option<Free>| {
         let mut out = Vec::new();
         let mut count = || host.clone();
-        assert_eq!(check(Some(&held(state)), &mut count, &mut out), 0);
+        assert_eq!(check(Ok(&held(state)), &mut count, &mut out), 0);
         String::from_utf8(out).unwrap()
     };
     let result = |ok: bool, reason: &str| {
@@ -953,11 +966,13 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         "a partial record"
     );
     let _ = std::fs::remove_dir_all(&empty);
-    // A state directory the step could not admit.
-    let mut out = Vec::new();
-    assert_eq!(check(None, &mut || free(10), &mut out), 0);
-    let refused = String::from_utf8(out).unwrap();
-    assert_eq!(refused, result(false, "\"check:state\""));
+    // A state directory the step could not admit, and one whose lock another holder has.
+    for code in ["check:state", "check:running"] {
+        let mut out = Vec::new();
+        assert_eq!(check(Err(code), &mut || free(10), &mut out), 0);
+        let refused = String::from_utf8(out).unwrap();
+        assert_eq!(refused, result(false, &format!("\"{code}\"")));
+    }
 
     let three = no_share(free(10), free(6), free(10));
     let start = |name: &str, step: &str, peer: &str, plant, counts: &[Option<Free>], ready| {
@@ -981,7 +996,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         std::fs::write(served.join("end"), &later).unwrap();
         free(10)
     };
-    assert_eq!(check(Some(&held(&served)), &mut count, &mut out), 0);
+    assert_eq!(check(Ok(&held(&served)), &mut count, &mut out), 0);
     let paired = String::from_utf8(out).unwrap();
     assert_eq!(
         paired,
@@ -1047,6 +1062,37 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         std::fs::write(served.join("end"), text).unwrap();
         let line = line(&served, free(10));
         assert_eq!(line, result(false, "\"check:record\""), "{what}");
+    }
+    // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, and a cut inside it leaves no verdict.
+    let pairs: Vec<&str> = whole.lines().collect();
+    let last = pairs.last().expect("the record holds pairs");
+    assert!(last.starts_with("ok="), "the verdict is the last pair");
+    let cuts = (0..pairs.len()).map(|kept| pairs[..kept].join("\n") + "\n");
+    for (kept, cut) in cuts
+        .chain([whole[..whole.len() - 2].to_owned()])
+        .enumerate()
+    {
+        std::fs::write(served.join("end"), cut).unwrap();
+        let line = line(&served, free(10));
+        let cut = format!("a record cut behind {kept} of its {} pairs", pairs.len());
+        assert_eq!(line, result(false, "\"check:record\""), "{cut}");
+    }
+    // A reader takes a record that root or this user owns only where no other user can write it.
+    let end = served.join("end");
+    std::fs::write(&end, &whole).unwrap();
+    for (mode, taken) in [
+        (0o644, true),
+        (0o620, false),
+        (0o602, false),
+        (0o666, false),
+        (0o600, true),
+    ] {
+        std::fs::set_permissions(&end, Permissions::from_mode(mode)).unwrap();
+        let expected = match taken {
+            true => result(true, "null"),
+            false => result(false, "\"check:record\""),
+        };
+        assert_eq!(line(&served, free(10)), expected, "mode {mode:o}");
     }
     // The same served start naming a refused stage, with the verdict its facts give: a whole record of a start that did not meet its rule.
     let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
@@ -1227,6 +1273,31 @@ fn the_end_record_stands_ahead_of_the_lines_on_the_error_stream() {
     assert!(unmet.0.ends_with(third), "{}", unmet.0);
     assert!(unmet.1);
     let _ = std::fs::remove_dir_all(&state);
+
+    // A served start that cannot publish its ready record says so behind its end record as well: while the dataplane is up it writes no line on the error stream. A directory under the record's name refuses the publication.
+    let state = scratch("unsaid");
+    std::fs::create_dir(state.join("ready")).unwrap();
+    let end = state.join("end");
+    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let listener = Rc::clone(&heard);
+    super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+        listener.borrow_mut().push((line.to_owned(), end.exists()));
+    })));
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
+    super::hosted::HEARD.set(None);
+    assert!(!shown.ok && !shown.reported, "ready went unpublished");
+    let heard = heard.borrow();
+    let unpublished = heard
+        .iter()
+        .find(|(line, _)| line.starts_with("the ready record: "));
+    let unpublished = unpublished.expect("the ready record's line");
+    assert!(
+        unpublished.1,
+        "the end record stood where the line was written"
+    );
+    assert!(heard.iter().all(|(_, stood)| *stood), "{heard:?}");
+    let _ = std::fs::remove_dir_all(&state);
 }
 
 /// A start reaches its records through the state directory it holds open:
@@ -1257,7 +1328,7 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     assert_eq!(names(&moved), ["end", "ready"], "the held directory");
     assert!(names(&named).is_empty(), "the directory the path names now");
     let mut out = Vec::new();
-    assert_eq!(check(Some(&state), &mut || free(10), &mut out), 0);
+    assert_eq!(check(Ok(&state), &mut || free(10), &mut out), 0);
     assert!(String::from_utf8(out).unwrap().contains("\"ok\": true"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1291,16 +1362,16 @@ fn serve_guarded(
 ) -> (u8, Vec<String>) {
     let mut process = Process::new();
     let (kind, start) = start_of("serve", state, ROUTED);
-    let given = Given {
+    let locked = Locked {
         kind,
         words: &start,
         run: RUN,
-        state: &held(state),
         mappings: &mappings(false),
+        locks: (OwnerLock::acquire(state).unwrap(), None),
     };
     let mut out = Lines(Vec::new());
     let status = guarded(
-        given,
+        locked,
         &mut process.stages,
         TestPlatform::heap(4096),
         process.supervisor.clone(),
@@ -1419,7 +1490,14 @@ fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one(
         let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
         let mut read = || counts.pop_front().expect("a count the case scripted");
         let absent = state.join("no-socket");
+        let end = state.join("end");
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push((line.to_owned(), end.exists()));
+        })));
         let (status, lines) = serve_guarded(&state, &mut read, absent.to_str());
+        super::hosted::HEARD.set(None);
         assert_eq!(status, 1);
         assert_eq!(
             lines.len(),
@@ -1429,6 +1507,45 @@ fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one(
         let end = record(&state, "end");
         let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
         assert_eq!(facts, ["false", "none", "false"]);
+        // The start says why ready went unreported behind its release and its end record, not while the transport is up.
+        let heard = heard.borrow();
+        let unreported = heard
+            .iter()
+            .find(|(line, _)| line.starts_with("ready went unreported: "));
+        let unreported = unreported.expect("the line on the unreported ready");
+        assert!(
+            unreported.1,
+            "the end record stood where the line was written"
+        );
+        // A start that passed its guard keeps its lock to the process's exit.
+        let kept = OwnerLock::acquire(&state).map(drop);
+        let kept = kept.map_err(|error| error.kind());
+        assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// In a process of its own, a start whose SIGTERM guard is refused, here
+/// because another guard of the process stands, ends at 1 ahead of its
+/// first count and gives its lock back: the state directory's lock has no
+/// holder behind it.
+#[test]
+fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
+    crate::exact_child::run(UNGUARDED, DEADLINE, || {
+        let state = scratch("unguarded");
+        let standing = Serving::try_installed().expect("the case's own guard");
+        let mut read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
+        let (status, lines) = serve_guarded(&state, &mut read, None);
+        drop(standing);
+        assert_eq!(status, 1);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(
+            !state.join("end").exists(),
+            "no record of a start that did not begin"
+        );
+        let free = OwnerLock::acquire(&state).map(drop);
+        let free = free.map_err(|error| error.kind());
+        assert_eq!(free, Ok(()), "the refused start gave its lock back");
         let _ = std::fs::remove_dir_all(&state);
     });
 }

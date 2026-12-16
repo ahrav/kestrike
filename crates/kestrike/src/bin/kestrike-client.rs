@@ -9,6 +9,7 @@
 //! kestrike-client check --state <dir>
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
 //!     --peer <IPv4 with no recorded next hop>:<port> <size words>
+//! kestrike-client check --state <dir>
 //! ```
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
@@ -20,12 +21,13 @@
 //! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
 //! `mappings` entry. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
-//! refuses a directory another user could change. A start holds the lock of
+//! refuses a directory another user could change, and a start refuses a
+//! mappings file that another user owns or can write. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
 //! either leaves the records of a unit that is up as they are.
 //!
 //! The size words, each required, give every field of the dataplane's
-//! configuration and the limit of its heap state:
+//! configuration and the limit of what its stages charge:
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
@@ -39,9 +41,11 @@
 //!                                 up to 65535
 //! --port <UDP port>               this host's base UDP port
 //! --hugepage-dir <dir>            the hugepage mount of the environment
-//! --engine-bytes <bytes>          the heap bytes the start's stages may charge
-//!                                 for the state the transport retains; a stage
-//!                                 whose charge passes it refuses the start
+//! --engine-bytes <bytes>          the bytes the start's stages may charge: the
+//!                                 arena's page-rounded hugepage backing and its
+//!                                 pool records, then the heap state the transport
+//!                                 retains; a stage whose charge passes it refuses
+//!                                 the start
 //! --recovery-ms <n>               the deadline of an in-place recovery of the port
 //! --teardown-ms <n>               the deadline of the release's watched steps
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
@@ -64,32 +68,51 @@
 //! exits 1.
 //!
 //! The level equals the first count minus the environment's share.
-//! A start reads the free hugepages once after its arena is mapped and once after the storage environment starts; the drop between those two reads is the environment's share.
+//! A start reads the free hugepages once after its arena is mapped and once after the storage environment starts; the drop between those two reads is the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay, so the rule cannot tell a page the environment keeps from another stage's page within that share.
 //! The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
-//! For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count; a count above its bound is a failed read and ends the start at 1.
+//! For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
 //! unit, whatever the records read, so a unit that is still coming up gets
-//! its stop. It exits 0 only where the words ended at 0, no `end` record
-//! stood ahead of them, and the `end` record they left reads a `serve`
-//! that ended as above, of the same `run` as the `ready` record that stood
-//! ahead of the words where one stood.
+//! its stop. It exits 0 only where the words ended at 0, a whole `ready`
+//! record stood ahead of them and no `end` record did, and the `end`
+//! record they left reads a `serve` that ended as above, of the `run` that
+//! `ready` record named. A stop that finds no whole `ready` record ahead
+//! of its words, as for a unit that is still coming up, runs them and
+//! exits 1: the `end` record they leave is bound to no start. The words
+//! run ahead of every line the step writes on the error stream. The state
+//! directory keeps one `end` record: a start that begins there between the
+//! words' return and the step's read of it removes it, and the stop of a
+//! start that met its rule then exits 1.
 //!
 //! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
 //! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the second count is below the level, and the third count is at or above the level.
+//! Its status of 0 holds its pages to the level alone: the environment's
+//! share comes back when the process exits, which a `check` behind that
+//! exit shows and no other step does.
 //!
-//! `check` reads the `end` record and then the host's free hugepages, and
+//! `check` takes the state directory's lock, which a start keeps until its
+//! process exits, reads the `end` record and then the host's free
+//! hugepages, and
 //! prints one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
 //! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`.
-//! `ok` is true only where the state directory was admitted, it read both,
+//! `ok` is true only where the state directory was admitted and its lock
+//! was free, it read both,
 //! the host's count equals the recorded first count, the record reads a
 //! release that ran to its end, and the start it records met its own rule
 //! with the host's count in the third's place. The host's count stands in
 //! the third's place because the environment gives its own hugepages back
-//! when the process exits, behind the third count the start read: `check`
-//! can read `ok` true for a start whose own status, record and `stop` read
-//! a third count that fell short. `reason_code` names the first that fails:
-//! `check:state` (the state directory is refused), `check:count` (the
+//! when the process exits, behind the third count the start read. A start
+//! whose third count fell short by no more than the share passes its own
+//! status already; `check` can read `ok` true for a start whose own
+//! status, record and `stop` read otherwise only where its third count
+//! inside the process was below the level, above the first or unread. A `check` behind a `start-fail` holds the
+//! host to that start's first count in the same way, so the pages a failed
+//! start's environment kept to its exit are counted back there and by no
+//! other step. `reason_code` names the first that fails:
+//! `check:state` (the state directory is refused), `check:running`
+//! (another holder has the state directory's lock: a start of this client
+//! has not exited), `check:count` (the
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
@@ -105,23 +128,31 @@
 //! The records and the lines hold the same pairs, `key=value` with no
 //! space in a value, one to a line in a record and space-separated behind
 //! `READY` or `END` on a line. A count reads `<size>kB:<pages>` for each
-//! page size, joined by commas, `unread` where the host showed none, and,
-//! for a second count, `unasked` where the start was refused ahead of its
-//! first device. The `ready` record holds `format`, `word`, `run` (the
+//! page size, joined by commas, and `unread` where the host showed none.
+//! In an `end` record `arena`, `environment`, `share` and `second` read
+//! `unasked` where the start ended ahead of the place that count is read
+//! at, and `share` and `stayed` read `unread` where their two counts give
+//! no difference: one is unread, they name other page sizes, or the later
+//! is above the earlier. The `ready` record holds `format`, `word`, `run` (the
 //! start's identity, which no other start has), `first`, `second`,
 //! `start_us` and `us.<Stage>` for each stage, in microseconds. `start_us`
-//! spans the bring-up alone, from behind the first count to the last
-//! stage's end, and each `us.<Stage>` the time since the stage before it:
+//! runs from behind the first count to the last stage's end and holds the
+//! two count reads behind the arena's and the environment's stages; each
+//! `us.<Stage>` is the time since the stage before it, or since the end of
+//! the count read before it, so no stage's time holds a read:
 //! neither covers the locks and the removal ahead of the first count, nor
 //! the `ready` record's publication and the notify behind the last stage,
 //! so neither is the time from the process's start to `READY=1`.
 //! The `end` record holds `format`, `word`, `run`, `ready` (whether ready
 //! was reported), `failed` (the stage that refused, `none`, or
 //! `unstarted`), `held` (the release stage that held, or `none`), `first`,
-//! `arena`, `environment`, `share`, `second`, `third`, `stayed`, `ok` and the stages' times again. A step that reads
-//! a record takes only one the program can have written: each key once,
+//! `arena`, `environment`, `share`, `second`, `third`, `stayed`, the stages' times again and, last, `ok`. A step that reads
+//! a record takes only one the program can have written: a regular file
+//! that root or the step's user owns and no other user can write, each key once,
 //! each count spelled as above, and an `ok` that agrees with the record's
-//! other pairs.
+//! other pairs and, in an `end` record, stands last, so a record cut short
+//! reads as none. No step judges the stages' times: they are for the
+//! reader of the record.
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
@@ -132,15 +163,24 @@
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
-//! stop timeout covers the whole stop: the port's stop, which waits out the
-//! device's own admin timeout, and the pools' release, neither under a
-//! deadline of the program, the
-//! `--teardown-ms` deadline, which is armed only behind those, the arena's
-//! release and the `end` record, with a margin. The counts are the host's free hugepages,
+//! stop timeout covers the whole stop, from the signal to the process's
+//! exit. For a stop asked for ahead of ready: the rest of the bring-up,
+//! the `ready` record's publication, the `READY` line and up to two
+//! seconds of notify, all of which run before the release begins. Then the
+//! port's stop, which waits out the device's own admin timeout and, where
+//! a reset of the port is pending, the reset's register-read timeouts, and
+//! the pools' release, none under a deadline of the program; the
+//! `--teardown-ms` deadline, which is armed only behind those; the arena's
+//! release, the third count, the `end` record and the `END` line, with a
+//! margin. None of these bounds how long a stop takes: each waits on the
+//! host to schedule the process and on its I/O to make progress, and the
+//! stop timeout is no fence for a stop the device does not prove. The counts are the host's free hugepages,
 //! not pages this process owns: they show this start's release only while
 //! no other user of hugepages takes, returns or reserves a page between the
-//! first read and the `check`, and on a host whose pools allow no surplus
-//! page (`nr_overcommit_hugepages` of 0).
+//! first read and the `check`, and on a host whose pools hold and allow no
+//! surplus page (`surplus_hugepages` and `nr_overcommit_hugepages` of 0 for
+//! each page size the start uses, and an `nr_hugepages` that does not
+//! change in that time).
 
 use std::process::ExitCode;
 

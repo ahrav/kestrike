@@ -23,25 +23,29 @@
 //!   device and asks for no second count. The counts are the host's: they
 //!   are evidence of this start only while no other user of hugepages
 //!   takes, returns or reserves a page between the first read and the
-//!   check, and only on a host whose pools allow no surplus page
-//!   (`nr_overcommit_hugepages` of 0), since a surplus page leaves the free
-//!   count where it was.
-//!   The arena maps its hugepages first, so the arena count (free pages after `Stage::Arena`) minus the environment count (free pages after `Stage::Environment`) measures the environment's share.
+//!   check, and only on a host whose pools hold and allow no surplus page
+//!   (`surplus_hugepages` and `nr_overcommit_hugepages` of 0 for each page
+//!   size the start uses, and an `nr_hugepages` that does not change in
+//!   that time), since a surplus page leaves the free count where it was.
+//!   The arena maps its hugepages first, so the arena count (free pages after `Stage::Arena`) minus the environment count (free pages after `Stage::Environment`) is the drop across the environment's stage, which the rule takes for the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay.
+//!   The rule cannot tell a page the environment keeps from another stage's page within that share.
 //!   The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //!   The level equals the first count minus the environment's share.
 //!   After process exit, `check` compares the host's count with the first count.
 //!   The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the third count is at or above the level and the second count is lower than the level.
-//!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count; a count above its bound is a failed read and ends the start at 1.
+//!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
 //!   `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the second count is below the level, and the third count is at or above the level.
 //!   `stop` runs its words for every command line it takes and ends at 0
-//!   only where they ended at 0, no end record stood ahead of them, and
-//!   the end record behind them reads a `serve` that ended so, of the run
-//!   the ready record named where one stood ahead of the words. `check`
-//!   prints `ok` true only where the host's count, read behind the end
-//!   record, equals the recorded first count and the end record reads a
-//!   release that ran to its end behind a start that met its own rule with
-//!   the host's count as its third.
+//!   only where they ended at 0, a whole ready record stood ahead of them
+//!   and no end record did, and the end record behind them reads a
+//!   `serve` that ended so, of the run that ready record named: a stop
+//!   that finds no run to bind its end record to ends at 1. `check`
+//!   prints `ok` true only where it holds the state directory's lock,
+//!   which a start keeps until its process exits, the host's count, read
+//!   behind the end record, equals the recorded first count and the end
+//!   record reads a release that ran to its end behind a start that met
+//!   its own rule with the host's count as its third.
 //! - RECORDS: a start holds the lock of its mappings' directory and the
 //!   lock of its state directory, one lock where the two are one directory,
 //!   and under them removes the state directory's `end` and `ready`
@@ -53,14 +57,22 @@
 //!   record is written through the crate's record writer: staged, synced
 //!   and renamed, so the state directory holds `ready`, `end`, their
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
-//!   reader takes only a record the writer can have made: each key once,
-//!   each count as the writer spells it, and a verdict that agrees with the
-//!   record's own facts. The names of the bring-up's stages and release
+//!   reader takes only a record the writer can have made: a regular file
+//!   that root or the process's user owns and no other user can write,
+//!   each key once, each count as the writer spells it, and a verdict
+//!   that agrees with the record's own facts. An end record's verdict is
+//!   its last pair, so a record cut short holds none and reads as no
+//!   record. No step judges the stages' times, which are for the record's
+//!   reader. The mappings file is held to the same rule of owner and
+//!   mode. The names of the bring-up's stages and release
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
 //!   spell them.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
 //!   first count until its end line is written, so the service manager's
-//!   stop ends the body and the one release path runs.
+//!   stop ends the body and the one release path runs. Between its first
+//!   stage and its end record's publication a start writes no line on the
+//!   error stream, so a reader that takes none of that stream holds no
+//!   release back.
 //!
 //! The start runs the bring-up's coordinator over the native stages and
 //! builds no client: its body reports ready and waits. Asked to contain,
@@ -209,8 +221,11 @@ pub(crate) struct Start {
     pub batch: usize,
     pub port: u16,
     pub hugepage_dir: PathBuf,
-    /// The bytes of heap state the start's stages may charge: a stage whose
-    /// charge passes it refuses, and the one release runs.
+    /// The bytes the start's stages may charge: the arena's page-rounded
+    /// hugepage backing and its pool records first, then the heap state
+    /// the pools, the wire, the station table and the burst retain. A
+    /// stage whose charge passes it refuses, and the one release runs. It
+    /// bounds neither DPDK's own hugepage use nor uncharged allocations.
     pub budget: usize,
     pub recovery: Duration,
     pub teardown: Duration,
@@ -512,33 +527,48 @@ impl Record {
     }
 
     /// Publishes the record as `state`'s entry `name` through the crate's
-    /// record writer, and says on the error stream why it could not.
-    fn publish(&self, state: &HeldDirectory, name: &str) -> bool {
+    /// record writer.
+    ///
+    /// # Errors
+    ///
+    /// Why the record could not be published, as a line for the error
+    /// stream, which the caller writes where SIGNAL lets it.
+    fn publish(&self, state: &HeldDirectory, name: &str) -> Result<(), String> {
         let pairs = self.0.iter().map(|(key, value)| format!("{key}={value}\n"));
         let bytes = pairs.collect::<String>();
-        let written = Mappings::write_bytes_in(state, OsStr::new(name), bytes.as_bytes());
-        if let Err(error) = &written {
-            complain(format_args!("the {name} record: {error}"));
-        }
-        written.is_ok()
+        Mappings::write_bytes_in(state, OsStr::new(name), bytes.as_bytes())
+            .map_err(|error| format!("the {name} record: {error}"))
     }
 
-    /// The pairs of `state`'s record `name`; `None` for an absent or
-    /// unreadable record, for one that gives a key twice and for one of
-    /// another format.
-    fn read(state: &HeldDirectory, name: &str) -> Option<BTreeMap<String, String>> {
+    /// The pairs of `state`'s record `name` and the key of its last pair;
+    /// `None` for an absent or unreadable record, for one that another
+    /// user owns or can write, for one that gives a key twice and for one
+    /// of another format.
+    fn read(state: &HeldDirectory, name: &str) -> Option<(BTreeMap<String, String>, String)> {
         let name = OsStr::new(name);
-        let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, |_| true).ok()?;
+        let user = std::fs::metadata("/proc/self").ok()?.uid();
+        let admitted = |entry: &std::fs::Metadata| owned(entry, user);
+        let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
         let text = String::from_utf8(bytes).ok()?;
         let mut pairs = BTreeMap::new();
+        let mut last = None;
         for line in text.lines() {
             let (key, value) = line.split_once('=')?;
             if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
                 return None;
             }
+            last = Some(key);
         }
-        (pairs.get("format").map(String::as_str) == Some(FORMAT)).then_some(pairs)
+        let last = last?.to_owned();
+        (pairs.get("format").map(String::as_str) == Some(FORMAT)).then_some((pairs, last))
     }
+}
+
+/// Whether `entry`, a record or the mappings file, is one that root or
+/// `user` owns and no other user can write: the rule WORDS holds the
+/// directories to, for the file a step takes its facts from.
+fn owned(entry: &std::fs::Metadata, user: u32) -> bool {
+    [0, user].contains(&entry.uid()) && entry.mode() & 0o022 == 0
 }
 
 /// How one start ended, as its end record holds it.
@@ -623,8 +653,14 @@ impl End {
         if above(&level, third) {
             return Some("the third count is lower than the first less the environment's share");
         }
-        (!lower(second, &level))
-            .then_some("the second count is not lower than the first less the environment's share")
+        if !lower(second, &level) {
+            return Some(
+                "the second count is not lower than the first less the environment's share",
+            );
+        }
+        // The arena stays mapped from its stage to the release, so its pages are out at the second count too.
+        above(second, arena)
+            .then_some("the second count is above the count behind the arena's stage")
     }
 
     fn ok(&self) -> bool {
@@ -662,16 +698,18 @@ impl End {
             .with("second", asked(&self.second))
             .with("third", counted(self.third.as_ref()))
             .with("stayed", self.stayed())
-            .with("ok", self.ok())
             .timed(times)
+            // RECORDS: the verdict is the last pair.
+            .with("ok", self.ok())
     }
 
     /// The end record of `state`, where it is whole and its verdict agrees
     /// with its facts: a record that names a start as ok whose own counts,
     /// release or stage say otherwise, or the reverse, is none the writer
-    /// made.
+    /// made, and neither is one whose last pair is not its verdict or that
+    /// names no run.
     fn read(state: &HeldDirectory) -> Option<Self> {
-        let pairs = Record::read(state, END)?;
+        let (pairs, last) = Record::read(state, END)?;
         let text = |key: &str| pairs.get(key).map(String::as_str);
         let asked = |key: &str| match text(key)? {
             "unasked" => Some(None),
@@ -679,7 +717,7 @@ impl End {
         };
         let end = Self {
             kind: Kind::of(text("word")?)?,
-            run: text("run")?.to_owned(),
+            run: text("run").filter(|run| !run.is_empty())?.to_owned(),
             ready: text("ready")?.parse().ok()?,
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
@@ -691,7 +729,7 @@ impl End {
         };
         let ok: bool = text("ok")?.parse().ok()?;
         let derived = text("share")? == end.share() && text("stayed")? == end.stayed();
-        (derived && ok == end.ok()).then_some(end)
+        (last == "ok" && derived && ok == end.ok()).then_some(end)
     }
 }
 
@@ -816,17 +854,20 @@ pub(crate) struct Given<'a> {
 /// One start over `stages`: COUNTS around the start and its release, then
 /// the end record. `at_ready` gets the ready record of a `serve` that came
 /// up, once it is published, and returns when the stop was asked for; its
-/// `false` says that ready went unreported. The end record is published
-/// ahead of every line this writes on the error stream behind the release,
-/// so a reader that takes no more of that stream delays no record. Returns
-/// the end record and whether it is published and reads `ok`.
+/// error says why ready went unreported. SIGNAL: what the start has to say
+/// ahead of its release, an unpublished ready record and an unreported
+/// ready among it, is kept and written behind the end record's
+/// publication, as every line this writes on the error stream is, so a
+/// reader that takes no more of that stream delays no release and no
+/// record. Returns the end record and whether it is published and reads
+/// `ok`.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
     stages: &mut S,
     platform: P,
     supervisor: Arc<dyn Supervisor>,
     counts: &mut dyn FnMut() -> Option<Free>,
-    at_ready: impl FnOnce(&Record) -> bool,
+    at_ready: impl FnOnce(&Record) -> Result<(), String>,
 ) -> (Record, bool) {
     let Given {
         kind,
@@ -846,6 +887,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         second: None,
     };
     let (config, mut budget) = (words.config(), EngineBudget::new(words.budget));
+    let mut unsaid = None;
     let Ended { body, release } = start(
         stages,
         &config,
@@ -870,8 +912,11 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                 .with("second", second)
                 .with("start_us", took.as_micros())
                 .timed(&probe.times);
-            let ready = record.publish(state, READY) && at_ready(&record);
-            (transport, ready)
+            let ready = record
+                .publish(state, READY)
+                .and_then(|()| at_ready(&record));
+            unsaid = ready.as_ref().err().cloned();
+            (transport, ready.is_ok())
         },
     );
     let third = (probe.counts)();
@@ -894,6 +939,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&probe.times);
     let published = record.publish(state, END);
+    for line in unsaid.iter().chain(published.as_ref().err()) {
+        complain(line);
+    }
     if let Err(error) = &body {
         complain(format_args!("the start failed: {error:?}"));
     }
@@ -903,14 +951,16 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if let Some(unmet) = end.unmet() {
         complain(format_args!("the start ended otherwise than at 0: {unmet}"));
     }
-    (record, published && end.ok())
+    (record, published.is_ok() && end.ok())
 }
 
 /// Tells the service manager's notify socket `socket` that the unit is
 /// ready. The socket is an absolute path, or `@` and the name of a socket
 /// of the abstract namespace, as the service manager gives it. The
 /// datagram waits at most [`TOLD`] on a socket whose queue is full, so the
-/// thread that holds the transport comes back to its stop.
+/// thread that holds the transport comes back to its stop. A send that a
+/// signal interrupts goes again within that wait, so a stop that lands
+/// inside it leaves ready reported.
 ///
 /// # Errors
 ///
@@ -918,26 +968,53 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
 /// for a socket that took no datagram in time.
 pub(crate) fn notified(socket: &OsStr) -> std::io::Result<()> {
     let datagram = UnixDatagram::unbound()?;
-    datagram.set_write_timeout(Some(TOLD))?;
-    match socket.as_bytes().split_first() {
-        Some((b'@', name)) if !name.is_empty() => {
-            let address = SocketAddr::from_abstract_name(name)?;
-            datagram.send_to_addr(b"READY=1", &address)?;
+    let began = Instant::now();
+    loop {
+        // A signal that lands inside the send, the stop's among them, interrupts it: the send goes again for what is left of the wait.
+        let left = TOLD.saturating_sub(began.elapsed());
+        let left = Some(left).filter(|left| !left.is_zero());
+        datagram.set_write_timeout(Some(left.ok_or(std::io::ErrorKind::WouldBlock)?))?;
+        let sent = match socket.as_bytes().split_first() {
+            Some((b'@', name)) if !name.is_empty() => {
+                let address = SocketAddr::from_abstract_name(name)?;
+                datagram.send_to_addr(b"READY=1", &address)
+            }
+            Some((b'/', _)) => datagram.send_to(b"READY=1", Path::new(socket)),
+            _ => return Err(std::io::ErrorKind::InvalidInput.into()),
+        };
+        match sent {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            sent => return sent.map(drop),
         }
-        Some((b'/', _)) => {
-            datagram.send_to(b"READY=1", Path::new(socket))?;
-        }
-        _ => return Err(std::io::ErrorKind::InvalidInput.into()),
     }
-    Ok(())
+}
+
+/// RECORDS' locks of one start: the lock of the mappings' directory and,
+/// where the state directory is another, its own.
+pub(crate) type Locks = (OwnerLock, Option<OwnerLock>);
+
+/// What a guarded start is given beside its stages: its kind, its words,
+/// the identity both its records hold, the mappings read under their lock,
+/// and RECORDS' locks.
+pub(crate) struct Locked<'a> {
+    pub(crate) kind: Kind,
+    pub(crate) words: &'a Start,
+    pub(crate) run: &'a str,
+    pub(crate) mappings: &'a Mappings,
+    pub(crate) locks: Locks,
 }
 
 /// A start under SIGNAL: the guard, the start, and for a `serve` that came
 /// up the ready line, the service manager's notify and the wait for its
 /// stop. Prints the end record's line under the guard and returns the
 /// step's status.
+///
+/// The guard is the last thing that can refuse a start ahead of its first
+/// count. A start it refuses gives its locks back as this returns. Behind
+/// the guard the locks stay with the process to its exit, whatever ends
+/// the start: behind a held release the port keeps its device.
 pub(crate) fn guarded<P: Platform, S: Stages<P>>(
-    given: Given<'_>,
+    locked: Locked<'_>,
     stages: &mut S,
     platform: P,
     supervisor: Arc<dyn Supervisor>,
@@ -947,20 +1024,37 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 ) -> u8 {
     let _serving = match Serving::try_installed() {
         Ok(serving) => serving,
-        Err(error) => return failed(format_args!("SIGTERM: {error}")),
+        Err(error) => {
+            // The refused start's locks are given back ahead of its line.
+            drop(locked);
+            return failed(format_args!("SIGTERM: {error}"));
+        }
+    };
+    let Locked {
+        kind,
+        words,
+        run,
+        mappings,
+        locks,
+    } = locked;
+    let locks = std::mem::ManuallyDrop::new(locks);
+    let (lock, own) = &*locks;
+    let given = Given {
+        kind,
+        words,
+        run,
+        state: own.as_ref().map_or(lock.directory(), OwnerLock::directory),
+        mappings,
     };
     let at_ready = |ready: &Record| {
-        let told = writeln!(out, "{}", ready.line("READY"))
+        writeln!(out, "{}", ready.line("READY"))
             .and_then(|()| out.flush())
-            .and_then(|()| notify.map_or(Ok(()), notified));
-        if let Err(error) = told {
-            complain(format_args!("ready went unreported: {error}"));
-            return false;
-        }
+            .and_then(|()| notify.map_or(Ok(()), notified))
+            .map_err(|error| format!("ready went unreported: {error}"))?;
         while !Serving::requested() {
             std::thread::park_timeout(TURN);
         }
-        true
+        Ok(())
     };
     let (end, ok) = started(given, stages, platform, supervisor, counts, at_ready);
     // The status is the rule's; the line repeats the record for the unit's journal.
@@ -985,10 +1079,67 @@ fn held(state: &Path) -> Result<HeldDirectory, String> {
     HeldDirectory::open(state).map_err(|error| error.to_string())
 }
 
-/// A start over the process's native stages: the two directories admitted
-/// as private, their locks, RECORDS under the locks, the mappings and the
-/// start's identity, then the guarded start with the parking supervisor.
-/// A start refused ahead of the guarded start gives its locks back.
+/// What stands ahead of a start over the process's native stages: the two
+/// directories admitted as private, their locks, RECORDS under the locks,
+/// the mappings and the start's identity.
+///
+/// # Errors
+///
+/// Why the start cannot run, as a line for the error stream. The locks the
+/// refused start took are given back as this returns, ahead of that line.
+fn admitted(words: &Start) -> Result<(Locks, Mappings, String), String> {
+    if !words.state.is_dir() {
+        return Err(format!("--state names no directory: {:?}", words.state));
+    }
+    private(&words.state).map_err(|refused| format!("--state: {refused}"))?;
+    let directory = words.mappings.parent();
+    let directory = directory.ok_or("--mappings names no directory")?;
+    private(directory).map_err(|refused| format!("the mappings' directory: {refused}"))?;
+    let taken = |directory: &Path, what: &str| {
+        OwnerLock::acquire(directory).map_err(|error| match error.kind() {
+            std::io::ErrorKind::WouldBlock => format!("another holder has the lock of {what}"),
+            _ => format!("{what}: {error}"),
+        })
+    };
+    let lock = taken(directory, "the mappings' directory")?;
+    // Where the state directory is the mappings' own, its lock is the one this start holds already.
+    let shared = std::fs::metadata(&words.state).and_then(|state| lock.directory().is(&state));
+    let own = match shared {
+        Ok(true) => None,
+        Ok(false) => Some(taken(&words.state, "the state directory")?),
+        Err(error) => return Err(format!("the state directory: {error}")),
+    };
+    let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.
+    for name in [END, READY] {
+        Mappings::remove_in(state, OsStr::new(name))
+            .map_err(|error| format!("the {name} record: {error}"))?;
+    }
+    // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode. Its directory admits no other user's write, so the entry this look reads is the one the read behind it opens.
+    let entry = lock.directory().link_metadata(OsStr::new("mappings"));
+    let user = std::fs::metadata("/proc/self").map(|own| own.uid());
+    if let (Ok(entry), Ok(user)) = (entry, user)
+        && !(entry.is_file() && owned(&entry, user))
+    {
+        return Err(
+            "the mappings file is to be a regular file that root or this user owns and no other user can write"
+                .to_owned(),
+        );
+    }
+    let mappings = lock.mappings();
+    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    let run = std::fs::read_to_string(RUN);
+    let run = run.map_err(|error| format!("the start's identity: {error}"))?;
+    if run.trim().is_empty() {
+        return Err("the start's identity: the kernel gave none".to_owned());
+    }
+    Ok(((lock, own), mappings, run))
+}
+
+/// A start over the process's native stages: what [`admitted`] gives, then
+/// the guarded start with the parking supervisor. A start refused ahead of
+/// its first count, the guard's refusal included, gives its locks back
+/// ahead of its line on the error stream.
 fn native(
     kind: Kind,
     words: &Start,
@@ -996,69 +1147,20 @@ fn native(
     counts: &mut dyn FnMut() -> Option<Free>,
     out: &mut dyn Write,
 ) -> u8 {
-    if !words.state.is_dir() {
-        return failed(format_args!(
-            "--state names no directory: {:?}",
-            words.state
-        ));
-    }
-    if let Err(refused) = private(&words.state) {
-        return failed(format_args!("--state: {refused}"));
-    }
-    let Some(directory) = words.mappings.parent() else {
-        return failed("--mappings names no directory");
+    let (locks, mappings, run) = match admitted(words) {
+        Ok(admitted) => admitted,
+        Err(refused) => return failed(refused),
     };
-    if let Err(refused) = private(directory) {
-        return failed(format_args!("the mappings' directory: {refused}"));
-    }
-    let lock = match OwnerLock::acquire(directory) {
-        Ok(lock) => lock,
-        Err(held) if held.kind() == std::io::ErrorKind::WouldBlock => {
-            return failed("another holder has the lock of the mappings' directory");
-        }
-        Err(error) => return failed(format_args!("the mappings' directory: {error}")),
-    };
-    // Where the state directory is the mappings' own, its lock is the one this start holds already.
-    let shared = std::fs::metadata(&words.state).and_then(|state| lock.directory().is(&state));
-    let own = match shared {
-        Ok(true) => None,
-        Ok(false) => match OwnerLock::acquire(&words.state) {
-            Ok(own) => Some(own),
-            Err(held) if held.kind() == std::io::ErrorKind::WouldBlock => {
-                return failed("another holder has the lock of the state directory");
-            }
-            Err(error) => return failed(format_args!("the state directory: {error}")),
-        },
-        Err(error) => return failed(format_args!("the state directory: {error}")),
-    };
-    let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.
-    for name in [END, READY] {
-        if let Err(error) = Mappings::remove_in(state, OsStr::new(name)) {
-            return failed(format_args!("the {name} record: {error}"));
-        }
-    }
-    let mappings = match lock.mappings() {
-        Ok(mappings) => mappings,
-        Err(error) => return failed(format_args!("the mappings: {error:?}")),
-    };
-    let run = match std::fs::read_to_string(RUN) {
-        Ok(run) => run,
-        Err(error) => return failed(format_args!("the start's identity: {error}")),
-    };
-    // From here the locks stay with the process to its exit, whatever ends the start: behind a held release the port keeps its device.
-    let locks = std::mem::ManuallyDrop::new((lock, own));
-    let (lock, own) = &*locks;
-    let given = Given {
+    let locked = Locked {
         kind,
         words,
         run: run.trim(),
-        state: own.as_ref().map_or(lock.directory(), OwnerLock::directory),
         mappings: &mappings,
+        locks,
     };
     let supervisor = Arc::new(Parked);
     guarded(
-        given,
+        locked,
         &mut Native,
         LinuxPlatform,
         supervisor,
@@ -1071,22 +1173,32 @@ fn native(
 /// `stop`: runs `program` with `arguments` as the service manager's stop
 /// of the unit, whatever the state directory and its records read, so a
 /// unit that is still coming up gets its stop too, then reads the end
-/// record by STATUS. Ahead of the words it notes the run a ready record
-/// names and whether an end record stands; only an entry the lookup finds
-/// absent counts as absent.
+/// record by STATUS. Ahead of the words it notes the run a whole ready
+/// record names and whether an end record stands; only an entry the
+/// lookup finds absent counts as absent. A stop that found no run ahead of
+/// its words has no start to bind the end record to and ends at 1. The
+/// words run ahead of every line the step writes on the error stream, so a
+/// reader that takes none of that stream holds no stop back. The state
+/// directory keeps one end record: a start that begins there between the
+/// words' return and this step's read removes it, and the stop of a start
+/// that met its rule then ends at 1.
 fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     let state = held(state);
-    let before = match &state {
-        Ok(state) => {
-            let run = Record::read(state, READY).and_then(|ready| ready.get("run").cloned());
-            Some((state, run, state.link_metadata(OsStr::new(END))))
-        }
+    let before = state.as_ref().map(|state| {
+        let named = |(ready, _): (BTreeMap<String, String>, String)| ready.get("run").cloned();
+        let run = Record::read(state, READY).and_then(named);
+        let run = run.filter(|run| !run.is_empty());
+        (state, run, state.link_metadata(OsStr::new(END)))
+    });
+    let ran = Command::new(program).args(arguments).status();
+    let before = match before {
+        Ok(before) => Some(before),
         Err(refused) => {
             complain(format_args!("--state: {refused}"));
             None
         }
     };
-    match Command::new(program).args(arguments).status() {
+    match ran {
         Ok(status) if status.success() => {}
         Ok(status) => return failed(format_args!("the stop's words ended at {status}")),
         Err(error) => return failed(format_args!("the stop's words did not run: {error}")),
@@ -1105,8 +1217,13 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             ));
         }
     }
+    let Some(run) = run else {
+        return failed(
+            "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start",
+        );
+    };
     match End::read(state) {
-        Some(end) if run.as_ref().is_some_and(|run| *run != end.run) => failed(format_args!(
+        Some(end) if end.run != run => failed(format_args!(
             "the end record is another start's than the one that was up: {end:?}"
         )),
         Some(end) if end.kind == Kind::Serve && end.ok() => 0,
@@ -1129,18 +1246,22 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// names the first of these that fails.
 /// The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 /// After process exit, `check` compares the host's count with the first count.
+/// `state` is the state directory the step holds the lock of, or the
+/// reason code of a step that could not: `check:state` for a directory it
+/// could not admit or lock, `check:running` where another holder has the
+/// lock, which a start keeps until its process exits.
 pub(crate) fn check(
-    state: Option<&HeldDirectory>,
+    state: Result<&HeldDirectory, &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
     out: &mut dyn Write,
 ) -> u8 {
     let end = state.map(End::read);
     let host = counts();
     let reason = match (end, &host) {
-        (None, _) => Some("check:state"),
+        (Err(refused), _) => Some(refused),
         (_, None) => Some("check:count"),
-        (Some(None), _) => Some("check:record"),
-        (Some(Some(end)), Some(host)) => match &end.first {
+        (Ok(None), _) => Some("check:record"),
+        (Ok(Some(end)), Some(host)) => match &end.first {
             None => Some("check:first"),
             Some(first) if first != host => Some("check:unequal"),
             Some(_) if end.held != "none" => Some("check:release"),
@@ -1188,11 +1309,26 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             arguments,
         } => stop(&state, &program, &arguments),
         Step::Check { state } => {
-            let state = held(&state);
-            if let Err(refused) = &state {
+            // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit.
+            let lock = private(&state)
+                .map_err(|refused| (refused, "check:state"))
+                .and_then(|()| {
+                    OwnerLock::acquire(&state).map_err(|error| match error.kind() {
+                        std::io::ErrorKind::WouldBlock => (
+                            "another holder has the lock: a start of this client has not exited"
+                                .to_owned(),
+                            "check:running",
+                        ),
+                        _ => (error.to_string(), "check:state"),
+                    })
+                });
+            let state = lock.as_ref().map(OwnerLock::directory);
+            // The line stands ahead of the refusal's line on the error stream.
+            let status = check(state.map_err(|(_, code)| *code), &mut counts, out);
+            if let Err((refused, _)) = &lock {
                 complain(format_args!("--state: {refused}"));
             }
-            check(state.as_ref().ok(), &mut counts, out)
+            status
         }
     }
 }

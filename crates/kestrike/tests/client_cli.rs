@@ -40,7 +40,36 @@ fn mode(dir: &Path, mode: u32) {
     fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// Serializes the cases' child processes with the spans in which a case
+/// holds a directory's lock. A child forked by another case while a lock's
+/// file is open here holds that file, and with it the lock, until its
+/// `exec` closes it: a step started right behind the lock's drop would
+/// then find a holder.
+static CHILDREN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+thread_local! {
+    /// Whether this thread runs inside [`alone`], with [`CHILDREN`] in its hands.
+    static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `body` while no other case forks a child: a lock `body` takes and
+/// drops has no holder behind `body`.
+fn alone<R>(body: impl FnOnce() -> R) -> R {
+    let _children = CHILDREN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ALONE.set(true);
+    let value = body();
+    ALONE.set(false);
+    value
+}
+
 fn client(args: &[&OsStr]) -> Output {
+    let _children = (!ALONE.get()).then(|| {
+        CHILDREN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     Command::new(env!("CARGO_BIN_EXE_kestrike-client"))
         .env_clear()
         .args(args)
@@ -153,7 +182,14 @@ fn end_record(path: &Path, (word, run): (&str, &str), counts: [&str; 3], held: &
     let text = format!(
         "format=1\nword={word}\nrun={run}\nready={ready}\nfailed={failed}\nheld={held}\nfirst={first}\narena={first}\nenvironment={first}\nshare={share}\nsecond={second}\nthird={third}\nstayed={stayed}\nok={ok}\n"
     );
+    written(path, &text);
+}
+
+/// Writes `text` at `path` as a record the program takes: a file of this
+/// user's that no other user can write, whatever the process's umask.
+fn written(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
+    mode(path, 0o600);
 }
 
 fn result(ok: bool, reason: &str) -> String {
@@ -279,7 +315,11 @@ fn lowered(count: &str) -> Option<String> {
 /// another user can write answers `check:state`.
 #[test]
 fn check_prints_one_result_line_and_exits_zero() {
-    let dir = scratch("check");
+    let root = scratch("check");
+    // The state directory stands inside the case's private root, which keeps its mode: where the case lets another user write the state directory, no other user can reach it.
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
     let end = dir.join("end");
     let check_of = |state: &Path| {
         let output = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
@@ -289,15 +329,21 @@ fn check_prints_one_result_line_and_exits_zero() {
     };
     let check = || check_of(&dir);
     let state = result(false, "\"check:state\"");
-    assert_eq!(check_of(&dir.join("absent")), state);
+    assert_eq!(check_of(&root.join("absent")), state);
     mode(&dir, 0o707);
     assert_eq!(check(), state, "a directory another user can write");
     mode(&dir, 0o700);
     let Some(host) = host_count() else {
         assert_eq!(check(), result(false, "\"check:count\""));
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&root);
         return;
     };
+    assert_eq!(check(), result(false, "\"check:record\""));
+    // Another holder has the state directory's lock, as a start has until its process exits: the step takes no record and no count for that start's.
+    alone(|| {
+        let _running = kestrike::bind::OwnerLock::acquire(&dir).unwrap();
+        assert_eq!(check(), result(false, "\"check:running\""));
+    });
     assert_eq!(check(), result(false, "\"check:record\""));
     // A page size of 1 kB, which no host has, ahead of the host's own.
     let other = format!("1kB:1,{host}");
@@ -317,15 +363,17 @@ fn check_prints_one_result_line_and_exits_zero() {
     let line = check();
     let moved = result(false, "\"check:unequal\"");
     assert!(line == expected || line == moved, "{line}");
-    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// `stop` runs the words behind `--` whatever the records read, so a unit
 /// that is still coming up, with no ready record yet, gets its stop. It
-/// exits 0 only where the words ended at 0, no end record stood ahead of
-/// them, and the end record they left reads a served start whose release
-/// ran to its end, whose third count equals the first and whose second is
-/// lower, of the run the ready record named where one stood. An end record
+/// exits 0 only where the words ended at 0, a whole ready record stood
+/// ahead of them and no end record did, and the end record they left reads
+/// a served start whose release ran to its end, whose third count equals
+/// the first and whose second is lower, of the run that ready record
+/// named. No ready record ahead of the words, or one the program cannot
+/// have written, an end record
 /// that stands ahead of the words, another run's end record, words that
 /// end otherwise or cannot run, no end record behind them, a failed
 /// start's record, a start that reported no ready, a held release, counts
@@ -333,8 +381,12 @@ fn check_prints_one_result_line_and_exits_zero() {
 /// directory another user can write each end it at 1.
 #[test]
 fn stop_runs_its_words_and_reads_the_end_record_they_left() {
-    let dir = scratch("stop");
-    let (ready, end, planted) = (dir.join("ready"), dir.join("end"), dir.join("planted"));
+    let root = scratch("stop");
+    // The state directory stands inside the case's private root, which keeps its mode and holds the record the words copy: where the case lets another user write the state directory, no other user can reach it.
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    let (ready, end, planted) = (dir.join("ready"), dir.join("end"), root.join("planted"));
     let stop = |words: &[&OsStr]| {
         let head = [
             "stop".as_ref(),
@@ -357,14 +409,34 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     );
     let good = [ten, six, ten];
     let plant = |run: &str| end_record(&planted, ("serve", run), good, "none", true);
-    let is_ready =
-        |run: &str| fs::write(&ready, format!("format=1\nword=serve\nrun={run}\n")).unwrap();
+    let is_ready = |run: &str| written(&ready, &format!("format=1\nword=serve\nrun={run}\n"));
     plant("a");
-    // No ready record: the unit is still coming up, and its stop reaches it.
-    assert_eq!(stop(&ended).0, Some(0), "no ready record");
-    assert!(end.exists(), "the words ran");
-    fs::remove_file(&end).unwrap();
+    // No ready record: the unit is still coming up and its stop reaches it, and the end record the words leave is bound to no start.
+    let unbound = |what: &str| {
+        let (status, said) = stop(&ended);
+        assert_eq!(status, Some(1), "{what}");
+        assert!(
+            said.contains("no whole ready record stood ahead"),
+            "{what}: {said}"
+        );
+        assert!(end.exists(), "{what}: the words ran");
+        fs::remove_file(&end).unwrap();
+    };
+    unbound("no ready record");
+    // A ready record the program cannot have written names no run either.
+    for unmade in [
+        "format=2\nword=serve\nrun=a\n",
+        "format=1\nword=serve\nrun=a\nrun=a\n",
+        "format=1\nword=serve\n",
+        "format=1\nword=serve\nrun=\n",
+    ] {
+        written(&ready, unmade);
+        unbound(unmade);
+    }
     is_ready("a");
+    mode(&ready, 0o602);
+    unbound("a ready record another user can write");
+    mode(&ready, 0o600);
     assert_eq!(stop(&ended).0, Some(0));
     // An end record stands: the words run all the same, and the step ends at 1.
     plant("b");
@@ -393,7 +465,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     assert_eq!(stop(&failed).0, Some(1), "the words ended at 1");
     assert!(end.exists(), "the failing words left the record");
     fs::remove_file(&end).unwrap();
-    let absent = dir.join("no-such-program");
+    let absent = root.join("no-such-program");
     let cannot = stop(&[absent.as_os_str()]).0;
     assert_eq!(cannot, Some(1), "the words cannot run");
     let nothing = stop(&["true".as_ref()]).0;
@@ -422,11 +494,31 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     assert_eq!(unreported, Some(1), "a start that reported no ready");
     fs::remove_file(&end).unwrap();
     plant("a");
-    // A state directory another user can write: the words run, and nothing in it is trusted.
+    // A pair behind the verdict, which the writer puts last: no record the program wrote.
+    let behind = fs::read_to_string(&planted).unwrap() + "us.Arena=5\n";
+    fs::write(&planted, behind).unwrap();
+    assert_eq!(stop(&ended).0, Some(1), "a pair behind the verdict");
+    fs::remove_file(&end).unwrap();
+    plant("a");
+    // A state directory another user can write: the words run, ahead of the step's own line on the error stream, and nothing in the directory is trusted.
     mode(&dir, 0o707);
-    let (status, said) = stop(&ended);
+    let marked = "cp \"$1\" \"$2\"; echo the words ran >&2";
+    let marked: [&OsStr; 6] = [
+        "sh".as_ref(),
+        "-c".as_ref(),
+        marked.as_ref(),
+        "sh".as_ref(),
+        planted.as_os_str(),
+        end.as_os_str(),
+    ];
+    let (status, said) = stop(&marked);
     assert_eq!(status, Some(1), "a directory another user can write");
-    assert!(said.contains("--state: "), "{said}");
+    let (ran, refused) = (said.find("the words ran"), said.find("--state: "));
+    assert!(ran.is_some() && refused.is_some(), "{said}");
+    assert!(
+        ran < refused,
+        "the words ran ahead of the step's line: {said}"
+    );
     assert!(end.exists(), "the words ran");
     fs::remove_file(&end).unwrap();
     // An end entry the step cannot look up is not an absent one. Root looks up through any mode.
@@ -438,7 +530,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         assert!(said.contains("could not be looked up"), "{said}");
     }
     mode(&dir, 0o700);
-    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// The outcome of one start that cannot run: status 1, nothing on standard
@@ -488,6 +580,15 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
         refused(step, &bound, &bound.join("mappings"), "the mappings: ");
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
+        // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
+        let record = bound.join("mappings");
+        written(&record, "no record\n");
+        mode(&record, 0o606);
+        let rule = "the mappings file is to be a regular file";
+        refused(step, &state, &record, rule);
+        mode(&record, 0o644);
+        refused(step, &state, &record, "the mappings: ");
+        fs::remove_file(&record).unwrap();
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
         let absent = dir.join("absent/mappings");
@@ -513,20 +614,18 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         mode(&state, 0o700);
         left("a state directory another user can write");
         // Another holder, here this process, has the lock of the mappings' directory.
-        let held = kestrike::bind::OwnerLock::acquire(&bound).unwrap();
-        refused(
-            step,
-            &state,
-            &mappings,
-            "the lock of the mappings' directory",
-        );
-        left("the mappings' lock held");
-        drop(held);
+        alone(|| {
+            let _held = kestrike::bind::OwnerLock::acquire(&bound).unwrap();
+            let reason = "the lock of the mappings' directory";
+            refused(step, &state, &mappings, reason);
+            left("the mappings' lock held");
+        });
         // Another holder has the lock of the state directory, and the start names a mappings' directory whose lock is free.
-        let held = kestrike::bind::OwnerLock::acquire(&state).unwrap();
-        refused(step, &state, &shared, "the lock of the state directory");
-        left("the state directory's lock held");
-        drop(held);
+        alone(|| {
+            let _held = kestrike::bind::OwnerLock::acquire(&state).unwrap();
+            refused(step, &state, &shared, "the lock of the state directory");
+            left("the state directory's lock held");
+        });
         // The end record's entry cannot be removed: the ready record stays.
         fs::remove_file(state.join("end")).unwrap();
         fs::create_dir(state.join("end")).unwrap();
