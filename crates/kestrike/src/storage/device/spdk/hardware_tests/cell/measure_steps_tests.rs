@@ -2434,6 +2434,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         }
         assert_eq!(refusal(name, &ended(&direct, "/")), None);
     }
+    let state = std::fs::canonicalize(&state).unwrap();
     for ending in ["", "/", "//", "/.", "/./", "/tail", "//tail", "/./tail"] {
         let crossed = collides(&state, &ended(&dangling, ending));
         assert!(matches!(crossed, Ok(true)), "{ending}: {crossed:?}");

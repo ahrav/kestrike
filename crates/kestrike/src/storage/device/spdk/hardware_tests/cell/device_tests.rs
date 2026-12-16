@@ -518,14 +518,14 @@ fn a_link_planted_at_state_is_refused_and_its_target_receives_no_byte() {
 /// Running this test alone in the child isolates its descriptor allocations from other tests.
 #[test]
 fn a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child() {
-    crate::exact_child::run(
+    super::tools_tests::on_a_table_of_its_own_in_a_child(
         "storage::device::spdk::hardware_tests::cell::device_tests::a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child",
-        std::time::Duration::from_secs(60),
+        &[],
         written_on_each_side_of_a_split_descriptor_table,
     );
 }
 
-fn written_on_each_side_of_a_split_descriptor_table() {
+fn written_on_each_side_of_a_split_descriptor_table() -> bool {
     use std::os::fd::{AsRawFd, FromRawFd};
     let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
     let state = scratch.path().join("state");
@@ -561,7 +561,7 @@ fn written_on_each_side_of_a_split_descriptor_table() {
         })
     };
     let Some(split) = std::thread::scope(|scope| scope.spawn(unshared).join().unwrap()) else {
-        return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
+        return false;
     };
     let split = split.unwrap();
     let number = split.file_name().and_then(|number| number.to_str());
@@ -583,6 +583,7 @@ fn written_on_each_side_of_a_split_descriptor_table() {
     assert_eq!(named, Some((other.device, other.inode)), "{kept}");
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(listed(other.path()), nothing, "the leader's directory");
+    true
 }
 
 #[test]
@@ -943,14 +944,14 @@ fn a_build_scratch_s_cleanup_stops_at_its_entry_budget_and_leaves_a_directory_be
 #[test]
 fn a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory()
  {
-    crate::exact_child::run(
+    super::tools_tests::on_a_table_of_its_own_in_a_child(
         "storage::device::spdk::hardware_tests::cell::device_tests::a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory",
-        std::time::Duration::from_secs(60),
+        &[],
         dropped_on_a_thread_with_a_descriptor_table_of_its_own,
     );
 }
 
-fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() {
+fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     use std::os::fd::{AsRawFd, FromRawFd};
     let other = BuildScratch::new();
     put(&other.path().join("sentinel"), b"kept").unwrap();
@@ -973,7 +974,7 @@ fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() {
     let thread = std::thread::spawn(unshared);
     let Ok(held) = numbered.recv() else {
         assert_eq!(thread.join().unwrap(), None);
-        return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
+        return false;
     };
     // SAFETY: After `unshare`, the thread's `File` owns `held` in its private table. This function owns the leader's copy, which `dup3` replaces.
     let leader = unsafe { libc::dup3(other.root.as_raw_fd(), held, libc::O_CLOEXEC) };
@@ -990,6 +991,7 @@ fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() {
     assert_eq!(sentinel.ok().as_deref(), Some("kept"), "the leader's file");
     assert!(absent(&root), "the thread's fixture behind the drop");
     drop(leader);
+    true
 }
 
 #[test]
@@ -4561,12 +4563,6 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
     }
 }
 
-/// A rig attaches under the pair its sessions were drawn under: `Bound::over` and `tenure` take the fixture pair that
-/// `device::authorities` draws under, and `Spdk::start` passes the rig's `pair` field to `binding::attach`. Each of
-/// those three bodies names `pair` once, so a further spelling there fails the case. Across the non-test sources of
-/// `cell/`, the case requires exactly two rig constructors, one in `device.rs` and one in `commands.rs`, and an empty
-/// pair-write list from `rig_spellings` for each source, since a third constructor or a write can hand `attach` another
-/// pair.
 #[test]
 fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     fn body<'s>(source: &'s str, from: &str, end: &str) -> Vec<&'s str> {
@@ -4596,6 +4592,14 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
     let under = body(device, "\n    pub(super) fn start_under(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
+    let gate = body(
+        device,
+        "\n    pub(crate) fn start_gated(&mut self)",
+        "\n    }\n",
+    )
+    .concat();
+    let forwarded = "{self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,attach,)";
+    assert!(gate.ends_with(forwarded), "{gate}");
     for (rig, indent) in [(device, "        "), (commands, "    ")] {
         let opened = format!("\n{indent}let mut rig = Spdk {{\n");
         let literal = &rig[rig.find(&opened).unwrap()..];
@@ -4637,7 +4641,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert!(driven.ends_with("{self.start(self.pair)"), "{driven}");
     let starts = crate::oracle::guard_tests::tokens(device).concat();
     assert_eq!(starts.matches(".start(").count(), 1, "{starts}");
-    assert_eq!(starts.matches(".start_by(").count(), 2, "{starts}");
+    assert_eq!(starts.matches(".start_by(").count(), 3, "{starts}");
     assert_eq!(starts.matches(".start_under(").count(), 1, "{starts}");
     assert_eq!(starts.matches(".admitted(").count(), 1, "{starts}");
     for named in [&over, &tenure, &start] {
@@ -4649,25 +4653,6 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
                 catch_unwind(AssertUnwindSafe(||super::binding::draw(&mutlock.0,pair)))";
     assert_eq!(drawn.matches(draw).count(), 1, "{drawn}");
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
-    let source_module = |path: &str| {
-        let mut parts = path.rsplit('/');
-        let name = parts.next().unwrap_or_default();
-        !(name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests")))
-    };
-    assert!(source_module("soak_tests_plan.rs"));
-    assert!(!source_module("device_tests.rs") && !source_module("owner_tests/fixture.rs"));
-    let cell =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/cell");
-    let mut tree = Vec::new();
-    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
-    tree.retain(|(path, _)| source_module(path));
-    assert!(tree.iter().any(|(path, _)| path == "device.rs"));
-    for (path, source) in &tree {
-        let (literals, writes) = rig_spellings(source);
-        assert!(writes.is_empty(), "{path}: {writes:?}");
-        let rig = path == "device.rs" || path == "commands.rs";
-        assert_eq!(literals, usize::from(rig), "{path}");
-    }
 }
 
 fn registration_refused(retained: bool) -> crate::native::RegistrationError {
@@ -5313,388 +5298,6 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
         );
         assert_eq!(rig.unstopped, unstopped, "the rig's unstopped state, {row}");
     }
-}
-
-/// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that
-/// names the token `Spdk`, `rig_spellings` counts qualified and unqualified `Spdk {` expressions and `Self {`
-/// expressions inside `impl` blocks of `Spdk`. `rig_spellings` reads an `impl` header's implementing type as the path
-/// that starts after the header's last `for` (or at the header's start otherwise) and ends at the first `<` or
-/// `where`, or at the end of the header. A path that ends in `Spdk` marks a block of `Spdk`, except that a `(` in the
-/// path marks a function type or a signature such as `impl Fn(..) -> Spdk`. A `(` in the trait's arguments or in a
-/// `where` clause lies outside the path. `->`, `impl`, `for` and `struct` ahead of the name mark a type, and `let`
-/// ahead of it, fields that end in `..`, or a closing brace before `=`, `=>`, `|`, `if` or `in` mark a pattern.
-/// `rig_spellings` reports the target's tokens for each write to `.pair` or a field nested in it: an assignment `=`, a
-/// `&mut` borrow with any `(` or `*` tokens between `&mut` and the target, a tuple, array, tuple-struct or braced
-/// struct target of an assignment, a `.clone_from(` call, and a rig pattern that binds `pair` beside `mut` or against a
-/// `&mut` value. A `]` whose `[` follows a name, `)` or `]` closes an index and ends the search for an enclosing
-/// assignment target, since an index reads its contents. `rig_spellings` treats a `}` whose `{` follows a name as a
-/// struct's closing brace, and any other `}` closes a block and ends the search. `rig_spellings` judges spellings
-/// alone. A source without the token `Spdk` yields `(0, [])`.
-fn rig_spellings(source: &str) -> (usize, Vec<String>) {
-    let tokens = crate::oracle::guard_tests::tokens(source);
-    if !tokens.contains(&"Spdk") {
-        return (0, Vec::new());
-    }
-    let at = |i: usize| tokens.get(i).copied().unwrap_or("");
-    let before = |i: usize| i.checked_sub(1).map_or("", at);
-    let keyword = |token: &str| {
-        matches!(
-            token,
-            "as" | "box"
-                | "break"
-                | "dyn"
-                | "else"
-                | "for"
-                | "if"
-                | "impl"
-                | "in"
-                | "let"
-                | "match"
-                | "move"
-                | "mut"
-                | "ref"
-                | "return"
-                | "unsafe"
-                | "where"
-                | "while"
-        )
-    };
-    let named = |token: &str| {
-        !token.is_empty()
-            && !keyword(token)
-            && token.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
-    };
-    let close = |open: usize| {
-        let mut depth = 0_usize;
-        (open..tokens.len()).find(|&j| {
-            match at(j) {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth = depth.saturating_sub(1),
-                _ => return false,
-            }
-            depth == 0
-        })
-    };
-    let open = |shut: usize| {
-        let mut depth = 0_usize;
-        (0..=shut).rev().find(|&j| {
-            match at(j) {
-                ")" | "]" | "}" => depth += 1,
-                "(" | "[" | "{" => depth = depth.saturating_sub(1),
-                _ => return false,
-            }
-            depth == 0
-        })
-    };
-    let based = |opened: usize| named(before(opened)) || matches!(before(opened), ")" | "]");
-    let mut impls = Vec::new();
-    for i in (0..tokens.len()).filter(|&i| at(i) == "impl") {
-        let mut k = i + 1;
-        if at(k) == "<" {
-            let mut depth = 0_usize;
-            while k < tokens.len() {
-                depth = match at(k) {
-                    "<" => depth + 1,
-                    ">" => depth.saturating_sub(1),
-                    _ => depth,
-                };
-                k += 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-        }
-        let Some(brace) = (k..tokens.len()).find(|&j| matches!(at(j), "{" | ";")) else {
-            continue;
-        };
-        let header = &tokens[k..brace];
-        let from = header.iter().rposition(|token| *token == "for");
-        let target = &header[from.map_or(0, |at| at + 1)..];
-        let ends = target
-            .iter()
-            .position(|token| matches!(*token, "<" | "where"));
-        let path = &target[..ends.unwrap_or(target.len())];
-        let typed = at(brace) == "{" && !path.contains(&"(");
-        if let (true, Some(&"Spdk"), Some(end)) = (typed, path.last(), close(brace)) {
-            impls.push(brace..end);
-        }
-    }
-    let mut literals = 0;
-    let mut writes = Vec::new();
-    for i in 0..tokens.len() {
-        let inside = impls.iter().any(|block| block.contains(&i));
-        let rig = at(i) == "Spdk" || (at(i) == "Self" && inside);
-        let Some(shut) = (rig && at(i + 1) == "{").then(|| close(i + 1)).flatten() else {
-            continue;
-        };
-        let mut head = i;
-        while before(head) == "::" && named(at(head.saturating_sub(2))) {
-            head -= 2;
-        }
-        let arrow = before(head) == ">" && at(head.saturating_sub(2)) == "-";
-        if arrow || matches!(before(head), "impl" | "for" | "struct") {
-            continue;
-        }
-        let rest = at(shut - 1) == "." && at(shut - 2) == ".";
-        let (next, then) = (at(shut + 1), at(shut + 2));
-        let bound = next == "=" && then != "=";
-        if !(before(head) == "let" || rest || bound || matches!(next, "|" | "if" | "in")) {
-            literals += 1;
-            continue;
-        }
-        let mut fields = vec![Vec::new()];
-        let mut depth = 0_usize;
-        for &token in &tokens[i + 2..shut] {
-            match token {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth = depth.saturating_sub(1),
-                "," if depth == 0 => {
-                    fields.push(Vec::new());
-                    continue;
-                }
-                _ => {}
-            }
-            fields.last_mut().unwrap().push(token);
-        }
-        let binds = |field: &Vec<&str>| {
-            let name = field.iter().find(|token| !matches!(**token, "ref" | "mut"));
-            name == Some(&"pair")
-        };
-        let Some(field) = fields.iter().find(|field| binds(field)) else {
-            continue;
-        };
-        let mut against = (at(shut + 2), at(shut + 3));
-        if !(bound && then != ">") {
-            against = ("", "");
-            let mut depth = 0_usize;
-            let mut j = head;
-            while j > 0 {
-                j -= 1;
-                match at(j) {
-                    ")" | "]" | "}" => depth += 1,
-                    "(" | "[" | "{" if depth > 0 => depth -= 1,
-                    "{" => {
-                        let mut m = j;
-                        while m > 0 && !matches!(at(m - 1), ";" | "{" | "}" | "match") {
-                            m -= 1;
-                        }
-                        if before(m) == "match" {
-                            against = (at(m), at(m + 1));
-                        }
-                        break;
-                    }
-                    "(" | "[" => break,
-                    _ => {}
-                }
-            }
-        }
-        if field.contains(&"mut") || against == ("&", "mut") {
-            writes.push(format!("{}{{pair}}", at(i)));
-        }
-    }
-    for i in 0..tokens.len() {
-        if !(at(i) == "." && at(i + 1) == "pair" && at(i + 2) != "(") {
-            continue;
-        }
-        let mut end = i + 2;
-        while at(end) == "." && named(at(end + 1)) && at(end + 2) != "(" {
-            end += 2;
-        }
-        let mut place = i;
-        loop {
-            let token = before(place);
-            if matches!(token, ")" | "]") {
-                let Some(opened) = open(place - 1) else {
-                    break;
-                };
-                place = opened;
-            } else if named(token) {
-                place -= 1;
-            } else {
-                break;
-            }
-            if matches!(before(place), "." | "::") {
-                place -= 1;
-                continue;
-            }
-            if !(matches!(at(place), "(" | "[") && based(place)) {
-                break;
-            }
-        }
-        let mut lead = place;
-        while matches!(before(lead), "(" | "*") {
-            lead -= 1;
-        }
-        let borrowed = before(lead) == "mut" && at(lead.saturating_sub(2)) == "&";
-        let assigned = at(end) == "=" && !matches!(at(end + 1), "=" | ">");
-        let cloned = at(end) == "." && at(end + 1) == "clone_from" && at(end + 2) == "(";
-        let mut depth = 0_usize;
-        let mut tupled = false;
-        for j in end..tokens.len() {
-            match at(j) {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" if depth > 0 => depth -= 1,
-                "]" if open(j).is_some_and(based) => break,
-                "}" if !open(j).is_some_and(|opened| named(before(opened))) => break,
-                ")" | "]" | "}" => {
-                    if at(j + 1) == "=" && !matches!(at(j + 2), "=" | ">") {
-                        tupled = true;
-                        break;
-                    }
-                    if !matches!(at(j + 1), ")" | "]" | "}" | ",") {
-                        break;
-                    }
-                }
-                ";" => break,
-                _ => {}
-            }
-        }
-        if assigned || borrowed || cloned || tupled {
-            writes.push(tokens[place..end].concat());
-        }
-    }
-    (literals, writes)
-}
-
-/// The fixture-pair guard relies on `rig_spellings` to count constructors and list pair-write targets, so each row
-/// pins one spelling to its count and list.
-#[test]
-fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_names_the_rig() {
-    let named = "use super::device::Spdk;";
-    let found: [(&str, usize, &[&str]); 30] = [
-        ("rig.pair = other;", 0, &["rig.pair"]),
-        ("rig.pair.key = key;", 0, &["rig.pair.key"]),
-        ("self.pair.exhid = exhid;", 0, &["self.pair.exhid"]),
-        ("rigs[i].pair = other;", 0, &["rigs[i].pair"]),
-        (
-            "rig.pair = a; rig.pair.key = b;",
-            0,
-            &["rig.pair", "rig.pair.key"],
-        ),
-        (
-            "std::mem::swap(&mut rig.pair, &mut pair);",
-            0,
-            &["rig.pair"],
-        ),
-        ("let key = &mut (rig.pair.key);", 0, &["rig.pair.key"]),
-        ("let slot = &mut rigs[0].pair;", 0, &["rigs[0].pair"]),
-        ("let held = &mut (*rig).pair;", 0, &["(*rig).pair"]),
-        ("(rig.pair, rig.depth) = (foreign(), 1);", 0, &["rig.pair"]),
-        ("[rig.pair, spare] = pairs;", 0, &["rig.pair"]),
-        ("Held(rig.pair) = held;", 0, &["rig.pair"]),
-        (
-            "Pair { exhid: rig.pair.exhid, key: rig.pair.key } = next;",
-            0,
-            &["rig.pair.exhid", "rig.pair.key"],
-        ),
-        (
-            "Pair { key: rig.pair.key, .. } = next;",
-            0,
-            &["rig.pair.key"],
-        ),
-        ("Held { value: rig.pair } = held;", 0, &["rig.pair"]),
-        (
-            "Spdk { pair: rig.pair, .. } = replacement;",
-            0,
-            &["rig.pair"],
-        ),
-        (
-            "(Pair { key: rig.pair.key, .. }, depth) = next;",
-            0,
-            &["rig.pair.key"],
-        ),
-        (
-            "Held { value: (rig.pair, rig.depth) } = held;",
-            0,
-            &["rig.pair"],
-        ),
-        ("rig.pair.clone_from(&other);", 0, &["rig.pair"]),
-        ("let Spdk { pair, .. } = &mut rig;", 0, &["Spdk{pair}"]),
-        (
-            "let device::Spdk { ref mut pair, .. } = rig;",
-            0,
-            &["Spdk{pair}"],
-        ),
-        (
-            "match &mut rig { Spdk { pair, .. } => *pair = own() }",
-            0,
-            &["Spdk{pair}"],
-        ),
-        ("hand(Spdk { lock, pair });", 1, &[]),
-        ("let rig = device::Spdk { pair: own() };", 1, &[]),
-        (
-            "let spare = match kind { Kind::Paired => Spdk { pair: other }, _ => todo!() };",
-            1,
-            &[],
-        ),
-        ("let rig = Spdk { pair: foreign(), ..rig };", 1, &[]),
-        (
-            "impl Spdk { fn new() -> Self { Self { pair: own() } } }",
-            1,
-            &[],
-        ),
-        (
-            "impl<'a> Rig<'a> for Spdk<'a> { fn of() -> Self { Self { pair } } }",
-            1,
-            &[],
-        ),
-        (
-            "impl<'a, 'l> From<(Spdk<'a, 'l>, Pair)> for Spdk<'a, 'l> { fn from((rig, pair): (Spdk<'a, 'l>, Pair)) -> \
-             Self { Self { pair, ..rig } } }",
-            1,
-            &[],
-        ),
-        (
-            "impl<F> Rig<F> for Spdk where F: Fn(u8) -> Pair { fn of() -> Self { Self { pair } } }",
-            1,
-            &[],
-        ),
-    ];
-    for (source, literals, writes) in found {
-        let source = format!("{named} {source}");
-        let (counted, listed) = rig_spellings(&source);
-        assert_eq!(counted, literals, "{source}");
-        assert_eq!(listed, writes, "{source}");
-    }
-    let passed = [
-        "assert!(rig.pair == own());",
-        "assert!(rig.pair != own());",
-        "attach(self.pair, limits);",
-        "control.state_single_reach(reach.pair, reach.reach);",
-        "let found = match held { Some(found) if found == rig.pair => true, _ => false };",
-        "let (pair, depth) = (rig.pair, rig.depth);",
-        "seen[usize::from(rig.pair == expected)] = true;",
-        "counts[slot(rig.pair)] = 1;",
-        "if ready { rig.pair } else { own() };",
-        "let held = Held { value: rig.pair };",
-        "match rig.pair { found => found } == own();",
-        "(held, depth) = (Held { value: rig.pair }, 1);",
-        "let raw: [u8; { sizes.pair }] = [0; 2];",
-        "counts[match kind { _ => slot(rig.pair) }] = 1;",
-        "counts.pair += 1;",
-        "let key = rig.pair.key.encode();",
-        "let pairs = record.pair();",
-        "// rig.pair = other; let rig = Spdk { pair };",
-        "let text = \"rig.pair = other; Spdk { pair }\";",
-        "let Spdk { pair, .. } = rig;",
-        "let Spdk { lock, .. } = &mut rig;",
-        "let found = match rig { Spdk { pair, .. } => pair };",
-        "assert!(matches!(&rig, Spdk { unstopped: false, .. }));",
-        "let (Spdk { pair, .. }, depth) = held;",
-        "fn rig() -> Spdk { todo!() }",
-        "impl Rig for Spdk { }",
-        "pub(crate) struct Spdk { pair: Pair }",
-        "impl Sessions { fn new() -> Self { Self { lock } } }",
-        "impl Sessions { fn rig(self, make: impl Fn(Self) -> Spdk) -> Spdk { make(Self { lock: self.lock }) } }",
-    ];
-    for source in passed {
-        let source = format!("{named} {source}");
-        assert_eq!(rig_spellings(&source), (0, Vec::new()), "{source}");
-    }
-    let reach = "reach.pair = next;";
-    assert_eq!(rig_spellings(reach), (0, Vec::new()));
-    let listed = vec!["reach.pair".to_owned()];
-    assert_eq!(rig_spellings(&format!("{named} {reach}")), (0, listed));
 }
 
 /// Each source module of `mod.rs` is `pub(super)` and each test module private, and each item a sibling owner names

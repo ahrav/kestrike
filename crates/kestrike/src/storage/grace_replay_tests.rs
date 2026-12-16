@@ -177,8 +177,14 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ev["res"].as_str().ok_or("event outcome")?,
         );
         // A trace of the model's `step` names the action or the wrapper that draws its reader.
+        let wrapper = match act {
+            "pin" => "somePin",
+            "observe" => "someObserve",
+            "unpin" => "someUnpin",
+            other => other,
+        };
         let taken = state["mbt::actionTaken"].as_str().ok_or("action taken")?;
-        if taken.strip_prefix("some").unwrap_or(taken).to_lowercase() != act {
+        if taken != act && taken != wrapper {
             return Err(format!("action {i}: the event names another action"));
         }
         let reader = n(ev, "reader") as usize;
@@ -327,6 +333,28 @@ fn a_perturbed_grace_trace_fails_the_replay_at_the_changed_state() {
     *certified = "2".into();
     let error = replay(&trace.to_string(), Driver::Faithful).unwrap_err();
     assert!(error.starts_with("words at 8: "), "{error}");
+}
+
+/// The grace replay requires `mbt::actionTaken` to match the model's action label exactly, including case and wrapper. A mismatch fails the replay at that state's index.
+#[test]
+fn negative_control_a_relabelled_grace_state_fails_the_replay_at_its_state() {
+    let rows = [
+        ("readerBeforePass", 4, "retire", "RETIRE"),
+        ("readerBeforePass", 4, "retire", "someRetire"),
+        ("step_a", 4, "somePin", "somePIN"),
+    ];
+    let relabelled = rows.map(|(name, at, label, altered)| {
+        let json = FIXTURES.iter().find(|(n, _)| *n == name).unwrap().1;
+        let mut trace: Value = serde_json::from_str(json).unwrap();
+        let taken = &mut trace["states"][at]["mbt::actionTaken"];
+        assert_eq!(taken.as_str(), Some(label));
+        *taken = altered.into();
+        replay(&trace.to_string(), Driver::Faithful)
+    });
+    assert_eq!(
+        relabelled,
+        rows.map(|(_, at, ..)| Err(format!("action {at}: the event names another action")))
+    );
 }
 
 /// A trace that names another model text is refused before any state replays.
