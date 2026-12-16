@@ -4,7 +4,10 @@
 
 use std::io::{self, BufRead, BufReader, Read};
 
-use super::{LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SPAN_MAX_US, Sample, Which};
+use super::{
+    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SPAN_MAX_US,
+    STRIPE_DATAGRAMS, Sample, Which,
+};
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
 use crate::measure::tape;
@@ -1278,6 +1281,61 @@ fn a_volume_s_file_of_a_workload_that_asks_for_a_flush_is_refused() {
     let reason = "belongs to a workload that asks for a flush, which the raw volume case refuses";
     assert_eq!((refused.line, refused.reason.as_str()), (1, reason));
     assert!(Opened::open(Which::Wire, header(Which::Wire).as_bytes(), &flushed).is_ok());
+}
+
+/// No file is one of a workload with an object longer than its raw case takes. On the wire an object of 64
+/// DATA datagrams, 524,288 bytes with its metadata, opens, and one of a byte more, 65 datagrams, is refused
+/// under a header that states 65; the volume's header of that workload opens. On the volume an object of 255
+/// commands, 1,044,480 bytes at a transfer of 4,096, opens, and one of a byte more, 256 commands, is refused
+/// under a header that states 256, and opens at the transfer of 256 KiB, where it takes four. Each header names
+/// its workload's digest and its plan's.
+#[test]
+fn a_file_of_an_object_longer_than_its_raw_case_takes_is_refused() {
+    assert_eq!((STRIPE_DATAGRAMS, COMMANDS_MAX), (64, 255));
+    let opened = |which: Which, body: u64, facts: &str| {
+        let sized = WORKLOAD.replace("241011", &body.to_string());
+        let workload = Workload::read(sized.as_bytes()).expect("the workload reads");
+        let plan = plan_text(4, 1).replace("241011", &body.to_string());
+        let half = match which {
+            Which::Volume => "volume",
+            Which::Wire => "wire",
+        };
+        let header = format!(
+            "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{}\"}}}}\n",
+            workload.sha256(),
+            sha256::hex(plan.as_bytes())
+        );
+        let opened = Opened::open(which, header.as_bytes(), &workload);
+        opened.map(|_| ()).map_err(|refused| refused.to_string())
+    };
+    let stripe = 64 * 8192 - 48;
+    let counts = |large: u64| format!("\"data_datagrams\":[2,2,{large},1]");
+    assert_eq!(opened(Which::Wire, stripe, &counts(64)), Ok(()));
+    let longer = "line 1: belongs to a workload with an object of 65 DATA datagrams, more than the 64 of a stripe of the raw wire case";
+    assert_eq!(
+        opened(Which::Wire, stripe + 1, &counts(65)),
+        Err(longer.to_owned())
+    );
+    let geometry = |transfer: u64, commands: u64| {
+        format!("\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{commands}")
+    };
+    assert_eq!(
+        opened(Which::Volume, stripe + 1, &geometry(262_144, 3)),
+        Ok(()),
+        "the stripe is the wire's alone"
+    );
+    let most = 255 * 4096 - 48;
+    assert_eq!(opened(Which::Volume, most, &geometry(4096, 255)), Ok(()));
+    let more = "line 1: gives the longest object 256 commands, more than the 255 a row of the raw volume case counts";
+    assert_eq!(
+        opened(Which::Volume, most + 1, &geometry(4096, 256)),
+        Err(more.to_owned())
+    );
+    assert_eq!(
+        opened(Which::Volume, most + 1, &geometry(262_144, 4)),
+        Ok(()),
+        "the count is of the commands at the stated transfer"
+    );
 }
 
 /// A file names the plan its case ran by, as the last member of its header's `facts`: the SHA-256 of the plan

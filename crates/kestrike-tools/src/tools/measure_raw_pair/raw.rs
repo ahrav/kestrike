@@ -18,7 +18,9 @@
 //!   volume case refuses its plan. The last member of the `facts` is `"plan_sha256"`, 64 lowercase hexadecimal
 //!   digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by, and the reader holds
 //!   it to the SHA-256 of the plan `plan::text` prints for the workload, so a file that was run by another plan
-//!   is refused.
+//!   is refused. No file is one of a workload with an object longer than its raw case takes: more than
+//!   [`STRIPE_DATAGRAMS`] DATA datagrams on the wire, or more than [`COMMANDS_MAX`] commands at the volume's
+//!   stated block and transfer.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
 //!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it.
@@ -55,6 +57,19 @@ const DATA_BYTES: u64 = 8192;
 const UNIT_BYTES: u64 = 4096;
 /// The driver's largest command, in bytes.
 const COMMAND_MAX_BYTES: u64 = 256 << 10;
+/// The most DATA datagrams an object of the wire takes: one stripe of the transport, the raw wire case's
+/// `STRIPE`. The case refuses a plan with a longer object.
+pub const STRIPE_DATAGRAMS: u64 = 64;
+/// The most commands an object of the volume takes: the raw volume case counts a row's outstanding commands in
+/// a `u8` and refuses a plan with an object of more.
+pub const COMMANDS_MAX: u64 = 255;
+// An object of an accepted file has the length a raw case holds. The volume's, rounded, is at most
+// `COMMANDS_MAX` commands of `COMMAND_MAX_BYTES`: it fits the case's `u32` and the span of one GiB, the least a
+// workload names. The wire's is at most `STRIPE_DATAGRAMS` payloads and fits the case's `u32`. A workload's
+// object holds a byte or more, so neither is empty.
+const _: () = assert!(COMMANDS_MAX * COMMAND_MAX_BYTES <= u32::MAX as u64);
+const _: () = assert!(COMMANDS_MAX * COMMAND_MAX_BYTES <= 1 << 30);
+const _: () = assert!(STRIPE_DATAGRAMS * DATA_BYTES <= u32::MAX as u64);
 /// How long behind its send an exchange of the wire that is not complete is a row `lost`, in microseconds: the
 /// raw wire case's `LOST_US`.
 pub const LOST_US: u64 = 1_000_000;
@@ -346,6 +361,11 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             let longest = totals.iter().copied().max().unwrap_or(0);
             let rounded = longest.checked_next_multiple_of(sector).ok_or(unrounded)?;
             let derived = rounded.div_ceil(transfer);
+            if derived > COMMANDS_MAX {
+                return Err(format!(
+                    "gives the longest object {derived} commands, more than the {COMMANDS_MAX} a row of the raw volume case counts"
+                ));
+            }
             if commands != derived {
                 return Err(format!(
                     "states {commands} commands for the longest object, and the derivation gives {derived}"
@@ -366,6 +386,12 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
                 .iter()
                 .map(|total| total.div_ceil(DATA_BYTES))
                 .collect();
+            let longest = derived.iter().copied().max().unwrap_or(0);
+            if longest > STRIPE_DATAGRAMS {
+                return Err(format!(
+                    "belongs to a workload with an object of {longest} DATA datagrams, more than the {STRIPE_DATAGRAMS} of a stripe of the raw wire case"
+                ));
+            }
             if stated != derived {
                 return Err(format!(
                     "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
