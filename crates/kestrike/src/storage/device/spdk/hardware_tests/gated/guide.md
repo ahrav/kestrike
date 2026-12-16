@@ -36,8 +36,11 @@ the cache's own owner.
   cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
   owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
   file that does not exclude that holder; beside an owner that records, it removes the record that owner
-  still writes; and beside a `start` at its bind step, which holds neither, it removes the records that start
-  reads and the report it writes. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
+  still writes; and beside a `start` at its bind step, which holds neither and holds the directory's
+  lifecycle lock, `cell-lifecycle.lock`, it removes that lock's name under its holder, so that another
+  command locks a new file beside it, and the records that start reads and the report `cell-reading` it
+  writes. No command of
+  the cell is started while a wipe runs. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
   directory stands on the host's system disk.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its

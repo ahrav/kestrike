@@ -1100,7 +1100,7 @@ impl<D: Disk> Medium for Driven<'_, D> {
     /// # Panics
     ///
     /// Where the driver reports a completion of another command than the read's: the driver came with a
-    /// command outstanding, against this type's ground.
+    /// command outstanding under another token, which [`Driven::over`] leaves to this panic.
     fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
         if self.outstanding {
             return Err("an earlier read of the reading is outstanding".to_owned());

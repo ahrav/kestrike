@@ -863,9 +863,27 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     );
     started(dir, 2);
     // The check admits the record as a start does: of a writer that left its start record and its tenure
-    // record. Without the writer's tenure record the whole report reads `check:reading`.
+    // record, of the run and the cycle. Without either, without both, and beside a tenure record of another
+    // cycle at the writer's name, the whole report reads `check:reading`.
     std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
     reads("a record whose writer left no tenure record", UNREAD, true);
+    std::fs::remove_file(dir.join(record_name("start", 1))).unwrap();
+    reads("a record whose writer left neither record", UNREAD, true);
+    tenured(dir, 1);
+    std::fs::remove_file(dir.join(record_name("start", 1))).unwrap();
+    reads("a record whose writer left no start record", UNREAD, true);
+    let elsewhere = Base {
+        cycle: CYCLE + 1,
+        ..base(dir)
+    };
+    started(dir, 1);
+    let entered = tenure_record(&elsewhere, 1);
+    state::publish(dir, &record_name("tenure", 1), entered.as_bytes()).unwrap();
+    reads(
+        "a record whose writer's tenure record is another cycle's",
+        UNREAD,
+        true,
+    );
     tenured(dir, 1);
     let (result, _) = checked(dir, None, &cell);
     assert_eq!(verdict(&result), (true, "Warm"), "the whole report again");
@@ -923,6 +941,21 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     std::fs::write(dir.join(WRITES), record(&other)).unwrap();
     reads(
         "a record of the same start and count that states other bytes",
+        UNREAD,
+        true,
+    );
+    let moved: Vec<Value> = (0..9)
+        .flat_map(|number| {
+            let at = number + u64::from(number == 8);
+            [
+                write(number, at * UNIT, &piece(number as u8)),
+                completed(number, true),
+            ]
+        })
+        .collect();
+    std::fs::write(dir.join(WRITES), record(&moved)).unwrap();
+    reads(
+        "a record of the same start and count that states one write at another place",
         UNREAD,
         true,
     );
