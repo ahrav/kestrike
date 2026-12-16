@@ -2300,9 +2300,12 @@ quint() {
     above=$resolved
     while [ -z "$refusal" ]; do
       # Git finds a repository from a directory that holds `.git` and from a Git directory, which holds `HEAD`
-      # beside `objects` or `commondir`. A linked work tree shares the common directory of its repository.
+      # beside `objects` or `commondir`. A linked work tree shares the common directory of its repository. Each
+      # name counts even if it is a dangling symlink.
       if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ] \
-        || { [ -e "${above:-/}/HEAD" ] && { [ -e "${above:-/}/objects" ] || [ -e "${above:-/}/commondir" ]; }; }; then
+        || { { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
+          && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
+            || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; }; then
         for word in --git-dir --git-common-dir; do
           if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
             || ! found=$(cd -P -- "${found%$'\nx'}" && pwd -P && printf x); then

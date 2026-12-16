@@ -2102,6 +2102,39 @@ fn the_lane_s_listing_starts_no_program_that_core_fsmonitor_names() {
     }
 }
 
+/// Git recognizes a `HEAD` symlink into `refs/heads/` as a symbolic ref, including one whose target
+/// branch does not exist.
+#[test]
+fn a_run_ends_at_a_git_directory_whose_head_is_a_dangling_link() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let bare = lane.path("bare");
+    let clone = ["clone", "--quiet", "--bare", "--template=", "."];
+    git(&lane, &root, &[&clone[..], &[utf8(&bare)]].concat());
+    fs::remove_file(bare.join("HEAD")).expect("HEAD is removed");
+    symlink("refs/heads/unborn", bare.join("HEAD")).expect("HEAD is linked");
+    let held = bare.join("refs/heads");
+    earlier(&held);
+    let before = entries(&held);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &held);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    let inside = fs::canonicalize(&bare).expect("the Git directory resolves");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {} stands in the \
+             Git directory {}\n",
+            held.display(),
+            inside.display()
+        )
+    );
+    assert_eq!(entries(&held), before);
+    kept(&held, "a dangling HEAD");
+}
+
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
 #[test]
 fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_repository() {
