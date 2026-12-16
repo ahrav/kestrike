@@ -53,6 +53,8 @@ pub use authority::{
     ServingAuthority, ServingClock,
 };
 #[cfg(test)]
+mod bootstrap_deadline_tests;
+#[cfg(test)]
 mod bootstrap_tests;
 pub(crate) mod checkpoint;
 mod clock;
