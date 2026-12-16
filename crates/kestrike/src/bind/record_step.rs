@@ -63,10 +63,10 @@ pub(crate) enum Scripted {
 pub(crate) struct Script {
     pub(crate) outcomes: Vec<(RecordStep, Scripted)>,
     pub(crate) reached: Vec<(RecordStep, Option<Scripted>)>,
-    /// Runs as each step is reached, before its outcome, so a test reads the
-    /// record's path as an independent reader would at that moment. It only
-    /// reads: a record write or removal inside it reaches a step while the
-    /// script is borrowed and panics.
+    /// `observe` runs as each step is reached, before the step takes its
+    /// outcome, while `SCRIPT` is borrowed. Tests can inspect or modify the
+    /// file system in `observe`. A record write or removal from `observe`
+    /// panics when the nested step borrows `SCRIPT` again.
     pub(crate) observe: Box<dyn FnMut(RecordStep)>,
 }
 
