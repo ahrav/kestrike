@@ -1,16 +1,16 @@
-//! The probe drives the cell's own operations over the simulated device under the cell's composition and under shape records. Its cases that run with the crate's cases hold the device commands of a hit and a fill of each `ebs` object class, the order of the load's writes, and the agreement of the pattern compare by words with a compare by slices. Its other cases print the owner loop's rate against a device that completes every command at the next tick, the compare's time in both forms, the commands of a clean stop and of the warm open behind it, the load, the steady tape and the saturation under the device's clock with stated device terms, and an open tape of gets under that clock while the reads of one object's device range take a set time.
+//! The probe drives the cell's own operations over the simulated device under the cell's composition and under shape records. Its cases that run with the crate's cases hold the device commands of a hit and a fill of each `ebs` object class, the order of the load's writes, and the agreement of the pattern compare by words with a compare by slices. Its other cases print the owner loop's rate against a device that completes every command at the next tick, the compare's time in both forms, the commands of a clean stop and of the warm open behind it, the load, the steady tape and the saturation under the device's clock with stated device terms, an open tape of gets under that clock while the reads of one object's device range take a set time, and how gets, a fill, an invalidation, a stop and the next open end on a device that fails every write.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use super::measure::PATTERN_BYTES;
-use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
+use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, REFUSAL, Request, content};
 use super::owner::{Opened, Shape, Storages, open};
 use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
 use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
-use crate::storage::device::sim::{Captured, SimControl, Stage};
+use crate::storage::device::sim::{Captured, SimControl, Stage, UNWRITABLE};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{CommandToken, Operation};
@@ -1126,5 +1126,131 @@ fn outside_probe_counts_the_stop_and_the_warm_open() {
                 stop.0, stop.1, !capture.overflow
             );
         }
+    }
+}
+
+/// Starts `request` and steps the executor for at most `most` turns; `None` where the request has not ended by then.
+fn tried(ops: &mut impl Ops, id: u64, request: Request, most: u32) -> Option<Outcome> {
+    let mut ended = Vec::new();
+    ended.extend(ops.start(id, request).map(|outcome| (id, outcome)));
+    let mut rounds = 0;
+    while ended.is_empty() && rounds < most {
+        rounds += 1;
+        ops.poll();
+        ops.settle(&mut ended);
+    }
+    ended.first().map(|ended| ended.1)
+}
+
+/// Loads a population, optionally stops clean and opens warm, then makes the device fail every write. It prints what gets, one fill and one invalidation then read, how a clean stop or a plain stop ends, how the next open ends, and what gets read behind it.
+#[test]
+fn outside_probe_stops_and_opens_a_disk_that_takes_no_write() {
+    if !asked() {
+        return;
+    }
+    let keys = number("OUTSIDE_PROBE_KEYS", 2000);
+    let hit = |ops: &mut dyn FnMut(u64) -> Option<Outcome>, range: std::ops::Range<u64>| {
+        range.filter(|&key| ops(key) == Some(Outcome::Hit)).count()
+    };
+    for (sticky, earlier, mutate, clean) in [
+        (true, false, false, true),
+        (true, false, true, true),
+        (true, false, true, false),
+        (true, true, false, true),
+        (true, true, false, false),
+        (true, true, true, true),
+        (true, true, true, false),
+        (false, false, true, true),
+        (false, true, true, true),
+        (false, true, true, false),
+    ] {
+        let shape = shaped(keys, None);
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+        let storages = [
+            Storages::default(),
+            Storages::default(),
+            Storages::default(),
+        ];
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages[0], &mut || {
+            Ok(())
+        });
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let classes = shape.classes.clone();
+        {
+            let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+            for key in 0..keys {
+                let filled = tried(&mut ops, key, request(Op::Fill, key), 65536);
+                assert_eq!(filled, Some(Outcome::Acked), "fill {key}");
+            }
+        }
+        if earlier {
+            super::owner::clean_stop(&mut rig, tenure, &mut || Ok(()))
+                .unwrap_or_else(|cut| panic!("{}", cut.what));
+            let (record, opened) =
+                open(&mut rig, scratch.path(), &shape, &storages[1], &mut || {
+                    Ok(())
+                });
+            assert_eq!(record.open, Opened::Warm, "{record:?}");
+            tenure = opened.expect("a warm tenure");
+        }
+        UNWRITABLE.with(|unwritable| unwritable.borrow_mut().sticky = sticky);
+        REFUSAL.with(|refusal| refusal.borrow_mut().clear());
+        let (before, fill, invalidated, gone, after) = {
+            let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+            let mut id = 1 << 20;
+            let mut get = |key: u64| {
+                id += 1;
+                tried(&mut ops, id, request(Op::Get, key), 65536)
+            };
+            let before = hit(&mut get, 0..40);
+            let (mut fill, mut invalidated, mut gone) = (None, None, None);
+            if mutate {
+                fill = tried(&mut ops, 1 << 30, request(Op::Fill, keys + 1), 65536);
+                invalidated = tried(&mut ops, (1 << 30) + 1, request(Op::Invalidate, 3), 65536);
+                gone = tried(&mut ops, (1 << 30) + 2, request(Op::Get, 3), 65536);
+            }
+            let mut id = 1 << 21;
+            let mut get = |key: u64| {
+                id += 1;
+                tried(&mut ops, id, request(Op::Get, key), 65536)
+            };
+            let after = hit(&mut get, 40..80);
+            (before, fill, invalidated, gone, after)
+        };
+        let refused = UNWRITABLE.with(|unwritable| unwritable.borrow().refused);
+        let causes = REFUSAL.with(|refusal| std::mem::take(&mut *refusal.borrow_mut()));
+        let stopped = match clean {
+            true => super::owner::clean_stop(&mut rig, tenure, &mut || Ok(())).map(|_| ()),
+            false => super::owner::stop(&mut rig, tenure),
+        };
+        let stop_refused = UNWRITABLE.with(|unwritable| unwritable.borrow().refused) - refused;
+        let (record, opened) = open(&mut rig, scratch.path(), &shape, &storages[2], &mut || {
+            Ok(())
+        });
+        let open_refused =
+            UNWRITABLE.with(|unwritable| unwritable.borrow().refused) - refused - stop_refused;
+        let served = opened.map(|mut tenure| {
+            let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+            let mut id = 1 << 22;
+            let mut get = |key: u64| {
+                id += 1;
+                tried(&mut ops, id, request(Op::Get, key), 65536)
+            };
+            hit(&mut get, 0..80)
+        });
+        println!(
+            "RO keys={keys} fails_writes={sticky} earlier_checkpoint={earlier} mutate={mutate} clean_stop={clean} hits_before={before}/40 fill={fill:?} fill_refusals={causes:?} invalidate={invalidated:?} get_invalidated={gone:?} hits_after={after}/40 refused_writes_serving={refused} stop={:?} refused_writes_stop={stop_refused} open={:?} reason_code={} reason={:?} fallback={} owner_file={} cut={:?} refused_writes_open={open_refused} hits_behind_open={served:?}/80",
+            stopped.as_ref().map_err(|cut| cut.what.clone()),
+            record.open,
+            record.reason_code,
+            record.reason,
+            record.fallback,
+            record.owner_file,
+            record.cut.as_ref().map(|cut| cut.what.clone()),
+        );
+        UNWRITABLE.with(|unwritable| *unwritable.borrow_mut() = Default::default());
     }
 }

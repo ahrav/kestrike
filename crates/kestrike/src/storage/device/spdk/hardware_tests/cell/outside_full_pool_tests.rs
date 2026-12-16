@@ -5,18 +5,20 @@
 //! A run may place an admission control between a miss and its fill: a fill probability, a fill at a key's second miss, or an in-memory queue ahead of the device. Such a run counts its windows in requests and reports the hit share and the device bytes written per request.
 //!
 //! A run may plant sector faults in the payload ahead of a set request. Until a write command covers a planted sector, each read command that covers it returns an error status or reports success with damaged bytes. The run counts the failed gets of each planted sector. After a failed get, the run's `Mend` decides whether the object stays as the lookup left it, the key is filled again, or the key is invalidated.
+//!
+//! A run may make the device fail writes from a set request on: every write command that covers one of a set of planted places, or every write command. Reads stay whole. The run counts the fills that failed by class and by window, the failed write commands of each place, the evictions and the objects the pool holds. It may keep the reservation of a fill whose write failed, and it may stop offering fills behind a set count of failed fills in a row.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-use super::ops::{Class, JOURNALED, Local, Op, Ops, Outcome, REFUSAL, Request};
+use super::ops::{Class, HOLD_FAILED, JOURNALED, Local, Op, Ops, Outcome, REFUSAL, Request};
 use super::outside_probe_tests::{Draws, SEED, asked, classes};
 use super::owner::{DELTA, HEADROOM, Shape, Storages, open};
 use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
 use crate::failover::records::Suffix;
-use crate::storage::device::sim::{Captured, Fault, SimControl};
+use crate::storage::device::sim::{Captured, Fault, SimControl, UNWRITABLE};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::seeded::SplitMix64;
@@ -131,6 +133,23 @@ struct Admission {
     /// `once` sets the chance per draw, in thousandths, of issuing a single-use key.
     once: u64,
     sectors: Option<Sectors>,
+    writes: Option<Writes>,
+}
+
+/// `Writes` makes the device fail writes ahead of request `at`: every write command that covers one of `places` sectors drawn uniformly over the payload from `seed`, a place planted by `under`, the delta block `delta` blocks past the next delta block the log writes, or, with `all`, every write command. With `hold`, a fill whose device write failed keeps its reservation, and its key is offered no later fill. With `breaker` above zero, the run offers no fill once that many fills in a row have failed.
+#[derive(Debug, Clone, Copy)]
+struct Writes {
+    places: u64,
+    at: u64,
+    seed: u64,
+    all: bool,
+    hold: bool,
+    breaker: u64,
+    delta: Option<u64>,
+    /// Bit `g` of `under` plants a place at the first byte of the next payload write command of class group `g`, behind that command's own success.
+    under: u8,
+    /// With `until` above zero, the failure of every write command under `all` ends ahead of request `until`.
+    until: u64,
 }
 
 /// `Mend` selects the run's response to a get whose read failed.
@@ -197,6 +216,7 @@ impl Default for Admission {
             drift: 0,
             once: 0,
             sectors: None,
+            writes: None,
         }
     }
 }
@@ -318,6 +338,10 @@ struct Window {
     /// `failed` counts gets whose read failed; `mended` counts the fills and invalidations issued after them.
     failed: u64,
     mended: u64,
+    /// `unwritten` counts the fills that ended in a failed device write, by class group; `untried` counts the misses the run offered no fill behind a tripped breaker or a held key; `unread` counts the gets that ended in an error with no planted read fault.
+    unwritten: [u64; 4],
+    untried: u64,
+    unread: u64,
 }
 
 /// The suffix log of a run: the layout's delta blocks, the flush interval in turns, and the stand-in for the store step, which every `every` turns certifies the durable prefix and reserves `reserve` blocks past the head. With `seal` above zero, a maintenance call that reports retired units at `seal` in a hundred of the retired allowance or more seals the log's open block, so the removals it holds reach the device ahead of the flush interval.
@@ -359,6 +383,16 @@ struct Run<'s> {
     struck: Vec<usize>,
     lying: bool,
     drawn: u64,
+    /// The device's count of refused write commands at the last window's end, and whether the run fails writes.
+    refused_writes: u64,
+    failing: bool,
+    /// The class groups whose next payload write command takes a planted place, and for each group the request of its first failed fill.
+    under: [bool; 4],
+    first_unwritten: [Option<u64>; 4],
+    /// The blocks past the next delta block write at which a place is planted.
+    ahead: Option<u64>,
+    /// The request at which a maintenance call first found the storage closed, in a run that fails writes.
+    closed: Option<u64>,
 }
 
 impl Run<'_> {
@@ -473,6 +507,12 @@ impl Run<'_> {
                     self.pressed(domain);
                 }
             }
+            Ok(Maintained::Closed(_)) if self.failing => {
+                if self.closed.is_none() {
+                    self.closed = Some(self.drawn);
+                    println!("WFCLOSED request={}", self.drawn);
+                }
+            }
             Ok(Maintained::Closed(_)) => panic!("the storage closed"),
             Err(_) => self.window.maintain_refused += 1,
         }
@@ -535,6 +575,13 @@ impl Run<'_> {
                 Operation::Write if device.start() < self.prefix.0 => {
                     if device.start() >= self.prefix.1 {
                         self.window.delta_writes += 1;
+                        if let Some(ahead) = self.ahead.take() {
+                            let place = device.start() + ahead * IO_UNIT as u64;
+                            assert!(place < self.prefix.0, "a place past the delta region");
+                            UNWRITABLE.with(|unwritable| {
+                                unwritable.borrow_mut().places.push((place, 0));
+                            });
+                        }
                     } else {
                         self.window.prefix_writes += 1;
                     }
@@ -544,6 +591,11 @@ impl Run<'_> {
                     self.written += device.end() - device.start();
                     if let Some(group) = group {
                         self.window.write_commands[group] += 1;
+                        if std::mem::take(&mut self.under[group]) {
+                            UNWRITABLE.with(|unwritable| {
+                                (unwritable.borrow_mut().places).push((device.start(), 0));
+                            });
+                        }
                     }
                     if let Some(last) = self.last_end {
                         self.window.adjacent += u64::from(device.start() == last);
@@ -700,6 +752,31 @@ impl Run<'_> {
                 self.bad.len(),
             );
         }
+        if self.failing {
+            let refused = UNWRITABLE.with(|unwritable| unwritable.borrow().refused);
+            println!(
+                "WF {name} requests_total={} requests={} hits={} misses={} fills={} failed_fills={:?} failed_share={:.5} untried={} failed_gets={} write_commands={} refused_write_commands={} evicted={} slots_resident={} free_units={} held_share={:.4}",
+                self.drawn,
+                window.requests,
+                hits,
+                window.misses.iter().sum::<u64>(),
+                window.fills,
+                window.unwritten,
+                per(
+                    window.unwritten.iter().sum(),
+                    window.fills + window.unwritten.iter().sum::<u64>()
+                ),
+                window.untried,
+                window.unread,
+                window.writes,
+                refused - self.refused_writes,
+                window.evicted,
+                ledger.slots.resident,
+                domain.free_units,
+                (share(ledger.raw.resident) + share(ledger.raw.waste)) / 100.0,
+            );
+            self.refused_writes = refused;
+        }
         if self.journal.is_some() {
             println!(
                 "FULL {name} journal turns={} delta_writes={} prefix_writes={} pressure_seals={} delta_per_fill={:.4} fills_per_block={:.3} head={} durable={} bound={} fills_total={}",
@@ -730,6 +807,7 @@ impl Run<'_> {
             adjacent_share: per(window.adjacent, window.writes),
             most_tries: window.most_tries,
             failed: window.failed,
+            unwritten: window.unwritten.iter().sum(),
         }
     }
 }
@@ -757,6 +835,8 @@ struct Reading {
     most_tries: u32,
     /// `failed` counts the window's gets whose read failed.
     failed: u64,
+    /// `unwritten` counts the window's fills that ended in a failed device write.
+    unwritten: u64,
 }
 
 struct Settings {
@@ -851,6 +931,18 @@ fn outside_probe_runs_a_full_pool() {
                 &setting("OUTSIDE_BAD_MEND", "leave".to_owned()),
                 setting("OUTSIDE_BAD_SEED", SEED),
             ),
+            writes: (setting("OUTSIDE_WF_AT", 0) > 0).then(|| Writes {
+                places: setting("OUTSIDE_WF_PLACES", 0),
+                at: setting("OUTSIDE_WF_AT", 0),
+                seed: setting("OUTSIDE_WF_SEED", SEED),
+                all: setting("OUTSIDE_WF_ALL", false),
+                hold: setting("OUTSIDE_WF_HOLD", false),
+                breaker: setting("OUTSIDE_WF_BREAK", 0),
+                delta: (setting("OUTSIDE_WF_DELTA", u64::MAX) < u64::MAX)
+                    .then(|| setting("OUTSIDE_WF_DELTA", 0)),
+                under: setting("OUTSIDE_WF_UNDER", 0),
+                until: setting("OUTSIDE_WF_UNTIL", 0),
+            }),
         },
     });
 }
@@ -1011,6 +1103,7 @@ fn outside_probe_a_fill_at_the_second_miss_halves_the_bytes_and_costs_hits_under
                 drift,
                 once: 0,
                 sectors: None,
+                writes: None,
             },
         });
         let half = readings.get(2..).expect("four windows");
@@ -1075,6 +1168,55 @@ fn outside_probe_a_planted_sector_fails_gets_until_its_key_is_invalidated() {
     assert!(last > 0, "the last window holds {last} failed gets");
 }
 
+/// One place that fails its writes, planted under an object of the large class once the pool is full. With the failed fill's reservation kept, one fill fails and the pool goes on filling. With the extent returned to the free set, the fills of the last quarter of the run fail and none is acknowledged.
+#[test]
+fn outside_probe_a_place_that_fails_its_writes_stops_the_fills_until_its_extent_is_held() {
+    let windows = |hold| {
+        let readings = full_pool(Settings {
+            mib: 256,
+            payloads: 0.0,
+            spread: 2.0,
+            exponent: 0.9,
+            wide: true,
+            waits: 64,
+            settle: 0,
+            trace: String::new(),
+            seed: SEED,
+            set: "four".to_owned(),
+            promises: 1,
+            allowance: 4,
+            flight: 1,
+            journal: None,
+            admission: Admission {
+                requests: 200_000,
+                window: 50_000,
+                writes: Some(Writes {
+                    places: 0,
+                    at: 100_001,
+                    seed: SEED,
+                    all: false,
+                    hold,
+                    breaker: 0,
+                    delta: None,
+                    under: 0b0100,
+                    until: 0,
+                }),
+                ..Admission::default()
+            },
+        });
+        let half = readings.get(2..).expect("four windows");
+        let failed: u64 = half.iter().map(|reading| reading.unwritten).sum();
+        let last = half.last().expect("a last window");
+        (failed, last.fills, last.unwritten)
+    };
+    let (failed, fills, last) = windows(true);
+    assert_eq!(failed, 1, "failed fills with the reservation kept");
+    assert!(fills > 1000 && last == 0, "{fills} fills and {last} failed");
+    let (failed, fills, last) = windows(false);
+    assert!(failed > 1000, "{failed} failed fills");
+    assert!(fills == 0 && last > 1000, "{fills} fills and {last} failed");
+}
+
 fn full_pool(settings: Settings) -> Vec<Reading> {
     let Settings {
         mib,
@@ -1100,8 +1242,10 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         drift,
         once,
         sectors,
+        writes,
     } = admission;
     assert!(sectors.is_none() || (flight == 1 && requests > 0));
+    assert!(writes.is_none() || (flight == 1 && requests > 0));
     assert!(flight == 1 || (admit == Admit::All && requests == 0));
     let classes = class_set(&set);
     let groups = if set == "four" { 4 } else { classes.len() };
@@ -1119,7 +1263,8 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         bytes,
         keys: (mib << 20) / IO_UNIT as u64 / 6,
         classes: classes.clone(),
-        concurrency: 8,
+        // The shape's concurrency sets the executor's fill records and lease credits, which a kept reservation holds.
+        concurrency: setting("OUTSIDE_FULL_CONCURRENCY", 8),
         record: record.map(|text| Record::parse(text.as_bytes()).expect("a shape record")),
         cpus: None,
     };
@@ -1216,6 +1361,12 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         struck: Vec::new(),
         lying: sectors.is_some_and(|sectors| sectors.lying),
         drawn: 0,
+        refused_writes: 0,
+        failing: false,
+        under: [false; 4],
+        first_unwritten: [None; 4],
+        ahead: None,
+        closed: None,
     };
     let mut keys = Keys::new(universe, law, seed, (drift, once));
     let mut coin = SplitMix64::new(seed ^ 0x5eed_c017);
@@ -1230,6 +1381,8 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         _ => None,
     };
     let mut gone = Vec::new();
+    let (mut streak, mut tripped) = (0u64, false);
+    let mut unfilled = std::collections::HashSet::new();
     let (mut drawn, mut next, mut leave) = (0u64, window, Vec::new());
     let mut versions = vec![0u64; universe as usize];
     let (mut total, mut id) = (0u64, 0u64);
@@ -1333,6 +1486,9 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
             total < goal
         })
     {
+        if run.closed.is_some_and(|closed| drawn >= closed + 20_000) {
+            break;
+        }
         let key = keys.next();
         let class = (key % classes.len() as u64) as usize;
         let group = class * 4 / groups;
@@ -1356,6 +1512,32 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                 if sectors.lying { "corrupt" } else { "status" },
                 sectors.mend,
             );
+        }
+        if let Some(writes) = writes.filter(|writes| writes.at == drawn) {
+            let mut places = SplitMix64::new(writes.seed ^ 0x0bad_717e);
+            let count = payload / 512;
+            UNWRITABLE.with(|unwritable| {
+                let mut unwritable = unwritable.borrow_mut();
+                unwritable.sticky = writes.all;
+                while (unwritable.places.len() as u64) < writes.places {
+                    let start = prefix + places.next_u64() % count * 512;
+                    if unwritable.places.iter().all(|place| place.0 != start) {
+                        unwritable.places.push((start, 0));
+                    }
+                }
+            });
+            run.ahead = writes.delta;
+            HOLD_FAILED.with(|hold| hold.set(writes.hold));
+            run.failing = true;
+            run.under = std::array::from_fn(|group| writes.under >> group & 1 == 1);
+            println!(
+                "WFPLANT {name} request={drawn} places={} all={} hold={} breaker={} delta={:?} under={:#06b}",
+                writes.places, writes.all, writes.hold, writes.breaker, writes.delta, writes.under,
+            );
+        }
+        if writes.is_some_and(|writes| writes.until == drawn) {
+            UNWRITABLE.with(|unwritable| unwritable.borrow_mut().sticky = false);
+            println!("WFUNTIL {name} request={drawn}");
         }
         run.window.requests += 1;
         leave.clear();
@@ -1403,7 +1585,9 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                             fill
                         }
                     };
-                    if fill {
+                    if fill && (tripped || unfilled.contains(&key)) {
+                        run.window.untried += 1;
+                    } else if fill {
                         leave.push(key);
                     } else if front.is_none() {
                         run.window.declined += 1;
@@ -1436,10 +1620,17 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                         _ => {}
                     }
                 }
+                Outcome::Error if run.failing => {
+                    run.window.unread += 1;
+                    if run.printed < 12 {
+                        run.printed += 1;
+                        println!("WFGET {name} request={drawn} key={key} class={class}");
+                    }
+                }
                 other => panic!("get {key}: {other:?}"),
             }
         }
-        for &key in &leave {
+        'fills: for &key in &leave {
             let class = (key % classes.len() as u64) as usize;
             let group = class * 4 / groups;
             let request = Request {
@@ -1453,7 +1644,22 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
             loop {
                 id += 1;
                 match run.one(&mut ops, &control, id, request) {
-                    Outcome::Acked => break,
+                    Outcome::Acked => {
+                        streak = 0;
+                        break;
+                    }
+                    Outcome::Error if run.failing => {
+                        run.window.unwritten[group] += 1;
+                        run.first_unwritten[group].get_or_insert(drawn);
+                        run.reasoned();
+                        streak += 1;
+                        tripped |= writes
+                            .is_some_and(|writes| writes.breaker > 0 && streak >= writes.breaker);
+                        if writes.is_some_and(|writes| writes.hold) {
+                            unfilled.insert(key);
+                        }
+                        continue 'fills;
+                    }
                     Outcome::Refused => {
                         run.window.refused += 1;
                         run.window.refused_by_class[group] += 1;
@@ -1468,8 +1674,9 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                         }
                         assert!(
                             tries <= waits,
-                            "fill {key}: refused {tries} times; {:?}",
-                            run.domain
+                            "fill {key}: refused {tries} times; {:?}; {:?}",
+                            run.domain,
+                            run.reasons
                         );
                         run.idle(&mut ops);
                     }
@@ -1518,6 +1725,31 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
             drawn - sectors.map_or(0, |sectors| sectors.at) + 1,
         );
     }
+    if run.closed.is_some() {
+        readings.push(run.print(&name, payload, total));
+    }
+    if run.failing {
+        UNWRITABLE.with(|unwritable| {
+            let unwritable = unwritable.borrow();
+            for (at, (start, count)) in unwritable.places.iter().enumerate() {
+                println!(
+                    "WFPLACE {name} place={at} unit={} span_share={:.4} refused_write_commands={count}",
+                    (start.saturating_sub(prefix)) / IO_UNIT as u64,
+                    start.saturating_sub(prefix) as f64 / payload as f64,
+                );
+            }
+            println!(
+                "WFSUM {name} places={} struck_places={} sticky={} refused_write_commands={} tripped={tripped} held_keys={} first_failed_fill={:?} requests_after={}",
+                unwritable.places.len(),
+                unwritable.places.iter().filter(|place| place.1 > 0).count(),
+                unwritable.sticky,
+                unwritable.refused,
+                unfilled.len(),
+                run.first_unwritten,
+                drawn - writes.map_or(0, |writes| writes.at) + 1,
+            );
+        });
+    }
     if run.exhausted {
         readings.push(run.print(&name, payload, total));
         println!(
@@ -1536,6 +1768,8 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         run.reasons
     );
     drop(ops);
+    UNWRITABLE.with(|unwritable| *unwritable.borrow_mut() = Default::default());
+    HOLD_FAILED.with(|hold| hold.set(false));
     HEADROOM.with(|headroom| headroom.set(None));
     DELTA.with(|delta| delta.set(None));
     JOURNALED.with(|journaled| journaled.set(false));

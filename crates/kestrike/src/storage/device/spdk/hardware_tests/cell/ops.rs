@@ -190,6 +190,8 @@ thread_local! {
     pub(super) static REFUSAL: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// While set, a fill or an invalidation on a tenure whose suffix log is open is acknowledged once its call returned, as the owner's PUT path acknowledges a publication, and a refused publication lists its cause in `REFUSAL`.
     pub(super) static JOURNALED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While set, a fill whose device write failed keeps its reservation for the executor's life, so its extent stays out of the free set. The write-failure probe sets it as a stand-in for an allocator that passes a place whose write failed.
+    pub(super) static HOLD_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn budget() -> WorkBudget {
@@ -277,6 +279,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     seed: u64,
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
+    /// The fills kept under `HOLD_FAILED`.
+    held: Vec<WritableFill<'s, 'a, TestPlatform>>,
     reads: Vec<Reading>,
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
@@ -326,6 +330,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             seed,
             classes,
             fills: Vec::new(),
+            held: Vec::new(),
             reads: Vec::new(),
             draining: Vec::new(),
             drained: Drained::default(),
@@ -518,6 +523,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             drop(bytes);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
+                if HOLD_FAILED.with(std::cell::Cell::get) && fill.terminal_failed(self.volume) {
+                    self.held.push(fill);
+                }
                 ended.push((id, Outcome::Error));
                 continue;
             }

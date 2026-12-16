@@ -81,6 +81,27 @@ use super::write_cache::{Cache, Uncovered};
 pub(crate) use super::write_cache::{CacheSetting, Delivery, REPORTED};
 use crate::sim::choice::{CANDIDATE_LEN, Candidate, Domain};
 
+/// The write failures of the cell's write-failure probe, shared by every simulated device of the thread, so a device built by a later attach holds them as the one before it did.
+/// While `sticky` is set, every write command a device accepts carries the device's failure status and moves no byte.
+/// A write command whose range holds a byte of `places` carries that status as well, and the place's count rises.
+/// `refused` counts the write commands accepted with the status. Reads are whole.
+#[derive(Debug, Default)]
+pub(crate) struct Unwritable {
+    pub sticky: bool,
+    pub places: Vec<(u64, u64)>,
+    pub refused: u64,
+}
+
+thread_local! {
+    pub(crate) static UNWRITABLE: RefCell<Unwritable> = const {
+        RefCell::new(Unwritable {
+            sticky: false,
+            places: Vec::new(),
+            refused: 0,
+        })
+    };
+}
+
 const RING: usize = 256;
 const UNIT: usize = super::config::IO_UNIT;
 
@@ -1300,6 +1321,19 @@ impl Core {
             });
             return Err(refused);
         }
+        let unwritable = op == Operation::Write
+            && UNWRITABLE.with(|unwritable| {
+                let mut unwritable = unwritable.borrow_mut();
+                let mut covered = unwritable.sticky;
+                for (place, count) in &mut unwritable.places {
+                    if device.start() <= *place && *place < device.end() {
+                        *count += 1;
+                        covered = true;
+                    }
+                }
+                unwritable.refused += u64::from(covered);
+                covered
+            });
         self.pending.push(Command {
             token,
             op,
@@ -1307,7 +1341,7 @@ impl Core {
             memory,
             progress: Progress::Waiting,
             held: false,
-            fault: None,
+            fault: unwritable.then(|| Fault::Status(self.failure())),
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
