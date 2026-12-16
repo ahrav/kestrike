@@ -887,6 +887,83 @@ fn a_launch_whose_clock_reads_keep_failing_waits_for_the_thread_id_and_kills_its
     });
 }
 
+/// The listener holds the child's write of its thread ID until the case
+/// drops `returned` or [`REAP`] passes, and each clock read of the
+/// launching thread from its first with a child returns [`DENIED`]. The
+/// write stays pending through the launch's second read of the report.
+/// That read sleeps 10 milliseconds per retry until its sleeps total
+/// [`GRACE`], and its next failed clock read ends it.
+#[test]
+fn a_launch_whose_clock_reads_keep_failing_gives_up_a_held_thread_id_behind_the_sleeps_of_one_grace()
+ {
+    let id = "child::tests::clock::\
+              a_launch_whose_clock_reads_keep_failing_gives_up_a_held_thread_id_behind_the_sleeps_of_one_grace";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent(), unreaped());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let filter = reporting(&[(libc::SYS_write, &counted)]);
+        let (returned, returns) = std::sync::mpsc::channel::<()>();
+        let mut held = false;
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid != this && !std::mem::replace(&mut held, true) {
+                let _ = returns.recv_timeout(REAP);
+            }
+            Ok(continued())
+        });
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let lasting = Clock::Armed {
+            passes: 0,
+            created: true,
+            lasting: true,
+            answer: DENIED,
+        };
+        let began = Instant::now();
+        let (launched, clock) = refusing(lasting, move || launch.spawn_within(DEADLINE));
+        let took = began.elapsed();
+        drop(returned);
+        let sleeps = usize::try_from(GRACE.as_millis() / 10).unwrap();
+        assert_eq!(
+            clock,
+            Clock::Refused {
+                child: true,
+                reads: sleeps + 2,
+                lasting: Some(DENIED),
+            },
+            "the launch's clock reads that failed: one of the first read of the report, one \
+             ahead of each of {sleeps} sleeps and the one that ends the wait"
+        );
+        assert!(
+            took >= GRACE,
+            "the launch gave up the thread ID after {took:?}, inside the sleeps of one `GRACE`"
+        );
+        let Err(error) = launched else {
+            panic!("a launch returned a child whose thread ID it read at no time");
+        };
+        let told = error.to_string();
+        let unread = format!("and the read of its child's thread ID failed: {UNREAD_CLOCK}");
+        assert!(
+            error.kind() == io::ErrorKind::PermissionDenied && told.ends_with(&unread),
+            "{told}"
+        );
+        assert_eq!(
+            (signals_sent(), unreaped()),
+            (before.1, before.2),
+            "the launch sent a signal to the child whose thread ID it read at no time, or \
+             kept it: {told}"
+        );
+        drop(writer);
+        assert_eq!(attended.ended(), Ok(()));
+        left_unowned(id, &before.0, &told);
+    });
+}
+
 /// `first_read` starts a launch whose first clock read returns `answer`,
 /// and requires that read to be the one answered. It returns the launch's
 /// result once the launch has left the descriptors, the signal count and
