@@ -2,8 +2,17 @@
 # Usage: bash scripts/tool.sh <tool> [argument ...]
 #        bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 
-if [[ ${1-} == --build && -e /proc/self/fd/9 ]]; then
-  exec 2>&9 9>&-
+# The `--build` branch sets `POSIXLY_CORRECT`, so the special builtins `unset` and `exec` take precedence over
+# functions of the same name, and removing same-named functions gives the build's steps the regular builtins
+# `mapfile`, `printf` and `read`. The caller's shell passes `-` after `--build` where `/proc/self/fd/2` does not
+# exist. Otherwise it passes a descriptor numbered 10 or higher, which `saved` holds and `2>&"$saved"` restores
+# as the caller's standard error for build diagnostics.
+# Bash releases before 4.4 also restore standard error before `refuse` writes its diagnostic.
+if [[ ${1-} == --build ]]; then
+  POSIXLY_CORRECT=1
+  \unset -f mapfile printf read
+  saved=
+  [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] || { saved=$2 && \exec 2>&"$saved"; }
 fi
 
 function refuse {
@@ -43,8 +52,9 @@ function launch {
 # The assignment to `POSIXLY_CORRECT` turns on posix mode, where the special builtins `exec` and `unset` run
 # ahead of a caller's function of the same name, and the backslash keeps each word out of alias expansion.
 # `unset -n` clears a caller's name reference itself before `unset -v` clears a variable with its attributes.
-# When /proc/self/fd/2 exists, the build's shell inherits the caller's standard error on descriptor 9 and
-# /dev/null on descriptor 2. Its standard input is /dev/null, so the caller's input stays whole for the binary.
+# When `/proc/self/fd/2` exists, `{saved}>&2` saves standard error on the lowest free descriptor numbered 10 or
+# higher before the subshell redirects standard error to `/dev/null`.
+# Its standard input is /dev/null, so the caller's input stays whole for the binary.
 # `exec -c` gives `/usr/bin/env` and its loader an empty environment, and `env -i` gives the build's shell the
 # listed names alone.
 # `[[ -R $entry ]]` identifies a name reference before indirect expansion can read its target. Bash 5.2 under
@@ -53,13 +63,13 @@ if [[ ${1-} != --build ]]; then
   \launch "$(
     [[ :$SHELLOPTS: == *:posix:* || -R POSIXLY_CORRECT ]] || { POSIXLY_CORRECT=1; } 2>/dev/null
     if [[ :$SHELLOPTS: == *:posix:* ]]; then
+      { \unset -n entry fields saved; \unset -v entry fields saved; } 2>/dev/null
       if [[ -e /proc/self/fd/2 ]]; then
-        \exec 9>&2 2>/dev/null
+        \exec {saved}>&2 2>/dev/null
       else
-        \exec 9>&- 2>/dev/null
+        saved=-
+        \exec 2>/dev/null
       fi
-      \unset -n entry fields
-      \unset -v entry fields
       fields=()
       for entry in PATH HOME CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
         LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM; do
@@ -68,10 +78,10 @@ if [[ ${1-} != --build ]]; then
       done
       if [[ ${1-} == --fresh-build ]]; then
         \exec -c /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
-          "${2-}" </dev/null
+          "$saved" "${2-}" </dev/null
       else
         \exec -c /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
-          </dev/null
+          "$saved" </dev/null
       fi
     fi
   )" "$@"
@@ -253,13 +263,22 @@ prepare() {
 }
 
 # `/proc/self/cmdline` and `/proc/self/environ` hold this process's start arguments and environment entries as
-# NUL-terminated fields.
+# NUL-terminated fields. `read -d ''` returns 0 when it consumes a NUL and nonzero at EOF or at a read error, and
+# it leaves any unterminated final field in `field`. The one-byte read leaves `extra` empty at EOF and unchanged
+# after a read error or a failed open.
 if [[ ${1-} == --build ]]; then
-  POSIXLY_CORRECT=1
-  \unset -f mapfile printf
+  [[ -z $saved ]] || \exec {saved}>&-
   set -uo pipefail
-  { mapfile -d '' argv </proc/self/cmdline; } 2>/dev/null || \refuse '/proc/self/cmdline is not readable' --build
-  { mapfile -d '' envp </proc/self/environ; } 2>/dev/null || \refuse '/proc/self/environ is not readable' --build
+  argv=() field='' extra=x
+  { while IFS= read -r -d '' field; do argv+=("$field"); done
+    read -r -N 1 extra || :; } 2>/dev/null </proc/self/cmdline
+  [[ -z $extra ]] || \refuse '/proc/self/cmdline is not readable' --build
+  [[ -z $field ]] || \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
+  envp=() extra=x
+  { while IFS= read -r -d '' field; do envp+=("$field"); done
+    read -r -N 1 extra || :; } 2>/dev/null </proc/self/environ
+  [[ -z $extra ]] || \refuse '/proc/self/environ is not readable' --build
+  [[ -z $field ]] || \refuse "/proc/self/environ is not the launcher's list of names" --build
   set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
   ((${#argv[@]} == $#)) || \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
   for ((at = 0; at < $#; at++)); do
@@ -274,7 +293,7 @@ if [[ ${1-} == --build ]]; then
   done
   shift 5
   \unset -v POSIXLY_CORRECT
-  (($# <= 2)) || fail "--build is the launcher's own word"
-  (($# == 1)) || [[ $2 == /* ]] || fail "--fresh-build names no absolute path"
-  prepare "${2-}"
+  (($# == 2 || $# == 3)) && [[ $2 == - || -n $saved ]] || fail "--build is the launcher's own word"
+  (($# == 2)) || [[ $3 == /* ]] || fail "--fresh-build names no absolute path"
+  prepare "${3-}"
 fi

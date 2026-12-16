@@ -50,8 +50,10 @@ a host without `/proc`, macOS among them, every call ends with status 126, no to
 `.githooks`, which start their tools through the launcher, refuse a commit or a push there. The caller's
 shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`, which `exec -c` starts with
 an empty environment, starts
-`/bin/bash --noprofile --norc -- <the launcher's file> --build`, with the directory of a
-[fresh build](#a-fresh-build) as one more word, and an environment of these names alone, each where the
+`/bin/bash --noprofile --norc -- <the launcher's file> --build <descriptor>`, where `<descriptor>` is the
+number, 10 or more, of a descriptor that bash allocates among those the caller left free and that holds a
+copy of the caller's standard error, or `-` where the caller's standard error is closed, with the directory
+of a [fresh build](#a-fresh-build) as one more word, and an environment of these names alone, each where the
 caller's shell exports it as a scalar, in this order: `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`,
 `CARGO_BUILD_JOBS`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`,
 `LC_NUMERIC`, `LC_TIME` and `TERM`. Outside posix mode the start's subshell enters it by the assignment
@@ -69,26 +71,37 @@ build's shell reads no startup file and holds no function, alias, trap, shell op
 of the caller's: `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `POSIXLY_CORRECT`, `CDPATH`, each exported
 function and every other name of the caller's environment, a proxy variable, `CC` and `CARGO_TERM_COLOR`
 among them, stay out of its environment, so a Cargo home that needs a proxy variable to download a locked
-package fails the build. Before any other step of its own the build's shell proves its start by the kernel's
-records of it: it reads `/proc/self/cmdline` and `/proc/self/environ` with `mapfile -d ''`, one array
-element for each field that a NUL byte ends, and compares them field by field with the words above and with
-the listed names it exports, in the list's order. A start with another word, option, name or order of names
-is refused. Where the build's shell cannot be started or cannot prove its start, the call ends with status
+package fails the build. The build's shell enters posix mode by the assignment `POSIXLY_CORRECT=1` ahead of
+its first builtin and removes a function named `mapfile`, `printf` or `read`, so a function that a start's
+environment exports under one of those names, or under the name of a special builtin such as `exec`, `exit`
+or `unset`, stands in for none of those builtins in its steps. Ahead of the host tests it copies the descriptor that the word
+behind `--build` names onto its standard error, by a redirection that bash releases before 4.4 also run, so
+a refusal reaches the caller's standard error; a start whose word is no such number, a start by hand with no
+word among them, keeps its own standard error. It closes that descriptor ahead of its proof. The build's
+shell proves its start by the kernel's records of it: it reads `/proc/self/cmdline` and `/proc/self/environ`
+field by field with `read -d ''`, each field ended by a NUL byte, and then reads one more byte, so it takes a
+record as read only where that byte read meets the record's end: a record that does not open, a read that
+fails, after a matching prefix of fields included, and a last field with no NUL byte are refused. It compares
+the fields with the words above and with the listed names it exports, in the list's order. A start with
+another word, option, name or order of names is refused. The proof trusts the view of `/proc/self` that the
+build's shell has: a file that stands in for a record there, as in a mount namespace the caller made, can
+hold the expected bytes. Where the build's shell cannot be started or cannot prove its start, the call ends with status
 126 and one line of [Failures](#failures), and starts no rustc, no Cargo and no binary, the one an earlier
 call built included. A caller's startup file, function, alias, trap, disabled builtin or variable attribute
 runs in the caller's shell alone; where it stops that shell's start of the build's shell, as a readonly
-`POSIXLY_CORRECT`, `entry` or `fields` does, or a name reference named `POSIXLY_CORRECT`, the call ends
+`POSIXLY_CORRECT`, `entry`, `fields` or `saved` does, or a name reference named `POSIXLY_CORRECT`, the call ends
 with status 126 as well: each start runs once `SHELLOPTS` names `posix`. Code of the caller's
 that rewrites the launcher's own commands in the caller's shell, a `DEBUG` trap that changes the start's
 words, an alias on a reserved word or on `{`, which bash expands outside posix mode, or a function or a
 program named `exec` beside a disabled `exec` builtin, does the launcher's work in a shell the caller
 controls, and so does a start of the launcher's file with `--build` behind a startup file of the caller's,
-which can replace the proof's `mapfile`; the proof removes an exported function named `mapfile` or
-`printf` ahead of its reads, so such a start meets the list's refusal. A caller's function named `exit`
+which can replace the proof's `read`; the proof removes an exported function named `mapfile`, `printf` or
+`read` ahead of its reads, so such a start meets the list's refusal. A caller's function named `exit`
 beside a state that keeps posix mode off for the refusal, a readonly or name-reference
 `POSIXLY_CORRECT` or a readonly function named `launch`, can change the status the refusal ends with; the
 caller's shell then reaches the end of the file, which holds the build's steps under `--build` alone. The build's shell inherits the caller's open
-descriptors and ignored signals, as every program the caller starts does. Under a caller's `execfail` a start
+descriptors and ignored signals, as every program the caller starts does, and closes the one copy of the
+caller's standard error that it takes on the descriptor its word names. Under a caller's `execfail` a start
 that fails still ends the call: the start's subshell then ends with no word, and the binary's start is
 followed by `\exit`, which keeps bash's status for it. The caller's shell starts the binary in the same form, `\exec` under posix mode, so no function,
 alias or exported function of the caller's named `exec` stands in for that start either. Where the
@@ -218,10 +231,10 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | Exit | Cause | Output |
 | --- | --- | --- |
 | 126 | The caller's bash is older than release 4.4, `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the five ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: bash is older than bash 4.4`, `... /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the five that fails |
-| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields`, a name reference named `POSIXLY_CORRECT` or a disabled `exec` builtin of the caller's, for which bash adds a line of its own. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
+| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields` or a name reference named `POSIXLY_CORRECT`, and under a readonly `saved` or a disabled `exec` builtin of the caller's, for which bash adds lines of its own. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
 | 126 | A caller's readonly function named `launch` keeps the launcher's function of that name from being defined, and bash adds its own line for the definition. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the caller's shell holds a readonly function named launch` |
-| 126 | The build's shell cannot prove its start: a record cannot be read there, or a record differs from the launcher's start in a field or in the count of fields, as where the caller starts the launcher's file with `--build` or a start holds another option or name. The shell starts no rustup, no rustc and no Cargo, and the call starts no binary | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`; a start with `--build` also prints `no-clean-shell` on standard output |
-| 127 | The first word is `--build`, the word that starts the build's shell, and more than one word follows it | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
+| 126 | The build's shell cannot prove its start: a record cannot be opened there or a read of it fails before the record's end, or a record differs from the launcher's start in a field, in the count of fields or in a last field that no NUL byte ends, as where the caller starts the launcher's file with `--build` or a start holds another option or name. The shell starts no rustup, no rustc and no Cargo, and the call starts no binary | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`; a start with `--build` also prints `no-clean-shell` on standard output |
+| 127 | The first word is `--build`, the word that starts the build's shell, and the words behind it are not a descriptor number of 10 or more or `-`, with at most one more word | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |
 | 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
 | 127 | The path after `--fresh-build` is absent, is no directory or is a link | `tool.sh: <path> is not a directory` |
