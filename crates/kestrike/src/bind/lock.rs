@@ -319,7 +319,6 @@ impl DeviceLock {
             return Err(OverflowUserRefusal::error(
                 Path::new(OVERFLOW_UID),
                 OverflowUserCause::ExpectedOwner(owner),
-                io::ErrorKind::PermissionDenied,
                 format!(
                     "device lock directory {} refused: expected owner {owner} is the kernel's overflow user ID",
                     dir.display()
@@ -391,7 +390,6 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
         OverflowUserRefusal::error(
             path,
             OverflowUserCause::Unread(error.kind()),
-            error.kind(),
             format!("{}: {error}", path.display()),
         )
     };
@@ -399,7 +397,6 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
         OverflowUserRefusal::error(
             path,
             OverflowUserCause::Malformed,
-            io::ErrorKind::InvalidData,
             format!("{} reads {shown}", path.display()),
         )
     };
@@ -424,8 +421,16 @@ enum OverflowUserCause {
     ExpectedOwner(u32),
 }
 
-/// `OverflowUserRefusal` identifies the overflow UID file path and the condition that caused [`DeviceLock::acquire`]
-/// to fail: a read error, malformed text, or an expected owner equal to the overflow UID.
+impl OverflowUserCause {
+    fn kind(self) -> io::ErrorKind {
+        match self {
+            Self::Unread(kind) => kind,
+            Self::Malformed => io::ErrorKind::InvalidData,
+            Self::ExpectedOwner(_) => io::ErrorKind::PermissionDenied,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -433,8 +438,6 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
-    /// An overflow UID error from [`DeviceLock::acquire`] yields `Some(refusal)`; other acquisition errors yield
-    /// `None`.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())
@@ -448,17 +451,12 @@ impl OverflowUserRefusal {
         }
     }
 
-    fn error(
-        path: &Path,
-        cause: OverflowUserCause,
-        kind: io::ErrorKind,
-        message: String,
-    ) -> io::Error {
+    fn error(path: &Path, cause: OverflowUserCause, message: String) -> io::Error {
         let refusal = Self {
             path: path.to_owned(),
             cause,
         };
-        io::Error::new(kind, Carried { refusal, message })
+        io::Error::new(cause.kind(), Carried { refusal, message })
     }
 }
 

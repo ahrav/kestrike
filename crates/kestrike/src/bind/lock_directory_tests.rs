@@ -646,6 +646,8 @@ fn a_failed_read_of_the_overflow_user_id_names_its_path_and_keeps_its_kind() {
 
 #[test]
 fn the_overflow_user_id_read_refuses_a_fifo_without_a_writer_at_once_and_bounds_a_long_file() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
     let base = scratch("lock-directory-overflow-bounds");
     let fifo = base.join("fifo");
     super::fixture::make_fifo(&fifo);
@@ -655,26 +657,40 @@ fn the_overflow_user_id_read_refuses_a_fifo_without_a_writer_at_once_and_bounds_
     fs::write(&longest, "4294967295\n").unwrap();
     let (sent, received) = std::sync::mpsc::channel();
     let reader = fifo.clone();
-    std::thread::spawn(move || {
+    let reading = std::thread::spawn(move || {
         let _ = sent.send(overflow_uid_at(&reader).map_err(|error| error.kind()));
     });
-    let from_fifo = received.recv_timeout(std::time::Duration::from_secs(10));
+    let from_fifo = received.recv_timeout(Duration::from_secs(10));
     let from_long = overflow_uid_at(&long).map_err(|error| (error.kind(), error.to_string().len()));
     let from_longest = overflow_uid_at(&longest).map_err(|error| error.kind());
+    let released = Instant::now();
+    while !reading.is_finished() && released.elapsed() < Duration::from_secs(10) {
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo),
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let returned = reading.is_finished() && reading.join().is_ok();
     fs::remove_dir_all(&base).unwrap();
     assert_eq!(
         (
             from_fifo,
             from_long.map_err(|(kind, length)| (kind, length < 4096)),
-            from_longest
+            from_longest,
+            returned
         ),
         (
             Ok(Err(io::ErrorKind::InvalidInput)),
             Err((io::ErrorKind::InvalidData, true)),
-            Ok(u32::MAX)
+            Ok(u32::MAX),
+            true
         ),
         "(a FIFO without a writer within ten seconds, a file of one MiB of digits as (kind, a message under 4096 \
-         bytes), u32::MAX with its line feed)"
+         bytes), u32::MAX with its line feed, the reader's thread returned within ten seconds of a writer's \
+         first open of the FIFO)"
     );
 }
 

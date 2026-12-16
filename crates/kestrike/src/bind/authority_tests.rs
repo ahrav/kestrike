@@ -4468,6 +4468,98 @@ fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflo
 }
 
 #[test]
+fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow_user() {
+    use super::fixture::StandInOverflow;
+    use crate::native::{Environment, registration_tests};
+    use crate::storage::{ReservationLimits, SpdkConfig, SpdkDisk};
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let before = fs::read(setup.state.join("authority")).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = ReservationLimits::new(3, 2, 10, 20).unwrap();
+    let config = SpdkConfig {
+        queue_depth: 8,
+        timeout_io_us: 1,
+        timeout_admin_us: 1,
+    };
+    let mut judged = |overflow: StandInOverflow| {
+        let judged = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+            SpdkDisk::<crate::storage::device::Spdk>::attach(
+                &setup.host.host,
+                &setup.lock,
+                &Unreached,
+                &mut registration,
+                config,
+                limits,
+            )
+            .map(drop)
+            .map_err(|error| error.to_string()),
+        );
+        drop(overflow);
+        judged
+    };
+    let refusals = [
+        judged(StandInOverflow::reading(&setup.root.join("absent"))),
+        judged(StandInOverflow::holding(&setup.root, "65534")),
+    ];
+    let control = {
+        let _overflow = StandInOverflow::holding(&setup.root, &format!("{}\n", u32::MAX));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+            setup
+                .lock
+                .prepare_authority(setup.host(), &Placement)
+                .map(drop),
+        )
+    };
+    let refused = (
+        Err(AdmissionError::OverflowUser),
+        Err(AdmissionError::OverflowUser),
+        Err("SpdkAttachError::Authority error=OverflowUser".to_owned()),
+    );
+    assert_eq!(
+        (refusals, control),
+        ([refused.clone(), refused], (Ok(owner), Ok(owner), Ok(()))),
+        "(authority_directory, check_authority_directory, the attach's printed refusal) with an absent overflow \
+         user ID file and with text that lacks its line feed; then (authority_directory, \
+         check_authority_directory, prepare_authority) with an ID no file carries"
+    );
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), before);
+}
+
+#[test]
+fn an_unread_overflow_user_id_refuses_as_overflow_user_ahead_of_the_directory_s_mode() {
+    use super::fixture::StandInOverflow;
+    let setup = Setup::new();
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o755)).unwrap();
+    let judged = |overflow: StandInOverflow| {
+        let judged = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        drop(overflow);
+        judged
+    };
+    let unread = judged(StandInOverflow::reading(&setup.root.join("absent")));
+    let read = judged(StandInOverflow::holding(
+        &setup.root,
+        &format!("{}\n", u32::MAX),
+    ));
+    let overflow = Err(AdmissionError::OverflowUser);
+    let directory = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [unread, read],
+        [(overflow, overflow), (directory, directory)],
+        "(authority_directory, check_authority_directory) of a 0755 state directory with an absent overflow user \
+         ID file, then with an ID no file carries"
+    );
+}
+
+#[test]
 fn the_directory_check_refuses_held_metadata_whose_owner_reads_as_the_overflow_user_id() {
     let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
@@ -4478,6 +4570,12 @@ fn the_directory_check_refuses_held_metadata_whose_owner_reads_as_the_overflow_u
         (0, 0),
         "the premise: / is root's and neither its group nor others can write it"
     );
+    if owner == 0 {
+        super::fixture::not_run(
+            "under root the walk refuses / for the same overflow user ID, so the held owner's refusal decides nothing",
+        );
+        return;
+    }
     let judged = |overflow: u32| {
         let _overflow =
             super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
