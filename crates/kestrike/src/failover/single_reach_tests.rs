@@ -171,6 +171,8 @@ pub(crate) struct Locals {
     pub(crate) record: Option<LocalRecord>,
     pub(crate) fail_persist: bool,
     pub(crate) persists: usize,
+    /// The key the last `persist` was handed.
+    pub(crate) key: Option<crate::failover::identity::Key>,
     pub(crate) markers: usize,
     standing: RefCell<Option<LocalRecord>>,
     pub(crate) fail_hold: bool,
@@ -249,12 +251,13 @@ impl LocalRecords for Locals {
         &mut self,
         _: &Holder,
         attempt: u32,
-        _: crate::failover::identity::Key,
+        key: crate::failover::identity::Key,
     ) -> Result<LocalRecord, AdmissionError> {
         if attempt > 0 {
             return Err(AdmissionError::AttemptConsumed);
         }
         self.persists += 1;
+        self.key = Some(key);
         self.record.get_or_insert_with(fresh_fixture::local_record);
         if self.fail_persist {
             return Err(AdmissionError::DurableWrite);
@@ -2221,26 +2224,77 @@ fn single_reach_check_persist_on_a_failed_local_write() {
     assert_eq!(shard_now(&store), record);
 }
 
+/// A volume record that pins another pair than the local record's for the live attach refuses
+/// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no write to the store.
+/// [`Script`] logs no admission, so the case reads one through the double's hook: the refusal precedes the attach's
+/// admission as it precedes every device command.
+/// The pinned pair carries the own key under another host ID, so the enrollment key the sequence hands `persist`
+/// is the own key. [`Locals`] checks no key and keeps the one it was handed, so the case reads it there, and a
+/// writer that checks the key passes as the double does.
 #[test]
 fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let record = single(fresh_fixture::shard_record(0), instance());
+    let host = fresh_fixture::holder().host;
+    let own = fresh_fixture::own();
     let volume = VolumeRecord {
         pairs: vec![crate::failover::records::RecordedPair {
-            host: fresh_fixture::holder().host,
-            pair: crate::storage::gate_fixture::foreign(),
+            host,
+            pair: Pair {
+                exhid: crate::storage::gate_fixture::foreign().exhid,
+                ..own
+            },
             attach: 0,
         }],
         ..fresh_fixture::volume_record()
     };
-    let store = created(record, |shared| fresh_fixture::store(shared, volume));
-    let mut script = fresh_script();
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
     assert_eq!(
-        refused.check,
-        SingleReachCheck::EnrollRefused(Enrollment::Altered)
+        volume.enrollment_key(host),
+        Some(own.key),
+        "premise: the enrollment key is the own key"
+    );
+    let store = created(record, |shared| {
+        fresh_fixture::store(shared, volume.clone())
+    });
+    let received = store.0.borrow().received();
+    let admitted = std::rc::Rc::new(Cell::new(false));
+    let seen = std::rc::Rc::clone(&admitted);
+    let mut script = fresh_script().on("admit", move || seen.set(true));
+    let mut local = Locals::default();
+    let run = activated(&store, &mut local, &mut script);
+    assert_eq!(
+        run.map(drop),
+        Err(Refused {
+            check: SingleReachCheck::EnrollRefused(Enrollment::Altered),
+            recovery: Some(Target::of(&record)),
+        })
     );
     assert!(script.calls().is_empty());
+    assert!(
+        !admitted.get(),
+        "the refusal precedes the attach's admission"
+    );
+    script
+        .admit(instance())
+        .expect("the double's admission passes");
+    assert!(
+        admitted.get(),
+        "premise: the hook reads an admission of the double"
+    );
     assert_eq!(shard_now(&store), record);
+    assert_eq!(
+        (local.persists, local.key, local.stands(), local.markers),
+        (1, Some(own.key), true, 0),
+        "the refusal follows the local record under the own key and its hold, and writes no marker"
+    );
+    let stored = client(&store)
+        .read::<VolumeRecord>(Key::Volume(volume.volume))
+        .unwrap();
+    assert_eq!(*stored.value(), volume, "no enrollment write");
+    assert_eq!(
+        store.0.borrow().received(),
+        received,
+        "the store received no write"
+    );
 }
 
 #[test]

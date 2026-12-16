@@ -12,6 +12,7 @@ use std::fmt;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
+use kestrike_tools::tools::activation_records::{field_span, step_span};
 
 use super::texts::{joined, table_lines};
 
@@ -185,15 +186,13 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, Failure> {
         }
         Cut::Flat => joined(text),
         Cut::Step(step) => {
-            let (start, end) = step_at(text, step)?;
-            joined(&text[start..end])
+            let span = step_span(text, step).map_err(|opened| opened.to_string())?;
+            joined(&text[span])
         }
         Cut::Field { step, field } => {
-            let (start, end) = step_at(text, step)?;
-            let step = &text[start..end];
-            let mark = format!("- **{field}:** ");
-            let begin = opening(step, &mark)? + mark.len();
-            joined(&step[begin..next_line(step, begin, "- **")])
+            let step = &text[step_span(text, step).map_err(|opened| opened.to_string())?];
+            let span = field_span(step, field).map_err(|opened| opened.to_string())?;
+            joined(&step[span])
         }
         Cut::Section(heading) => {
             let start = heading_line(text, heading)?;
@@ -254,12 +253,6 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, Failure> {
 
 fn found(at: Option<usize>) -> Result<usize, String> {
     at.ok_or_else(|| "the mark is absent".to_owned())
-}
-
-fn step_at(text: &str, step: &str) -> Result<(usize, usize), String> {
-    let mark = format!("### Step {step}: ");
-    let start = opening(text, &mark)?;
-    Ok((start, next_line(text, start + mark.len(), "#")))
 }
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
