@@ -4633,16 +4633,18 @@ fn member_macros_of_macro_input_and_unread_includes_fail_closed() {
     );
 }
 
-/// `Self { .. }` of an impl of `Violation` builds a rule sink. An alias of
-/// `Self` in a `Failure` impl renames `Failure`, a `Violation` path through
-/// a projection can name `Failure`, and a macro definition's
-/// `Self::Violation` builds a sink wherever the macro expands in a
-/// `Failure` impl, so each of the three fails the scan. An alias of
-/// `Violation` that a macro writes fails the scan in each spelling.
+/// The scan rejects `Self { .. }` when the impl type is spelled
+/// `Violation`, even for an unrelated namesake.
 #[test]
 fn violation_owners_and_aliases_read_as_rust_resolves_them() {
     let constructor = "impl Violation { fn of(rule: &'static str) -> Self { Self { obligation: Obligation::A, op: OpId(0), rule } } }\npub fn run() { Violation::of(\"hidden\"); }";
-    assert_ast_rules(ast_scan(constructor), &["hidden"]);
+    let namesake = "mod unrelated { struct Violation { rule: &'static str } impl Violation { fn make() -> Self { Self { rule: \"namesake\" } } } pub fn run() { let _ = Violation::make(); } }";
+    for source in [constructor, namesake] {
+        assert_ast_refusal(
+            &ast_scan(source),
+            "unsupported Self constructor in a Violation impl",
+        );
+    }
     for (source, ending) in [
         (
             "impl T for Failure { type Error = Self; fn f() { Self::Error::Violation(0, \"alias\"); } }",

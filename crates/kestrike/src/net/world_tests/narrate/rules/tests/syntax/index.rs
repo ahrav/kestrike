@@ -289,8 +289,6 @@ struct Index {
     shadowed: BTreeSet<String>,
     values: BTreeSet<String>,
     is_failure_impl: bool,
-    /// Whether the nearest impl that encloses the visited node has
-    /// `Violation` as its self type, where `Self { .. }` builds a sink.
     is_violation_impl: bool,
     /// Whether the nearest impl, trait or inline module that encloses the
     /// visited node is a trait or a trait impl. The scan treats the methods
@@ -1499,12 +1497,17 @@ impl<'ast> Visit<'ast> for Index {
             self.error(expr.path.span(), "Failure::Violation not called");
         }
         self.projected_violation(&expr.path, expr.qself.as_ref());
+        if self.is_violation_impl && expr.qself.is_none() && expr.path.is_ident("Self") {
+            self.error(
+                expr.path.span(),
+                "unsupported Self constructor in a Violation impl",
+            );
+        }
         let violation = expr
             .path
             .segments
             .last()
-            .is_some_and(|seg| seg.ident.unraw() == "Violation")
-            || self.is_violation_impl && expr.qself.is_none() && expr.path.is_ident("Self");
+            .is_some_and(|seg| seg.ident.unraw() == "Violation");
         self.visit_path(&expr.path);
         for attr in &expr.attrs {
             self.visit_attribute(attr);
