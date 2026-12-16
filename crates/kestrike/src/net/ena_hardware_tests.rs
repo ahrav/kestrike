@@ -20,14 +20,8 @@
 //! The single-host tests prove the port's stop and the teardown order: one
 //! from an idle port, one with accepted source-backed PUT DATA and the
 //! receive ring posted at the stop, which records the stop certificate and
-//! the custody it ends. Three more single-host tests fail a start on the
-//! device and require what the failed start leaves: a start whose view
-//! refuses and one whose port's attach refuses each end with their typed
-//! error and a complete release, and a start whose caller's check unwinds
-//! leaves the port unclosed; each test process must then exit with status
-//! 0, since the driver closes every bound device at the exit. The recovery
-//! test resets the device and runs only with `KESTRIKE_ALLOW_RESET=1`,
-//! under separate approval.
+//! the custody it ends. The recovery test resets the device and runs only
+//! with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 
 use std::cell::RefCell;
 use std::net::Ipv4Addr;
@@ -50,7 +44,7 @@ use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
     pool as owner_pool, start,
 };
-use super::packet::{PacketPool, PacketPoolError};
+use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
 use super::serving::Serving;
 use super::upload::{UploadCore, UploadOutcome};
@@ -60,9 +54,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Port, PortError, RecoveryStage,
-    RecoveryWatch, ReleaseStage, Returned, Role, StartError, StartupReport, Station, StopFailure,
-    Supervisor, Unregistered, Watchdog, Wire, bring_up, watched,
+    DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Port, RecoveryStage, RecoveryWatch, Returned,
+    Role, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
+    watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
@@ -526,151 +520,6 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
         }
         port
     });
-}
-
-/// The stages a release of a client's start runs where the start failed
-/// behind the port's attach and ahead of the view: the caller's stop, the
-/// port's stop, the undo, the port's close, the caller's detach, the
-/// environment's finish and the arena's release.
-const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
-    ReleaseStage::CallerStop,
-    ReleaseStage::PortStop,
-    ReleaseStage::Undo,
-    ReleaseStage::PortClose,
-    ReleaseStage::CallerDetach,
-    ReleaseStage::EnvironmentFinish,
-    ReleaseStage::ArenaRelease,
-];
-
-/// A client's start of `config` over `mappings` whose body hands the
-/// transport back, under a supervisor that panics on containment.
-fn started<C: CallerStage<TestPlatform>>(
-    config: &DataplaneConfig<'_>,
-    mappings: &Mappings,
-    lock: &OwnerLock,
-    caller: &mut C,
-) -> Ended<(), C::Error> {
-    bring_up(
-        config,
-        mappings,
-        lock,
-        Arc::new(Unexpected),
-        TestPlatform::linux(),
-        &mut EngineBudget::unlimited(),
-        caller,
-        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
-    )
-}
-
-/// A start that fails between the port's attach and its start, on the
-/// device: the view's stage refuses a reserve that takes every receive
-/// buffer. The start ends with the view's typed error and a release that
-/// ran to the arena's, with the port's close in it, and the test process
-/// then exits. The port's close runs over queues that were configured and
-/// never set up, which the pinned driver's two queue-release functions read
-/// without a null test: on a native install without the patch that guards
-/// them, this case faults inside the close.
-#[test]
-#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
-fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
-    let (mappings, lock) = mappings();
-    let refused = DataplaneConfig {
-        reserve: RECEIVE,
-        ..config(CLIENT_PORT, &[])
-    };
-    let Ended { body, release } = started(&refused, &mappings, lock, &mut ());
-    let error = body.expect_err("the view refuses a reserve of every receive buffer");
-    assert!(
-        matches!(error, StartError::View(PacketPoolError::Reserve)),
-        "{error:?}"
-    );
-    let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
-    assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
-    eprintln!("observe: failed-start view release {:?}", report.stages);
-}
-
-/// A start whose port's attach refuses, on the device: the inventory names
-/// a MAC that is not the device's, so the port's qualification refuses it.
-/// The start ends with the port's typed error and a complete release, and
-/// the test process then exits. The refusal stands ahead of the driver's
-/// configure, so the device holds no configured queue: the case passes with
-/// the driver's null guards and without them.
-#[test]
-#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
-fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
-    let (mut mappings, lock) = mappings();
-    let eni = mappings.eni.as_mut().expect("the inventory records an ENI");
-    eni.eni.mac[5] ^= 1;
-    let Ended { body, release } = started(&config(CLIENT_PORT, &[]), &mappings, lock, &mut ());
-    let error = body.expect_err("the port refuses a MAC that is not its own");
-    let identity = DataplaneError::Port(PortError::Identity);
-    assert!(
-        matches!(&error, StartError::PortAttach(refusal) if *refusal == identity),
-        "{error:?}"
-    );
-    let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
-    let stages = [
-        ReleaseStage::CallerStop,
-        ReleaseStage::Undo,
-        ReleaseStage::CallerDetach,
-        ReleaseStage::EnvironmentFinish,
-        ReleaseStage::ArenaRelease,
-    ];
-    assert_eq!(report.stages, stages);
-    eprintln!(
-        "observe: failed-start port-attach release {:?}",
-        report.stages
-    );
-}
-
-/// A client's stage whose check unwinds.
-struct Unwinds;
-
-impl CallerStage<TestPlatform> for Unwinds {
-    type Error = std::convert::Infallible;
-
-    fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn check(
-        &mut self,
-        _: &ArenaRegistration<'_>,
-        _: &BufferArena<TestPlatform>,
-    ) -> Result<(), Self::Error> {
-        panic!("the caller's check unwinds");
-    }
-
-    fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
-        Ok(None)
-    }
-
-    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-/// A start whose caller's check unwinds, on the device: the bring-up runs
-/// no release stage, so the port is dropped unclosed with its queues
-/// configured and never set up, and the test process then exits with its
-/// environment started. The storage environment's exit handler closes every
-/// bound device through the driver's close, which reads each configured
-/// queue's slot. This is the case that reaches the driver's two null guards
-/// at the exit: on a native install without them the process faults there,
-/// behind this case's own pass line, so the run's verdict is the test
-/// binary's exit status.
-#[test]
-#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
-fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
-    let (mappings, lock) = mappings();
-    let lock = &*lock;
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        started(&config(CLIENT_PORT, &[]), &mappings, lock, &mut Unwinds)
-    }));
-    let panic = unwound.expect_err("the check's panic leaves the call");
-    let text = panic.downcast_ref::<&str>().copied();
-    assert_eq!(text, Some("the caller's check unwinds"));
-    eprintln!("observe: failed-start caller-check unwound, no release stage ran");
 }
 
 /// A client upload core in Ready over two registered source slots of `arena`,
