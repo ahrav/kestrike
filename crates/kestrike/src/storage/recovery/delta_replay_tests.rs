@@ -1980,8 +1980,9 @@ impl Arm {
     /// Replays the arm's chain of one-record blocks, certified to its end, over a checkpoint of three entries: whole
     /// first, where the replay excludes the identities the chain's two tombstones name and so removes the arm's
     /// entry, then under the arm's hole. Neither replay reports a tail. Returns three counts: the entries the
-    /// replay kept under the hole, the possibly removed entries among them, each with the arm's `held` as its
-    /// tombstone's cause, and the inserts it dropped.
+    /// replay kept under the hole, the possibly removed entries among them, and the inserts it dropped. The second
+    /// count is 1 in every `Ok`: there the kept entries equal the untouched set and the possibly removed set is the
+    /// checkpoint's first entry alone, so that count repeats those two checks.
     ///
     /// # Errors
     ///
@@ -2070,10 +2071,13 @@ impl Arm {
 
 /// The replay table: under a hole at each position of a chain of one-record blocks, in each form and with each
 /// cause of a tombstone in the hole, the replay keeps exactly the untouched set its packed records give. Every
-/// untouched entry outside the possibly removed set is kept, the entry whose tombstone the hole held is kept and
-/// named with that tombstone's cause, and no insert the hole lost or that lies behind it is kept. Each arm's counts
-/// are those of its hole's position, in both forms and for each cause: the entries kept, the possibly removed entries
-/// among them, and the inserts dropped behind the hole. The test prints one line an arm.
+/// untouched entry outside the possibly removed set is kept, the entry whose tombstone the hole held is kept, and
+/// no insert the hole lost or that lies behind it is kept. Each arm's counts are those of its hole's position, in
+/// both forms and for each cause: the entries kept, the possibly removed entries among them, and the inserts
+/// dropped behind the hole. The count of possibly removed entries is 1 in every arm and repeats two checks of the
+/// arm: the kept entries equal the untouched set, and the reference's possibly removed set is the checkpoint's
+/// first entry alone. The test prints one line an arm; the cause on that line is the arm's own label of the
+/// tombstone it packed, and no reading of the replay.
 #[test]
 fn a_hole_at_each_position_of_a_suffix_keeps_the_untouched_set_and_the_entry_its_tombstone_named() {
     let held = [
