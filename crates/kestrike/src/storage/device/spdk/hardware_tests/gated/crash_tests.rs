@@ -525,7 +525,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
 }
 
 /// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
-/// `other`.
+/// `other`. A hit with no bytes, which the judged-error form is, stays as it is.
 pub(super) struct Changing<C> {
     pub(super) call: C,
     pub(super) miss: Option<u64>,
@@ -541,8 +541,9 @@ impl<C: Call> Call for Changing<C> {
         } else if let Replied::Hit { bytes, .. } = &mut reply.replied
             && read.is_some()
             && read == self.other
+            && let Some(first) = bytes.first_mut()
         {
-            bytes[0] ^= 0xff;
+            *first ^= 0xff;
         }
         Ok(reply)
     }

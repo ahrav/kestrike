@@ -6,11 +6,14 @@
 //!
 //! Invariants:
 //!
-//! - FORM-STATED: a cycle behind `late` is judged only where a `settle` stated its form and the owner's record
-//!   that `check` reads answers the ask that `settle` took.
-//! - REACHED: a cycle of the form `settled` is a result only where its owner counted a late write or a late read
+//! - FORM-STATED: a judgment of a cycle behind `late` reads the owner's record only where a `settle` stated the
+//!   cycle's form and that record answers the ask that `settle` took. A hit with other bytes needs no record
+//!   and fails the cycle without one.
+//! - REACHED: a cycle of the form `settled` passes only where its owner counted a late write or a late read
 //!   and its serving window stayed open; one of the form `killed` only where the owner's record counts a payload
-//!   write or a metadata command outstanding. That record is the one `settle` took at its ask: the kill is a
+//!   write or a metadata command outstanding. A cycle that fails prints its `RESULT` also where its form's
+//!   precondition is unmet, so a failing `RESULT` does not show that the cycle reached its event. The record is
+//!   the one `settle` took at its ask: the kill is a
 //!   later command, and no record shows that the counted write was still outstanding at the signal.
 
 use std::path::Path;
@@ -25,7 +28,8 @@ use super::super::instants::{Record, recorded};
 pub(crate) const SETTLE: &str = "SETTLE";
 
 /// The form of one cycle of the exercise, which `settle` is given. In `Settled` the late terminals are counted
-/// inside the tenure and the kill lands behind them; in `Killed` the kill lands inside the delay.
+/// inside the tenure and the kill lands behind them; in `Killed` the exercise sends the kill inside the delay,
+/// behind the one ask of `settle`, and no record of the cycle shows where the signal landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Form {
