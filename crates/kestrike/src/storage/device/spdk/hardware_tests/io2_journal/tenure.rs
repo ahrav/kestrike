@@ -2,11 +2,15 @@
 //!
 //! - PUBLISH-BEFORE-SUFFIX: [`Tenure::log`] runs one capture pass over the tenure's membership, writes and reads back its checkpoint units and publishes it to the store ahead of the suffix's opening, so the suffix opens over a record that names a checkpoint. A log that reads not open ends the opening with a cut.
 //! - NO-WARM-SUCCESSOR: the open retires the owner file and its authorization ahead of the attach, and the tenure writes neither, so no later open of the device by the cell is warm. That open takes the cell's cold arm over the roots this tenure wrote, which record its plan's prefix: where that prefix is another than the cell's, the cold arm is refused `FormatMismatch` until the device is zeroed.
+//! - HELD-DIRECTORY: under the owner lock of its state directory the open admits that directory in the held form ([`admitted`]), so its overlap check and its retirement of the owner file act in the directory the lock holds, whatever takes that directory's name behind the admission, and the tenure keeps that form for every later read or write of its state ([`Tenure::dir`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::super::cell::binding::{begin_replay, format, seal, window_open};
+use super::super::cell::binding::{
+    OwnerLock, begin_replay, format, held_state, seal, state_held, window_open,
+};
+use super::super::cell::device::held_dir;
 use super::super::cell::owner::{
     CellRig, Cut, EVENTS, Overlap, Refused, idle, overlap, revoke, variant,
 };
@@ -54,6 +58,7 @@ pub(crate) struct Tenure<'s, 'a, D: Disk> {
     pub(super) volume: RigVolume<'s, 'a, D>,
     layout: Layout,
     record: Option<ShardRecord>,
+    dir: PathBuf,
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
@@ -61,6 +66,22 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     pub(crate) fn record(&self) -> Option<&ShardRecord> {
         self.record.as_ref()
     }
+
+    /// The tenure's state directory in the form its open admitted: under an owner lock the held form, which leads to the directory that lock holds while the lock lives, and else the name the open was given. A read or a write of the tenure's state goes by this path.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// The directory an open acts in for the state directory `dir`. Under `lock`, the owner lock of that directory, it is the held form as the io2 case's stand admits it: `dir` passes the cell's admission for the lock, its name must still lead to the directory the lock holds, and the path returned leads through the lock's own descriptor, closed by `.` so that the directory itself is the path's last component. Where the cell's `held_state` is the lock's state path, as in the binding file's start form, the directory admitted is that path. With no lock it is `dir` by its name, for a rig whose state directory no other process reaches.
+fn admitted(lock: Option<&OwnerLock>, dir: &Path) -> Result<PathBuf, Cut> {
+    let Some(lock) = lock else {
+        return Ok(dir.to_owned());
+    };
+    let named = held_dir(lock, dir)?;
+    state_held(Some(lock), &named).map_err(Cut::new)?;
+    let held = held_state(lock);
+    Ok(if held == named { named } else { held.join(".") })
 }
 
 fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
@@ -207,11 +228,14 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 
 /// Opens a tenure of `plan` cold over `rig`'s volume, with `storage` a storage of `plan` and no log open, and returns the session the open drew beside the tenure or what refused it; the session is `None` where the open was refused ahead of the draw. The steps are those the cell's open takes with no owner file standing, in their order: the state directory `dir` is checked against the device's directory, the capacity against the shape and the metadata units of `storage` against the plan's layout, `admit` is read once ahead of the session's draw, the owner file of `dir` and its authorization are retired, and the volume is attached, formatted and brought live. A standing owner file is retired unread.
 ///
+/// A caller that holds the owner lock of `dir` hands it as `lock`. The open then admits `dir` in the held form ahead of the overlap check, and that check and the owner file's retirement act in the directory the lock holds: a directory that takes `dir`'s name behind the admission keeps its owner file. With no lock every step goes by `dir`'s name.
+///
 /// # Errors
 ///
-/// The cut of `admit`, or the refusal's code with its reason and the failed step of the refused volume's shut.
+/// The cell's refusal of a `dir` that `lock` does not hold, the cut of `admit`, or the refusal's code with its reason and the failed step of the refused volume's shut.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
+    lock: Option<&OwnerLock>,
     dir: &Path,
     plan: &Planned,
     storage: &'s Storage<TestPlatform>,
@@ -222,8 +246,9 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !dir.is_absolute() {
             return Err(Cut::new("state-directory"));
         }
+        let dir = admitted(lock, dir)?;
         let device = rig.device_dir().map_err(Cut::from)?.to_owned();
-        if overlap(dir, &device) != Overlap::Apart {
+        if overlap(&dir, &device) != Overlap::Apart {
             return Err(Cut::new("state-directory"));
         }
         let cap = rig.cap();
@@ -238,13 +263,14 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let authority = rig.authority().map_err(Cut::from)?;
         session = Some(authority.session().get());
         revoke(&device, rig.serial())
-            .and_then(|()| state::retire(dir, state::OWNER))
+            .and_then(|()| state::retire(&dir, state::OWNER))
             .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
         let volume = cold(rig, storage, authority).map_err(Cut::from)?;
         Ok(Tenure {
             volume,
             layout: plan.layout,
             record: None,
+            dir,
         })
     })();
     (session, opened)
@@ -293,7 +319,7 @@ struct Store {
 }
 
 impl Store {
-    /// A store seeded with the shard record of `session`, which names no checkpoint, and the set of `layout`'s slots with none named.
+    /// A store seeded with the shard record of `session`, which names the session's active volume, no spare and no checkpoint, and the set of `layout`'s slots with none named.
     fn seeded(session: &Session, layout: Layout) -> Result<Self, Cut> {
         let own = session.target();
         let seed = ShardRecord {
@@ -301,6 +327,8 @@ impl Store {
             generation: own.generation,
             owner: own.owner,
             attempts: own.attempts,
+            active: session.active(),
+            spare: None,
             ..record()
         };
         let client = Client::open(Shared::new(), MemLog::default());
@@ -455,9 +483,10 @@ impl<T> Ended<T> {
     }
 }
 
-/// Runs `run` over one tenure of `plan` in the state directory `dir`: the storage, the cold open, the log's opening under the plan's bounds, `run` over the tenure with its log open, and the shut. `run` is not called where the tenure did not open or its log reads not open. Behind a `run` that returned `Ok`, a volume that is lost or whose metadata is no longer open ends the frame with a cut: a block write that failed past its retries ends the metadata behind the acknowledgments of its fills. A tenure that opened is shut at every return of its log's opening and of `run`; an unwind out of `admit`, of the log's opening or of `run` skips the shut, and the volume drops with no close and no stop of its driver through the rig.
+/// Runs `run` over one tenure of `plan` in the state directory `dir`, which the open admits under `lock` as [`open`] states: the storage, the cold open, the log's opening under the plan's bounds, `run` over the tenure with its log open, and the shut. `run` is not called where the tenure did not open or its log reads not open. Behind a `run` that returned `Ok`, a volume that is lost or whose metadata is no longer open ends the frame with a cut: a block write that failed past its retries ends the metadata behind the acknowledgments of its fills. A tenure that opened is shut at every return of its log's opening and of `run`; an unwind out of `admit`, of the log's opening or of `run` skips the shut, and the volume drops with no close and no stop of its driver through the rig.
 pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
     rig: &mut R,
+    lock: Option<&OwnerLock>,
     dir: &Path,
     plan: &Planned,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
@@ -472,7 +501,7 @@ pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
         Ok(storage) => storage,
         Err(why) => return unopened(None, Cut::new(format!("shape {why}"))),
     };
-    let (session, opened) = open(rig, dir, plan, &storage, admit);
+    let (session, opened) = open(rig, lock, dir, plan, &storage, admit);
     let mut tenure = match opened {
         Ok(tenure) => tenure,
         Err(cut) => return unopened(session, cut),

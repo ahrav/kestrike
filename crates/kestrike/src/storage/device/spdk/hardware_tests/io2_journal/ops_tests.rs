@@ -108,10 +108,17 @@ fn over(
     let dir = Dir::new();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let ended = tenured(&mut rig, dir.path(), plan, &mut || Ok(()), |rig, tenure| {
-        run(rig, tenure);
-        Ok(())
-    });
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            run(rig, tenure);
+            Ok(())
+        },
+    );
     assert_eq!((ended.exit(), ended.cut), (0, None));
 }
 
@@ -161,7 +168,7 @@ fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
     let mut rig = Sim::new(&arena, shape.bytes);
     let kept = watched(&mut rig);
     let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, dir.path(), &plan, &storage, &mut || Ok(()));
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
     let mut tenure = tenure.unwrap();
     let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     let own: Vec<_> = (sequence.iter())
@@ -238,18 +245,25 @@ fn a_block_write_that_fails_past_its_retries_cuts_the_run_that_returned() {
     let (dir, plan) = (Dir::new(), &plan(RECORDS));
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let ended = tenured(&mut rig, dir.path(), plan, &mut || Ok(()), |rig, tenure| {
-        let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
-        let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
-        assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
-        storage.with_suffix(|log| log.seal_cut()).unwrap();
-        let fail = |write| control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
-        for _ in 0..64 {
-            ops.step(&mut Vec::new());
-            control.ready(Stage::Execute).into_iter().for_each(&fail);
-        }
-        Ok(ops.logged())
-    });
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
+            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+            storage.with_suffix(|log| log.seal_cut()).unwrap();
+            let fail = |write| control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
+            for _ in 0..64 {
+                ops.step(&mut Vec::new());
+                control.ready(Stage::Execute).into_iter().for_each(&fail);
+            }
+            Ok(ops.logged())
+        },
+    );
     let cut = Cut::new("volume lost false, metadata MetadataFailed");
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
 }
@@ -313,7 +327,7 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     let mut rig = Sim::new(&arena, shape.bytes);
     let media = Rc::clone(&rig.media);
     let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, dir.path(), &plan, &storage, &mut || Ok(()));
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
     let mut tenure = tenure.unwrap();
     tenure.log(&mut rig, plan.bounds, &mut || Ok(())).unwrap();
     let start = tenure.record().expect("the store's record").cut;

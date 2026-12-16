@@ -1,17 +1,23 @@
 //! The journal tenure's open, the opening of its log and its shut, over the cell's simulated rig.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use super::super::cell::binding::OwnerLock;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Cut, Shape, entry};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::layout::{Planned, blocks};
 use super::tenure::{Logged, logged, open, shut, tenured};
-use crate::storage::CaptureError;
+use crate::failover::records::{ShardRecord, VolumeId};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::store::Client;
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store_tests::record;
+use crate::storage::{CaptureError, ServingAuthority, Session};
 
 /// The fill records the cases' plan holds journal blocks for.
 pub(super) const RECORDS: u64 = 64;
@@ -71,15 +77,22 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// The cold open leaves no log open and seeds no store. Behind the first pass and its Publish the store's record names a checkpoint of the volume's session and one suffix of that session, reserved from the cut over the layout's journal blocks and certified nowhere past its start, the pass is ended in the storage, and the log reads open with no record and no block. The plan's journal blocks are twice the units of the cell's whole prefix, so the reservation fits the plan's layout and not the cell's. A second opening is refused.
+/// The cold open leaves no log open and seeds no store. Behind the first pass and its Publish the store's record names a checkpoint of the volume's session and one suffix of that session, reserved from the cut over the layout's journal blocks and certified nowhere past its start, the pass is ended in the storage, and the log reads open with no record and no block. The record names the session's active volume, which the case draws as another than the store fixture's, and no spare. The plan's journal blocks are twice the units of the cell's whole prefix, so the reservation fits the plan's layout and not the cell's. A second opening is refused.
 #[test]
 fn the_log_reads_open_behind_the_first_publish() {
     let dir = Dir::new();
     let plan = Planned::new(&shape(), 2 * shape().layout().unwrap().units).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let active = VolumeId::new("vol-0c").unwrap();
+    let elsewhere = ShardRecord { active, ..record() };
+    assert!(elsewhere.active != record().active && record().spare.is_some());
+    let mut client = Client::open(Shared::new(), MemLog::default()).unwrap();
+    let read = client.create_shard(elsewhere).unwrap();
+    let drawn = Session::activate(client.bump(&read).unwrap()).unwrap();
+    rig.drawn = Some(VecDeque::from([Ok(ServingAuthority::fixture_under(drawn))]));
     let storage = plan.storage().unwrap();
-    let (drawn, tenure) = open(&mut rig, dir.path(), &plan, &storage, &mut admitted);
+    let (drawn, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut admitted);
     let mut tenure = tenure.unwrap();
     let session = tenure.volume.session();
     assert_eq!(drawn, Some(session));
@@ -88,6 +101,8 @@ fn the_log_reads_open_behind_the_first_publish() {
     tenure.log(&mut rig, plan.bounds, &mut admitted).unwrap();
     assert_eq!(logged(&storage), Some(Logged::default()));
     let record = *tenure.record().expect("the opening seeded the store");
+    assert_eq!((record.active, record.spare), (active, None));
+    assert_eq!(tenure.volume.tenure().active(), active);
     let named = record
         .checkpoint
         .expect("the record names the first checkpoint");
@@ -119,10 +134,17 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
 
     let mut rig = Sim::new(&arena, closed_plan.shape.bytes);
     let mut calls = 0;
-    let ended = tenured(&mut rig, dir.path(), &closed_plan, &mut admitted, |_, _| {
-        calls += 1;
-        Ok(())
-    });
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        &closed_plan,
+        &mut admitted,
+        |_, _| {
+            calls += 1;
+            Ok(())
+        },
+    );
     assert_eq!(ended.exit(), 1);
     let unopened = Cut::new("suffix: the log reads not open");
     assert_eq!((ended.cut, ended.ran, calls), (Some(unopened), None, 0));
@@ -135,6 +157,7 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     let mut rig = Sim::new(&arena, open_plan.shape.bytes);
     let ended = tenured(
         &mut rig,
+        None,
         dir.path(),
         &open_plan,
         &mut admitted,
@@ -176,7 +199,7 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
         }
     }));
     let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, dir.path(), &plan, &storage, &mut admitted);
+    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut admitted);
     assert_eq!(
         standing.get(),
         Some((false, false)),
@@ -185,6 +208,65 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     assert_eq!(state::read(dir.path(), state::OWNER).unwrap(), None);
     assert_eq!(state::read(&device, &authorization).unwrap(), None);
     shut(&mut rig, tenure.unwrap().volume).unwrap();
+}
+
+/// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, and the tenure's directory leads to the held one. A directory the lock does not hold is refused by the cell's words with no session drawn. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
+#[test]
+fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_file() {
+    use std::os::unix::fs::MetadataExt;
+    if include_str!("../cell/binding.rs") == include_str!("../cell/binding_start.rs") {
+        return;
+    }
+    let (dir, other) = (Dir::new(), Dir::new());
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let storage = plan.storage().unwrap();
+    state::publish(dir.path(), state::OWNER, b"the held cell's owner line\n").unwrap();
+    state::publish(other.path(), state::OWNER, b"another cell's owner line\n").unwrap();
+    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    let elsewhere = Cut::new("state-directory: the owner lock holds another");
+    let (session, opened) = open(
+        &mut rig,
+        Some(&lock),
+        other.path(),
+        &plan,
+        &storage,
+        &mut admitted,
+    );
+    assert_eq!((session, opened.err()), (None, Some(elsewhere)));
+
+    let moved = PathBuf::from(format!("{}.moved", dir.path().display()));
+    let mut swap = || {
+        std::fs::rename(dir.path(), &moved).unwrap();
+        std::fs::rename(other.path(), dir.path()).unwrap();
+        Ok(())
+    };
+    let (_, tenure) = open(
+        &mut rig,
+        Some(&lock),
+        dir.path(),
+        &plan,
+        &storage,
+        &mut swap,
+    );
+    let tenure = tenure.unwrap();
+    assert!(moved.exists(), "premise: the swap ran");
+    let kept = std::fs::read(dir.path().join(state::OWNER)).map_err(|error| error.kind());
+    assert_eq!(
+        kept.as_deref(),
+        Ok(&b"another cell's owner line\n"[..]),
+        "the directory at the path"
+    );
+    assert_eq!(state::read(&moved, state::OWNER).unwrap(), None, "the held");
+    let identity = |path: &Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    assert_eq!(identity(tenure.dir()), identity(&moved));
+    shut(&mut rig, tenure.volume).unwrap();
+    std::fs::rename(dir.path(), other.path()).unwrap();
+    std::fs::rename(&moved, dir.path()).unwrap();
 }
 
 /// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached. An open refused behind its draw hands back the session it drew.
@@ -197,7 +279,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     let sessions = rig.sessions();
     let storage = plan.storage().unwrap();
     let refused = |rig: &mut Sim<'_>, dir: &Path, gate: &mut dyn FnMut() -> Result<(), Cut>| {
-        let (session, opened) = open(rig, dir, &plan, &storage, gate);
+        let (session, opened) = open(rig, None, dir, &plan, &storage, gate);
         (session, opened.err().map(|cut| cut.what))
     };
     let relative = Path::new("io2-journal-state-of-a-relative-path");
@@ -216,7 +298,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
 
     rig.cap = None;
     let wider = Planned::new(&plan.shape, 40).unwrap();
-    let (session, opened) = open(&mut rig, dir.path(), &wider, &storage, &mut admitted);
+    let (session, opened) = open(&mut rig, None, dir.path(), &wider, &storage, &mut admitted);
     let units = format!("shape metadata units {}", { plan.layout.units });
     assert_eq!((session, opened.err().map(|cut| cut.what)), undrawn(&units));
     let mut gate = || Err(Cut::new("limit"));
@@ -258,7 +340,7 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
             }
         };
         let storage = plan.storage().unwrap();
-        let (_, tenure) = open(&mut rig, dir.path(), &plan, &storage, &mut gate);
+        let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut gate);
         let mut tenure = tenure.unwrap();
         let cut = tenure.log(&mut rig, plan.bounds, &mut gate);
         assert_eq!(cut, Err(Cut::new("limit")));
@@ -274,21 +356,21 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
 
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let mut gate = || Err(Cut::new("limit"));
-    let ended = tenured(&mut rig, dir.path(), &plan, &mut gate, |_, _| Ok(()));
+    let ended = tenured(&mut rig, None, dir.path(), &plan, &mut gate, |_, _| Ok(()));
     assert_eq!((ended.exit(), ended.cut), (1, Some(Cut::new("limit"))));
     assert_eq!((ended.ran, ended.session, rig.stops), (None, None, 0));
 
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let absent = dir.path().join("absent");
     let storage = plan.storage().unwrap();
-    let (drawn, _) = open(&mut rig, &absent, &plan, &storage, &mut admitted);
+    let (drawn, _) = open(&mut rig, None, &absent, &plan, &storage, &mut admitted);
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let ended = tenured(&mut rig, &absent, &plan, &mut admitted, |_, _| Ok(()));
+    let ended = tenured(&mut rig, None, &absent, &plan, &mut admitted, |_, _| Ok(()));
     assert!(drawn.is_some() && ended.session == drawn);
     assert_eq!((ended.exit(), ended.ran), (1, None));
 
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let ended = tenured(&mut rig, dir.path(), &plan, &mut admitted, |_, _| {
+    let ended = tenured(&mut rig, None, dir.path(), &plan, &mut admitted, |_, _| {
         Err::<(), _>(Cut::new("load: fill of key 3 refused"))
     });
     let load = Cut::new("load: fill of key 3 refused");
@@ -297,7 +379,9 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
 
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     rig.stop_refuses = true;
-    let ended = tenured(&mut rig, dir.path(), &plan, &mut admitted, |_, _| Ok(7));
+    let ended = tenured(&mut rig, None, dir.path(), &plan, &mut admitted, |_, _| {
+        Ok(7)
+    });
     assert_eq!((ended.exit(), ended.ran), (1, Some(7)));
     assert_eq!(ended.cut, Some(Cut::new("stop-driver")));
 }
