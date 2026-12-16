@@ -1389,15 +1389,28 @@ fn trimmed<'t>(text: &'t [u8], ends: &[u8]) -> &'t [u8] {
     &text[start..end]
 }
 
+fn starts_of(lines: &[&[u8]]) -> Vec<usize> {
+    (0..lines.len())
+        .filter(|at| lines[*at] == b"[[package]]")
+        .collect()
+}
+
+fn entries_of(lock: &[u8]) -> usize {
+    starts_of(&lines_of(lock)).len()
+}
+
+fn displayed(line: &[u8]) -> String {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.escape_ascii().to_string()
+}
+
 /// `closure_of` derives the lock file's closure of the tools package by a reading of its own:
 /// each entry runs from a line `[[package]]` to the line ahead of the next blank line, the
 /// `version` line is the one ahead of the first entry, and the closure holds each entry the
 /// tools package's entry reaches through its quoted dependency lines.
 fn closure_of(lock: &[u8]) -> (Vec<u8>, Vec<(String, String)>) {
     let lines = lines_of(lock);
-    let starts: Vec<usize> = (0..lines.len())
-        .filter(|at| lines[*at] == b"[[package]]")
-        .collect();
+    let starts = starts_of(&lines);
     let blocks: Vec<&[&[u8]]> = starts
         .iter()
         .map(|start| {
@@ -1432,8 +1445,7 @@ fn closure_of(lock: &[u8]) -> (Vec<u8>, Vec<(String, String)>) {
             })
             .map(|(at, ..)| *at)
             .collect();
-        let shown = String::from_utf8_lossy(string);
-        assert_eq!(matches.len(), 1, "{shown}: one entry");
+        assert_eq!(matches.len(), 1, "{}: one entry", string.escape_ascii());
         matches[0]
     };
     let mut reached = BTreeSet::from([named(b"kestrike-tools")]);
@@ -1494,10 +1506,7 @@ fn pin_lines(workflow: &[u8]) -> Vec<&[u8]> {
 /// holds a character outside `!` to `~`.
 fn pin_line_of(workflow: &[u8]) -> Option<Vec<u8>> {
     let lines = pin_lines(workflow);
-    let shown: Vec<_> = lines
-        .iter()
-        .map(|line| String::from_utf8_lossy(line))
-        .collect();
+    let shown: Vec<_> = lines.iter().map(|line| displayed(line)).collect();
     assert_eq!(lines.len(), 1, "one line with a pin: {shown:?}");
     pin(lines[0])?
         .iter()
@@ -2863,11 +2872,11 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
     }
     let workflow = bytes_of("../../.github/workflows/agent-checks.yml");
     let line = pin_line_of(&workflow).expect("the checkout's pin holds `!` to `~` alone");
-    let line = String::from_utf8_lossy(&line);
+    let line = displayed(&line);
     hashed("../../.github/workflows/agent-checks.yml", &workflow);
     assert!(
         read("../../scripts/tool.sh").contains("STABLE: "),
-        "the launcher reads its pin from the workflow's line {line:?}"
+        "the launcher reads its pin from the workflow's line \"{line}\""
     );
     let lock = bytes_of("../../Cargo.lock");
     hashed("../../Cargo.lock", &lock);
@@ -3298,6 +3307,26 @@ fn the_case_s_reading_and_the_reader_hash_a_byte_outside_utf_8_behind_the_pin_as
     let trailed = [head.as_bytes(), b"\"1.99.0\" # \xff", tail.as_bytes()].concat();
     let line = hexdigest(b"  STABLE: \"1.99.0\" # \xff\n");
     assert_eq!(hashed(workflow, &trailed), line);
+}
+
+#[test]
+fn the_inventory_counts_whole_entry_lines_and_shows_each_byte_of_a_pin_line() {
+    let beside = "[[package]]\nname = \"beside\"\nversion = \"0.1.0\"\n\n";
+    let reached = PLANTED_LOCK.replacen(beside, "", 1);
+    assert_ne!(reached, PLANTED_LOCK);
+    let marked = [b"# \xff [[package]]\n".as_slice(), reached.as_bytes()].concat();
+    let (_, packages) = closure_of(&marked);
+    assert_eq!(
+        entries_of(&marked),
+        packages.len(),
+        "a comment line that ends in `[[package]]` starts no entry, so the tools package reaches \
+         each entry counted"
+    );
+    assert_eq!(
+        displayed(b"  STABLE: \"1.99.0\" # \xff \t\n"),
+        r#"  STABLE: \"1.99.0\" # \xff \t"#,
+        "the display keeps each byte of the line and leaves out its line feed"
+    );
 }
 
 #[test]
@@ -3773,9 +3802,10 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         [".github/workflows/agent-checks.yml", "Cargo.lock"],
         "the digests hold the workflow as its pin line and the lock file as its closure"
     );
+    let bytes_at =
+        |path: &str| fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
     for path in CONTRACT {
-        let bytes = fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
-        rows.push((path.to_owned(), hexdigest(&bytes)));
+        rows.push((path.to_owned(), hexdigest(&bytes_at(path))));
     }
     rows.sort_unstable();
     assert!(
@@ -3805,13 +3835,8 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         );
     }
     let workflow = ".github/workflows/agent-checks.yml";
-    let text = fs::read(top().join(workflow)).unwrap_or_else(|error| panic!("{workflow}: {error}"));
-    let pins = pin_lines(&text).len();
-    assert_eq!(
-        pins, 1,
-        "{workflow} holds one STABLE line with a pin, which the launcher reads"
-    );
-    let launcher = fs::read_to_string(top().join("scripts/tool.sh"))
+    let text = bytes_at(workflow);
+    let launcher = String::from_utf8(bytes_at("scripts/tool.sh"))
         .unwrap_or_else(|error| panic!("scripts/tool.sh: {error}"));
     let named: BTreeSet<&str> = launcher
         .split(".github/workflows/")
@@ -3846,21 +3871,16 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
     println!(
         "projection {}  {workflow}: the line \"{}\"",
         hexdigest(&line),
-        line.strip_suffix(b"\n").unwrap_or(&line).escape_ascii()
+        displayed(&line)
     );
-    let lock =
-        fs::read(top().join("Cargo.lock")).unwrap_or_else(|error| panic!("Cargo.lock: {error}"));
+    let lock = bytes_at("Cargo.lock");
     let (closure, packages) = closure_of(&lock);
     assert_eq!(
         hexdigest(&closure),
         *row("Cargo.lock"),
         "Cargo.lock: this read's closure is the one the inventory hashed"
     );
-    let headers = lines_of(&lock);
-    let entries = headers
-        .iter()
-        .filter(|line| **line == b"[[package]]")
-        .count();
+    let entries = entries_of(&lock);
     assert!(
         packages.len() < entries,
         "the closure leaves out each entry the tools package does not reach"
