@@ -673,8 +673,9 @@ fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
 
 const STORAGE_UNIT_TESTS: [&str; 5] = ["ordinary", "kestrike", "required", "storage_unit", "tests"];
 
-/// A test of `storage` that `storage_unit` builds.
-const MOVED: &str = "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication";
+/// A name in a module of `storage` that `storage_unit` builds. No source defines a test of this
+/// name, so no record cites it and the cases that use it pass whichever tests the records cite.
+const MOVED: &str = "storage::hit_tests::a_case_no_record_cites";
 
 /// A scratch top is no Git checkout, so the check of one holds the measure tick rule's fault beside
 /// the problems of the other rules.
