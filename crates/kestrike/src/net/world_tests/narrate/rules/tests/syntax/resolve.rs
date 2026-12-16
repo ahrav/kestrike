@@ -113,12 +113,34 @@ impl Corpus {
             dead = next;
         };
         module_errors.extend(cycle_errors);
+        // A lossy path conversion can merge two files under one key.
+        let mut keys = BTreeSet::new();
+        for (path, _) in input {
+            if path.contains(char::REPLACEMENT_CHARACTER) {
+                module_errors.push(format!("{path}: source path is not valid UTF-8"));
+            }
+            if !keys.insert(path.as_str()) {
+                module_errors.push(format!("{path}: two sources share the path"));
+            }
+        }
         module_errors.sort_unstable();
         module_errors.dedup();
         // A file that every route reaches through a known-false `mod`
         // declaration is outside the build, so it holds no rule evidence.
         files.retain(|file| !inactive.contains(&file.path));
         modules.retain(|path, _| !inactive.contains(path));
+        // The catalog check needs the target text to detect rules that a
+        // live file's literal `include!` introduces.
+        for file in &files {
+            for path in &file.includes {
+                if !modules.contains_key(path) {
+                    module_errors.push(format!(
+                        "{}: include path {path} has no scanned source",
+                        file.path
+                    ));
+                }
+            }
+        }
         let mut placed: BTreeMap<String, BTreeSet<(String, bool)>> = BTreeMap::new();
         for file in &files {
             let Some(group) = modules.get(&file.path) else {

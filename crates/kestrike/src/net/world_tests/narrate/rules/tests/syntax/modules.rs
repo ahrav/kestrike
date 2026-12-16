@@ -26,6 +26,9 @@ pub(super) struct Declaration {
     pub(super) external: Part,
     pub(super) is_inline: bool,
     pub(super) active: bool,
+    /// Whether the item, an enclosing inline module or the file stands
+    /// under a `cfg` list that holds the word `test`.
+    pub(super) test_gated: bool,
     /// The segments this declaration adds to its file's module label: the
     /// identity of each enclosing inline module, then the declared name, or
     /// the module's identity for an inline declaration.
@@ -218,10 +221,13 @@ pub(super) fn map<'a>(
                     .iter()
                     .filter_map(|path| files.get_key_value(path.to_str()?));
                 let Some((&target, _)) = targets.next() else {
+                    // A test-gated declaration's path can name a file the
+                    // corpus filter omits.
                     if declaration.external.path.is_some()
-                        && !paths
-                            .iter()
-                            .any(|path| path.to_str().is_some_and(|path| omitted.contains(path)))
+                        && !(declaration.test_gated
+                            && paths.iter().any(|path| {
+                                path.to_str().is_some_and(|path| omitted.contains(path))
+                            }))
                     {
                         errors.push(format!(
                             "{source}:{site}: module path {} has no scanned source",

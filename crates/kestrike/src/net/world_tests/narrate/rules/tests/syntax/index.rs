@@ -170,6 +170,22 @@ fn conditional(attrs: &[Attribute]) -> bool {
     Attributes::read(attrs).is_ok_and(|attrs| attrs.conditional)
 }
 
+/// `names_test` treats any `test` word in a `cfg` or `cfg_attr` list as a
+/// match.
+fn names_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        (config::key(attr.path(), "cfg") || config::key(attr.path(), "cfg_attr"))
+            && attr
+                .meta
+                .require_list()
+                .is_ok_and(|list| {
+                    let mut words = BTreeSet::new();
+                    collect_words(&list.tokens, &mut words);
+                    words.contains("test")
+                })
+    })
+}
+
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     match ty {
         syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
@@ -299,6 +315,7 @@ struct Index {
     /// that `inline_name` joins.
     inline: Vec<(modules::Part, String)>,
     history_ending: bool,
+    test_gated: bool,
     /// Whether the `use` item being read stands under an undecided `cfg`.
     conditional_import: bool,
     /// The macro names the file defines or imports.
@@ -347,6 +364,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         attribute_owners: BTreeMap::new(),
         inline: Vec::new(),
         history_ending: false,
+        test_gated: false,
         conditional_import: false,
         shadowed: BTreeSet::new(),
         values: BTreeSet::new(),
@@ -784,7 +802,7 @@ impl Index {
     /// external declaration's label ends in its name, the file's module.
     fn declaration(
         &self,
-        ident: &Ident,
+        item: &syn::ItemMod,
         external: modules::Part,
         identity: &str,
         is_inline: bool,
@@ -794,11 +812,12 @@ impl Index {
         let label = format!("{}{last}/", self.inline_name());
         modules::Declaration {
             inline: self.inline.iter().map(|(part, _)| part.clone()).collect(),
-            place: ident.span().into(),
+            place: item.ident.span().into(),
             external,
             label,
             is_inline,
             active,
+            test_gated: self.test_gated || names_test(&item.attrs),
         }
     }
 
@@ -1182,7 +1201,7 @@ impl Index {
         let identity = self.module_identity(&item.ident);
         match &item.content {
             None => {
-                let declaration = self.declaration(&item.ident, part, &identity, false, false);
+                let declaration = self.declaration(item, part, &identity, false, false);
                 self.file.modules.push(declaration);
             }
             Some((_, items)) => {
@@ -1287,6 +1306,7 @@ impl Index {
 
 impl<'ast> Visit<'ast> for Index {
     fn visit_file(&mut self, file: &'ast syn::File) {
+        self.test_gated = names_test(&file.attrs);
         for attr in &file.attrs {
             self.visit_attribute(attr);
         }
@@ -1363,7 +1383,7 @@ impl<'ast> Visit<'ast> for Index {
         let identity = self.module_identity(&item.ident);
         if self.macro_names.is_empty() {
             let declaration = self.declaration(
-                &item.ident,
+                item,
                 part.clone(),
                 &identity,
                 item.content.is_some(),
@@ -1377,9 +1397,12 @@ impl<'ast> Visit<'ast> for Index {
             let enclosing_impl = self.impl_owner.take();
             let scopes = std::mem::take(&mut self.scopes);
             let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
+            let test_gated = self.test_gated;
+            self.test_gated |= names_test(&item.attrs);
             for item in items {
                 self.visit_owned_item(item);
             }
+            self.test_gated = test_gated;
             self.is_trait_impl = trait_impl;
             self.scopes = scopes;
             self.block = enclosing_block;

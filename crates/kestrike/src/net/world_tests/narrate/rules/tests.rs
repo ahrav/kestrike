@@ -1020,7 +1020,7 @@ fn nested_modules_use_their_path_directory_and_active_attributes() {
 
 #[test]
 fn intentionally_excluded_modules_do_not_supply_owners_or_rules() {
-    let explicit = r#"#[path = "fixture/tests.rs"] mod checks;"#;
+    let explicit = r#"#[cfg(test)] #[path = "fixture/tests.rs"] mod checks;"#;
     let excluded = r#"pub fn raise() { Failure::Violation(0, "excluded source"); }"#;
     let corpus = ast_fixture(
         &[("lib.rs", explicit), ("fixture/tests.rs", excluded)],
@@ -5403,5 +5403,92 @@ fn an_item_macro_keeps_the_words_its_nested_macros_repeat() {
     assert_refusal_includes(
         &ast_fixture(&[("fixture.rs", source), remote], false).scan(),
         "opaque emit can declare rule constant RULE_TEXT",
+    );
+}
+
+/// A literal `include!` of a live file reads text the scan holds only
+/// where its path names a scanned source, so another path fails the scan.
+#[test]
+fn an_include_of_an_unscanned_path_fails_the_scan() {
+    let shared = (
+        "tests/shared.rs",
+        "pub fn raise() { Failure::Violation(0, \"shared\"); }",
+    );
+    for (root, path) in [
+        ("include!(\"observe_rules.inc\");", "observe_rules.inc"),
+        ("include!(\"tests/shared.rs\");", "tests/shared.rs"),
+    ] {
+        let report = ast_fixture(&[("lib.rs", root), shared], true).scan();
+        assert!(
+            report.failures.iter().any(|failure| failure
+                .ends_with(&format!("lib.rs: include path {path} has no scanned source"))),
+            "{root}: {report:?}"
+        );
+    }
+    let dead = "#[cfg(any())] mod dead;";
+    let dead_file = ("dead.rs", "include!(\"observe_rules.inc\");");
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", dead), dead_file], true).scan(),
+        &[],
+    );
+    let child = ("child.rs", "pub fn raise() { Failure::Violation(0, \"child\"); }");
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", "include!(\"child.rs\");"), child], true).scan(),
+        &["child"],
+    );
+}
+
+/// A declaration's explicit path into a file the corpus filter omits
+/// fails the scan unless a `cfg` naming `test` gates the declaration, an
+/// enclosing module or the file.
+#[test]
+fn an_ungated_path_into_an_omitted_file_fails_the_scan() {
+    let omitted = (
+        "helper/tests.rs",
+        "pub fn raise() { Failure::Violation(0, \"omitted\"); }",
+    );
+    let report = ast_fixture(
+        &[("lib.rs", "#[path = \"helper/tests.rs\"] mod helper;"), omitted],
+        true,
+    )
+    .scan();
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("module path helper/tests.rs has no scanned source")),
+        "{report:?}"
+    );
+    for gated in [
+        "#[cfg(test)] #[path = \"helper/tests.rs\"] mod helper;",
+        "#[cfg(all(test, unix))] mod outer { #[path = \"../helper/tests.rs\"] mod helper; }",
+        "#![cfg(test)]\n#[path = \"helper/tests.rs\"] mod helper;",
+    ] {
+        let report = ast_fixture(&[("lib.rs", gated), omitted], true).scan();
+        assert!(report.failures.is_empty(), "{gated}: {report:?}");
+    }
+}
+
+/// Each scanned source stands under one path, and a path that a lossy
+/// conversion wrote fails the scan.
+#[test]
+fn a_shared_or_lossy_source_path_fails_the_scan() {
+    let raise = "pub fn raise() { Failure::Violation(0, \"one\"); }";
+    let report = ast_fixture(&[("lib.rs", raise), ("lib.rs", raise)], true).scan();
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("lib.rs: two sources share the path")),
+        "{report:?}"
+    );
+    let lossy = "a\u{FFFD}.rs";
+    let report = ast_fixture(&[("lib.rs", "mod other;"), (lossy, raise)], true).scan();
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("source path is not valid UTF-8")),
+        "{report:?}"
     );
 }
