@@ -66,13 +66,60 @@ pub const FRAMING: [&str; 10] = [
     r"\s*found non-string value: .*",
 ];
 
+/// libtest uses `MEDIAN` as the minimum field width of the right-aligned median.
+const MEDIAN: usize = 14;
+
+/// `numbers` pairs each benchmark number pattern with its match length in bytes, or with `None`
+/// when the leading group matches one or more digits with no upper bound. The last group is
+/// `1000.00` when rounding to two decimals carries out of it.
+fn numbers() -> Vec<(String, Option<usize>)> {
+    let mut numbers = vec![
+        (r"[0-9]\.[0-9]{2}".to_owned(), Some(4)),
+        (r"[1-9][0-9]\.[0-9]{2}".to_owned(), Some(5)),
+        (r"[1-9][0-9]{2}\.[0-9]{2}".to_owned(), Some(6)),
+        (r"1000\.00".to_owned(), Some(7)),
+    ];
+    for (last, length) in [(r"[0-9]{3}\.[0-9]{2}", 6), (r"1000\.00", 7)] {
+        for first in 1..=3 {
+            let lead = format!("[1-9][0-9]{{{}}}", first - 1);
+            numbers.push((format!("{lead},{last}"), Some(first + 1 + length)));
+            numbers.push((
+                format!("{lead},[0-9]{{3}},{last}"),
+                Some(first + 5 + length),
+            ));
+        }
+        numbers.push((format!("[1-9][0-9]*(,[0-9]{{3}}){{2}},{last}"), None));
+    }
+    numbers
+}
+
+/// `sampled` returns the pattern behind the word `bench`: a colon, one space, the median in a
+/// field of at least [`MEDIAN`] columns, the spread, and an optional positive integer throughput
+/// in MB/s.
+fn sampled() -> String {
+    let numbers = numbers();
+    let medians: Vec<String> = numbers
+        .iter()
+        .map(|(number, length)| {
+            let pad = length.map_or(0, |length| MEDIAN.saturating_sub(length));
+            format!("{}{number}", " ".repeat(pad))
+        })
+        .collect();
+    let spreads: Vec<&str> = numbers.iter().map(|(number, _)| number.as_str()).collect();
+    format!(
+        r": ({}) ns/iter \(\+/- ({})\)( = [1-9][0-9]* MB/s)?",
+        medians.join("|"),
+        spreads.join("|")
+    )
+}
+
 /// `ran` is the pattern of libtest's outcomes for executed tests and benchmarks. libtest colors the
 /// word `bench` alone, so the sequences of [`STYLED`] stand between that word and its colon.
 fn ran() -> String {
     [
         r"ok|FAILED( \(time limit exceeded\))?|bench",
         STYLED,
-        r": +[0-9][0-9,]*\.[0-9]{2} ns/iter \(\+/- [0-9][0-9,]*\.[0-9]{2}\)( = [0-9]+ MB/s)?",
+        &sampled(),
     ]
     .concat()
 }
@@ -81,7 +128,7 @@ fn ran() -> String {
 const IGNORED: &str = r"ignored(, (?u:.*))?";
 
 /// `TIMED` matches the time libtest writes behind an outcome under `--report-time`.
-const TIMED: &str = r"( <[0-9]+\.[0-9]{3}s>)?";
+const TIMED: &str = r"( <(0|[1-9][0-9]*)\.[0-9]{3}s>)?";
 
 /// `STYLED` matches the terminal color and reset sequences libtest writes around an outcome, the SI
 /// byte of a reset among them.

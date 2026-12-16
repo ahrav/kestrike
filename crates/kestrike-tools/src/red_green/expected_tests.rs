@@ -516,6 +516,74 @@ fn a_colored_benchmark_record_is_an_outcome() {
     }
 }
 
+/// `written` uses a minimum field width of 14 for the right-aligned median.
+#[test]
+fn a_benchmark_record_and_a_time_hold_the_numbers_libtest_writes() {
+    let written = [
+        "bench:           0.25 ns/iter (+/- 0.01)",
+        "bench:          10.00 ns/iter (+/- 1.00)",
+        "bench:         999.99 ns/iter (+/- 0.00)",
+        "bench:        1000.00 ns/iter (+/- 0.00)",
+        "bench:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s",
+        "bench:      1,1000.00 ns/iter (+/- 0.00)",
+        "bench:  12,345,678.90 ns/iter (+/- 1,234,567.89)",
+        "bench: 123,456,789.00 ns/iter (+/- 0.00)",
+        "bench: 1,234,567,890.12 ns/iter (+/- 0.00)",
+        "bench: 1234,567,890,123.45 ns/iter (+/- 0.00) = 3 MB/s",
+        "bench:       1,000.00 ns/iter (+/- 1,000,000.00)",
+        "bench:           0.00 ns/iter (+/- 0.00)",
+    ];
+    let other = [
+        "bench:        1,,2.00 ns/iter (+/- 1.00)",
+        "bench:        12,3.45 ns/iter (+/- 1.00)",
+        "bench:        0012.00 ns/iter (+/- 1.00)",
+        "bench:        1234.50 ns/iter (+/- 1.00)",
+        "bench:       0,234.50 ns/iter (+/- 1.00)",
+        "bench:      1,2345.00 ns/iter (+/- 1.00)",
+        "bench:      1,1000.50 ns/iter (+/- 1.00)",
+        "bench:          10.00 ns/iter (+/- 1,,2.00)",
+        "bench:          10.00 ns/iter (+/- 01.00)",
+        "bench:          10.00 ns/iter (+/- 1.00) = 0 MB/s",
+        "bench:          10.00 ns/iter (+/- 1.00) = 012 MB/s",
+        "bench: 10.00 ns/iter (+/- 1.00)",
+        "bench:           10.00 ns/iter (+/- 1.00)",
+        "bench:  1,234,567,890.12 ns/iter (+/- 0.00)",
+    ];
+    let read = |output: String| unframed(output.as_bytes(), &Text::from(TEST));
+    for record in written {
+        let whole = read(format!("test {TEST} ... {record}\n"));
+        assert_eq!(whole, Text::from("\0\n"), "{record:?}");
+        let appended = read(format!("test {TEST} ... {EXPECT}{record}\n"));
+        assert_eq!(
+            appended,
+            Text::from(format!("\0{EXPECT}\0\n")),
+            "{record:?}"
+        );
+    }
+    for record in other {
+        let whole = read(format!("test {TEST} ... {record}\n"));
+        assert_eq!(whole, Text::from(format!("\0{record}\n")), "{record:?}");
+        let behind = read(format!("test {TEST} ... bad metric {record}\n"));
+        assert_eq!(
+            behind,
+            Text::from(format!("\0bad metric {record}\n")),
+            "{record:?}"
+        );
+    }
+    for clock in ["FAILED <000.250s>", "ok <01.000s>", "ok <00.001s>"] {
+        let whole = read(format!("test {TEST} ... {clock}\n"));
+        assert_eq!(whole, Text::from(format!("\0{clock}\n")), "{clock:?}");
+        let behind = read(format!("test {TEST} ... bad clock {clock}\n"));
+        assert_eq!(
+            behind,
+            Text::from(format!("\0bad clock {clock}\n")),
+            "{clock:?}"
+        );
+    }
+    let alone = read("FAILED <000.250s>\nFAILED <10.250s>\n".to_owned());
+    assert_eq!(alone, Text::from("FAILED <000.250s>\n\0\n"));
+}
+
 /// libtest heads its list of the tests that ran past their time limit with
 /// `failures (time limit exceeded):`.
 #[test]
