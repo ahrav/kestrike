@@ -721,6 +721,48 @@ fn a_private_directory_on_tmpfs_is_refused() {
     );
 }
 
+/// If an ancestor becomes a symlink between the ancestor check and the
+/// root's open, `private_dir` returns `ELOOP`.
+#[test]
+fn a_link_at_an_ancestor_behind_the_ancestor_check_fails_a_private_directory_s_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    let (real, other) = (case.root.join("real"), case.root.join("other"));
+    let root = real.join("inner/root");
+    for private in [&root, &other.join("root")] {
+        fs::create_dir_all(private).expect("the directory is made");
+        let owner_only = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(private, owner_only).expect("its mode is set");
+    }
+    let (opened, reached) = scripted([], || super::private_dir(&root).map(drop));
+    let opened = opened.expect("the open returns");
+    assert!(opened.is_ok(), "premise: the root opens: {opened:?}");
+    let pair = [Step::Open, Step::Open];
+    let own = reached.windows(2).position(|steps| steps == pair);
+    let own = own.expect("the root's open follows the open that ends the creation") + 1;
+    let (inner, aside, mut step) = (real.join("inner"), real.join("aside"), 0);
+    let observe = move |_| {
+        if step == own {
+            fs::rename(&inner, &aside).expect("the ancestor moves aside");
+            symlink(&other, &inner).expect("the link takes its name");
+        }
+        step += 1;
+    };
+    let recorded = || {
+        let claim = super::private_dir(&root)?;
+        claim.dir().replace(&name("fuzz.json"), b"{}")?;
+        Ok::<_, Error>(())
+    };
+    let refused = observed(observe, recorded);
+    assert!(
+        matches!(&refused, Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)),
+        "{refused:?}"
+    );
+    let linked = case.root.join("other/root");
+    let written = fs::read_dir(&linked).expect("the link's target lists");
+    assert_eq!(written.count(), 0, "the link's target holds no entry");
+}
+
 #[test]
 fn a_list_with_a_second_link_is_refused_by_the_trim_and_the_append() {
     let case = Case::new();
@@ -845,4 +887,60 @@ fn a_list_s_lock_ends_with_its_handle_while_a_copy_of_its_descriptor_stays_open(
     super::append_host(&path, b"line\n").expect("the append behind the dropped handle");
     drop(copy);
     assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn an_output_measures_the_file_it_holds_and_gives_no_length_once_no_name_links_to_it() {
+    use std::io::Write;
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let output = held.create(&name("w0.stderr")).expect("the output file");
+    let (path, aside) = (case.root.join("w0.stderr"), case.root.join("aside"));
+    let mut writer = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("the output file opens");
+    writer.write_all(b"four").expect("the write");
+    assert_eq!(output.written().expect("the status query"), Some(4));
+    fs::rename(&path, &aside).expect("the output file moves aside");
+    fs::write(&path, b"another file").expect("another file at the name");
+    let copy = output.duplicate().expect("a second handle");
+    assert_eq!(copy.written().expect("the status query"), Some(4));
+    assert_eq!(output.reopened().expect("the held file reopens").len(), 4);
+    let failed = [(0, Outcome::Errno(libc::EIO))];
+    let (unread, reached) = scripted(failed, || output.written());
+    assert_eq!(reached, [Step::Stat]);
+    assert!(unread.expect("the run completes").is_err());
+    fs::remove_file(&aside).expect("the held file's last name goes");
+    assert_eq!(output.written().expect("the status query"), None);
+    assert_eq!(fs::read(&path).expect("the name reads"), b"another file");
+}
+
+#[test]
+fn an_append_that_waited_for_the_lock_refuses_a_list_whose_name_gives_another_file() {
+    let case = Case::new();
+    let (path, aside) = (case.root.join("suspects.jsonl"), case.root.join("aside"));
+    fs::write(&path, b"first\n").expect("the file");
+    let held = super::list_host(&path).expect("the list opens");
+    let (opened, opens) = std::sync::mpsc::channel();
+    let appended = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let mut sent = false;
+            let observe = move |step| {
+                if step == Step::Stat && !std::mem::replace(&mut sent, true) {
+                    opened.send(()).expect("the case waits for the open");
+                }
+            };
+            observed(observe, || super::append_host(&path, b"line\n"))
+        });
+        opens.recv().expect("the append opened the list");
+        fs::rename(&path, &aside).expect("the list moves aside");
+        fs::write(&path, b"other\n").expect("another file at the name");
+        drop(held);
+        waiting.join().expect("the append returns")
+    });
+    let refused = appended.expect_err("the append refuses the list that left its name");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&aside).expect("the moved list reads"), b"first\n");
+    assert_eq!(fs::read(&path).expect("the name reads"), b"other\n");
 }
