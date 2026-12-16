@@ -2954,6 +2954,7 @@ bash scripts/tool.sh native-install arm-part FILE
 bash scripts/tool.sh native-install cleared -- COMMAND [ARGUMENT ...]
 bash scripts/tool.sh native-install identity PATH
 bash scripts/tool.sh native-install prefix PREFIX
+bash scripts/tool.sh native-install scratch
 ```
 
 `crates/spdk-sys/native/install.sh build` starts `arm-part` and `prefix` ahead of its clone and stops
@@ -2965,7 +2966,8 @@ in decimal digits, or a register answer that is neither empty nor one pair as `0
 the build's recipe and its pins, and the tool holds the reads of the build host and the start of
 each program that runs under the fixed list of variables: `build` starts `configure`, `make` and its compiler probe
 through `cleared` and reads the directory it installs into through `identity`, and `record` starts
-`native/header-digest.sh` through `cleared`. The script and
+`native/header-digest.sh` through `cleared`. `build`, `record` and `measure` start `scratch` ahead of
+each `mktemp -d`, so `measure` needs the launcher as well. The script and
 `crates/spdk-sys/native/header-digest.sh` unset `CDPATH` ahead of their first `cd`, so the launcher, the patches and
 the bindings they read stand in their own checkout. `build` therefore needs `rustup` and the pinned
 stable toolchain before its first clone, and `record` before its header digest, as every caller of
@@ -3013,9 +3015,13 @@ directory it copies the install into. The rule:
   holds no entry, read through one open of the directory, and that the real user can search and write
   (`access` with `W_OK | X_OK`). The real
   user owns it, and its mode gives its group and others no write access, so no other account can add
-  an entry to it: the word refuses a directory of another owner with
+  an entry to it. The word reads these in that order and prints the first that fails: an entry, then
+  `native-install: PATH is no directory this user can search and write; the controlled build installs into it`,
+  then the owner, then the mode. A directory of another owner that gives this user no write access
+  is therefore refused for the access. One that this user can write, through its group or through
+  the bits for others, is refused with
   `native-install: PATH belongs to user <owner>, and user <user> runs the build; the controlled build installs into a directory its own user owns and alone writes`,
-  and a directory of mode 0775, 0777 or 1777 with
+  and the user's own directory of mode 0775, 0777 or 1777 with
   `native-install: PATH has mode <mode>, which lets its group or others write it; the controlled build installs into a directory its own user owns and alone writes`.
   A link to an empty directory and `empty/.` are admitted, and the word prints the directory's own path.
 - A PREFIX that names no entry ends in a plain name, neither empty nor `.` nor `..`, and its parent
@@ -3061,6 +3067,25 @@ name it made, as `identity ..`, and for PREFIX as configured, and compares each 
 numbers `prefix` printed or, for the last name `build` made, with the line the word prints for
 the working directory `build` entered. `record` starts it for PREFIX where `build` calls it.
 
+`scratch` takes no operand. It prints nothing at exit 0 for a directory in which a script may make
+its scratch directory, and exits 1 with one line for every other. It judges the directory
+`mktemp -d` uses: the value of `TMPDIR` in the tool's environment where it is set and not empty,
+and `/tmp` otherwise. The rule is the one `pre-push-checks` holds for the parent of its worktrees,
+`scratch_refusal` of `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs`, whose module
+text states it whole: the real user or root owns the directory and each directory in which its
+path looks a name up, from `/` down and through the links on the way, and none of them gives its
+group or others write access without the sticky bit. In such a directory no other account can
+rename or replace the directory `mktemp -d` makes, which the scripts open again by name. A
+root-owned `/tmp` of mode 1777 is admitted. A `TMPDIR` of mode 0775 is refused with
+`native-install: the scratch directory PATH is writable by its group or by other users and has no sticky bit; set TMPDIR to a directory that you own and only you can write`,
+a private directory below such a one with a line that names both, and a path that names no
+directory with `native-install: the scratch directory PATH names no directory: <cause>`. `build`
+starts the word ahead of the tree of its clone, so a refused `TMPDIR` stops it ahead of the clone;
+`record` and `measure` start it ahead of their own scratch directories, and `regenerate.sh` ahead
+of its work directory, which holds the two programs it compiles and runs.
+`native/header-digest.sh` keeps no file and so starts no word: one pipe carries each header's
+name and bytes to `sha256sum`.
+
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
 the spelling holds an empty component (a repeated or a trailing slash), `.` or `..`. The installed `rte_build_config.h` holds the
@@ -3078,17 +3103,37 @@ Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends w
 PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file.
 
 `make install` writes into a stage under the build's own scratch tree (`DESTDIR`), where no link of
-PREFIX leads. The script makes a relative `TMPDIR` absolute against its caller's working directory
+PREFIX leads. The script makes a relative `TMPDIR`, `PIP_CONFIG_FILE`, `RUSTUP_HOME` and
+`CARGO_HOME` absolute against its caller's working directory
 ahead of its first `cd`, so the tree, the stage and the scratch directories of `measure` and
-`record` stand where the caller named them. The path of the stage holds the word's first line, so
-`build` stops ahead of the clone at an answer with an empty component, `.` or `..`. `build` then
+`record` stand where the caller named them, `make install` reads the pip file the caller named,
+and each start of the launcher, from the crate and from the clone, finds one toolchain. It unsets
+`GLOBIGNORE` there as well: a value the caller's `BASH_ENV` file set would drop each matching name
+from the globs over the patches, the stage and the archives. The stage stands under `DESTDIR` at
+the prefix `configure` got: PREFIX as spelled where each of its components is a plain name, and
+the word's first line otherwise. `build` stops ahead of the clone at an answer with an empty
+component, `.` or `..`, which would name a place outside the stage. Ahead of the clone `build`
+also reads the first line of the compiler's version, which `build-inputs.txt` records, and stops
+with `install.sh: the compiler CC prints no version, which build-inputs.txt records` where the
+probe fails, and with a line of its own where that first line is empty. Behind `make install`,
+`build` refuses a stage that holds an entry, other than a link, whose mode gives its group or
+others write access, since the copy keeps each mode:
+`install.sh: the stage holds an entry whose mode lets its group or others write it, and the copy keeps each mode`.
+A default ACL of the scratch directory gives `make install` such entries under any umask. `build` then
 enters the printed path with `cd -P` and requires the device and inode
 of its working directory to be the numbers the word printed: for `directory` the directory itself,
-and for `parent` the parent, in which `build` makes PREFIX's last name with `mkdir`, which fails on
-a name that stands, and enters it as `./NAME`, so a last name of one dash is a name and not
+and for `parent` the parent, in which `build` makes PREFIX's last name with `mkdir -m 0755`, which
+fails on a name that stands and sets the mode in the creating call, and enters it as `./NAME`, so
+a last name of one dash is a name and not
 Bash's previous directory. `build` takes the made directory's numbers from the working directory
 it entered, and requires that this user owns that directory and that its parent is the judged
-one. From that working directory `build` requires that the directory
+one. In both branches it reads the mode of the directory it entered and stops with
+`install.sh: PATH has a mode that lets its group or others write it` at a group or other write
+bit. Under a parent whose default ACL gives a group write access, a plain `mkdir` makes a leaf
+that group can write whatever the umask; the mode of the creating call bounds the group class,
+which is the mask of the leaf's ACL, so a leaf of mode 0755 gives no named user or group of an
+ACL write access either. `build` makes `share` and `share/spdk-sys` the same way where the stage
+brought none. From that working directory `build` requires that the directory
 still holds no entry, read with `find`, whose failed listing of a directory without read access is
 a refusal, and that PREFIX as configured names it. It copies the entries of the stage into it
 (`cp -a --remove-destination`), so PREFIX keeps its own mode and owner and a staged name that
@@ -3112,9 +3157,17 @@ and the two files go to the directory the word judged or nowhere. `record`, the 
 the install by PREFIX as `pkg-config` names it. Where `build` calls it, `record` gets the numbers
 of the directory `build` installed into and the `build.txt` of the build's scratch tree: it
 requires that PREFIX names that directory ahead of its first read and again ahead of its write,
-and that the install's `build.txt` holds the bytes this build wrote, and stops with
+and at the same two places that the install's `build.txt` holds the bytes this build wrote, and
+stops with
 `install.sh: PREFIX no longer names the directory the build installed into` or
-`install.sh: FILE holds other bytes than this build wrote`. It writes the new record under a name
+`install.sh: FILE holds other bytes than this build wrote`. Between the two it reads the `Source`
+line and the lineage from the scratch tree's file, so the record holds what this build measured.
+Called alone, `record` reads both from the install's `build.txt`. In both cases it requires that
+the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
+stops with
+`install.sh: the install's pkg-config names the include root DIRECTORY, which is another directory than PREFIX/include`,
+so the header digest reads the headers of the install whose archives it measures. It writes the
+new record under a name
 `mktemp` makes in `src/generated/` and renames it over the record, so a second hard link of the
 record keeps the old bytes.
 
@@ -3124,7 +3177,14 @@ checkout's patches, it requires the `Patches` line of `build.txt` to be the dige
 and stops with `install.sh: DIRECTORY holds other patches than the build applied` where a patch
 changed in between. `measure` exits 1, with no lineage on its standard output, where the patch
 directory cannot be listed, a patch cannot be hashed, `build-inputs.txt` or the configure text
-cannot be read, or the sort of the compilers' names fails.
+cannot be read, or the sort of the compilers' names fails. It tells a name that is absent from a
+failed lookup by listing the directory that would hold it: `native/patches` reads as an empty
+patch set, and `build-inputs.txt` as `unrecorded`, only where the listing of the directory above
+holds no such name. A `patches` that is a file, a `share` the user cannot search and a
+`build-inputs.txt` that is a directory each end `measure` at exit 1. `measure` enters `LIBDIR`
+with `cd -P`, so a relative `LIBDIR`, as `build` gives it, is entered from the directory the
+process stands in; Bash's plain `cd` enters the path it forms from the text of `PWD`, which names
+another directory once the working directory was renamed.
 
 The word judges one reading of the file system, and `build` holds the directory of that reading
 by its device and inode from the copy on. Those comparisons hold against a link or a name that
@@ -3138,10 +3198,17 @@ of a fixed list, `KEPT` of `crates/kestrike-tools/src/tools/native_install/clear
 `PATH`, `HOME`, `TMPDIR`, `PIP_CONFIG_FILE`, `CC`, `CFLAGS` and `LDFLAGS`, each with the value the tool's own
 environment holds and absent where it holds none. COMMAND runs in the caller's working directory
 on the caller's three streams, with SIGPIPE at its default action, and its exit code is the
-word's. The start is `exec_last` of `crates/kestrike-tools/src/process.rs`: for a bare COMMAND it
-tries each candidate of the `PATH` COMMAND gets with `execve`. A COMMAND the start does not find
-exits 127, and one it finds and cannot execute 126, a file with no interpreter line among them,
-each with `native-install: COMMAND cannot be started: <error>`.
+word's. A stream the caller closed reaches COMMAND open on `/dev/null`: the runtime of the tool's
+process opens that file at each of the descriptors 0, 1 and 2 it finds closed at its start.
+COMMAND inherits the action of every signal the caller ignores other than SIGPIPE: the tool
+starts COMMAND ahead of the SIGXFSZ handler of its own writes, which `execve` would reset to the
+default action. The start is `exec_last` of `crates/kestrike-tools/src/process.rs`: for a bare COMMAND it
+tries each candidate of the `PATH` COMMAND gets with `execve`. The exit code follows the error of
+the start: 127 where it is `ENOENT`, which a missing COMMAND gives and also a script whose
+interpreter is missing, and 126 for every other error, as `EACCES` for a file without the execute
+bit or under a directory the user cannot search and `ENOEXEC` for a file with no interpreter
+line. Neither code alone tells whether the file exists. Each prints
+`native-install: COMMAND cannot be started: <error>`.
 `build` starts `configure`, `make` and the compiler probe of `build-inputs.txt` through the word,
 and `record` starts `native/header-digest.sh` through it. `build` exports `CC`, `CFLAGS` and
 `LDFLAGS` ahead of its first start, so the three reach those programs as the script's shell
@@ -3154,8 +3221,10 @@ and `CXX`, `CXXFLAGS`, `LD`, `TARGET_ARCHITECTURE` and `PKG_CONFIG_PATH`, which 
 does not record. A build that needs another compiler names it through `CC`. `PIP_CONFIG_FILE`
 is kept for one program: the `make install` of the pinned SPDK runs `pip install` for its Python
 package, whose build needs `hatchling`, and pip reads its index, a directory of wheels
-(`no-index` with `find-links`), a proxy and a certificate from the file that variable names,
-beside the user's own configuration under `HOME`. A host that reaches its wheels another way
+(`no-index` with `find-links`), a proxy and a certificate from the file that variable names.
+Where that file exists pip leaves the user's own file under `HOME` unread and loads the named
+file over the system's and the Python environment's; where the variable is unset or names no
+file, pip reads the user's file, as pip 21.3.1 does. A host that reaches its wheels another way
 than the public index names it in such a file; `PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_NO_INDEX`
 and the proxy variables of the caller do not reach `make`. The variable reaches no archive and no
 header, so `build-inputs.txt` holds no line for it. The launcher and the
@@ -3165,13 +3234,24 @@ own commands under the caller's environment whole. `build` sets its umask to 022
 starts the script, and the build script of `spdk-sys` starts the digest scripts and the `cc` of
 its shim and probe compiles under the same three, `KEPT` of `crates/spdk-sys/build.rs`. So
 `record`, `regenerate.sh` and a Cargo build read one digest of one install under any caller's
-`CPATH` or `BASH_ENV`, and the shim compiles against the headers that digest covers: GCC searches
-`CPATH` ahead of a `-I` that names a system directory, as `/usr/local/include`. `regenerate.sh`
+`CPATH` or `BASH_ENV`, and the shim compiles under the include path that digest was taken
+under: GCC searches
+`CPATH` ahead of a `-I` that names a system directory, as `/usr/local/include`. The digest covers
+the headers `native/bindings.h` includes. `native/registry.c` also includes the driver headers
+`bus_driver.h` and `bus_pci_driver.h`, which `bindings.h` does not reach and the digest does not
+cover. The digest script makes each relative entry of `PATH`, the empty one included, absolute
+against its caller's working directory ahead of its `cd`, so its `cc` is the one the build
+script's own starts find from that directory. `regenerate.sh`
 unsets `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`,
-`CCC_OVERRIDE_OPTIONS` and each `BINDGEN_EXTRA_CLANG_ARGS*` variable ahead of its `clang` and
-`bindgen` starts, holds each digest script's answer to its form (64 hexadecimal digits, 16 for
+`CCC_OVERRIDE_OPTIONS`, each `BINDGEN_EXTRA_CLANG_ARGS*` variable and `TARGET` ahead of its `clang` and
+`bindgen` starts: bindgen 0.73.2 reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET`
+names alone, and Bash holds no variable of a hyphenated name to unset. The script unsets
+`GLOBIGNORE`, makes a relative `TMPDIR` absolute against its caller's working directory, holds
+each digest script's answer to its form (64 hexadecimal digits, 16 for
 the output's name) before it names a directory by one or writes one into a record, and writes
-the record under a fresh name beside the install records' directory and renames it. The header
+the record under a fresh name beside the install records' directory and renames it. Its sweep
+reads every install record for each output and stops where one cannot be read, whichever record
+names the output. The header
 digest script keeps each header the compiler names under
 `includedir` as spelled or under its physical path, by the header's path below `includedir`, and
 stops with a message where the compiler names none or where its `sort` of the names fails. The install is the work of the pinned
@@ -3208,7 +3288,15 @@ under, and the case of the build script runs `build.rs` whole against the host's
 launcher once, in the environment each of those cases gives `bash` and with the test process's `PATH`,
 ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
-refusal.
+refusal. `measure` and `regenerate.sh` start the word `scratch`, so the cases that run either
+start the launcher too: a copy of the crate stands under a directory whose `scripts/tool.sh` is a
+link to the checkout's launcher. The unit cases of `scratch_tests.rs` hold the guard of the
+pre-push cases that store a signal in the record the scratch rule reads. The case of the default
+ACL sets one with `setfacl` and is skipped with a line where that gives a new directory no group
+write access, as on a file system without ACLs. The cases that expect an admitted `TMPDIR` stand
+under the build directory and the test process's own `TMPDIR`: they fail where a directory on
+either path gives its group or others write access without the sticky bit, as a checkout made
+under a umask of 002 does.
 
 ### Who the controlled build trusts
 
@@ -3220,11 +3308,15 @@ One trust model holds for `build`, `record`, `measure` and the words of the tool
   directory `build` installs into, or the parent of a PREFIX that names no entry, is the real
   user's own with no write access for its group or for others. That user also owns the checkout,
   where the launcher writes `target/tools` and `record` writes the install record under
-  `crates/spdk-sys/src/generated/installs/`, and the scratch directory `TMPDIR` names, where
-  `build` keeps its tree and its stage.
+  `crates/spdk-sys/src/generated/installs/`. The scratch directory `TMPDIR` names, where
+  `build` keeps its tree and its stage, is that user's or root's on its whole path, with no
+  directory another account can rename an entry in: the word `scratch` holds that.
 - Root acts once, and only for a PREFIX whose parent is a directory of root, as `/opt`: where
-  PREFIX names no entry, root makes the empty directory owned by that user with
-  `install -d -o <user> -m 0755 PREFIX`. Every other step is that user's, and the install stays
+  PREFIX names no entry, root makes the empty directory and gives it to that user with
+  `mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`.
+  `mkdir` fails on a name that stands, a directory or a link, and `chown -h` changes the owner
+  of the name itself, so root hands over no directory that held an entry. Every other step is
+  that user's, and the install stays
   that user's tree: root changes no owner under it, removes nothing and takes nothing back. A
   PREFIX under a directory the user owns needs no act of root, since `build` makes its last
   name.
@@ -3240,7 +3332,10 @@ One trust model holds for `build`, `record`, `measure` and the words of the tool
   operator's and stands outside `install.sh`, which reads no account and checks no owner. The
   lanes link whatever stands at the path their workflow reads, and the committed records hold
   no archive digest, so the operator's act is what keeps a job's account from rewriting an
-  archive. The same holds for an install made by hand from the SPDK tree, as
+  archive. The act covers the path as well as the tree: an account that can rename or replace a
+  name on the way to PREFIX, a directory above it or a link the workflow's path passes through,
+  puts another tree at the path its jobs open, whatever the modes below PREFIX. The same holds
+  for an install made by hand from the SPDK tree, as
   `crates/spdk-sys/src/lib.rs` gives the commands.
 
 PREFIX is a directory of its own, as `/opt/spdk-v25.05.1-x86-64-v2`. Where it holds an entry,

@@ -437,9 +437,12 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive
 /// digest that would catch a rewritten archive. The tools guide, the CI guide at its two sites and
 /// the script's header state one trust model for that build: one user who owns PREFIX, root's one
-/// command that makes the empty directory for that user, that user's processes inside the trust
-/// boundary, and the operator's act that makes an install read-only for an account that runs
-/// jobs. None of the three holds a command of root on a finished install.
+/// act that makes the empty directory and gives it to that user, that user's processes inside the
+/// trust boundary, and the operator's act that makes an install read-only for an account that
+/// runs jobs. Root's act is `mkdir -m 0755`, which fails on a name that stands, and then
+/// `chown -h` of that name: `install -d -o` sets the owner and the mode of a directory that stands
+/// and of the directory a link at the name leads to, so none of the three holds it. None holds a
+/// command of root on a finished install, and each `chown` they hold is the one of root's act.
 #[test]
 fn the_guides_and_the_install_script_state_one_trust_model_for_a_controlled_build() {
     let tools = read("docs/agents/tools.md");
@@ -453,7 +456,8 @@ fn the_guides_and_the_install_script_state_one_trust_model_for_a_controlled_buil
     for statement in [
         "The build runs as one user, into a PREFIX that user owns.",
         "Root acts once, and only for a PREFIX whose parent is a directory of root",
-        "`install -d -o <user> -m 0755 PREFIX`",
+        "`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`",
+        "`mkdir` fails on a name that stands, a directory or a link",
         "root changes no owner under it, removes nothing and takes nothing back",
         "Each process of the build's user is inside the trust boundary.",
         "is outside what the checks hold",
@@ -488,7 +492,9 @@ fn the_guides_and_the_install_script_state_one_trust_model_for_a_controlled_buil
     for (at, site) in sites.iter().enumerate() {
         for statement in [
             "into a PREFIX that user owns",
-            "`install -d -o <user> -m 0755 ",
+            "`mkdir -m 0755 -- ",
+            "` and then `chown -h -- <user> ",
+            "fails on a name that stands",
             "process of that user is inside the trust boundary",
             "by the operator's own means",
             "outside `install.sh`",
@@ -506,7 +512,8 @@ fn the_guides_and_the_install_script_state_one_trust_model_for_a_controlled_buil
     let header = header.replace("\n# ", " ");
     for statement in [
         "`build` requires a PREFIX that its user owns and runs every step as that user.",
-        "run `install -d -o <user> -m 0755 PREFIX` as root before running `build`",
+        "run `mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX` as root before running `build`",
+        "`mkdir` fails on a name that stands, and `chown -h` changes the owner of the name itself",
         "processes running as the build user preserve the checked state between system calls",
         "the operator makes PREFIX read-only for that account after `build` exits 0",
     ] {
@@ -525,8 +532,16 @@ fn the_guides_and_the_install_script_state_one_trust_model_for_a_controlled_buil
         ("ci.md", sites[1].as_str()),
         ("install.sh", header.as_str()),
     ] {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let beside_the_act = flat
+            .replace("`chown -h -- <user> ", "")
+            .replace("`chown -h` changes the owner of the name itself", "");
+        assert!(
+            !beside_the_act.contains("chown"),
+            "{name} holds a `chown` other than `chown -h -- <user>` of root's one act"
+        );
         for command in [
-            "chown",
+            "install -d",
             "sudo -u",
             "namei",
             "realpath -e",

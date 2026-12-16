@@ -523,10 +523,18 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     // `install.sh build` takes a prefix that is absent or empty; the stand-in `make install` copies
     // the staged files into it.
     fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    // The staged install holds a link at each of the two names `build` writes, so a write
+    // through either name lands in a file outside the install.
     let outside = lane.path("outside-build.txt");
-    written(&outside, "kept\n");
+    let outside_inputs = lane.path("outside-build-inputs.txt");
     made(&staged.join("share/spdk-sys"));
-    linked(&outside, &staged.join("share/spdk-sys/build.txt.new"));
+    for (file, name) in [
+        (&outside, "build.txt"),
+        (&outside_inputs, "build-inputs.txt"),
+    ] {
+        written(file, "kept\n");
+        linked(file, &staged.join("share/spdk-sys").join(name));
+    }
     let (spdk, dpdk) = build_stand_ins(&lane, CONFIGURE, MAKE);
     let krate = scratch_crate(&lane);
     // `build` measures from the directory it installs into, and the patch set stands in the crate.
@@ -627,11 +635,19 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     assert!(recorded.contains(&patches), "{recorded}");
     let built = read(&install.join("share/spdk-sys/build.txt"));
     assert!(built.contains(&patches), "{built}");
-    assert_eq!(
-        read(&outside),
-        "kept\n",
-        "the build wrote build.txt through a staged link"
-    );
+    for (file, name) in [
+        (&outside, "build.txt"),
+        (&outside_inputs, "build-inputs.txt"),
+    ] {
+        assert_eq!(
+            read(file),
+            "kept\n",
+            "the build wrote {name} through a staged link"
+        );
+        let entry = install.join("share/spdk-sys").join(name);
+        let found = fs::symlink_metadata(&entry).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(found.is_file(), "the build left the staged link at {name}");
+    }
     removed(&install);
     written(&record, record_head(&machine, HEADER_DIGEST));
     let step = build(&[untrapped]);
@@ -641,6 +657,75 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         none,
         "the untrapped recorded build left no tree in TMPDIR"
     );
+}
+
+/// Where `build` calls `record`, `record` compares the install's `build.txt` with the file the
+/// build wrote in its scratch tree ahead of its first read and again ahead of its write, and reads
+/// the lineage from the scratch tree's file. The stand-in `pkg-config`, which `record` starts
+/// between the two comparisons, appends an empty line to the install's `build.txt` on its first
+/// start: the file's lineage lines stay those the build measured, and its bytes are no longer the
+/// ones the build wrote. `build` exits 1 at the second comparison and leaves the record as it
+/// stood.
+#[test]
+fn the_controlled_build_refuses_a_build_txt_that_changed_between_record_s_two_comparisons() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    build_stand_ins(&lane, CONFIGURE, MAKE);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    written(&record, record_head(&machine, HEADER_DIGEST));
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
+    if !in_list(&install) || !in_list(&resolved) {
+        eprintln!("skipped: the lane's directory holds a byte outside the tool's list");
+        return;
+    }
+    let used = if plain(&install) {
+        install.clone()
+    } else {
+        resolved
+    };
+    let real = lane.bin().join("pkg-config-of-the-install");
+    fs::rename(lane.bin().join("pkg-config"), &real)
+        .unwrap_or_else(|error| panic!("{}: {error}", real.display()));
+    let marker = lane.path("appended");
+    let hook = format!(
+        "#!/usr/bin/env bash\n[ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\nexec {real} \"$@\"\n",
+        marker = shell_word(&marker),
+        built = shell_word(&used.join("share/spdk-sys/build.txt")),
+        real = shell_word(&real),
+    );
+    executable(&lane.bin().join("pkg-config"), &hook);
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("build")
+        .arg(&install)
+        .arg("--target-arch=stub")
+        .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+        .env("TMPDIR", &scratch);
+    let step = lane.run(command);
+    assert!(
+        marker.exists(),
+        "record started no pkg-config: {}",
+        step.stderr
+    );
+    refused(&step, " holds other bytes than this build wrote");
+    assert_eq!(
+        read(&record),
+        record_head(&machine, HEADER_DIGEST),
+        "the refused build wrote the record"
+    );
+    let built = read(&install.join("share/spdk-sys/build.txt"));
+    assert!(built.ends_with("\n\n"), "{built:?}");
 }
 
 /// The stand-in `configure` keeps its `--prefix`, as SPDK's keeps it for the install.
@@ -718,29 +803,29 @@ fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling
     );
     let digest = format!("Build inputs: {}\n", hexdigest(inputs.as_bytes()));
     assert!(recorded.contains(&digest), "{recorded}");
-    // The second build installs into an empty directory through the same link. Its compiler
-    // stand-in points the link at the first install after the build has copied its stage.
+    // The second build installs into an empty directory through the same link. `measure` starts
+    // `paste` once the build has copied its stage and compared PREFIX for the last time, and the
+    // stand-in points the link at the first install before it starts the `paste` behind the
+    // lane's `bin/` on `PATH`.
     let second = lane.path("second");
     made(&second);
     fs::remove_file(&link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
     linked(&second, &link);
     let head = record_head(&machine, &hexdigest(spelled.as_bytes()));
     written(&record, &head);
-    let turning = lane.path("turning-cc");
     let turn = format!(
-        "#!/usr/bin/env bash\nln -sfn {} {}\necho 'stand-in cc 1.0'\n",
+        "#!/usr/bin/env bash\nln -sfn {} {}\nPATH=${{PATH#*:}} exec paste \"$@\"\n",
         shell_word(&install),
         shell_word(&link)
     );
-    executable(&turning, &turn);
+    executable(&lane.bin().join("paste"), &turn);
     let mut command = lane.command("bash");
     command
         .arg(krate.join("native/install.sh"))
         .arg("build")
         .arg(&link)
         .env("SPDK_PKG_CONFIG_PATH", link.join("lib/pkgconfig"))
-        .env("TMPDIR", &scratch)
-        .env("CC", &turning);
+        .env("TMPDIR", &scratch);
     let step = lane.run(command);
     assert_ne!(step.code, Some(0), "{}", step.stderr);
     let reason = format!(
@@ -754,9 +839,10 @@ fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling
         "the record holds another install's lineage"
     );
     let made_inputs = read(&second.join("share/spdk-sys/build-inputs.txt"));
+    assert!(made_inputs.contains(&option), "{made_inputs}");
     assert!(
-        made_inputs.contains("\ncc stand-in cc 1.0\n"),
-        "{made_inputs}"
+        second.join("share/spdk-sys/build.txt").is_file(),
+        "the build measured the directory it installed into ahead of the refusal"
     );
 }
 

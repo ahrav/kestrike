@@ -96,7 +96,7 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     let (gated, declared) = modules(&root);
     assert_eq!(
         declared,
-        BTreeSet::from(["cleared", "command", "prefix", "register"])
+        BTreeSet::from(["cleared", "command", "prefix", "register", "scratch"])
     );
     for module in declared {
         let text = read(tool.join(format!("{module}.rs")));
@@ -135,6 +135,7 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["cleared", "--"],
         &["cleared", "true"],
         &["cleared", "true", "--"],
+        &["scratch", "/a"],
         &["build", "/a"],
         &["--help"],
     ] {
@@ -441,6 +442,113 @@ fn cleared_starts_its_command_with_sigpipe_at_its_default_action() {
     );
 }
 
+/// `started_as` starts the binary as [`started`] does with standard input from `/dev/null`, behind
+/// `before`, which runs in the child ahead of the binary's `execve`.
+fn started_as(
+    directory: &Path,
+    words: &[&OsStr],
+    before: fn() -> std::io::Result<()>,
+) -> (Option<i32>, String, String) {
+    waitable().expect("SIGCHLD keeps a child's status");
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .arg("native-install")
+        .args(words)
+        .current_dir(directory)
+        .env_clear()
+        .env("PATH", path)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: `before` calls `signal` or `close` alone, each async-signal-safe, between `fork`
+    // and `execve` in the child.
+    unsafe {
+        command.pre_exec(before);
+    }
+    let output = bounded_started(command.spawn().expect("the binary starts"), LIMIT);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the run writes UTF-8");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// The tool installs a SIGXFSZ handler for its own writes, and `execve` resets a caught signal
+/// to its default action. `cleared` starts its command ahead of that handler, so a command whose
+/// caller ignores SIGXFSZ starts with the signal ignored.
+#[test]
+fn cleared_starts_its_command_with_the_sigxfsz_action_its_caller_ignores() {
+    fn ignored() -> std::io::Result<()> {
+        // SAFETY: `signal` with `SIG_IGN` installs no handler and is async-signal-safe.
+        match unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } {
+            libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+    let case = Case::new();
+    let words = ["cleared", "--", "cat", "/proc/self/status"].map(OsStr::new);
+    let (code, stdout, stderr) = started_as(&case.0, &words, ignored);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let mask = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status of a process names its ignored signals");
+    let mask = u64::from_str_radix(mask.trim(), 16).expect("the mask is hexadecimal");
+    assert_ne!(
+        mask & (1 << (libc::SIGXFSZ - 1)),
+        0,
+        "the command lost the ignored SIGXFSZ of the tool's caller: SigIgn {mask:#x}"
+    );
+}
+
+/// The runtime of the tool's process opens `/dev/null` at each of the descriptors 0, 1 and 2 it
+/// finds closed at its start, so a standard input the caller closed reaches the command of
+/// `cleared` open on that file.
+#[test]
+fn cleared_gives_its_command_dev_null_at_a_standard_stream_its_caller_closed() {
+    fn closed() -> std::io::Result<()> {
+        // SAFETY: `close` is async-signal-safe, and descriptor 0 is the child's own.
+        match unsafe { libc::close(0) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+    let case = Case::new();
+    let words = ["cleared", "--", "readlink", "/proc/self/fd/0"].map(OsStr::new);
+    let ended = started_as(&case.0, &words, closed);
+    assert_eq!(ended, (Some(0), "/dev/null\n".to_owned(), String::new()));
+}
+
+/// `scratch` judges the directory `mktemp -d` uses under the tool's own `TMPDIR`. It prints
+/// nothing at exit 0 for a directory of the user's own that only the user writes, and one line at
+/// exit 1 for the same directory once its group can write it without the sticky bit.
+#[test]
+fn scratch_admits_a_private_tmpdir_and_refuses_one_its_group_can_write_with_one_line_at_exit_1() {
+    let case = Case::new();
+    let scratch = case.0.join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let variables = [("PATH", path.as_os_str()), ("TMPDIR", scratch.as_os_str())];
+    let words = [OsStr::new("scratch")];
+    let judged = |mode: u32| {
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(mode)).unwrap();
+        started(&case.0, &variables, &words, Stdio::null())
+    };
+    let line = format!(
+        "native-install: the scratch directory {} is writable by its group or by other users \
+         and has no sticky bit; set TMPDIR to a directory that you own and only you can write\n",
+        scratch.display()
+    );
+    assert_eq!(judged(0o700), (Some(0), String::new(), String::new()));
+    assert_eq!(judged(0o775), (Some(1), String::new(), line));
+    assert_eq!(judged(0o1775), (Some(0), String::new(), String::new()));
+    assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+}
+
 /// A process in a user and mount namespace of its own, whose view alone holds a tmpfs with one
 /// entry over the directory it was started for. Dropping it kills and reaps the process.
 struct Guest(Child);
@@ -551,7 +659,9 @@ fn prefix_refuses_a_spelling_through_a_procfs_under_another_mount_point() {
     let through = format!("{}/self/root{}", view.display(), empty.display());
     for spelled in [view.join("self/cwd/absent"), PathBuf::from(through)] {
         let (code, stdout, stderr) = judged(&spelled);
-        if stdout.is_empty() && !stderr.starts_with("native-install: ") {
+        // The shell exits 77 where its mount fails, and `unshare` names itself where the system
+        // gives this user no namespace. Every other ending is the tool's own.
+        if code == Some(77) || stderr.starts_with("unshare: ") {
             eprintln!("skipped: this user mounts no procfs in a namespace of its own: {stderr}");
             return;
         }

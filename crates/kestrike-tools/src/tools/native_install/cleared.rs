@@ -2,7 +2,10 @@
 //! only the [`KEPT`] variables set in the tool's environment.
 //!
 //! COMMAND keeps the tool's working directory and its three streams, and its exit code is the
-//! one the tool's caller reads. `Command::exec` restores the default SIGPIPE action.
+//! one the tool's caller reads. A stream the caller closed reaches COMMAND open on `/dev/null`:
+//! the runtime of the tool's process opens that file at each of the descriptors 0, 1 and 2 it
+//! finds closed at its start. `Command::exec` restores the default SIGPIPE action, and COMMAND
+//! inherits the action of every other signal the caller ignores, SIGXFSZ among them.
 
 use std::env;
 use std::ffi::{OsStr, OsString};

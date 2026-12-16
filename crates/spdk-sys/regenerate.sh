@@ -22,10 +22,17 @@ set -euo pipefail
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # checkout, and Bash prints the directory it takes there.
 unset CDPATH
+# A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
+# records and the outputs.
+unset GLOBIGNORE
+# A relative TMPDIR resolves against the caller's working directory.
+[[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
 # Inherited include paths can change which headers clang and bindgen read; CCC_OVERRIDE_OPTIONS and
-# BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments.
-unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS "${!BINDGEN_EXTRA_CLANG_ARGS@}"
+# BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments. bindgen reads BINDGEN_EXTRA_CLANG_ARGS_<target>
+# for the target that TARGET names, hyphens included, and Bash holds no variable of a hyphenated name to
+# unset, so the script unsets TARGET.
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS "${!BINDGEN_EXTRA_CLANG_ARGS@}" TARGET
 
 require() {
   [[ $2 == "$3"* ]] || { echo "regenerate.sh: needs $1 $3, found: $2" >&2; exit 1; }
@@ -49,6 +56,10 @@ sanitizer=
 [[ " $libs " != *" -lasan "* ]] || sanitizer=address
 install=src/generated/installs/$target-$core${sanitizer:+-asan}
 target_line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
+# The work directory holds the two programs the script compiles and runs. The tool's word `scratch` requires
+# that the real user or root owns the directory `mktemp -d` makes it in and each directory on its path, and
+# that none of them gives its group or others write access without the sticky bit.
+command env -u BASH_ENV bash ../../scripts/tool.sh native-install scratch
 work=$(mktemp -d)
 record=
 trap 'rm -rf "$work" ${record:+"$record"}' EXIT
@@ -184,7 +195,8 @@ mv -T -- "$record" "$install"
 for dir in src/generated/outputs/*/; do
   dir=${dir%/}
   named=0
-  grep -qxF "Output: ${dir##*/}" src/generated/installs/* || named=$?
+  # Without `-q`, grep reads every record and exits 2 where one cannot be read, whichever record names the output.
+  grep -xF "Output: ${dir##*/}" src/generated/installs/* >/dev/null || named=$?
   [ "$named" -le 1 ] || { echo "regenerate.sh: reading the install records failed, so $dir stays" >&2; exit 1; }
   [ "$named" -eq 0 ] || rm -r "$dir"
 done

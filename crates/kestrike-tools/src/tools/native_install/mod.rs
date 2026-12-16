@@ -8,6 +8,8 @@ mod command;
 pub mod prefix;
 #[cfg(target_os = "linux")]
 pub mod register;
+#[cfg(target_os = "linux")]
+pub mod scratch;
 
 #[cfg(target_os = "linux")]
 pub use command::{USAGE, answer, run};

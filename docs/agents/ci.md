@@ -1034,8 +1034,9 @@ when the step's test selection or the nightly pin changes.
   under the trust model of
   [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): the build runs as
   one user, into a PREFIX that user owns; under `/opt`, a directory of root, root's one act is
-  `install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`, which makes the empty directory owned
-  by that user; each process of that user is inside the trust boundary; and an install that the
+  `mkdir -m 0755 -- /opt/spdk-v25.05.1-asan` and then
+  `chown -h -- <user> /opt/spdk-v25.05.1-asan`, which makes the empty directory and gives it to
+  that user, and fails on a name that stands; each process of that user is inside the trust boundary; and an install that the
   account of the runner's jobs must not write is made read-only for that account by the
   operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
   `build` configures under the prefix as spelled, and the record's header digest was
@@ -5522,8 +5523,9 @@ barrier job and the arm64 hardware leg keep the native install under `/usr/local
 `crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
 [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
 build into a PREFIX that user owns, at the path the record's install was configured with; root's
-one act is to make that empty directory owned by the user
-(`install -d -o <user> -m 0755 PREFIX`); and each process of that user is inside the trust
+one act is to make that empty directory and give it to the user
+(`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
+stands); and each process of that user is inside the trust
 boundary. The lanes link whatever stands at that path, and the committed records hold no archive
 digest. Where an account that runs jobs must not write an install, the operator makes it
 read-only for that account by the operator's own means before a registration takes jobs,

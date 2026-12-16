@@ -203,7 +203,9 @@ fn names(path: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
 }
 
 /// `shared` walks the absolute path `spelled` name by name and replaces each link with its text.
-/// It refuses a walk that reaches an entry of [`PER_PROCESS`] or one of its descendants.
+/// It refuses a walk that reaches an entry of [`PER_PROCESS`] or one of its descendants, by the
+/// entry's name, and a walk that reaches an entry on a procfs under any name, by the file system
+/// type [`on_procfs`] reads from each entry it opens.
 /// The caller has resolved `spelled`, or its parent when the last name is absent.
 fn shared(spelled: &[u8], named: &str) -> Result<(), String> {
     let mut rest: VecDeque<Vec<u8>> = names(spelled).map(<[u8]>::to_vec).collect();

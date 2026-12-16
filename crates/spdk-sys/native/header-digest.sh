@@ -3,8 +3,8 @@
 # includes, in byte-sorted path order, each as "<path relative to includedir>\0<bytes>".
 # Usage: header-digest.sh <includedir> <cflags...>
 #
-# Each header's name record is a file in a scratch directory, so one cat
-# process streams every record and its header in order.
+# One pipe carries each header's name record and then the header's bytes to
+# sha256sum, so the script keeps no file between its compiler and its digest.
 set -euo pipefail
 export LC_ALL=C
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
@@ -12,6 +12,17 @@ export LC_ALL=C
 unset CDPATH
 # A relative TMPDIR resolves against the caller's working directory.
 [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
+# A relative entry of PATH, the empty one included, names a directory under the caller's working directory,
+# where the caller's own `cc` starts are looked up.
+if [ -n "${PATH+set}" ]; then
+  rest=$PATH: path=
+  while [ -n "$rest" ]; do
+    entry=${rest%%:*} rest=${rest#*:}
+    [[ $entry == /* ]] || entry=$PWD${entry:+/$entry}
+    path+=${path:+:}$entry
+  done
+  export PATH=$path
+fi
 cd "$(dirname "$0")"
 includedir=$1
 shift
@@ -35,12 +46,7 @@ done <<<"$list"
 sorted=$(printf '%s\n' "${relative[@]}" | sort -u) && [ -n "$sorted" ] \
   || { echo "header-digest.sh: sorting the header names failed" >&2; exit 1; }
 mapfile -t headers <<<"$sorted"
-names=$(mktemp -d)
-trap 'rm -rf "$names"' EXIT
-files=()
-for i in "${!headers[@]}"; do
-  printf '%s\0' "${headers[i]}" >"$names/$i"
-  files+=("$names/$i" "$includedir/${headers[i]}")
-done
-sum=$(cat "${files[@]}" | sha256sum)
+sum=$(for header in "${headers[@]}"; do
+  printf '%s\0' "$header" && cat -- "$includedir/$header" || exit 1
+done | sha256sum)
 echo "${sum%% *}"
