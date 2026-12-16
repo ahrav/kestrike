@@ -3107,28 +3107,27 @@ fn a_keeper_in_a_file_whose_name_keeps_r_hash_keeps_no_test() {
 fn a_keeper_below_an_ancestor_the_check_does_not_read_keeps_no_test() {
     let kept = format!("#[cfg(test)]\n{KEEPER}");
     let loom = "crates/kestrike/src/net/mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests";
-    let path = "crates/kestrike/src/net/mod.rs declares the keeper client under attributes outside the forms this check reads";
     let inner = "crates/kestrike/src/net/client.rs declares the keeper inner under attributes outside the forms this check reads";
     let rows = [
         (
             "#[cfg(all(test, loom))]\nmod client;\n",
             "pub mod route;\n",
-            loom,
+            Some(loom),
         ),
         (
             "#[path = \"client.rs\"]\nmod client;\n",
             "pub mod route;\n",
-            path,
+            None,
         ),
         (
             "mod client;\n",
             "#[cfg(test)]\nmod inner {\n    #![cfg(any())]\n    pub mod route;\n}\n",
-            inner,
+            Some(inner),
         ),
         (
             "mod client;\n",
             "#[cfg(test)]\nmod inner {\n    #![path = \"elsewhere\"]\n    pub mod route;\n}\n",
-            inner,
+            None,
         ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
@@ -3151,7 +3150,8 @@ fn a_keeper_below_an_ancestor_the_check_does_not_read_keeps_no_test() {
         fs::write(net.join(below).join("route.rs"), &kept).expect("the file is written");
         let loaded = scratch.loaded();
         found.push((client, net_rules(&loaded)));
-        let cited = [vec![problem.to_owned()], client_moved(&loaded)].concat();
+        let problem: Vec<String> = problem.map(str::to_owned).into_iter().collect();
+        let cited = [problem, client_moved(&loaded)].concat();
         expected.push((client, (cited, vec![CLIENT_PLANT.to_owned()])));
     }
     assert_eq!(found, expected);
@@ -4565,24 +4565,6 @@ fn a_keeper_in_the_mod_rs_of_an_inline_module_that_declares_mod_r_mod_is_a_probl
     assert_eq!(found, expected);
 }
 
-#[test]
-fn declares_raw_mod_follows_the_named_inline_modules_alone() {
-    let text = "mod outer {\n    #[cfg(any())]\n    mod inner {}\n    mod inner {\n        mod r#mod;\n    }\n    mod other {\n        mod r#mod {}\n    }\n}\nmod r#mod;\n";
-    let lines = super::declared(Path::new("a.rs"), text).expect("the text reads");
-    let rows = [
-        ("outer/inner", true),
-        ("outer/other", false),
-        ("outer", false),
-        ("outer/inner/deeper", false),
-        ("inner", false),
-    ];
-    let found: Vec<(&str, bool)> = rows
-        .iter()
-        .map(|(below, _)| (*below, super::declares_raw_mod(&lines, below)))
-        .collect();
-    assert_eq!(found, rows);
-}
-
 /// A keeper's inline module is no `mod` item of a file on a chain, so its name is read where the
 /// keeper's file is: a leaf keeper of `net` in a module named outside ASCII is the rule's fault.
 #[test]
@@ -4727,4 +4709,220 @@ fn a_storage_keeper_declared_by_a_file_with_an_inner_cfg_is_a_problem() {
         expected.push((inner, problems));
     }
     assert_eq!(found, expected);
+}
+
+fn stale_keeper(
+    scratch: &Top,
+    net: &Path,
+    keeper: &str,
+    plant: &str,
+) -> (Vec<String>, Vec<String>) {
+    let path = net.join(keeper);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+    let source = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    fs::write(&path, source).expect("the file is written");
+    let module = keeper.trim_end_matches(".rs").replace('/', "::");
+    if module.starts_with("client::") {
+        return (Vec::new(), Vec::new());
+    }
+    let test = format!("net::{module}::a_case");
+    cite(scratch, &test);
+    add_plant(scratch, plant, &test);
+    let missing = format!(
+        "the cited test {test} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+    );
+    (vec![missing], vec![plant_problem(plant, &test)])
+}
+
+fn append_to(path: &Path, text: &str) {
+    let source = fs::read_to_string(path).expect("the source reads");
+    fs::write(path, format!("{source}{text}")).expect("the source is written");
+}
+
+#[test]
+fn a_keeper_another_mount_than_its_chain_loads_is_a_problem_and_keeps_no_test() {
+    let renamed = " under another name through #[path]";
+    let below = " below a #[path] attribute, a mount this check does not read";
+    let rows = [
+        (
+            "client.rs",
+            "#[cfg(test)]\nmod inner {\n    #[path = \"../../kept_probe.rs\"]\n    mod probe;\n}\n",
+            None,
+            "kept_probe.rs",
+            "client.rs",
+            renamed,
+        ),
+        (
+            "client.rs",
+            "#[cfg(test)]\n#[path = \"moved\"]\nmod inner {\n    mod kept;\n}\n",
+            None,
+            "moved/kept.rs",
+            "client.rs",
+            below,
+        ),
+        (
+            "client.rs",
+            "#[cfg(test)]\nmod inner {\n    #![path = \"moved\"]\n    mod kept;\n}\n",
+            None,
+            "moved/kept.rs",
+            "client.rs",
+            below,
+        ),
+        (
+            "owner_tenure_tests.rs",
+            "mod tenure_unit;\n",
+            None,
+            "tenure_unit.rs",
+            "owner_tenure_tests.rs",
+            below,
+        ),
+        (
+            "client.rs",
+            "#[cfg(test)]\nmod inner {\n    mod r#mod;\n}\n",
+            Some((
+                "client/inner/mod.rs",
+                "#[path = \"kept_probe.rs\"]\nmod probe;\n",
+            )),
+            "client/inner/kept_probe.rs",
+            "client/inner/mod.rs",
+            renamed,
+        ),
+        (
+            "client.rs",
+            "#[cfg_attr(loom, path = \"elsewhere.rs\")]\nmod holder;\n",
+            Some(("client/holder.rs", "mod kept;\n")),
+            "client/holder/kept.rs",
+            "client/holder.rs",
+            below,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (edited, text, written, keeper, parent, words) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join(edited), text);
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-walk");
+        if let Some((file, source)) = written {
+            fs::write(net.join(file), source).expect("the file is written");
+        }
+        found.push((text, net_rules(&scratch.loaded())));
+        let name = keeper
+            .trim_end_matches(".rs")
+            .rsplit('/')
+            .next()
+            .expect("a name");
+        let problem = format!("crates/kestrike/src/net/{parent} declares the keeper {name}{words}");
+        expected.push((text, ([vec![problem], missing].concat(), plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_below_a_module_a_path_moves_or_a_file_that_does_not_exist_is_unreached() {
+    let rows = [
+        ("fetch.rs", "", "fetch/close_tests/stale.rs"),
+        ("mod.rs", "#[cfg(test)]\nmod gone;\n", "gone/stale.rs"),
+        (
+            "client.rs",
+            "#[cfg(test)]\n#[path = \"moved\"]\nmod inner {\n    mod kept;\n}\n",
+            "client/inner/kept.rs",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (edited, text, keeper) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join(edited), text);
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
+        found.push((keeper, net_rules(&scratch.loaded())));
+        expected.push((keeper, (missing, plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn an_item_macro_call_outside_the_list_above_an_unreached_keeper_is_a_problem() {
+    let inner = "#[cfg(test)]\nmod inner {\n    mounts! {}\n}\n";
+    let quiet = "labels! { A => \"a\", }\nmacro_rules! mounts { () => { mod stale; }; }\n";
+    let rows = [
+        (
+            "client.rs",
+            "mounts! {}\n",
+            "client/stale.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            "crate::mounts!();\n",
+            "client/deep/stale.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            "labels! { mod stale; }\n",
+            "client/stale.rs",
+            Some("labels"),
+        ),
+        ("client.rs", inner, "client/inner/stale.rs", Some("mounts")),
+        ("client.rs", inner, "client/stale.rs", None),
+        ("client.rs", quiet, "client/stale.rs", None),
+        ("fetch.rs", "mounts! {}\n", "client/stale.rs", None),
+        ("client.rs", "mounts! {}\n", "stale_tests.rs", None),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (edited, text, keeper, called) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join(edited), text);
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
+        found.push(((text, keeper), net_rules(&scratch.loaded())));
+        let problem = called.map(|called| {
+            format!(
+                "crates/kestrike/src/net/{edited} calls the macro {called} above the keeper stale, whose expansion can declare a module this check does not read"
+            )
+        });
+        let cited = problem.into_iter().chain(missing).collect::<Vec<_>>();
+        expected.push(((text, keeper), (cited, plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
+    let sources = super::sources(&top()).expect("the sources list");
+    let mut found = Vec::new();
+    let mut expected = Vec::new();
+    for (name, cited) in super::ITEM_MACROS {
+        if cited == "std" {
+            continue;
+        }
+        let opening = format!("macro_rules! {name} ");
+        let (mut files, mut quiet) = (Vec::new(), true);
+        for path in &sources {
+            let shown = path.strip_prefix(top()).expect("a path below the top");
+            if !shown.starts_with("crates/kestrike/src") {
+                continue;
+            }
+            let text = fs::read_to_string(path).expect("the source reads");
+            if !text.contains(&opening) {
+                continue;
+            }
+            let tokens = super::tokens_of(path, &text).expect("the source tokenizes");
+            let all = tokens.entries();
+            let word = |at: usize| all.get(at).map_or("", |entry| super::word(&text, entry));
+            for at in 0..all.len() {
+                if word(at) == "macro_rules" && word(at + 1) == "!" && word(at + 2) == name {
+                    let end = all[at + 3].range().end;
+                    quiet &= !(at + 4..all.len())
+                        .take_while(|inside| all[*inside].range().start < end)
+                        .any(|inside| word(inside) == "mod");
+                    files.push(shown.to_string_lossy().into_owned());
+                }
+            }
+        }
+        found.push((name, files.contains(&cited.to_owned()), quiet));
+        expected.push((name, true, true));
+    }
+    assert_eq!(found, expected);
+    assert_eq!(expected.len() + 1, super::ITEM_MACROS.len());
 }

@@ -1351,6 +1351,10 @@ const RAW_MOD: &str =
     " as the file of a mod r#mod that an inline module declares, a mount this check does not read";
 const MACRO_CALL: &str =
     " below its unit_test!, which can declare a module this check does not read";
+const RENAMED: &str = " under another name through #[path]";
+const BELOW_PATH: &str = " below a #[path] attribute, a mount this check does not read";
+const NO_FILE: &str = " by a mod line whose file does not exist";
+const MACRO_MOUNT: &str = ", whose expansion can declare a module this check does not read";
 
 fn misplaced(path: &str, words: &str) -> Text {
     text!("the unit_test! of ", path, words)
@@ -1490,14 +1494,18 @@ fn spelled(tokens: &Tokens, text: &str, group: usize) -> String {
 /// when the item ends in `;` and so declares a module file. `inner_cfg` is true when an inline
 /// module's body satisfies the [`inner_cfg`] predicate. `inner` holds the `mod` items of an inline
 /// module's body. `paths` holds the entries [`path_values`] gives for the item's outer attributes,
-/// in their order.
+/// in their order, followed by those of the inner attributes of an inline module's body. `moved`
+/// is true when the name of one of those attributes is `path` after [`unraw`]. `call` is the name
+/// [`unlisted_call`] gives for an inline module's body.
 struct Line {
     start: usize,
     name: String,
     attributes: Vec<String>,
     paths: Vec<Option<String>>,
+    moved: bool,
     file: bool,
     inner_cfg: bool,
+    call: Option<String>,
     inner: Vec<Line>,
 }
 
@@ -1582,7 +1590,14 @@ fn lines(tokens: &Tokens, text: &str, scope: Option<usize>) -> Vec<Line> {
             && matches!(name.kind(), Token::Ident { .. })
         {
             let body = bracketed(&entries, place + 2, Bracket::Brace);
+            let inside = body.map(|body| siblings(tokens, Some(body)));
             let groups = outer_groups(text, &entries, item_start(text, &entries, place));
+            let installing: Vec<Vec<(usize, &Entry)>> = groups
+                .iter()
+                .copied()
+                .chain(inside.iter().flat_map(|inside| inner_groups(text, inside)))
+                .map(|group| siblings(tokens, Some(group)))
+                .collect();
             found.push(Line {
                 start: entries[place].1.range().start,
                 name: listed_name(word(text, name)),
@@ -1590,13 +1605,22 @@ fn lines(tokens: &Tokens, text: &str, scope: Option<usize>) -> Vec<Line> {
                     .iter()
                     .map(|group| spelled(tokens, text, *group))
                     .collect(),
-                paths: groups
+                paths: installing
                     .iter()
-                    .flat_map(|group| path_values(tokens, text, &siblings(tokens, Some(*group))))
+                    .flat_map(|attribute| path_values(tokens, text, attribute))
                     .collect(),
+                moved: installing.iter().any(|attribute| {
+                    attribute
+                        .first()
+                        .is_some_and(|(_, first)| unraw(word(text, first)) == "path")
+                }),
                 file: is(place + 2, ";"),
-                inner_cfg: body
-                    .is_some_and(|body| inner_cfg(tokens, text, &siblings(tokens, Some(body)))),
+                inner_cfg: inside
+                    .as_ref()
+                    .is_some_and(|inside| inner_cfg(tokens, text, inside)),
+                call: inside
+                    .as_ref()
+                    .and_then(|inside| unlisted_call(tokens, text, inside)),
                 inner: body
                     .map(|body| lines(tokens, text, Some(body)))
                     .unwrap_or_default(),
@@ -1671,6 +1695,35 @@ fn calls_macro(text: &str, entries: &[(usize, &Entry)], place: usize) -> bool {
         }
 }
 
+/// [`unlisted_call`] treats a call to a macro in `ITEM_MACROS` as a possible module source only
+/// when its arguments contain a `mod` token.
+const ITEM_MACROS: [(&str, &str); 4] = [
+    ("thread_local", "std"),
+    ("generated_corpus", "crates/kestrike/src/sim/round.rs"),
+    ("labels", "crates/kestrike/src/net/frame_seed_tests.rs"),
+    (
+        "drawn_group_shards",
+        "crates/kestrike/src/net/tag_group_tests.rs",
+    ),
+];
+
+fn unlisted_call(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> Option<String> {
+    let all = tokens.entries();
+    (0..entries.len())
+        .filter(|place| calls_macro(text, entries, *place))
+        .find(|place| {
+            let group = entries[place + 2].0;
+            let end = all[group].range().end;
+            let called = unraw(word(text, entries[*place].1));
+            !ITEM_MACROS.iter().any(|(name, _)| *name == called)
+                || all[group + 1..]
+                    .iter()
+                    .take_while(|entry| entry.range().start < end)
+                    .any(|entry| word(text, entry) == "mod")
+        })
+        .map(|place| word(text, entries[place].1).to_owned())
+}
+
 /// `ORDINARY_LINES` identifies module files whose tests the ordinary build compiles.
 const ORDINARY_LINES: [&str; 4] = [
     "cfg(test)",
@@ -1693,24 +1746,32 @@ fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
+/// `inner_groups` returns the bracket group of each inner attribute, `#![..]`, among `entries`,
+/// the tokens of one scope.
+fn inner_groups(text: &str, entries: &[(usize, &Entry)]) -> Vec<usize> {
+    (0..entries.len())
+        .filter(|place| {
+            word(text, entries[*place].1) == "#"
+                && entries
+                    .get(place + 1)
+                    .is_some_and(|(_, entry)| word(text, entry) == "!")
+        })
+        .filter_map(|place| bracketed(entries, place + 2, Bracket::Square))
+        .collect()
+}
+
 /// `inner_cfg` is true where `entries`, the tokens of a file's top level or of an inline module's
 /// body, hold an inner attribute that decides the scope from the inside: one whose name starts
 /// with `cfg`, which sets whether or how the scope builds; `macro_use`, which carries the scope's
 /// macros, a `unit_test!` among them, into the scope around it; or one that installs a `path`,
 /// which moves the files of the modules the scope declares.
 fn inner_cfg(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> bool {
-    (0..entries.len()).any(|place| {
-        word(text, entries[place].1) == "#"
-            && entries
-                .get(place + 1)
-                .is_some_and(|(_, entry)| word(text, entry) == "!")
-            && bracketed(entries, place + 2, Bracket::Square).is_some_and(|group| {
-                let inside = siblings(tokens, Some(group));
-                inside.first().is_some_and(|(_, first)| {
-                    let name = unraw(word(text, first));
-                    name.starts_with("cfg") || name == "macro_use"
-                }) || !path_values(tokens, text, &inside).is_empty()
-            })
+    inner_groups(text, entries).into_iter().any(|group| {
+        let inside = siblings(tokens, Some(group));
+        inside.first().is_some_and(|(_, first)| {
+            let name = unraw(word(text, first));
+            name.starts_with("cfg") || name == "macro_use"
+        }) || !path_values(tokens, text, &inside).is_empty()
     })
 }
 
@@ -2160,9 +2221,11 @@ struct Tree<'a> {
 
 /// `Mount` classifies a keeper's file by the chain of `mod` items from its tree's `mod.rs` to it.
 enum Mount {
-    /// `Absent` means a link of the chain holds zero declarations of the next segment, or declares
-    /// the file's own module inline. It holds the diagnostic of the first failing link from the
-    /// tree's `mod.rs`.
+    /// `Absent` means the chain ends above the file: a link holds zero declarations of the next
+    /// segment, declares the file's own module inline, carries a `path` above the last link, or
+    /// names a module whose file does not exist. A refused link above a file that [`may_keep`]
+    /// rules out as a keeper is `Absent`. `Absent` holds the diagnostic of the first failing
+    /// link from the tree's `mod.rs`.
     Absent(Text),
     /// `Declared` holds `None` where each link is one `mod` item that the tree's `above` or `own`
     /// admits and that its outer attributes alone gate. Otherwise it holds the diagnostic of the
@@ -2174,6 +2237,7 @@ struct Items {
     /// `inner_cfg` records whether the file's top level holds an inner attribute that
     /// [`inner_cfg`] counts, which then decides every module the file declares.
     inner_cfg: bool,
+    call: Option<String>,
     lines: Vec<Line>,
 }
 
@@ -2209,8 +2273,10 @@ fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result
             let tokens = tokens_of(place.key(), &text)?;
             let lines = lines(&tokens, &text, None);
             plain_names(place.key(), &text, &lines)?;
+            let top = siblings(&tokens, None);
             place.insert(Items {
-                inner_cfg: inner_cfg(&tokens, &text, &siblings(&tokens, None)),
+                inner_cfg: inner_cfg(&tokens, &text, &top),
+                call: unlisted_call(&tokens, &text, &top),
                 lines,
             })
         }
@@ -2361,6 +2427,9 @@ fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule) -> Option<&
 /// module, and `chain` reads one item for each segment. A file `mod` line leads to the declarations
 /// of the module's file, an inline module to the `mod` items of its body. `chain` returns
 /// `Mount::Absent` for a link with zero declarations of its segment and for a final inline module.
+/// A link above the last that carries a `path` loads its module from that path, and a file `mod`
+/// line with a missing module file ends the chain at that link. `chain` returns `Mount::Absent`
+/// in both cases.
 /// An inline module with an inner `cfg` breaks its link, and so does a file whose top level holds
 /// one. For each remaining nonfinal link, `tree.above` checks the attributes. For a remaining final
 /// file declaration, `tree.own` checks them when `file` equals `{module}.rs` or `{module}/mod.rs`,
@@ -2415,6 +2484,9 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         if last && !line.file {
             return Ok(Mount::Absent(failed.unwrap_or_else(absent)));
         }
+        if !last && !line.paths.is_empty() {
+            return Ok(Mount::Absent(failed.unwrap_or_else(|| keeper(UNREAD_LINE))));
+        }
         let refused = if gated || line.inner_cfg {
             Some(UNREAD_LINE)
         } else if !last {
@@ -2433,11 +2505,29 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         if !line.file {
             inline.push(at);
         } else if !last {
-            parent = parent_file(tree.directory, &module)?;
+            let next = parent_file(tree.directory, &module)?;
+            let path = tree.directory.join(&next);
+            if !parents.contains_key(&path) && !stands(&path)? {
+                return Ok(Mount::Absent(failed.unwrap_or_else(|| keeper(NO_FILE))));
+            }
+            parent = next;
             inline.clear();
         }
     }
     Ok(Mount::Declared(failed))
+}
+
+fn stands(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(fault(format!("{}: {error}", path.display()))),
+    }
 }
 
 /// `may_keep` is false where the file at `path` reads and [`names_unit_test`] rules its text out.
@@ -2446,40 +2536,103 @@ fn may_keep(path: &Path) -> bool {
     read(path).map_or(true, |text| names_unit_test(&text))
 }
 
-/// `declares_raw_mod` is true where the inline modules of `lines` that `below` names, module
-/// names with `/` between them, lead to a body that declares `mod r#mod;`. The compiler loads
-/// that module from the `mod.rs` of the inline modules' directory, and the modules it declares
-/// from the directory `mod` beside that file.
-fn declares_raw_mod(lines: &[Line], below: &str) -> bool {
-    let mut scopes: Vec<&[Line]> = vec![lines];
-    for name in below.split('/') {
-        scopes = scopes
-            .iter()
-            .copied()
-            .flat_map(|lines| lines.iter())
-            .filter(|line| !line.file && unraw(&line.name) == name)
-            .map(|line| &line.inner[..])
-            .collect();
+#[derive(Default)]
+struct Loads {
+    files: BTreeMap<String, (String, &'static str)>,
+    unread: Option<String>,
+    calls: Vec<(String, String, String)>,
+}
+
+impl Loads {
+    fn load(&mut self, target: String, file: &str, words: &'static str) {
+        let first = self
+            .files
+            .get(&target)
+            .is_none_or(|(held, _)| file < held.as_str());
+        if first {
+            self.files.insert(target, (file.to_owned(), words));
+        }
     }
-    scopes
-        .iter()
-        .any(|lines| lines.iter().any(|line| line.file && line.name == "r#mod"))
+}
+
+fn beside(file: &str) -> &str {
+    file.rsplit_once('/').map_or("", |(above, _)| above)
+}
+
+fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
+    let mut found = Loads::default();
+    let mut pending = vec![("mod.rs".to_owned(), String::new())];
+    let mut walked = BTreeSet::new();
+    while let Some((file, named)) = pending.pop() {
+        if walked.contains(&(file.clone(), named.clone())) || !stands(&directory.join(&file))? {
+            continue;
+        }
+        walked.insert((file.clone(), named.clone()));
+        let items = cached(directory, Path::new(&file), parents)?;
+        let mut scopes = vec![(
+            &items.lines[..],
+            &items.call,
+            beside(&file).to_owned(),
+            named,
+        )];
+        while let Some((lines, call, joins, named)) = scopes.pop() {
+            if let Some(name) = call {
+                found
+                    .calls
+                    .push((named.clone(), file.clone(), name.clone()));
+            }
+            for line in lines {
+                let name = unraw(&line.name);
+                let below = if named.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{named}/{name}")
+                };
+                let mut targets = Vec::new();
+                for path in &line.paths {
+                    match path.as_deref().and_then(|path| resolved(&joins, path)) {
+                        Some(target) => targets.push(target),
+                        None if found.unread.as_ref().is_none_or(|held| file < *held) => {
+                            found.unread = Some(file.clone());
+                        }
+                        None => {}
+                    }
+                }
+                if line.file {
+                    for target in targets {
+                        found.load(target.clone(), &file, RENAMED);
+                        let own = beside(&target).to_owned();
+                        pending.push((target, own));
+                    }
+                    if !line.moved {
+                        let [flat, nested] = default_files(&below);
+                        let words = if name == "mod" { RAW_MOD } else { BELOW_PATH };
+                        found.load(flat.clone(), &file, words);
+                        found.load(nested.clone(), &file, BELOW_PATH);
+                        pending.push((flat, below.clone()));
+                        pending.push((nested, below));
+                    }
+                } else {
+                    for target in targets {
+                        scopes.push((&line.inner[..], &line.call, target.clone(), target));
+                    }
+                    if !line.moved {
+                        scopes.push((&line.inner[..], &line.call, below.clone(), below));
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// `path_mounted` reads the files of `unreached`, the files below `directory` that [`chain`]
 /// classes `Absent`, that [`may_keep`] does not rule out. It returns each one that defines a
-/// `unit_test!` and that a file of `reached` can mount by another way than the chain, with its
-/// definitions and the problem:
-///
-/// - a top-level file `mod` item of a reached file names it in `path`;
-/// - it is the `mod.rs` in the directory of an inline module of a reached file whose body
-///   declares `mod r#mod;` ([`declares_raw_mod`]): the compiler loads the module `r#mod` from it;
-/// - a top-level file `mod` item of a reached file carries a `path` the check cannot resolve.
-///
-/// With no candidate among `unreached` it reads no file.
+/// `unit_test!` and that the walk of [`loads`] identifies as a possible module target, with its
+/// definitions and the problem. `path_mounted` reads files only when `unreached` contains a
+/// candidate.
 fn path_mounted(
     directory: &Path,
-    reached: &mut [String],
     unreached: Vec<String>,
     parents: &mut Parents,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
@@ -2490,54 +2643,39 @@ fn path_mounted(
     if keepers.is_empty() {
         return Ok(Vec::new());
     }
-    reached.sort();
-    let (mut mounts, mut unread) = (BTreeMap::new(), None);
-    let mut raw_mods: BTreeMap<&str, &str> = BTreeMap::new();
-    for file in reached.iter() {
-        let beside = file.rsplit_once('/').map_or("", |(above, _)| above);
-        let lines = &cached(directory, Path::new(file), parents)?.lines;
-        let module = if file == "mod.rs" { "" } else { stem(file) };
-        for keeper in &keepers {
-            let below = keeper.strip_suffix("/mod.rs").and_then(|inline| {
-                if module.is_empty() {
-                    Some(inline)
-                } else {
-                    inline.strip_prefix(module)?.strip_prefix('/')
-                }
-            });
-            if below.is_some_and(|below| declares_raw_mod(lines, below)) {
-                raw_mods.entry(keeper.as_str()).or_insert(file.as_str());
-            }
-        }
-        for line in lines {
-            for path in line.paths.iter().filter(|_| line.file) {
-                match path.as_deref().and_then(|path| resolved(beside, path)) {
-                    Some(target) => {
-                        mounts.entry(target).or_insert(file.as_str());
-                    }
-                    None => {
-                        unread.get_or_insert(file.as_str());
-                    }
-                }
-            }
-        }
-    }
+    let loads = loads(directory, parents)?;
     let mut found = Vec::new();
-    for file in &keepers {
-        let name = stem(file).rsplit('/').next().unwrap_or_default();
-        let problem = match (mounts.get(file), raw_mods.get(file.as_str()), unread) {
-            (Some(parent), ..) => {
-                let words = " under another name through #[path]";
-                declares_keeper(&format!("{NET}{parent}"), name, words)
-            }
-            (None, Some(parent), _) => declares_keeper(&format!("{NET}{parent}"), name, RAW_MOD),
-            (None, None, Some(parent)) => unread_path(&format!("{NET}{parent}"), name),
+    for file in keepers {
+        let name = stem(&file).rsplit('/').next().unwrap_or_default();
+        let call = loads
+            .calls
+            .iter()
+            .filter(|(scope, ..)| {
+                scope.is_empty()
+                    || file
+                        .strip_prefix(scope.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+            .map(|(_, holder, called)| (holder, called))
+            .min();
+        let problem = match (loads.files.get(&file), &loads.unread, call) {
+            (Some((parent, words)), ..) => declares_keeper(&format!("{NET}{parent}"), name, words),
+            (None, Some(parent), _) => unread_path(&format!("{NET}{parent}"), name),
+            (None, None, Some((holder, called))) => text!(
+                NET,
+                holder,
+                " calls the macro ",
+                called,
+                " above the keeper ",
+                name,
+                MACRO_MOUNT
+            ),
             (None, None, None) => continue,
         };
-        let path = directory.join(file);
+        let path = directory.join(&file);
         let items = unit_tests(&path, &rust_source(&path)?)?;
         if !items.is_empty() {
-            found.push((file.clone(), items, problem));
+            found.push((file, items, problem));
         }
     }
     Ok(found)
@@ -2845,7 +2983,7 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         }
     }
     let (mut parents, mut chains) = (Parents::new(), BTreeMap::new());
-    let (mut reached, mut unreached) = (vec!["mod.rs".to_owned()], Vec::new());
+    let mut unreached = Vec::new();
     let tree = Tree {
         directory: &directory,
         shown: NET,
@@ -2860,12 +2998,11 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             }
             Mount::Declared(problem) => {
                 chains.extend(problem.map(|problem| (file.to_owned(), problem)));
-                reached.push(file.to_owned());
                 true
             }
         })
     })?;
-    for (file, items, problem) in path_mounted(&directory, &mut reached, unreached, &mut parents)? {
+    for (file, items, problem) in path_mounted(&directory, unreached, &mut parents)? {
         chains.insert(file.clone(), problem);
         own.push((file, items));
     }
