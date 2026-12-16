@@ -15,7 +15,9 @@
 //!   parked status. With no served tenure it publishes nothing behind its `Starting` status, so the agent's
 //!   silence rule reads the host as it reads a process that holds no tenure; the one exception is a request to
 //!   retire that a fresh acquisition or a bring-up short of `Live` ended with, which publishes a parked status
-//!   with the exit's label and no entry.
+//!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
+//!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
+//!   that parks beside no park's end and no client.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::new`] and each of the builders `capturing`, `rolling`,
@@ -652,7 +654,10 @@ pub struct Ending<S, L, Z, T> {
     /// The incarnation's one exit (ONE-EXIT).
     pub exit: Exit,
     /// How the park behind an exit that parks ended: [`Rerun::RoleChanged`], [`Rerun::Records`], [`Exit::Stopped`],
-    /// or [`Rerun::Unwound`] where a role read of the park unwound. `None` where the incarnation did not park.
+    /// or [`Rerun::Unwound`] where a role read of the park unwound. `None` where the incarnation did not park:
+    /// its exit does not park, its stop was not proven, or its exit parks and the lane's end lost the store
+    /// client ([`Ending::client`] reads `None`), so no role could be read. That last end publishes no parked
+    /// status, and its caller reruns the process as it does behind a park that ended [`Rerun::Records`].
     pub left: Option<Exit>,
     pub open: Opening,
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]);
