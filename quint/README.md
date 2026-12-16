@@ -2726,9 +2726,12 @@ a Publish on a stale version as one step belongs to the record
 
 Its premises: the refusal rests on the store's exact-version condition alone,
 which the store double decides, and the kept slot on the possibly named set;
-neither rests on a fence premise. The end of the held write and the order of
-the deposed commands ahead of the fence rest on END-foreign, which the
-harness supplies: its Reservation Conflict script completes a command the
+neither rests on a fence premise. In the test's names C is the deposed tenure
+and D its successor: the harness runs C's INVALIDATE and capture commands
+before D's fence in both the witness and the control; the Reservation
+Conflict script stands in for END-foreign for the held write, which reaches
+its terminal without moving a byte. The harness supplies that premise: its
+Reservation Conflict script completes a command the
 device has not executed once the preempt removed the tenure's registration.
 The harness documents that script for a command issued after the preempt, and
 this history is the one exception to the rule that a stepped tenure holds no
@@ -2741,7 +2744,9 @@ terminal is the Reservation Conflict status, so the
 history reads the deposed tenure's withdrawal on a conflict and not on the
 status of a command that a Preempt-and-Abort aborted. NEW-EXCLUSION is the
 premise of the successor's fence for a command issued behind it, and the
-deposed tenure issues no command behind the fence, which the history asserts,
+deposed tenure issues no command behind the fence, which the history asserts
+on the count of medium submissions the deposed tenure's driver keeps,
+admitted or refused, across its four steps there,
 so this history does not exercise it. END-self is an external premise of the
 preservation model's END; this history runs no in-tenure barrier and neither
 relies on nor establishes it. Test builds alone build the host's

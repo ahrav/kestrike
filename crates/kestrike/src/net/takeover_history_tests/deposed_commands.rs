@@ -42,8 +42,10 @@
 //!   possibly named set and on no fence premise.
 //! - D's load from the named slot is the model's recovered set, the named cut less the invalidated object, and the
 //!   held write lands nothing. Among the units of the checkpoint slots, D's device reads those of the named
-//!   checkpoint alone. The end of the held write and the order of C's commands ahead of the fence rest on
-//!   the fence premise below, which the harness supplies and no test establishes.
+//!   checkpoint alone. The harness runs C's INVALIDATE and capture commands before D's fence in both the witness
+//!   and the control; the Reservation Conflict script stands in for END-foreign for the held write, which reaches
+//!   its terminal without moving a byte. The harness supplies that premise, which the next paragraph states, and
+//!   no test establishes it.
 //!
 //! The fence premise is END-foreign: a successor's preempt ends a command that another host's registration
 //! submitted before it. It is named for the one write C submitted ahead of D's preempt and the device had not

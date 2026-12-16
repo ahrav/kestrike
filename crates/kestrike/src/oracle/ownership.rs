@@ -27,10 +27,12 @@
 //!   ended incarnation issued before the fence; O1 checks none of those writes,
 //!   which fall under the exemption below. The harness reports no success for a
 //!   tenure a restart superseded.
-//!   A success ordinal at or above the tenure's floor breaks O1. A command
-//!   accepted before the fence may succeed after the fence: whether a
-//!   reservation ends a command queued before its preempt is the END premise,
-//!   which stays open in these histories.
+//!   A success ordinal at or above the tenure's floor breaks O1. O1 exempts
+//!   successes whose acceptance ordinals are below the last accepted count
+//!   reported before the first later fence; a command the device accepted
+//!   before the fence but the monitor first saw afterward is not exempt.
+//!   Whether a reservation ends a command queued before its preempt is the END
+//!   premise, which stays open in these histories.
 //! - [`O2`], "a withdrawn tenure's device accepted a medium command", states
 //!   `DetectedLossWithdraws` and WITHDRAWN-EXITS-ONLY-TO-CLOSED (obligation
 //!   record `serving-table-token-and-metadata-admission`). After a tenure's
@@ -108,11 +110,15 @@
 //!   fills a capture past its bound, no control fails the seeded cycles' wiring
 //!   of this verdict or the ownership arms of the actual-volume-loss control,
 //!   and no count records how often each rule's precondition forms.
-//! - Tests assert post-fence device acceptance of a deposed tenure's command
-//!   only in the deposed-fill history, the O1 control, the `Frozen` case of
-//!   the stale-owner history `so4`, whose read ends in Reservation Conflict,
-//!   and the fleet world's isolated-old-owner cell with its `StaleDeviceEffect`
-//!   control. The device accepts that cell's deposed FILLs after the
+//! - The deposed-fill history and its control check that C's accepted-write
+//!   count rises over a fill offered after D's fence; `so4` under `Frozen`
+//!   checks that C's accepted-read count rises after the pause and that C's
+//!   authority reports Conflict. The fleet's isolated-old-owner test checks for
+//!   at least one scripted conflict on each FILL-first row. Its
+//!   `StaleDeviceEffect` control checks the changed-media rule and the retained
+//!   O1 verdict for the lowest-numbered FILL-first shard. In those histories C
+//!   names the deposed tenure and D its successor. The device accepts the
+//!   isolated-old-owner cell's deposed FILLs after the
 //!   successor's fence. The scripted FILLs complete with Reservation Conflict;
 //!   the `StaleDeviceEffect` control lets a FILL succeed, violating O1. The
 //!   `deposed_commands` history and its control are another case: the device
