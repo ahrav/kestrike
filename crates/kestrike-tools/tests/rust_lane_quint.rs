@@ -2249,6 +2249,11 @@ fn a_run_ends_at_a_git_read_of_the_chain_that_fails_or_names_no_directory() {
         ),
         ("--git-common-dir", "exit 0", "--git-common-dir"),
         ("ls-files", "exit 128", ""),
+        (
+            "ls-files",
+            "echo 'error: exceeded maximum allowed tree depth' >&2; exit 0",
+            "",
+        ),
     ];
     for (word, body, named) in rows {
         let lane = Lane::new();

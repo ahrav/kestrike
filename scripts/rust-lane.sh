@@ -2259,10 +2259,10 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked configured above nested refusal= made head
+  local prefix workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
   local index born branch
   local kind=run lead word found
-  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
+  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() listing=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
   local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
     -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS)
@@ -2349,13 +2349,25 @@ quint() {
         fi
         # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree. The second listing
         # reads the index against the work tree the repository is configured with.
-        if ! tracked=$("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}") \
-          || ! configured=$("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "${paths[@]}"); then
-          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
-        elif [ -n "$tracked$configured" ]; then
-          tracked=${tracked:-$configured}
-          refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
-        fi
+        for pin in --work-tree=. ''; do
+          listing=("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}")
+          [ -z "$pin" ] || listing+=("$pin")
+          listing+=(ls-files --full-name -- "${paths[@]}")
+          if ! listed=$("${listing[@]}" 2>&1); then
+            tracked=
+          elif [ -z "$listed" ]; then
+            continue
+          elif ! tracked=$("${listing[@]}" 2> /dev/null); then
+            tracked=
+          fi
+          if [ -n "$tracked" ]; then
+            refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+          else
+            [ -z "$listed" ] || printf '%s\n' "$listed" >&2
+            refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
+          fi
+          break
+        done
       fi
       [ -n "$above" ] || break
       above=${above%/*}
