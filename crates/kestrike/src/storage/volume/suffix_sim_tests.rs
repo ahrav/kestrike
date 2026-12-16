@@ -1352,17 +1352,17 @@ fn removals_hold(at_rest: AtRest, roots: impl IntoIterator<Item = u64>) {
     }
 }
 
-/// A removal's durable block, above the certified end, is damaged at rest after the removed entry's slot returned:
-/// the entry is evicted or replaced, its record's block persists, slot service returns its unit, a fill of another
-/// key takes the unit in two of the three removals, the tenure is lost, and the block then fails its header check
-/// or its chunk checksum. The root draws the store record's certified end from 0 to the block's LSN, so the block
-/// lies above the certified blocks in every run and is the first block at the certified end in some. Under each
-/// of 500 roots the successor's load ends open and takes the block for the unflushed tail with no suffix damage,
-/// so the tombstone is lost and the load restores the entry. A read of the entry's key then delivers nothing that
-/// is not the entry's own published bytes: over the refill's record it ends in the header's key refusal with no
-/// byte, and where nothing took the unit it completes with the entry's bytes. Every bystander serves its own
-/// bytes. The load installs the bystanders and that one restored entry, and a replacement's new entry is lost with
-/// the damaged block.
+/// A removal's durable block, at or above the certified end, is damaged at rest after the removed entry's slot
+/// returned: the entry is evicted or replaced, its record's block persists, slot service returns its unit, a fill
+/// of another key takes the unit in two of the three removals, the tenure is lost, and the block then fails its
+/// header check or its chunk checksum. The root draws the store record's certified end from 0 to the block's LSN,
+/// so the block lies above the certified blocks in every run and is the first block at the certified end in some.
+/// Under each of 500 roots the successor's load ends open and takes the block for the unflushed tail with no
+/// suffix damage, so the tombstone is lost and the load restores the entry. A read of the entry's key then
+/// delivers nothing that is not the entry's own published bytes: over the refill's record it ends in the header's
+/// key refusal with no byte, and where nothing took the unit it completes with the entry's bytes. Every bystander
+/// serves its own bytes. The load installs the bystanders and that one restored entry, and a replacement's new
+/// entry is lost with the damaged block.
 #[test]
 fn a_durable_remove_block_damaged_above_the_certified_end_after_its_slot_returned_is_read_as_the_tail_and_no_hit_serves_another_identitys_bytes()
  {
