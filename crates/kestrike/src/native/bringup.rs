@@ -54,10 +54,11 @@
 //!   environment unspent; a start whose environment stage refuses its
 //!   configuration gives it back behind its arena's release, so no other
 //!   start is admitted while that arena is mapped. A start that unwinds
-//!   ahead of the environment's stage, as out of the caller's `completed`
-//!   behind the arena's stage, keeps its reservation for the same reason:
-//!   the arena that unwind leaks stays mapped, and the process stays
-//!   latched.
+//!   ahead of the environment's stage keeps its reservation, wherever the
+//!   unwind began, and the process stays latched: an unwind behind the
+//!   arena's stage, as out of the caller's `completed` there, leaks the
+//!   arena mapped, and one ahead of it leaves the process latched with
+//!   nothing mapped.
 //! - The inventory is checked ahead of everything: a start whose mappings
 //!   are another instance's or another boot's, or on a host whose identity
 //!   is unreadable, returns [`StartError::Inventory`] with nothing reserved
@@ -975,8 +976,10 @@ type Refused<E> = (ReleaseStage, Cause<E>);
 /// The start's reservation of the process's one environment, in the slot
 /// the environment's stage takes it out of. Dropped by a return, a
 /// reservation still in the slot clears the process's latch. Dropped by an
-/// unwind, it is kept: the unwind leaks the start's arena mapped, and no
-/// later start is admitted beside that mapping.
+/// unwind, it is kept, wherever the unwind began, so the process stays
+/// latched: an unwind behind the arena's stage leaks the start's arena
+/// mapped, and no later start is admitted beside that mapping; an unwind
+/// ahead of it leaves nothing mapped and the process latched all the same.
 struct Slot(Option<Reservation<'static>>);
 
 impl Drop for Slot {

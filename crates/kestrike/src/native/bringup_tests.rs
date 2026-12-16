@@ -515,7 +515,7 @@ impl Stages<TestPlatform> for Scripted {
 
     fn receive_pool<'a>(
         &mut self,
-        _: &'a PacketPool<'a>,
+        view: &'a PacketPool<'a>,
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
         budget: &mut EngineBudget,
@@ -527,6 +527,11 @@ impl Stages<TestPlatform> for Scripted {
             .charge(POOL_CHARGES[2])
             .map_err(MempoolError::Budget)?;
         let mock = self.receive.take().expect("the view stage made the mock");
+        // The mock is used only over the arena it was made over: its pool is the one this view holds. A mock that an earlier view stage cached over another arena is refused here, ahead of any use. The pools' records outlive their arena's release, so the comparison reads live memory either way.
+        assert!(
+            std::ptr::eq(view.served(), mock.state.pool()),
+            "the view stage's mock serves this view's arena"
+        );
         self.late = self.script.plants(Plant::LatePool).then_some(mock.state);
         Ok(pool(&mock, device))
     }
@@ -1814,6 +1819,47 @@ fn a_hook_that_unwinds_behind_the_arena_keeps_the_arena_mapped_and_the_process_l
     assert_eq!(ended.body.err(), Some(StartError::Second));
     assert_eq!(ended.release.map(|report| report.stages), Ok(Vec::new()));
     assert!(log.is_empty(), "the next start reaches no stage: {log:?}");
+}
+
+/// The scripted receive stage uses the mock its view stage cached only
+/// over the arena that mock was made over: handed a view of another arena,
+/// as a caller of the stages outside the coordinator's order could hand
+/// it, it refuses ahead of any use of the mock.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_receive_stage_refuses_a_mock_made_over_another_arena() {
+    let arena = || {
+        let validated = config().arena.validate().unwrap();
+        let (platform, mut budget) = (TestPlatform::heap(4096), EngineBudget::unlimited());
+        // Leaked with everything made over it: nothing below is dropped behind the refusal.
+        &*Box::leak(Box::new(
+            BufferArena::initialize(&validated, platform, &mut budget).unwrap(),
+        ))
+    };
+    let (first, second) = (arena(), arena());
+    let mut process = Process::new();
+    let reserve = config().reserve;
+    std::mem::forget(process.stages.view(first, reserve).unwrap());
+    let view = PacketPool::new(second, PoolKind::PacketReceive, reserve).unwrap();
+    let view = &*Box::leak(Box::new(view));
+    let env = &*Box::leak(Box::new(Environment::detached()));
+    let mut registration = register(env, second, &Fake::iommu(), config().dma).unwrap();
+    let lease = registration.device_attached();
+    let mut budget = EngineBudget::unlimited();
+    let refused = catch_unwind(AssertUnwindSafe(|| {
+        let stages = &mut process.stages;
+        let pool = stages.receive_pool(view, &registration, &lease, &mut budget);
+        std::mem::forget(pool);
+    }));
+    std::mem::forget((registration, lease));
+    let Err(panic) = refused else {
+        panic!("the receive stage took a mock made over another arena");
+    };
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the view stage's mock serves this view's arena"));
 }
 
 /// The port's stop is callable apart from the release: a body that takes
