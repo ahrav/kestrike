@@ -273,6 +273,7 @@ impl Corpus {
                     value: None,
                     local: false,
                     string_type: true,
+                    ..
                 } => {
                     return Err(self.diagnostic(
                         file,
@@ -524,7 +525,7 @@ impl<'a> Solver<'a> {
                 Value::Text(rule) => {
                     self.report.rules.insert(rule.clone());
                 }
-                Value::Constant(path) => self.constant(file, site, path),
+                Value::Constant(path, place) => self.bound_constant(file, site, *place, path),
                 Value::Parameter(id, arg) => self.helper(file, site, *id, *arg),
                 Value::Unbound(name, function) => self.forward(file, site, *function, name),
                 Value::Branches(rules) => pending.extend(rules.iter()),
@@ -536,7 +537,44 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn constant(&mut self, file: usize, site: &Site, path: &[String]) {
+    /// `bound_constant` resolves the path both at the original read and
+    /// where its value reaches the sink, since a binding can carry the value
+    /// into a block whose imports or macros name another item. Where either
+    /// reading fails, its failures stand; where both credit different
+    /// texts, the scan fails.
+    fn bound_constant(&mut self, file: usize, site: &Site, place: Place, path: &[String]) {
+        let mut readings = [site.place, place].map(|at| {
+            let saved = std::mem::take(&mut self.report);
+            self.constant(file, site, at, path);
+            std::mem::replace(&mut self.report, saved)
+        });
+        let [at_use, at_read] = &mut readings;
+        if at_use.failures.is_empty() && at_read.failures.is_empty() {
+            if at_use.rules == at_read.rules {
+                self.report.rules.append(&mut at_read.rules);
+            } else {
+                let name = path.join("::");
+                self.error(
+                    file,
+                    site,
+                    &format!("bound rule constant {name} names another item where it is used"),
+                );
+            }
+        } else {
+            self.report.failures.append(&mut at_use.failures);
+            self.report.failures.append(&mut at_read.failures);
+        }
+    }
+
+    /// Resolves a constant path read at `place`, in the module and the
+    /// blocks that contain the read.
+    fn constant(&mut self, file: usize, sink: &Site, place: Place, path: &[String]) {
+        let site = &Site {
+            place,
+            owner: sink.owner,
+            inline: sink.inline.clone(),
+            impl_owner: sink.impl_owner.clone(),
+        };
         let (name, prefix) = path.split_last().expect("a constant path has a name");
         let group = self.corpus.group(file, &site.inline);
         let qualified = if prefix.is_empty() {
@@ -546,7 +584,7 @@ impl<'a> Solver<'a> {
         } else {
             return self.error(
                 file,
-                site,
+                sink,
                 &format!("cannot resolve rule constant path {}", path.join("::")),
             );
         };
@@ -579,7 +617,7 @@ impl<'a> Solver<'a> {
         // outer named import, so its module's declaration ties the module's
         // own, and a named import beside it fails the scan.
         if prefix.is_empty() && self.corpus.conditional_import(file, site, name) {
-            return self.error(file, site, &format!("conditional rule import {name}"));
+            return self.error(file, sink, &format!("conditional rule import {name}"));
         }
         let block_globs = if prefix.is_empty() {
             self.corpus.block_globs(file, site)
@@ -590,7 +628,7 @@ impl<'a> Solver<'a> {
         if block_glob && imported {
             return self.error(
                 file,
-                site,
+                sink,
                 &format!("cannot resolve glob-imported rule constant {name}"),
             );
         }
@@ -610,6 +648,7 @@ impl<'a> Solver<'a> {
                     name: declared,
                     value,
                     local: false,
+                    conditional,
                     ..
                 } if declared == name
                     && (qualified.is_none() || self.corpus.same_root(file, other)) =>
@@ -628,7 +667,13 @@ impl<'a> Solver<'a> {
                         } else {
                             usize::MAX
                         };
-                        matches.push((rank, other == file && target == group, target, value));
+                        matches.push((
+                            rank,
+                            other == file && target == group,
+                            target,
+                            value,
+                            *conditional,
+                        ));
                     }
                 }
                 Event::Opaque {
@@ -676,7 +721,7 @@ impl<'a> Solver<'a> {
         // A block glob stands nearer than the module's own items, so the
         // own constant is no sure reading beside one.
         let selected_here = !block_glob
-            && matches.first().is_some_and(|(rank, here, _, _)| {
+            && matches.first().is_some_and(|(rank, here, ..)| {
                 *here && matches.get(1).is_none_or(|other| other.0 != *rank)
             });
         let mut obstructed = false;
@@ -697,21 +742,24 @@ impl<'a> Solver<'a> {
         if block_globs.iter().any(Option::is_none) {
             return self.error(
                 file,
-                site,
+                sink,
                 &format!("cannot resolve glob-imported rule constant {name}"),
             );
+        }
+        if matches.first().is_some_and(|matched| matched.4) {
+            return self.error(file, sink, "conditional rule binding");
         }
         match matches.as_slice() {
             [] if imported => self.error(
                 file,
-                site,
+                sink,
                 &format!("cannot resolve imported rule constant {name}"),
             ),
-            [] => self.error(file, site, &format!("no string constant {name}")),
-            [(_, false, _, _), ..] if globs.iter().any(Option::is_none) => {
+            [] => self.error(file, sink, &format!("no string constant {name}")),
+            [(_, false, ..), ..] if globs.iter().any(Option::is_none) => {
                 self.error(
                     file,
-                    site,
+                    sink,
                     &format!("cannot resolve glob-imported rule constant {name}"),
                 );
             }
@@ -720,19 +768,19 @@ impl<'a> Solver<'a> {
             [(usize::MAX, ..), ..] if !globs.is_empty() => {
                 self.error(
                     file,
-                    site,
+                    sink,
                     &format!("cannot resolve glob-imported rule constant {name}"),
                 );
             }
-            [(_, false, _, _), ..] if imported && qualified.is_none() => self.error(
+            [(_, false, ..), ..] if imported && qualified.is_none() => self.error(
                 file,
-                site,
+                sink,
                 &format!("cannot resolve imported rule constant {name}"),
             ),
-            [(first, _, _, _), (second, _, _, _), ..] if first == second => {
-                self.error(file, site, &format!("ambiguous rule constant {name}"))
+            [(first, ..), (second, ..), ..] if first == second => {
+                self.error(file, sink, &format!("ambiguous rule constant {name}"))
             }
-            [(_, here, target, Some(_)), ..]
+            [(_, here, target, Some(_), _), ..]
                 if imported
                     && (*here
                         || matches.len() > 1
@@ -740,15 +788,15 @@ impl<'a> Solver<'a> {
             {
                 self.error(
                     file,
-                    site,
+                    sink,
                     &format!("cannot resolve imported rule constant {name}"),
                 );
             }
-            [(_, _, _, Some(value)), ..] => {
+            [(_, _, _, Some(value), _), ..] => {
                 self.report.rules.insert(value.clone());
             }
-            [(_, _, _, None), ..] => {
-                self.error(file, site, &format!("unsupported initializer for {name}"))
+            [(_, _, _, None, _), ..] => {
+                self.error(file, sink, &format!("unsupported initializer for {name}"))
             }
         }
     }

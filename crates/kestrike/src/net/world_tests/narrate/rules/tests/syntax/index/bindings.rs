@@ -320,7 +320,7 @@ impl Index {
                     };
                 }
                 if rule_name(name) {
-                    Value::Constant(parts)
+                    Value::Constant(parts, expr.path.span().into())
                 } else {
                     Value::Unbound(name.clone(), self.function)
                 }

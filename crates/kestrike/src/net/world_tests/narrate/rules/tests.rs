@@ -262,6 +262,11 @@ fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
         ast_fixture(&[("fixture.rs", &control), ("remote.rs", remote)], false).scan(),
         &["visible"],
     );
+    let child = format!("{definition}\ndeclare!(RULE_TEXT);\nmod child {{ use super::*; {sink} }}");
+    assert_ast_refusal(
+        &ast_fixture(&[("fixture.rs", &child), ("remote.rs", remote)], false).scan(),
+        "opaque declare can declare rule constant RULE_TEXT",
+    );
 
     let unrelated = r#"fn before() { wrap! { const RULE_TEXT: &str = "hidden elsewhere"; } }"#;
     let same_file = format!("{remote}\n{unrelated}\n{sink}");
@@ -1880,6 +1885,18 @@ fn configured_bindings_and_writes_refuse_uncertain_values() {
         assert_eq!(report.failures.len(), 1);
         assert!(report.failures[0].ends_with("conditional rule binding"));
     }
+    for source in [
+        r#"const RULE_TEXT: &str = "default"; mod child { use super::*; #[cfg(feature = "x")] const RULE_TEXT: &str = "feature"; fn raise() { Failure::Violation(0, RULE_TEXT); } }"#,
+        r#"#[cfg(feature = "x")] const RULE_TEXT: &str = "feature"; fn raise() { Failure::Violation(0, RULE_TEXT); }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(source), "conditional rule binding");
+    }
+    assert_ast_rules(
+        ast_scan(
+            r#"#[cfg(not(any()))] const RULE_TEXT: &str = "live"; fn raise() { Failure::Violation(0, RULE_TEXT); }"#,
+        ),
+        &["live"],
+    );
     let report = ast_scan(
         r#"fn run(mut rule: &str) { rule = "updated"; Violation { rule }; } fn dispatch() { run("previous"); }"#,
     );
@@ -4269,12 +4286,24 @@ fn helper_and_constant_reads_resolve_where_rust_places_them() {
             "cannot resolve imported rule constant RULE_TEXT",
         ),
         (
+            "const RULE_TEXT: &str = \"visible\";\npub fn run() { let rule = RULE_TEXT; { wrap! { const RULE_TEXT: &str = \"hidden\"; } Failure::Violation(0, rule); } }",
+            "opaque wrap can declare rule constant RULE_TEXT",
+        ),
+        (
             "const RULE_TEXT: &str = \"actual\"; pub fn run() { use self::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }",
             "cannot resolve imported rule constant RULE_TEXT",
         ),
     ] {
         assert_ast_refusal(&ast_scan(source), ending);
     }
+    let other = ("other.rs", "pub const RULE_TEXT: &str = \"other\";");
+    let saved = "const RULE_TEXT: &str = \"visible\";\npub fn run() { let rule = RULE_TEXT; { use crate::other::RULE_TEXT; Failure::Violation(0, rule); } }";
+    assert_ast_refusal(
+        &ast_fixture(&[("fixture.rs", saved), other], false).scan(),
+        "bound rule constant RULE_TEXT names another item where it is used",
+    );
+    let block_constant = "const RULE_TEXT: &str = \"visible\";\npub fn run() { let rule = RULE_TEXT; { const RULE_TEXT: &str = \"inner\"; Failure::Violation(0, rule); } }";
+    assert_ast_rules(ast_scan(block_constant), &["visible"]);
     for (source, rules) in [
         (
             "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { fn emit(_: &'static str) {} pub fn run() { emit(\"decoy\"); } } }",

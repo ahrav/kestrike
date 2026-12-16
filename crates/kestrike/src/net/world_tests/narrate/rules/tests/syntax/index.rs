@@ -966,7 +966,14 @@ impl Index {
         }
     }
 
-    fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
+    fn constant(
+        &mut self,
+        ident: &Ident,
+        expr: &Expr,
+        ty: &syn::Type,
+        local: bool,
+        conditional: bool,
+    ) {
         // The macro decides what its input expands to, so a header there
         // counts as a possible declaration of the constant.
         if !self.macro_names.is_empty() {
@@ -981,6 +988,7 @@ impl Index {
                 value,
                 local,
                 string_type,
+                conditional,
             },
         );
     }
@@ -1211,13 +1219,25 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        self.constant(&item.ident, &item.expr, &item.ty, !self.scopes.is_empty());
+        self.constant(
+            &item.ident,
+            &item.expr,
+            &item.ty,
+            !self.scopes.is_empty(),
+            conditional(&item.attrs),
+        );
         visit::visit_item_const(self, item);
     }
 
     fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
         if self.active(&item.attrs) {
-            self.constant(&item.ident, &item.expr, &item.ty, true);
+            self.constant(
+                &item.ident,
+                &item.expr,
+                &item.ty,
+                true,
+                conditional(&item.attrs),
+            );
             visit::visit_impl_item_const(self, item);
         }
     }
@@ -1944,6 +1964,7 @@ impl Index {
                     value: None,
                     local: false,
                     string_type: false,
+                    conditional: false,
                 },
             );
         } else {

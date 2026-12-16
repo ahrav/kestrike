@@ -40,8 +40,9 @@ pub(super) struct Site {
 /// `Value` represents an expression's rule before cross-file attribution.
 pub(super) enum Value {
     Text(String),
-    /// Each string represents one segment of the constant path.
-    Constant(Vec<String>),
+    /// Each string represents one segment of the constant path. The place
+    /// records the path's source span.
+    Constant(Vec<String>, Place),
     Parameter(usize, usize),
     /// The file leaves the name's rule unresolved.
     Unbound(String, Option<usize>),
@@ -123,6 +124,7 @@ pub(super) enum Event {
         value: Option<String>,
         local: bool,
         string_type: bool,
+        conditional: bool,
     },
     Call(Call),
     Reference(Vec<String>, Option<usize>),
