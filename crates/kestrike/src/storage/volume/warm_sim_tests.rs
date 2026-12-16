@@ -746,8 +746,41 @@ pub(crate) fn sealed_suffix_block(
     blocks[0].to_vec()
 }
 
+/// Feeds `bytes`, one unit, to `assembler` as delta block `lsn` of `session`. The result says whether the block ends
+/// at a record's end; the records the block completes join `records`.
+///
+/// # Errors
+///
+/// The step that refused the block, with its hole: the block's decode, its continuation of the assembler's records,
+/// or the assembly of one of its parts.
+fn block_fed(
+    assembler: &mut super::super::super::recovery::delta::Assembler,
+    records: &mut Vec<super::super::super::recovery::delta::Record>,
+    bytes: &[u8],
+    (session, lsn): (u64, u64),
+) -> Result<bool, String> {
+    use super::super::super::recovery::delta::{Block, decode};
+    let expected = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
+        .map_err(|hole| format!("a written block decodes: {hole:?}"))?;
+    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    assembler
+        .admit(&parts)
+        .map_err(|hole| format!("the block continues the assembler's records: {hole:?}"))?;
+    for part in parts {
+        let fed = super::super::super::recovery::delta_tests::fed(assembler, part)
+            .map_err(|hole| format!("a part assembles: {hole:?}"))?;
+        records.extend(fed);
+    }
+    Ok(closed)
+}
+
 /// `unit` is a prefix-unit index into `media`. The result says whether the block ends at a record's end; the records
-/// the block completes join `records`.
+/// the block completes join `records`. A block [`block_fed`] refuses panics with the refusing step.
 fn block_into(
     assembler: &mut super::super::super::recovery::delta::Assembler,
     records: &mut Vec<super::super::super::recovery::delta::Record>,
@@ -755,23 +788,21 @@ fn block_into(
     unit: usize,
     (session, lsn): (u64, u64),
 ) -> bool {
-    use super::super::super::recovery::delta::{Block, decode};
     let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
-    let expected = Block {
-        shard: shard(),
-        session,
-        lsn,
-    };
-    let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
-        .expect("a written block decodes");
-    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
-    assembler
-        .admit(&parts)
-        .expect("the block continues the assembler's records");
-    records.extend(parts.into_iter().filter_map(|part| {
-        super::super::super::recovery::delta_tests::fed(assembler, part).expect("a part assembles")
-    }));
-    closed
+    block_fed(assembler, records, bytes, (session, lsn))
+        .unwrap_or_else(|refused| panic!("{refused}"))
+}
+
+/// The records that `block`, the bytes of one unit, holds whole as delta block `lsn` of `session`: `None` when the
+/// bytes do not decode as that block, or the block opens or ends inside a record.
+pub(crate) fn whole_block_records(
+    block: &[u8],
+    session: u64,
+    lsn: u64,
+) -> Option<Vec<SuffixRecord>> {
+    let (mut assembler, mut records) = Default::default();
+    let closed = block_fed(&mut assembler, &mut records, block, (session, lsn)).ok()?;
+    closed.then_some(records)
 }
 
 /// `block_records_at` panics if decoding fails or the block starts or ends inside a record.
