@@ -77,7 +77,9 @@ each operation of the part, the counts by outcome, the median, p90 and p99 in mi
 a rate part, with null for a quantile or a rate that no counting row gives; for the open part's reads and
 hits the large object's counts, median and p99; and for each operation of either file's open part the
 counts, the median, p90 and p99 of each class, of the device and of the transport: the wire's medians there
-are the ones the latency lines add. The record holds no line's low and high. FILE is synced ahead of the
+are the ones the latency lines add; and for either file's open part, under lag_us, the largest start of a
+row behind its intended send in microseconds, the device's and the transport's apart. The record holds no
+line's low and high. FILE is synced ahead of the
 lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
 than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written

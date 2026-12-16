@@ -5,7 +5,7 @@ use super::text;
 use crate::measure::reader::{Value, parse};
 use crate::tools::measure_raw_pair::derive::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
-    COUNTS, above_figures, failed, fill_medians, hit_part_lost, lasting, lost, nearest,
+    COUNTS, above_figures, failed, fill_medians, hit_part_lost, lasting, lost, nearest, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{drained, read, samples, taped, workload};
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
@@ -349,6 +349,37 @@ fn a_part_with_no_row_names_its_operation_with_no_figure() {
     let lines = |volume: &Raw| derive(&workload(), volume, &wire).text();
     assert_eq!(lines(&volume), lines(&whole));
     assert_eq!(lines(&volume).lines().count(), 7);
+}
+
+/// The open part of each file holds, under `lag_us`, the largest start of one of its rows behind its intended
+/// send, and no rate part holds the member. The fixture's open rows start two microseconds behind their
+/// intended sends in both files. A last open row that starts 40 microseconds later on the volume gives 42
+/// under `volume` with the wire's 2 unmoved, and one that starts 70 later on the wire gives 72 under `wire`
+/// with the volume's unmoved: the device's figure and the transport's stand apart.
+#[test]
+fn the_open_part_of_each_file_holds_its_largest_start_behind_an_intended_send() {
+    let lag = |file: &Value, part: usize| {
+        let Value::Object(held) = &parts(file)[part] else {
+            panic!("a part is no object");
+        };
+        let found = held.iter().find(|(key, _)| key == "lag_us");
+        found.map(|(_, value)| value.clone())
+    };
+    let (volume, wire) = fixture();
+    let late = |which: Which, wait_us: u64| read(which, &waited(which, wait_us)).unwrap();
+    for (volume, wire, expected) in [
+        (&volume, &wire, [2, 2]),
+        (&late(Which::Volume, 40), &wire, [42, 2]),
+        (&volume, &late(Which::Wire, 70), [2, 72]),
+    ] {
+        let (device, transport) = recorded(volume, wire);
+        let held = [lag(&device, 0), lag(&transport, 0)];
+        assert_eq!(held, expected.map(|us| Some(Value::Integer(us))));
+        for file in [&device, &transport] {
+            let behind: Vec<_> = (1..5).map(|part| lag(file, part)).collect();
+            assert_eq!(behind, [None, None, None, None], "no rate part holds it");
+        }
+    }
 }
 
 /// The record takes the volume's file first and the wire's second. With the two exchanged it would hold the

@@ -37,8 +37,9 @@
 //!   writes. A row of the wire is `ok` where it ends less than [`LOST_US`] behind its start and `lost` where it
 //!   ends that long or longer behind it, the wire case's rule of a lost exchange.
 //!
-//! A row's latency runs from its intended send to its end, so it holds the wait ahead of a late start. An
-//! accepted file keeps 24 bytes a row: 768 MiB for a part of `bounds::COUNT_MAX` rows.
+//! A row's latency runs from its intended send to its end, so it holds the wait ahead of a late start. A part
+//! keeps the longest such wait of its rows, a row's start less its intended send, which the record states for an
+//! open part. An accepted file keeps 24 bytes a row: 768 MiB for a part of `bounds::COUNT_MAX` rows.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -170,7 +171,8 @@ impl Sample {
     }
 }
 
-/// One part of an accepted file: its name, its depth, its span and its rows in the file's order.
+/// One part of an accepted file: its name, its depth, its span, its rows in the file's order and the longest
+/// wait of a row for its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     name: &'static str,
@@ -178,6 +180,7 @@ pub struct Part {
     begin_us: u64,
     end_us: u64,
     samples: Vec<Sample>,
+    lag_us: u64,
 }
 
 impl Part {
@@ -199,6 +202,13 @@ impl Part {
 
     pub fn samples(&self) -> &[Sample] {
         &self.samples
+    }
+
+    /// The largest start of a row behind its intended send, `start_us - intended_us`, over the part's rows of
+    /// either outcome, and 0 where the part holds no row. A rate part's rows are intended at their starts, so
+    /// there it is 0.
+    pub fn start_lag_us(&self) -> u64 {
+        self.lag_us
     }
 }
 
@@ -567,7 +577,7 @@ impl<R: BufRead> Opened<R> {
     ) -> Result<Part, Refused> {
         let begin_us = self.opening(name, depth, after_us)?;
         let held = (follows, schedule);
-        let (samples, end_us) = self.rows(name, (begin_us, depth), held, cap)?;
+        let (samples, end_us, lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
         let fault = match follows {
             Follows::Open if samples.len() != schedule.open().len() => {
                 Some("holds another count of rows than the open section's steady span")
@@ -584,12 +594,14 @@ impl<R: BufRead> Opened<R> {
                 begin_us,
                 end_us,
                 samples,
+                lag_us,
             }),
         }
     }
 
     /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its
-    /// closing line, and returns them with the part's end. Each row is held to what `schedule` gives it and
+    /// closing line, and returns them with the part's end and the largest start of a row behind its intended
+    /// send. Each row is held to what `schedule` gives it and
     /// starts at or behind the row before it, a rate part holds at most `depth` rows in flight, and a part holds
     /// at most `cap` rows.
     fn rows(
@@ -598,8 +610,9 @@ impl<R: BufRead> Opened<R> {
         (begin_us, depth): (u64, u64),
         (follows, schedule): (Follows, &Schedule),
         cap: u64,
-    ) -> Result<(Vec<Sample>, u64), Refused> {
+    ) -> Result<(Vec<Sample>, u64, u64), Refused> {
         let (mut samples, mut last_us, mut started_us) = (Vec::new(), begin_us, begin_us);
+        let mut lag_us = 0;
         let mut flight = Flight {
             depth,
             ends: BinaryHeap::new(),
@@ -611,7 +624,7 @@ impl<R: BufRead> Opened<R> {
             let Value::Array(row) = &value else {
                 let closed = closing(&value, name, (begin_us, last_us));
                 let closed = closed.map_err(|reason| self.lines.refused(reason))?;
-                return Ok((samples, closed));
+                return Ok((samples, closed, lag_us));
             };
             let expected = expected(schedule, follows, samples.len());
             let read = sample(self.which, row, begin_us, expected);
@@ -629,6 +642,8 @@ impl<R: BufRead> Opened<R> {
             }
             started_us = start_us;
             last_us = last_us.max(sample.end_us);
+            // A row's intended send is its end less its latency, at or ahead of its start.
+            lag_us = lag_us.max(start_us - (sample.end_us - sample.latency_us));
             samples.push(sample);
         }
     }

@@ -46,7 +46,7 @@ pub(crate) fn lasting(line: &str) -> u64 {
 
 /// The fixture file of `which` whose last open row starts `wait_us` later than the fixture's and lasts as long
 /// from its start, and whose open part closes, and every part behind it stands, that much later.
-fn waited(which: Which, wait_us: u64) -> String {
+pub(crate) fn waited(which: Which, wait_us: u64) -> String {
     let rewritten = |(at, line): (usize, &str)| match at + 1 {
         behind if behind > OPEN_ROWS.end => later(line, wait_us) + "\n",
         last if last == OPEN_ROWS.end => {

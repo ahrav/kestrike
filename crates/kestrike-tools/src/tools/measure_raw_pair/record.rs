@@ -7,7 +7,11 @@
 //! under `large`, the counts by outcome, the median and the p99 of the large object's rows. Each operation of
 //! the open part of either file holds, under `classes`, the counts by outcome and the median, p90 and p99 of
 //! each class's rows in the classes' order, of the device and of the transport: the wire's medians there are
-//! the ones a latency line adds to the volume's rows of that class.
+//! the ones a latency line adds to the volume's rows of that class. The open part of either file also holds,
+//! under `lag_us`, the largest start of a row behind its intended send in microseconds, over its rows of either
+//! outcome: the device's and the transport's stand apart, each beside its own
+//! part. A row's latency counts from its intended send, so it holds that wait, and the member shows how much of
+//! a latency can be the raw case's own lateness.
 //!
 //! The record holds the terms of the lines and not the lines. A throughput line's value is the smaller of the
 //! two files' rates at depth `concurrency`. A latency line is a quantile of sums, which the volume's quantiles
@@ -113,12 +117,16 @@ fn file(raw: &Raw, workload: &Workload) -> String {
         let mut text = format!("{{\"part\":{name},\"depth\":{}", part.depth());
         write!(
             text,
-            ",\"begin_us\":{},\"end_us\":{},\"ops\":{{{}}}}}",
+            ",\"begin_us\":{},\"end_us\":{}",
             part.begin_us(),
-            part.end_us(),
-            ops.join(",")
+            part.end_us()
         )
         .expect("a string takes every write");
+        if at == 0 {
+            write!(text, ",\"lag_us\":{}", part.start_lag_us())
+                .expect("a string takes every write");
+        }
+        write!(text, ",\"ops\":{{{}}}}}", ops.join(",")).expect("a string takes every write");
         parts.push(text);
     }
     format!(

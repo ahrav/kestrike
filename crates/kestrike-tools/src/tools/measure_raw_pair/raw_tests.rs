@@ -72,7 +72,8 @@ pub(crate) fn sample(end_us: u64, latency_us: u64, class: u8, above: bool, ok: b
     }
 }
 
-/// A part as an accepted file holds it, for the cases of the modules that read an accepted file.
+/// A part as an accepted file holds it, for the cases of the modules that read an accepted file: one whose rows
+/// started at their intended sends.
 pub(crate) fn part(
     name: &'static str,
     depth: u64,
@@ -85,6 +86,7 @@ pub(crate) fn part(
         begin_us,
         end_us,
         samples,
+        lag_us: 0,
     }
 }
 
@@ -1135,6 +1137,43 @@ fn a_row_s_latency_holds_its_wait_ahead_of_a_late_start() {
             });
             let last = read(which, &text).unwrap().open().samples()[2999];
             assert_eq!((last.latency_us(), last.ok()), (latency, false));
+        }
+    }
+}
+
+/// A part keeps the largest start of a row behind its intended send, over its rows of either outcome. The
+/// fixture's open rows start two microseconds behind their intended sends and its rate rows at them, so the
+/// open part keeps 2 and each rate part 0. An open row ahead of the last that starts nine microseconds behind
+/// its intended send gives 9 with every row behind it at 2, so the figure is the largest and not the last row's;
+/// the last open row gives its own wait where that is longer, one of more than an hour among them, also where
+/// the row failed.
+#[test]
+fn a_part_keeps_the_longest_wait_of_a_row_for_its_start() {
+    let waits = |text: &str, which: Which| {
+        let raw = read(which, text).unwrap();
+        raw.parts().each_ref().map(Part::start_lag_us)
+    };
+    let open = taped(3).open;
+    // The first open row that the next follows seven microseconds or more behind: it can start nine behind its
+    // intended send and still at or ahead of the next row's start.
+    let gapped = (0..open.len() - 1).find(|&at| open[at + 1].0 - open[at].0 >= 7);
+    let early = gapped.expect("an open row with seven microseconds to the next");
+    for (which, failed, span) in [
+        (Which::Volume, "error", 100),
+        (Which::Wire, "lost", 1_000_000),
+    ] {
+        assert_eq!(waits(&samples(which, 3), which), [2, 0, 0, 0, 0]);
+        let text = changed(&samples(which, 3), early + 3, |line| {
+            let [intended, _, end] = stamps(line);
+            with_stamps(line, [intended, intended + 9, end])
+        });
+        assert_eq!(waits(&text, which), [9, 0, 0, 0, 0]);
+        for wait in [3, 1 << 32] {
+            assert_eq!(waits(&delayed(which, wait, 100), which), [wait, 0, 0, 0, 0]);
+            let text = changed(&delayed(which, wait, span), 3002, |line| {
+                Some(line.replace("\"ok\"", &format!("\"{failed}\"")))
+            });
+            assert_eq!(waits(&text, which), [wait, 0, 0, 0, 0]);
         }
     }
 }
