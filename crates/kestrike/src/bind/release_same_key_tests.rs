@@ -660,18 +660,18 @@ fn another_route_holds_a_recorded_key_by_its_destination_type_of_service_and_met
 /// its own and the recorded route is replaced; a route under the name the
 /// ENI had before, which another device has taken, is that device's, and
 /// the recorded route is appended behind it. The name is the link line's
-/// whole word. The restore reaches only the device whose `device` link
-/// names the recorded PCI function, and where such a device's line prints a
-/// lower device behind `@`, as a VLAN's does, nothing in the read tells the
-/// part ahead of the `@` from the name of a device the link lines do not
-/// show: a route under that part reads as another device's, and the
-/// recorded route is appended, which writes over nothing.
+/// whole word. An ENI has no lower device, and where its line prints one
+/// behind `@`, as a VLAN's does, nothing in the read tells the part ahead
+/// of the `@`, or the whole word, from the name of a device the link lines
+/// do not show: the read refuses, whatever route the complete listing
+/// holds.
 #[test]
 fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
     let read = |links: &str, complete: &str| {
         let output = format!("{links}{complete}");
-        let host = HostRoutes::read(&output, 6).expect("the route read reads");
-        host.verb(PREFIX_ROUTE)
+        HostRoutes::read(&output, 6)
+            .map(|host| host.verb(PREFIX_ROUTE))
+            .map_err(|error| error.kind())
     };
     let renamed = LINK_LINES
         .replace("6: ens6:", "6: eth0:")
@@ -687,32 +687,66 @@ fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
             read(&vlan, OWN_PREFIX),
         ],
         [
-            Some("replace"),
-            Some("append"),
-            Some("append"),
-            Some("append")
+            Ok(Some("replace")),
+            Ok(Some("append")),
+            Err(std::io::ErrorKind::InvalidData),
+            Err(std::io::ErrorKind::InvalidData),
         ]
     );
 }
 
-/// The part of the ENI's link word ahead of an `@` is no name of the ENI.
-/// `ip` prints a device with a lower device as its name, `@` and the lower
-/// device's name, and a device whose own name holds `@` in the same form,
-/// so that part may be the name of another device, and a link listing the
-/// kernel interrupted can leave that device's line out. Here the ENI is
-/// named `data@blue`, the link lines hold no line of the device `data`, and
-/// the complete listing holds that device's route under the recorded key:
-/// the route is another device's, and the recorded route is appended
-/// behind it, where a replace would write over it.
+/// An ENI has no lower device, so `ip` prints its link word as its name
+/// alone. A word with `@` is a name that holds one or a name with a lower
+/// device behind it, and a word with the replacement character stands for
+/// each name that differs from it in bytes that are no UTF-8, which the
+/// tool's runner decodes to that character. A device the link lines do not
+/// show, as a listing the kernel interrupted leaves one out, may hold the
+/// name such a word reads as, and its route under a recorded key would
+/// read as the ENI's and be written over by a replace. The read takes no
+/// name out of such a word and refuses: here the ENI's line reads
+/// `data@blue` beside a route under `data@blue` and beside one under
+/// `data`, and `ens` with the replacement character beside a route under
+/// that word. The control, the plain word `ens6` beside a route under it,
+/// reads, and the recorded route is replaced. A release beside the first
+/// listing fails at its `network` step with the record kept.
 #[test]
-fn a_route_under_the_part_of_the_eni_s_link_word_ahead_of_an_at_sign_is_another_device_s() {
+fn a_route_read_whose_link_line_of_the_eni_holds_an_at_sign_or_an_undecoded_byte_is_refused() {
     let shown: String = (LINK_LINES.lines().take(2))
         .map(|line| format!("{line}\n"))
         .collect();
-    let links = shown.replace("6: ens6:", "6: data@blue:");
-    let output = format!("{links}10.9.0.0/16 via 10.0.1.1 dev data \n");
-    let host = HostRoutes::read(&output, 6).expect("the route read reads");
-    assert_eq!(host.verb(GATEWAY_ROUTE), Some("append"));
+    let read = |word: &str, route: &str| {
+        let links = shown.replace("6: ens6:", &format!("6: {word}:"));
+        HostRoutes::read(&format!("{links}{route}"), 6)
+            .map(|host| host.verb(GATEWAY_ROUTE))
+            .map_err(|error| error.kind())
+    };
+    let refused = Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        [
+            read("data@blue", "10.9.0.0/16 via 10.0.1.1 dev data@blue \n"),
+            read("data@blue", "10.9.0.0/16 via 10.0.1.1 dev data \n"),
+            read("ens\u{fffd}", "10.9.0.0/16 via 10.0.1.1 dev ens\u{fffd} \n"),
+            read("ens6", "10.9.0.0/16 via 10.0.1.1 dev ens6 \n"),
+        ],
+        [refused, refused, refused, Ok(Some("replace"))],
+        "(the at sign beside a route under the whole word, beside one under the part ahead of it, the \
+         replacement character beside a route under its word, the plain word)"
+    );
+    let seen = released_after("", |outputs| {
+        let links = LINK_LINES.replace("6: ens6:", "6: data@blue:");
+        outputs.insert(LINKS.into(), Some(links));
+        outputs.insert(
+            HOST_ROUTES.into(),
+            Some(OWN_PREFIX.replace("dev ens6", "dev data@blue")),
+        );
+    });
+    assert!(
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref()).is_err_and(|error| error.contains("InvalidData")),
+        "{:?} behind {:?}",
+        seen.answer,
+        seen.runs
+    );
 }
 
 /// A recorded route the reader cannot read has no key, and is replaced as
@@ -1035,26 +1069,46 @@ fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
 }
 
 /// `ip` prints a name that holds `@` as it prints a name with its lower
-/// device behind it, so the link word `data@blue` can spell the names
-/// `data@blue` and `data`. The ENI's name is its link line's whole word,
-/// where no other link line's word can spell it. A route under `data@blue`
-/// is the ENI's, beside a device named `data` and with none, and the
-/// recorded route is replaced. A route under `data` is another device's,
-/// whether the link lines show a device of that name or not, and the
-/// recorded route is appended behind it; so is a route under `data@blue`
-/// where another link line's word can spell that name. The same rule holds
-/// two names apart that read as one behind
-/// the character the tool's runner puts where the output held bytes that
-/// are no UTF-8: a route under a name both link lines spell is appended
-/// behind.
+/// device behind it, so the link word `ens6@red` can spell the names
+/// `ens6@red` and `ens6`. The ENI's name is its link line's whole word,
+/// where no other link line's word can spell it. Beside a device whose
+/// word is `ens6@red` or `ens6@blue@red`, a route under `ens6` is another
+/// device's, and the recorded route is appended behind it; beside none,
+/// and beside a device whose word `ens60@red` cannot spell the name, the
+/// route is the ENI's and the recorded route is replaced. Where the ENI's
+/// own link word holds `@`, or the character the tool's runner puts where
+/// the output held bytes that are no UTF-8, the read takes no name out of
+/// it and refuses, whatever the other link lines and the complete listing
+/// hold.
 #[test]
 fn a_name_another_link_line_can_spell_tells_no_route_as_the_eni_s() {
     let read = |links: &str, complete: &str| {
         let output = format!("{links}{complete}");
-        let host = HostRoutes::read(&output, 6).expect("the route read reads");
-        host.verb(PREFIX_ROUTE)
+        HostRoutes::read(&output, 6)
+            .map(|host| host.verb(PREFIX_ROUTE))
+            .map_err(|error| error.kind())
     };
     let under = |name: &str| OTHER_PREFIX.replace("dev ens7", &format!("dev {name}"));
+    let beside = |word: &str| LINK_LINES.replace("7: ens7:", &format!("7: {word}:"));
+    assert_eq!(
+        [
+            read(LINK_LINES, &under("ens6")),
+            read(&beside("ens6@red"), &under("ens6")),
+            read(&beside("ens6@red"), ""),
+            read(&beside("ens6@blue@red"), &under("ens6")),
+            read(&beside("ens60@red"), &under("ens6")),
+        ],
+        [
+            Ok(Some("replace")),
+            Ok(Some("append")),
+            Ok(Some("replace")),
+            Ok(Some("append")),
+            Ok(Some("replace")),
+        ],
+        "the ENI's plain word beside no other word that spells it, beside two that do, and beside one \
+         that does not"
+    );
+    let refused = Err(std::io::ErrorKind::InvalidData);
     let alone = LINK_LINES.replace("6: ens6:", "6: data@blue:");
     let beside = alone.replace("7: ens7:", "7: data:");
     assert_eq!(
@@ -1070,15 +1124,8 @@ fn a_name_another_link_line_can_spell_tells_no_route_as_the_eni_s() {
                 &under("data@blue")
             ),
         ],
-        [
-            Some("append"),
-            Some("replace"),
-            Some("replace"),
-            Some("append"),
-            Some("replace"),
-            Some("append"),
-            Some("append"),
-        ]
+        [refused; 7],
+        "the ENI's link word holds an at sign"
     );
     let undecoded = LINK_LINES
         .replace("6: ens6:", "6: ens\u{fffd}:")
@@ -1092,8 +1139,8 @@ fn a_name_another_link_line_can_spell_tells_no_route_as_the_eni_s() {
                 &under("ens\u{fffd}")
             ),
         ],
-        [Some("append"), Some("replace"), Some("replace")],
-        "two names that read as one behind the runner's decoding, and the control with one"
+        [refused; 3],
+        "the ENI's link word holds the replacement character, beside another such word and alone"
     );
 }
 

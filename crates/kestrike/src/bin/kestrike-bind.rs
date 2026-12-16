@@ -163,11 +163,15 @@
 //! while the ENI's own routes are listed, that device's routes read as the
 //! ENI's own, and a recorded route among them gets no command. A name that
 //! another link's line can spell as well, as a name with `@` beside the
-//! name ahead of its `@`, the part of the ENI's own link line ahead of an
-//! `@`, where that line prints a lower device behind it, a route with a
+//! name ahead of its `@`, a route with a
 //! tunnel encapsulation and a
 //! recorded type of service each read toward the other device:
 //! release then appends, or runs no command, where a replace was due.
+//! Where the ENI's own link line prints its name with `@`, or with the
+//! character that stands for bytes that are no UTF-8, release takes no
+//! name out of that word, since a device the listing does not show may
+//! hold the name it reads as: it fails at its `network` step with the
+//! mappings file kept, until the ENI is renamed.
 //! Where the ENI itself holds a route
 //! under such a recorded route's destination, type of service and metric
 //! in other words than the record's, as a prefix route changed after its

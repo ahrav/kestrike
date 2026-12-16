@@ -2746,17 +2746,30 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// appended where it does not, and every other recorded route is replaced
 /// ([`verb`](Self::verb)).
 ///
-/// The read records nothing, and of the capture's admission rules it
-/// applies one. `ip` prints the annotation of a program an `encap` block
-/// names as it stands, with its spaces and its newlines, so no word behind
-/// the program's name can be told from the route's own, and the read takes
-/// none: a route the reader marks as holding a program's annotation, in
-/// the ENI's own listing or in the complete listing, of any type and on
-/// any device, refuses the read. The release then fails at its `network`
-/// step with the record kept, on every run while that route stands: a host
-/// that holds a route with a program releases no ENI, as it binds none,
-/// until that route is gone. The read refuses no other state of the
-/// device. What it does not see, or
+/// The read records nothing. It refuses two states, and the release then
+/// fails at its `network` step with the record kept, on every run while
+/// the state stands:
+///
+/// - A route with a program. `ip` prints the annotation of a program an
+///   `encap` block names as it stands, with its spaces and its newlines,
+///   so no word behind the program's name can be told from the route's
+///   own, and the read takes none: a route the reader marks as holding a
+///   program's annotation, in the ENI's own listing or in the complete
+///   listing, of any type and on any device, refuses the read. A host that
+///   holds a route with a program releases no ENI, as it binds none, until
+///   that route is gone.
+/// - An ENI whose own link word holds `@` or the replacement character.
+///   An ENI has no lower device, so `ip` prints its link word as its name
+///   alone. A word with `@` is a name that holds one or a name with a
+///   lower device behind it, which `ip` prints in one form
+///   ([`link_name`]), and the tool's runner puts the replacement character
+///   in the place of each byte sequence that is no UTF-8. A device the
+///   link lines do not show may hold the name such a word reads as, and
+///   its routes would read as the ENI's, so the read takes no name out of
+///   such a word. An ENI under such a name is released once it is renamed.
+///
+/// The read applies no other admission rule of the capture and refuses no
+/// other state of the device. What it does not see, or
 /// restores otherwise than a host with no such route:
 ///
 /// - A route another device gains between this read and a route's command:
@@ -2802,25 +2815,14 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   resolved, as a next hop of a multipath route of the ENI, where that
 ///   device is renamed and the ENI takes its old name ahead of the link
 ///   lines.
-/// - A name two link lines can spell. `ip` prints a device with a lower
+/// - A name another link line can spell. `ip` prints a device with a lower
 ///   device as its name, `@` and the lower device's name, and a device
-///   whose own name holds `@` in the same form ([`link_name`]), and the
-///   tool's runner puts the replacement character in the place of each
-///   byte sequence that is no UTF-8, so two names that differ only in such
-///   bytes can read as one. The ENI's name is its
+///   whose own name holds `@` in the same form ([`link_name`]). The ENI's
+///   name is its
 ///   link line's whole word, and only where no other link line's word can
 ///   spell that name, as its whole word or as the part ahead of one of its
 ///   `@`; the routes under a name another line can spell, the ENI's own
 ///   among them, read as another device's.
-/// - An ENI whose link line prints a lower device behind `@`. The restore
-///   reaches only the device whose `device` link names the recorded PCI
-///   function, and where such a device's line prints a lower device,
-///   nothing in the read tells its name, the part ahead of the `@`, from
-///   the name of a device the link lines do not show. The read answers
-///   toward the other device: the routes under that part read as another
-///   device's, the ENI's own among them, and a recorded route under one of
-///   their keys is appended, which writes over nothing, or gets no
-///   command.
 /// - A route with an `encap` block. A route's own block prints behind its
 ///   destination, ahead of its type of service, gateway, device and what
 ///   follows, and a next hop's inside that hop. The reader takes the names
@@ -2947,7 +2949,8 @@ impl<'o> HostRoutes<'o> {
     /// word the reader takes as one: the same word as a device's name or as
     /// the name the host gives a protocol, scope, table or realm is that
     /// attribute's value. A name is the ENI's where it is the whole
-    /// second word of the one link line its index leads, and the word of
+    /// second word of the one link line its index leads, a word with no
+    /// `@` and no replacement character, and the word of
     /// no other link line can spell it, as that line's whole word or as
     /// the part ahead of one of its `@`.
     ///
@@ -2957,7 +2960,9 @@ impl<'o> HostRoutes<'o> {
     /// [`RouteWords::read`] cannot read, for a route of either listing
     /// that the reader marks as holding a program's annotation, for a
     /// second link line led by
-    /// `index`, for a line led by an index that names no device, and
+    /// `index`, for a line led by an index that names no device, for a
+    /// link line led by `index` whose word holds `@` or the replacement
+    /// character, and
     /// for a link line behind a route of the complete listing. `NotFound`
     /// when no link line is led by `index`, which leaves the ENI's routes
     /// in the complete listing untold from another device's, and when a
@@ -3035,6 +3040,17 @@ impl<'o> HostRoutes<'o> {
                 if link.is_some() {
                     return Err(unreadable("a second link line led by the index", line));
                 }
+                // An ENI has no lower device, so `ip` prints its link word as its name alone. A word with
+                // `@` is a name that holds one or a name with a lower device behind it, and one with the
+                // replacement character stands for each name that differs from it in bytes that are no
+                // UTF-8. A device the link lines do not show may hold the name such a word reads as, so
+                // the read takes no name out of it.
+                if name.contains(['@', char::REPLACEMENT_CHARACTER]) {
+                    return Err(unreadable(
+                        "the index's link line names its device with `@` or with bytes that are no UTF-8",
+                        line,
+                    ));
+                }
                 link = Some(name);
                 continue;
             }
@@ -3066,11 +3082,8 @@ impl<'o> HostRoutes<'o> {
             // with an `encap` block lists the block's words beside its own, some of which read as the
             // route's. A next hop that names no
             // device may leave through any. A name is the ENI's where it is its link line's whole word and
-            // no other link line's word can spell it. `ip` prints a device with a lower device as its name,
-            // `@` and the lower device's name, and a device whose own name holds `@` in the same form, so
-            // the part of the ENI's word ahead of an `@` may be the name of another device, whose link line
-            // a listing the kernel interrupted leaves out: a route under that part is no route of the ENI.
-            // The tool's runner reads two names that differ only in bytes that are no UTF-8 as one.
+            // no other link line's word can spell it: `ip` prints a device with a lower device as its name,
+            // `@` and the lower device's name, and a device whose own name holds `@` in the same form.
             let name = *name.get_or_insert_with(|| {
                 link.filter(|name| !links.iter().any(|other| spells(other, name)))
             });
