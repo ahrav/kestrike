@@ -139,7 +139,7 @@ pub(super) fn execute(
     context: Option<&super::command::Context>,
 ) -> Result<Ran, Failure> {
     let start: fn(sys::Passed) -> Result<Child, sys::Unstarted> = if context.is_some() {
-        |command| sys::spawn_contained(command, std::path::Path::new("."))
+        |command| sys::spawn_contained(command, std::path::Path::new("."), sys::Reported::Reaped)
     } else {
         |command| Ok(command.spawn()?)
     };
@@ -277,6 +277,7 @@ fn stop(mut child: Child) {
     // no process.
     let _ = sys::kill_group(child.id());
     let _ = child.kill();
+    sys::close_streams(&mut child);
     if !sys::reaped_within(&mut child, Duration::from_secs(10), FIRST_POLL) {
         sys::retain(child);
     }

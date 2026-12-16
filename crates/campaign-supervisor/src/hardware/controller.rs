@@ -22,15 +22,23 @@ const UNRELEASED_FLOOR: Duration = Duration::from_secs(5);
 /// closed. The gate has `bound` to end, then a SIGKILL attempt, whose
 /// result is not kept, and `bound` again. `None` is a gate still
 /// unreaped then, which the run records as held.
-fn unreleased(
-    gate: &mut std::process::Child,
+pub(super) fn unreleased(
+    mut gate: std::process::Child,
     bound: Duration,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {
-    if let Some(status) = sys::reap_within(gate, bound, POLL)? {
-        return Ok(Some(status));
+    let reaped = match sys::reap_within(&mut gate, bound, POLL) {
+        Ok(None) => {
+            let _ = gate.kill();
+            sys::reap_within(&mut gate, bound, POLL)
+        }
+        reaped => reaped,
+    };
+    match &reaped {
+        Ok(Some(_)) => {}
+        Err(error) if sys::no_child(error) => {}
+        Ok(None) | Err(_) => sys::retain(gate),
     }
-    let _ = gate.kill();
-    sys::reap_within(gate, bound, POLL)
+    reaped
 }
 
 fn finish_reason(
@@ -279,15 +287,11 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
         }
     } else {
         record.stopped = interrupted;
-        unreleased(&mut child, target.grace.max(UNRELEASED_FLOOR))?
+        unreleased(child, target.grace.max(UNRELEASED_FLOOR))?
     };
-    match status {
-        Some(status) => {
-            record.exit = status.code().map(|code| code as u64);
-            record.signal = status.signal().map(|signal| signal as u64);
-        }
-        None if !released => sys::retain(child),
-        None => {}
+    if let Some(status) = status {
+        record.exit = status.code().map(|code| code as u64);
+        record.signal = status.signal().map(|signal| signal as u64);
     }
     let (hold, marker, mut scan_reason) = match target
         .custody_pin

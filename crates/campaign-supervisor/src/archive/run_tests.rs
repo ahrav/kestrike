@@ -163,3 +163,43 @@ fn a_deadline_past_the_clock_s_range_is_refused_before_the_child_starts() {
         "a deadline inside the range starts its child"
     );
 }
+
+#[test]
+fn a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait() {
+    const ID: &str = "archive::run_tests::\
+        a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait";
+    let _processes = processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    crate::sys::tests::answered(libc::SYS_kill, |_| Some(-i64::from(libc::EPERM)));
+    let start = |command: crate::sys::Passed| {
+        let child = command.spawn()?;
+        Err(crate::sys::Unstarted {
+            error: std::io::Error::from_raw_os_error(libc::EIO),
+            unreaped: Some(child),
+        })
+    };
+    let began = Instant::now();
+    let failed = execute_by(
+        start,
+        shell("while echo full; do :; done").into(),
+        Stderr::Capture,
+        None,
+        None,
+    );
+    let stopped = began.elapsed();
+    assert!(
+        matches!(&failed, Err(Failure::Io(error)) if error.raw_os_error() == Some(libc::EIO)),
+        "{failed:?}"
+    );
+    assert!(
+        stopped < Duration::from_secs(10),
+        "the child at its full pipe outlives the stop's wait: {stopped:?}"
+    );
+    assert_eq!(
+        crate::sys::tests::retained(),
+        [0; 0],
+        "the stopped child is reaped"
+    );
+}

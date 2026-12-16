@@ -121,26 +121,27 @@ pub(crate) fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (mut child, unstarted) = match sys::spawn_contained(command, directory) {
-        Ok(child) => (child, None),
-        Err(sys::Unstarted {
-            error,
-            unreaped: Some(child),
-        }) => (child, Some(End::Failed(error))),
-        Err(sys::Unstarted {
-            error,
-            unreaped: None,
-        }) => {
-            return Launched {
-                end: End::Failed(error),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-                status: None,
-                drained: true,
-                closed: true,
-            };
-        }
-    };
+    let (mut child, unstarted) =
+        match sys::spawn_contained(command, directory, sys::Reported::Returned) {
+            Ok(child) => (child, None),
+            Err(sys::Unstarted {
+                error,
+                unreaped: Some(child),
+            }) => (child, Some(End::Failed(error))),
+            Err(sys::Unstarted {
+                error,
+                unreaped: None,
+            }) => {
+                return Launched {
+                    end: End::Failed(error),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    status: None,
+                    drained: true,
+                    closed: true,
+                };
+            }
+        };
     // Both pipes were requested above and belong to this child.
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
@@ -168,7 +169,9 @@ pub(crate) fn launch(
         }
     }
     let closed = streams.closed();
-    if status.is_err() {
+    if let Err(error) = &status
+        && !sys::no_child(error)
+    {
         sys::retain(child);
     }
     let end = match (stopped, &status) {
@@ -258,12 +261,9 @@ fn drain(child: &mut Child, group: u32, streams: &mut Streams) -> (io::Result<Ex
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    if killed.is_err() {
+    if status.is_err() || killed.is_err() {
         return (status, false);
     }
-    // The leader's reap ends its hold on the group's ID. The launcher
-    // starts one worker at a time from its first thread, so no child of
-    // this process takes that ID while the waits below name it.
     loop {
         loop {
             match sys::reap_group(group) {
