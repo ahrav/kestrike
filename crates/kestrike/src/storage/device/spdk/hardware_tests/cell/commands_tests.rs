@@ -17332,3 +17332,151 @@ fn a_stop_reads_its_kind_in_the_directory_it_locked_where_another_takes_the_path
         assert_eq!(taken, 0, "{what}: the directory that took the path");
     }
 }
+
+struct Measuring<'m> {
+    attempt: &'m mut dyn FnMut(),
+    listings: u32,
+}
+
+impl Units for Measuring<'_> {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        self.listings += 1;
+        if self.listings == 1 {
+            (self.attempt)();
+        }
+        Ok(Vec::new())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        panic!("a stop with no unit listed asked the stop of {unit}")
+    }
+
+    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        panic!("a stop with no unit listed read the launch of {unit}")
+    }
+}
+
+#[test]
+fn a_stop_s_release_takes_no_binding_that_a_measure_made_beside_it() {
+    use super::binding::{Binder, mappings_path};
+    use super::commands::{BUSY, released};
+    use super::measure::admitted_alone;
+    use super::measure_steps_tests::made_host;
+    let _quiet = super::binding::spawn_quiet();
+    for row in [
+        "at the stop's listing",
+        "ahead of the stop",
+        "in its tenure",
+    ] {
+        let scratch = Scratch::new();
+        let state = scratch.path().join("state");
+        super::owner_tests::private(&state);
+        let sample = Record::sample();
+        let (instance, boot) = sample.pair();
+        let rooted = made_host(scratch.path(), instance, boot);
+        let base = base(&state);
+        let serial = sample_serial();
+        let identity = super::record::identity(&base, &serial, "nvme1n1");
+        state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let record = || std::fs::read(mappings_path(&state)).ok();
+        let (bound, refused) = (std::cell::RefCell::new(None), std::cell::RefCell::new(None));
+        let held: std::cell::RefCell<Option<std::fs::File>> = std::cell::RefCell::new(None);
+        let mut measure = || {
+            let probed = |_: &OwnerLock| {
+                Ok(Device {
+                    serial: serial.clone(),
+                    namespace: "nvme1n1".to_owned(),
+                    size: base.bytes + 4096,
+                    step: Binding::Bind,
+                    bound: None,
+                    resolved: None,
+                    boot: boot.to_owned(),
+                })
+            };
+            match admitted_alone(&base, euid(), probed) {
+                Ok((cycle, admitted)) => {
+                    drop(admitted);
+                    sample.write(&state);
+                    bound.replace(record());
+                    held.replace(Some(cycle));
+                }
+                Err(why) => drop(refused.replace(Some(why))),
+            }
+        };
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let binder = Binder::new(rooted.clone(), state.clone());
+        let told = Told(binder, Ok(None), steps.clone(), Seams::default());
+        let mut settling = stepping(20_000_000);
+        let release = |serial: &str, limit: u64| {
+            released(&told, serial, None, (&mut settling, limit), base.limit_s)
+        };
+        let stop = |units: &mut Measuring<'_>| {
+            stop_run(
+                &base,
+                &directory_held(&state),
+                units,
+                &mut stepping(20_000_000),
+                || Ok(release),
+                (Some(boot), false),
+            )
+        };
+        let released = || {
+            let steps = steps.borrow();
+            steps
+                .iter()
+                .filter(|step| step.starts_with("release"))
+                .count()
+        };
+        let busy = format!("KESTRIKE_CELL_STATE: {BUSY}");
+        let mut idle = || {};
+        match row {
+            "at the stop's listing" => {
+                let mut units = Measuring {
+                    attempt: &mut measure,
+                    listings: 0,
+                };
+                let exit = stop(&mut units);
+                assert_eq!((exit, units.listings, released()), (1, 1, 0), "{row}");
+                assert_eq!(refused.take(), Some(busy), "{row}: under the stop's lock");
+                assert_eq!(
+                    (bound.take(), record()),
+                    (None, None),
+                    "{row}: no record made"
+                );
+                measure();
+                let made = bound.take().expect("a measure behind the stop binds");
+                assert_eq!(record(), Some(made), "{row}: the measure's record");
+            }
+            "ahead of the stop" => {
+                measure();
+                let made = bound.take().expect("a measure with the lock free binds");
+                let mut units = Measuring {
+                    attempt: &mut idle,
+                    listings: 0,
+                };
+                let exit = stop(&mut units);
+                assert_eq!((exit, units.listings, released()), (1, 0, 0), "{row}");
+                assert_eq!(record(), Some(made), "{row}: the measure's record");
+                assert!(steps.borrow().is_empty(), "{row}: {:?}", steps.borrow());
+            }
+            _ => {
+                measure();
+                let made = bound.take().expect("a measure with the lock free binds");
+                let tenure = OwnerLock::acquire(&state).expect("the tenure's owner lock");
+                drop(held.take());
+                let mut units = Measuring {
+                    attempt: &mut idle,
+                    listings: 0,
+                };
+                let exit = stop(&mut units);
+                assert_eq!((exit, units.listings, released()), (1, 1, 0), "{row}");
+                assert_eq!(record(), Some(made), "{row}: the measure's record");
+                drop(tenure);
+            }
+        }
+        let second = lifecycle(&state).map(drop).map_err(|error| error.kind());
+        let kept = held.borrow().is_some();
+        let locked = second == Err(std::io::ErrorKind::WouldBlock);
+        assert_eq!(locked, kept, "{row}: the measure's lifecycle lock");
+    }
+}

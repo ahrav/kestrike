@@ -1840,7 +1840,8 @@ pub(crate) fn unwound(
 }
 
 pub(crate) const LIFECYCLE: &str = "cell-lifecycle.lock";
-const BUSY: &str = "another start, fill, check or stop of this state directory runs";
+pub(crate) const BUSY: &str =
+    "another start, fill, check, stop or measure of this state directory runs";
 
 /// `lifecycle` takes the state directory's start lock without waiting and fails with `WouldBlock` while another
 /// holder has it. An open of the lock file that would block, as under a lease on the file, fails with

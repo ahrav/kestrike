@@ -658,6 +658,29 @@ pub(crate) fn admit(
     admit_by(inputs, owner, probe, claimed)
 }
 
+/// `admitted_alone` returns the state directory's lifecycle lock with the admission that [`admit`] made under it.
+///
+/// # Errors
+///
+/// If another holder has the lifecycle lock, `admitted_alone` returns an error with `KESTRIKE_CELL_STATE: `
+/// followed by [`BUSY`](super::commands::BUSY).
+pub(crate) fn admitted_alone(
+    inputs: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<(File, Admitted), String> {
+    use super::commands::{BUSY, LIFECYCLE, lifecycle, pinned, state_opened, within};
+    let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
+    let held = state_opened(&inputs.state, owner)?;
+    let cycle = lifecycle(&within(&held)).map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock => stated(BUSY.to_owned()),
+        kind => stated(format!("{LIFECYCLE}: {kind:?}")),
+    })?;
+    let admitted = admit(inputs, owner, probe)?;
+    binding::state_held(Some(&admitted.lock), &pinned(&held)).map_err(stated)?;
+    Ok((cycle, admitted))
+}
+
 pub(crate) fn admit_by(
     inputs: &Base,
     owner: u32,
@@ -2055,12 +2078,13 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    let Admitted { device, lock, left } = match admit(&inputs.base(), 0, |lock| {
+    let (cycle, Admitted { device, lock, left }) = match admitted_alone(&inputs.base(), 0, |lock| {
         device(&inputs.base(), &*binder, lock)
     }) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
+    let mut cycle = Some(cycle);
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -2131,6 +2155,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
                 };
                 let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
+                    drop(cycle.take());
                     let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
@@ -2146,6 +2171,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         }
         Err((why, standing)) => unbound(why, standing),
     };
+    drop(cycle);
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let samples = inputs.state.join(super::record::SAMPLES);
     let (sealing, digest) = match &ran {

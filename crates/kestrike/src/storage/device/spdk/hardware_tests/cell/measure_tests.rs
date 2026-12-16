@@ -1192,6 +1192,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
     let run = concat!(
         "                let generated = &mut provenance.generator;\n",
         "                let run = |bench: &mut Bound<'_, '_>| {\n",
+        "                    drop(cycle.take());\n",
         "                    let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());\n",
         "                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);\n",
         "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",

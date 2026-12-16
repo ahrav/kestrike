@@ -205,9 +205,10 @@ with no open record, 2 if a unit of the cycle is still active or the state direc
 One rule holds the lifecycle lock for fill and check. fill, behind its connect, and a check that finds no
 ledger take that lock without waiting, count their reserve again under it and hold it through the writes that
 add their entries: fill's ledger and pattern record, check's ledger. A check over a standing ledger takes no
-lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill or a check holds
-the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
-opened or locked for another reason, an open that would block included. check reads the ledger's absence again
+lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill, a check or a
+measure command holds the lock and where the entries and its reserve then pass 16384, and exits 1 where the
+lock file cannot be opened or locked for another reason, an open that would block included. check reads the
+ledger's absence again
 under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
@@ -278,6 +279,9 @@ command that keeps the lock holds each stop at exit 1 with its unit running unti
 ended. Under
 that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its
 kind's standing record ahead of its first unit's stop.
+The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock,
+or until it has handed the device back where no tenure does. A stop beside it ends no unit and releases nothing
+while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.
 stop opens the state directory once: it takes its lock, reads its records and releases in that directory,
 whatever the path names later. stop ends a listed unit of the cycle only where the unit's environment holds
 exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened. Every other listed unit stays
