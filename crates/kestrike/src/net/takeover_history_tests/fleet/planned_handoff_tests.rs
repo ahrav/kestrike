@@ -315,11 +315,12 @@ fn handed_to_a_draining_target() -> &'static Report {
 /// survey read for H5. Every reading of a handoff that lands (`moved_to_its_named_standby`) holds on this run, the
 /// standby the loop enrolls again and the gate's last state, `Idle`, included.
 ///
-/// The membership is counted here from the outgoing tenure's acknowledged mutations: the seeded objects, less the
-/// one its acknowledged INVALIDATE covers, plus its acknowledged FILL. The fleet's own sweep sends a GET of every
-/// object of the shard's world, the invalidated one included, and counts the filled object eligible only where the
-/// cut the recovering tenure names holds it, so a target whose cut lacks the FILL counts one object fewer eligible
-/// and still serves all it counts; holding H5's sweep to the count taken here fails that target.
+/// The membership is counted from the outgoing tenure's acknowledged mutations and from no sweep
+/// ([`held_to_the_acknowledged_membership`]): the seeded objects, less the one its acknowledged INVALIDATE covers,
+/// plus its acknowledged FILL. The fleet's own sweep sends a GET of every object of the shard's world, the
+/// invalidated one included, and counts the filled object eligible only where the cut the recovering tenure names
+/// holds it, so a target whose cut lacks the FILL counts one object fewer eligible and still serves all it counts;
+/// holding H5's sweep to that count fails such a target.
 ///
 /// The outgoing tenure's cycle ends ahead of H5's fence. The fleet tears the tenure down with its owner shut, which
 /// `Owner::shutdown` grants only over a quiesced volume, in a round before the one in which H5's wait reads its
@@ -346,17 +347,87 @@ fn a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_th
         panic!("one ended period of H5's wait: {:?}", shard.wait_exits);
     };
     assert!(stopped < wait.round, "{transfer:?} against {wait:?}");
-    // The boot workload ran before the hosts started, and so before the controller queued the handoff: every boot
-    // tenure acknowledged one FILL of a new object and the INVALIDATE of its first seeded object, and the report
-    // lists no other INVALIDATE of the shard.
+    assert_eq!(report.hosts.stale_hits, 0, "{}", lines());
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    let held = held_to_the_acknowledged_membership(report);
+    assert_eq!(held, Ok(()), "{}", lines());
+}
+
+/// Holds the target's sweep, the last of the handed shard in `report`, to the membership the outgoing tenure
+/// acknowledged at its withdrawal. The count is taken from the report's configuration and acknowledged mutations
+/// and from no sweep: the seeded objects, less the one the acknowledged INVALIDATE covers, plus the acknowledged
+/// FILL. `Err` holds that count and the sweep, where the target counted another number of objects eligible or
+/// served another number of them with their exact bytes.
+///
+/// # Panics
+///
+/// Unless every boot tenure acknowledged its workload, one FILL of a new object and the INVALIDATE of its first
+/// seeded object, and the report lists no other INVALIDATE of the shard. The boot workload ran before the hosts
+/// started, and so before the controller queued the handoff.
+fn held_to_the_acknowledged_membership(report: &Report) -> Result<(), (u32, Option<(u32, u32)>)> {
+    let shard = &report.shards[HANDED];
     assert_eq!(report.duties.acknowledged as usize, report.shards.len());
     assert_eq!(shard.invalidated, BTreeSet::from([BOOT_INVALIDATE]));
     let seeded = u32::from(report.config.shape.objects);
     let expected = seeded - shard.invalidated.len() as u32 + 1;
-    assert_eq!(report.hosts.stale_hits, 0, "{}", lines());
-    assert_eq!(report.verdicts.retained, Verdict::Pass);
-    let target = shard.recoveries.last().expect("H5's load");
-    assert_eq!(target.sweep, Some((expected, expected)), "{}", lines());
+    let sweep = shard.recoveries.last().expect("H5's load").sweep;
+    match sweep == Some((expected, expected)) {
+        true => Ok(()),
+        false => Err((expected, sweep)),
+    }
+}
+
+/// A copy of `report`, the draining handoff's, with the target's sweep set to `altered` of its count in the two
+/// places the report holds it, the retention evidence and the shard's recovery row, and with its verdicts judged
+/// again as the run judges them; beside it, the count, which the unaltered sweep reads in both members of its pair.
+///
+/// # Panics
+///
+/// Unless the handed shard's last recovery is H5's, the two places hold one sweep, and H5 served its whole sweep.
+fn with_the_target_s_sweep(report: &Report, altered: fn(u32) -> (u32, u32)) -> (Report, u32) {
+    let mut copy = report.clone();
+    let target = (copy.shards[HANDED].recoveries.last_mut()).expect("H5's load");
+    assert_eq!(target.host.get(), H5);
+    let sweeps = &mut copy.evidence.retention[HANDED].sweeps;
+    let Some(Some(sweep)) = sweeps.last_mut() else {
+        panic!("the target's sweep: {sweeps:?}");
+    };
+    assert_eq!(target.sweep, Some(*sweep), "one sweep");
+    let (count, served) = *sweep;
+    assert_eq!(count, served, "the target served its whole sweep");
+    *sweep = altered(count);
+    target.sweep = Some(*sweep);
+    copy.verdicts = copy.judged();
+    (copy, count)
+}
+
+/// The count the history takes from the acknowledged mutations decides a report that the fleet's judgment passes: a
+/// copy of the draining handoff's report that holds the target's sweep one object below that count in both members
+/// of its pair, as the sweep of a target whose cut lacks the acknowledged FILL leaves it, since such a sweep counts
+/// the filled object out and serves all it counts. The fleet's verdict on the retained set and its credit pass the
+/// copy, and its target-served witness holds on it; [`held_to_the_acknowledged_membership`] fails the copy with the
+/// count and the lowered sweep, where it passes the unaltered report. The copy alters a report and plants no defect
+/// in a run.
+#[test]
+fn the_count_from_the_acknowledged_mutations_fails_a_draining_target_s_sweep_one_below_it_that_the_fleet_s_judgment_passes()
+ {
+    let report = handed_to_a_draining_target();
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    assert_eq!(report.judged(), report.verdicts);
+    assert_eq!(held_to_the_acknowledged_membership(report), Ok(()));
+    let (lacking, count) = with_the_target_s_sweep(report, |count| (count - 1, count - 1));
+    let summary = lacking.summary();
+    assert_eq!(lacking.verdicts.retained, Verdict::Pass, "{summary}");
+    assert_eq!(lacking.credit(), Verdict::Pass, "{summary}");
+    let witnesses = waves::handoff_witnesses(&lacking);
+    let served = (true, hosts::HANDOFF_TARGET_SERVED);
+    assert!(witnesses.contains(&served), "{witnesses:?}");
+    let lowered = Some((count - 1, count - 1));
+    assert_eq!(
+        held_to_the_acknowledged_membership(&lacking),
+        Err((count, lowered)),
+        "{summary}"
+    );
 }
 
 /// Control of the stale-hit side of "exactly", on the draining handoff's own report: a copy with one stale hit
@@ -400,22 +471,8 @@ fn control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_th
         report.summary()
     );
     assert_eq!(report.judged(), report.verdicts);
-    let mut short = report.clone();
-    let target = short.shards[HANDED]
-        .recoveries
-        .last_mut()
-        .expect("H5's load");
-    assert_eq!(target.host.get(), H5);
-    let sweeps = &mut short.evidence.retention[HANDED].sweeps;
-    let Some(Some((eligible, served))) = sweeps.last_mut() else {
-        panic!("the target's sweep: {sweeps:?}");
-    };
-    assert_eq!(target.sweep, Some((*eligible, *served)), "one sweep");
-    assert_eq!(eligible, served, "the target served its whole sweep");
-    *served -= 1;
-    target.sweep = Some((*eligible, *served));
-    let at = format!("shard {S3} served {served} of {eligible}");
-    short.verdicts = short.judged();
+    let (short, count) = with_the_target_s_sweep(report, |count| (count, count - 1));
+    let at = format!("shard {S3} served {} of {count}", count - 1);
     let witnesses = waves::handoff_witnesses(&short);
     let unserved = (false, hosts::HANDOFF_TARGET_SERVED);
     assert!(witnesses.contains(&unserved), "{witnesses:?}");
