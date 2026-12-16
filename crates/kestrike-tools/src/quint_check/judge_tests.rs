@@ -474,6 +474,7 @@ fn a_session_model_lists_at_most_the_bound_of_actions_and_of_witnesses() {
     assert_eq!(lengths(&blockless), refused);
 }
 
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_session_model_of_millions_of_step_words_is_refused_ahead_of_their_list() {
     use crate::quint_check::FIXTURE_LIMIT;
@@ -487,6 +488,7 @@ fn a_session_model_of_millions_of_step_words_is_refused_ahead_of_their_list() {
     assert_eq!(listed, more("actions"));
 }
 
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_session_model_of_millions_of_witnesses_is_refused_ahead_of_their_list() {
     use crate::quint_check::FIXTURE_LIMIT;

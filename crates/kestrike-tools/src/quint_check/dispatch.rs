@@ -87,7 +87,7 @@ pub(super) struct WitnessModel {
     /// A case name is prefixed when it starts with a registered family name followed by `-`.
     /// Every other case name is bare.
     /// `bare_names` is `true` when the generator lists a bare name.
-    /// A named load reads this model when a chosen bare name remains unresolved.
+    /// A named load reads a model whose `bare_names` is `true` when a chosen bare name remains unresolved.
     pub(super) bare_names: bool,
 }
 
