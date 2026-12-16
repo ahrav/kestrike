@@ -27,6 +27,10 @@ use super::fetch::FetchReport;
 mod config;
 mod operation;
 pub mod table;
+#[cfg(kani)]
+mod table_kani;
+#[cfg(test)]
+mod table_sequences_tests;
 #[cfg(test)]
 mod table_tests;
 

@@ -92,6 +92,7 @@ pub enum Request {
 
 /// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries the instants to the terminal unread; a caller whose turns run at or after `attempted_us` gets terminals whose instants stand in order.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Submit {
     pub key: [u8; 32],
     pub request: Request,
@@ -183,6 +184,7 @@ pub struct Object {
 
 /// An operation's one terminal.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Terminal {
     pub outcome: Outcome,
     /// The status of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it.
@@ -224,7 +226,7 @@ impl Terminal {
     }
 
     /// The terminal a polling side that ran no engine publishes for `submit`: `outcome`, decided at `decided_us` by no endpoint, with the request's own buffer and instants and no admission.
-    #[cfg(test)]
+    #[cfg(any(test, kani))]
     pub(crate) fn of(submit: Submit, outcome: Outcome, decided_us: u64) -> Self {
         Self {
             buffer: submit.buffer,
