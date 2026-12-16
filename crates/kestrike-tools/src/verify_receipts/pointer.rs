@@ -139,22 +139,20 @@ fn row_gap(catalog: &Value, ledger: &Ledger, id: &str, row: &Object) -> Result<O
 /// `record_models` is the model file of each family that a case of `record` belongs to, by the
 /// Quint runner's listing of its cases: `quint/<family>.qnt`, and the one file of the joined
 /// model for the family of its projections. A record names its cases as the texts of its
-/// `tests` and the `test` of each of its `controls`: where one of them is no text, or the
-/// runner does not list it, no model stands for it, and the error says which, the first in the
-/// record's order.
+/// `tests` and the `test` of each of its `controls`, both lists: where one of the two is no
+/// list, one of the names is no text, or the runner does not list it, no model stands for it,
+/// and the error says which, the first in the record's order.
 fn record_models(quint: &Runner, record: &Object) -> Result<Result<Vec<String>, String>, Fault> {
-    const UNREAD: &str = "its record's tests, or the test of one of its controls, are no texts";
-    let controls = match record.get("controls") {
-        Some(Value::Array(controls)) => controls.as_slice(),
-        _ => &[],
+    const UNREAD: &str = "its record's tests, or the tests of its controls, are no lists of texts";
+    let (Some(Value::Array(controls)), Some(tests)) =
+        (record.get("controls"), texts(record.get("tests")))
+    else {
+        return Ok(Err(UNREAD.into()));
     };
     let controls = controls.iter().map(|control| match control {
         Value::Object(control) => text(control, "test"),
         _ => None,
     });
-    let Some(tests) = texts(record.get("tests")) else {
-        return Ok(Err(UNREAD.into()));
-    };
     let listed = quint.cases()?;
     let mut models = Vec::new();
     for case in tests.into_iter().map(Some).chain(controls) {
