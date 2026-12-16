@@ -62,9 +62,10 @@ enum Written {
     Untyped,
 }
 
-struct Table {
-    test: bool,
-    path: Written,
+enum Table {
+    Inferred,
+    At(String, bool),
+    Untyped,
 }
 
 struct Library {
@@ -136,9 +137,14 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             let Some(DeValue::String(name)) = member(table, "name") else {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
-            let (test, path) = (kind == "test", written(table));
-            if name.as_ref() == target && (test || !matches!(path, Written::Absent)) {
-                found.push(Table { test, path });
+            if name.as_ref() != target {
+                continue;
+            }
+            match (written(table), kind == "test") {
+                (Written::Absent, true) => found.push(Table::Inferred),
+                (Written::Absent, false) => {}
+                (Written::Text(path), test) => found.push(Table::At(path, test)),
+                (Written::Untyped, _) => found.push(Table::Untyped),
             }
         }
     }
@@ -228,15 +234,11 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     };
     Ok(match declared.tables.as_slice() {
         [] if !declared.automatic => Rooting::Unbuilt,
-        [] => inferred()?,
-        [Table { test, path }] => match path {
-            Written::Absent if *test => inferred()?,
-            Written::Absent => Rooting::Unbuilt,
-            Written::Text(path) => rooted_at(path, *test, target),
-            Written::Untyped => Rooting::Unread(format!(
-                "gives the target {target} a path that is no string"
-            )),
-        },
+        [] | [Table::Inferred] => inferred()?,
+        [Table::At(path, test)] => rooted_at(path, *test, target),
+        [Table::Untyped] => Rooting::Unread(format!(
+            "gives the target {target} a path that is no string"
+        )),
         [_, _, ..] => Rooting::Unread(format!("declares the target {target} more than once")),
     })
 }

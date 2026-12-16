@@ -80,7 +80,10 @@ fn decoded(path: &Path) -> Result<String, Fault> {
 /// The faults of [`source_text`], and a `ValueError` fault with the path and the line of the
 /// first such carriage return.
 fn root_text(path: &Path) -> Result<String, Fault> {
-    let text = decoded(path)?;
+    let mut text = decoded(path)?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
     match lone_return(&text) {
         Some(line) => {
             let place = text!(spelled(path), ": line ", line.to_string());

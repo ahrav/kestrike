@@ -235,6 +235,30 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
 }
 
 #[test]
+fn a_libtest_root_reads_without_its_one_leading_byte_order_mark() {
+    let scratch = Scratch::new("witness-mark");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            ("crates/kit/Cargo.toml", b"[package]\nname = \"kit\"\n"),
+            (
+                "crates/kit/tests/marked.rs",
+                "\u{feff}#[test]\nfn runs() {}\n".as_bytes(),
+            ),
+            (
+                "crates/kit/tests/twice.rs",
+                "\u{feff}\u{feff}#[test]\nfn runs() {}\n// \u{feff}\n".as_bytes(),
+            ),
+        ],
+    );
+    let root = libtest_root(top, "kit", "marked").unwrap();
+    assert_eq!(root.text(), "#[test]\nfn runs() {}\n");
+    let root = libtest_root(top, "kit", "twice").unwrap();
+    assert_eq!(root.text(), "\u{feff}#[test]\nfn runs() {}\n// \u{feff}\n");
+}
+
+#[test]
 fn a_required_witness_that_names_no_source_test_is_a_problem() {
     let scratch = Scratch::new("witness-sources");
     let top = &scratch.0;
