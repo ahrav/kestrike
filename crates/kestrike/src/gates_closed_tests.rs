@@ -1007,7 +1007,9 @@ const TARGETS: [&str; 5] = ["[lib]", "[[bin]]", "[[test]]", "[[example]]", "[[be
 /// of [`TARGETS`] in any spacing, and a line ahead of the first header whose key opens with a target table's
 /// name, the dotted `lib.path` and an inline `test = [...]` among them. The count is above the paths
 /// [`string_fields`] reads where a line spells the key, the header or the table in a form that reader passes
-/// over.
+/// over and this count reads: a quoted key, a spaced or quoted header, a single-quoted value, the dotted and
+/// the inline form. A spelling that neither reads, an escaped key or header or a line behind a string of
+/// several lines or an open value, is [`followed`]'s to refuse.
 fn targeted(manifest: &str) -> usize {
     let (mut top, mut inside) = (true, false);
     let spelled = |line: &&str| {
@@ -1084,7 +1086,9 @@ fn naming_findings(files: &Files) -> Vec<String> {
 /// The count of lines of `manifest` that give the package's `build` key a string: a `build` key, bare or quoted,
 /// under a `[package]` header of any spacing, or the dotted key `package.build`, with a value that opens with
 /// either quote. The count is above the paths [`string_fields`] reads where a line spells the key, the header
-/// or the string in a form that reader passes over.
+/// or the string in a form that reader passes over and this count reads: a quoted key, a spaced or quoted
+/// header, a single-quoted value and the dotted key. A spelling that neither reads, an escaped key or header
+/// or a line behind a string of several lines or an open value, is [`followed`]'s to refuse.
 fn built(manifest: &str) -> usize {
     let mut inside = false;
     let spelled = |line: &&str| {
