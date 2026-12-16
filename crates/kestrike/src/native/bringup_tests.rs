@@ -30,7 +30,7 @@ use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
-use super::pci::Function;
+use super::pci::{BUS_MASTER, Function};
 use super::pci_tests::Dir;
 use super::recovery::RecoveryWatch;
 use super::registration::{
@@ -147,9 +147,6 @@ enum Plant {
 
 /// The calling thread's core under the script.
 const CORE: u32 = 5;
-
-/// The bus-master enable of a PCI function's command register.
-const BUS_MASTER: u16 = 0x0004;
 
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
