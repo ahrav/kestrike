@@ -1193,11 +1193,21 @@ a failed write.
 
 `bash scripts/tool.sh tla-check --jar <jar>` runs the finite TLC suite on Linux. The caller supplies
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
-The runner reads `--output`, the jar that `--jar` or `TLA_TOOLS_JAR` names, and each of `TMPDIR`,
-`TEMP` and `TMP` in its lexical form, with empty and `.` components dropped, so a trailing slash or
-a `.` component names what the other components name. It creates the `--output` directory with
+The runner reads `--output` and the jar that `--jar` or `TLA_TOOLS_JAR` names in their lexical
+form, with empty and `.` components dropped, so a trailing slash or a `.` component names what the
+other components name. It creates the `--output` directory with
 mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
-again; each failure names the path whose step failed. A jar whose lookup fails with `ENOENT`,
+again; each failure names the path whose step failed. With no `--output`, it makes the evidence
+directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
+byte or more, then `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory. It keeps a parent
+spelled `.` as written and reads every other parent by its text: a relative parent is joined to
+the working directory where that directory can be read, empty and `.` components are dropped, and
+each `..` is removed with the component before it, so `absent/../made` names `made`. A parent
+that refuses the directory's creation passes
+the search to the next; a failed draw of random bytes for the name, and a parent where each of
+10,000 drawn names is taken, end the run at that parent. `quint-check` makes its `--output`
+directory, with the default mode, and its evidence directory under these parents through the same
+functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose lookup fails with `ENOENT`,
 `ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
 regular file, are a usage error; any other failed lookup of the jar, `EACCES` and `ENAMETOOLONG`
 among them, ends the command with exit 1 and the path's error ahead of the checks that `--workers`
