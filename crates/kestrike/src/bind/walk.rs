@@ -792,10 +792,11 @@ impl Node {
 /// `file` checks that the kernel treats the open file as a directory,
 /// independently of the filesystem type the server reports.
 fn procfs_directory(file: &OwnedFd) -> bool {
-    let mut found = MaybeUninit::<libc::statfs>::uninit();
+    let mut found = MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: `file` is open and `found` is writable for one `statfs` record.
     let result = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: every `statfs` field accepts every integer bit pattern. Zeroing initializes every
+    // field, and `f_type` stays `0` until `fstatfs` overwrites it.
     if result != 0 || unsafe { found.assume_init() }.f_type != libc::PROC_SUPER_MAGIC {
         return false;
     }
@@ -2277,6 +2278,12 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
 
 /// An open directory, read through its descriptor.
 pub(super) struct Directory(OwnedFd);
+
+impl From<fs::File> for Directory {
+    fn from(directory: fs::File) -> Self {
+        Self(OwnedFd::from(directory))
+    }
+}
 
 impl Directory {
     /// Opens `path`, relative to the directory `at` unless absolute.
