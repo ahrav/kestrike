@@ -4577,16 +4577,17 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     let header = exercise.header();
     let (pattern, _) = patterned(&exercise, &exercise.snapshot().unwrap()).unwrap();
     for dir in &stocked {
-        state::publish(&scratch.held_at(dir), "cell-pattern", pattern.as_bytes()).unwrap();
-        drop(Book::create(dir, &header).unwrap());
-        drop(lifecycle(dir).unwrap());
+        let into = scratch.held_at(dir);
+        state::publish(&into, "cell-pattern", pattern.as_bytes()).unwrap();
+        drop(Book::create(&into, &header).unwrap());
+        drop(lifecycle(&into).unwrap());
     }
     // `Book::open` truncates the ledger at its last line feed, so the torn suffix makes a call detectable in the tree
     // snapshot.
-    let whole = std::fs::read(state.join(LEDGER)).unwrap();
+    let whole = std::fs::read(scratch.held_at(&state).join(LEDGER)).unwrap();
     for dir in &stocked {
         let torn = [whole.as_slice(), br#"{"seq":0"#].concat();
-        std::fs::write(dir.join(LEDGER), torn).unwrap();
+        std::fs::write(scratch.held_at(dir).join(LEDGER), torn).unwrap();
     }
     let refused = |state: &Path, caller, why: &str, rows: &str| {
         let stood = held_tree(root);
