@@ -630,11 +630,13 @@ pub(crate) struct Record {
     pub(crate) session: u64,
     pub(crate) outstanding: Outstanding,
     pub(crate) journal: Journal,
-    /// The count of acts the owner acknowledged in this tenure. It is a count of the owner's wire: of the
-    /// acknowledgments the owner sent, in the order it sent them, whatever a client read of them.
+    /// The count of the fills and invalidations that the owner's wire ended as acknowledged in this tenure, in
+    /// the order it ended them. The wire counts an act where it ends it, ahead of the reply's write on the cell's
+    /// socket, so the count holds an act whose reply was never written and whatever a client read of a reply.
     pub(crate) acked: u64,
-    /// The count of those acts that are owed, as the record's text defines it. It is a count of the owner's wire
-    /// too: of acknowledgments the owner sent, and of no row a client wrote.
+    /// The count of those acts that are owed, as the record's text defines it: those whose sample of the
+    /// journal's end lies at or below the persisted prefix. It is a count of the owner's wire too, whatever reply
+    /// was written on the socket and whatever row a client wrote.
     pub(crate) owed: u64,
     pub(crate) in_flight: Option<Flight>,
     /// Each pair is a range `[start, end)` in bytes from the device's first byte, the volume's metadata region
