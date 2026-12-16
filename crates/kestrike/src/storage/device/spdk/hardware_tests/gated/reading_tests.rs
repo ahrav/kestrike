@@ -3023,10 +3023,11 @@ const UNWOUND_MARKS: &str = "KESTRIKE_GATED_READING_MARKS";
 /// may then be with the device, so no caller that contains the unwind may submit to that driver again. The
 /// case runs itself in a child. There the owner of the start 2 owes the reading, and its turn between two
 /// looks for the first read's completion marks the count of reads the device took and panics. Around the
-/// tenure the child contains unwinds, as a caller could, and behind a contained one it marks that and makes
-/// the reading a second time, marking each read it is asked for. The child ends by the abort's signal, with
-/// one read with the device at the unwind and with neither later mark: no caller came back from the unwind,
-/// and nothing made a second read.
+/// tenure the child contains unwinds, as a caller could. Behind a contained one it marks that and goes on as
+/// such a caller would: it runs the owner's tenure again, whose reading reads through a driver it attaches,
+/// and the turn of that reading marks the count of reads the device has taken by then. The child ends by the
+/// abort's signal behind one panic, the turn's, with one read with the device at the unwind and with neither
+/// later mark: no caller came back from the unwind, and the device took no second read.
 #[test]
 fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_second_read() {
     if !crate::exact_child::is_child(UNWOUND) {
@@ -3038,6 +3039,18 @@ fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_se
             panic!("the child did not end by a signal: {outcome:?}");
         };
         assert_eq!(*signal, libc::SIGABRT, "the guard's abort: {stderr:?}");
+        // The guard aborts with no word of its own. One panic, the turn's, stands in the child's error stream:
+        // a second one, as of a destructor that panics during the unwind, would abort the process without it.
+        let panics: Vec<&String> = (stderr.iter())
+            .filter(|line| line.contains("panicked"))
+            .collect();
+        let one = matches!(panics.as_slice(), [turn] if turn.contains("panicked at"));
+        assert!(one, "one panic ahead of the abort: {stderr:?}");
+        let unwinds = "the reading's turn unwinds with its read outstanding";
+        assert!(
+            stderr.iter().any(|line| line.contains(unwinds)),
+            "{stderr:?}"
+        );
         let mark = |name: &str| std::fs::read_to_string(marks.path().join(name)).ok();
         assert_eq!(
             mark("outstanding").as_deref(),
@@ -3049,7 +3062,7 @@ fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_se
             None,
             "no caller came back from the unwind"
         );
-        assert_eq!(mark("second"), None, "no second read");
+        assert_eq!(mark("second"), None, "the device took no second read");
         return;
     }
     let marks = std::env::var_os(UNWOUND_MARKS).expect("the parent's directory");
@@ -3063,27 +3076,46 @@ fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_se
     rig.watch = Some(Box::new(move |control| {
         attached.borrow_mut().extend(control.cloned());
     }));
-    let at_turn = marks.join("outstanding");
-    owed.turn = Box::new(move || {
-        let reads: usize = (asked.borrow().iter())
+    let reads = move || -> usize {
+        (asked.borrow().iter())
             .map(|control| control.accepted(Operation::Read))
-            .sum();
-        std::fs::write(&at_turn, reads.to_string()).unwrap();
+            .sum()
+    };
+    let (at_turn, taken_then) = (marks.join("outstanding"), reads.clone());
+    owed.turn = Box::new(move || {
+        std::fs::write(&at_turn, taken_then().to_string()).unwrap();
         panic!("the reading's turn unwinds with its read outstanding");
     });
-    let run = Run {
+    let run = || Run {
         pattern: super::commands::counted(&acts()),
         ..Run::of(2)
     };
-    let tenure = || hold::tenured(&mut rig, doubled, Arming::Owed(owed), By(&setup, run));
+    let tenure = || hold::tenured(&mut rig, doubled, Arming::Owed(owed), By(&setup, run()));
     let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(tenure));
-    // Reached only where nothing ended the process: a caller that contained the unwind goes on, and reads.
+    // Reached only where nothing ended the process: a caller that contained the unwind goes on, and its
+    // tenure's reading submits to a driver again. Its turn marks the reads the device has taken by then.
     std::fs::write(marks.join("contained"), contained.is_err().to_string()).unwrap();
-    let again = |settled: &[Judged]| {
-        std::fs::write(marks.join("second"), settled.len().to_string()).unwrap();
-        Observed::default()
+    let owed = recorded(&base(&setup.state), 2, Armed::Later(HELD, 1));
+    let Ok(Arming::Owed(mut again)) = owed else {
+        std::fs::write(marks.join("second"), "no reading is owed").unwrap();
+        return;
     };
-    let _ = taken(&setup.state, &start(2), Road::Attach, again);
+    let (at_turn, ticked) = (marks.join("second"), Rc::clone(&devices));
+    again.turn = Box::new(move || {
+        std::fs::write(&at_turn, reads().to_string()).unwrap();
+        for control in ticked.borrow().iter() {
+            control.tick(u32::MAX);
+        }
+    });
+    let tenure = || {
+        hold::tenured(
+            &mut rig,
+            Doubled::new(),
+            Arming::Owed(again),
+            By(&setup, run()),
+        )
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(tenure));
 }
 
 /// The second road's read of one unit through a driver. A whole read gives the device's bytes. A read the
