@@ -103,6 +103,23 @@ fn entered(dir: &HeldDir, name: &OsStr) -> Result<HeldDir, Error> {
     directory(dir, name)?.ok_or_else(|| unopened(name, io::ErrorKind::NotFound.into()))
 }
 
+/// # Errors
+///
+/// [`Error::Held`] when `parent` is absent or `name` gives another entry
+/// than `dir` or none, and for a failed open or status query.
+fn standing_under(base: &HeldDir, parent: &str, name: &str, dir: &HeldDir) -> Result<(), Error> {
+    let named = match directory(base, OsStr::new(parent))? {
+        Some(parent) => parent.holds(OsStr::new(name), dir).map_err(held)?,
+        None => false,
+    };
+    if named {
+        return Ok(());
+    }
+    Err(Error::Held(format!(
+        "{parent}/{name} gives another entry than the directory the run holds"
+    )))
+}
+
 /// When a concurrent caller creates `name` first, `made` opens that
 /// directory.
 fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
@@ -816,6 +833,17 @@ struct First<'a> {
     bundle: Option<Digest>,
 }
 
+/// A key's staged directory and the names that reach it.
+struct Stage<'a> {
+    base: &'a HeldDir,
+    /// `ID.tmp`, the directory's name under the base's `failures/`.
+    name: &'a str,
+    dir: &'a HeldDir,
+    /// `base.path/failures/ID.tmp`, the path to the directory held by
+    /// `dir`.
+    at: &'a Path,
+}
+
 /// An intake's entry in [`super::Filing::storing`]. Its drop takes the
 /// record lock, removes the entry and wakes the waiting intakes, so an
 /// intake that returns an error or unwinds while it stages a key leaves
@@ -1113,7 +1141,13 @@ impl Session<'_> {
         drop((bundle, claim));
         let rerun = match pen.filter(|_| found.input.is_some()) {
             Some((pen, slot)) => {
-                let rerun = self.rerun(failure.target, &staged, &at, &first, pen, slot)?;
+                let stage = Stage {
+                    base: base.dir,
+                    name: stage.as_str(),
+                    dir: &staged,
+                    at: &at,
+                };
+                let rerun = self.rerun(failure.target, &stage, &first, pen, slot)?;
                 staged.sync_filesystem().map_err(held)?;
                 rerun
             }
@@ -1160,12 +1194,12 @@ impl Session<'_> {
     fn rerun(
         &self,
         target: &str,
-        staged: &HeldDir,
-        at: &Path,
+        stage: &Stage<'_>,
         first: &First<'_>,
         pen: &Arc<Pen>,
         slot: &Slot,
     ) -> Result<&'static str, Error> {
+        let (staged, at) = (stage.dir, stage.at);
         let job = Job {
             arguments: form(target, &at.join("rerun"), [at.join("input").into()]),
             log: at.join("rerun.stderr"),
@@ -1175,6 +1209,7 @@ impl Session<'_> {
         let Some(ended) = self.waited(pen, &job, slot)?.filter(|ended| !ended.stopped) else {
             return Ok("not run");
         };
+        standing_under(stage.base, "failures", stage.name, staged)?;
         if !ended.failed() {
             return Ok("unreproduced");
         }
@@ -1283,6 +1318,16 @@ impl Session<'_> {
     pub(super) fn held_run(&self) -> Result<HeldDir, Error> {
         let run = self.run_dir(self.number)?;
         run.ok_or_else(|| Error::Held(format!("runs/{} is absent", self.number)))
+    }
+
+    /// `standing_run` checks whether the root's `runs/N` entry names the
+    /// directory held by `run`.
+    ///
+    /// # Errors
+    ///
+    /// As [`standing_under`].
+    pub(super) fn standing_run(&self, run: &HeldDir) -> Result<(), Error> {
+        standing_under(self.root, "runs", &self.number.to_string(), run)
     }
 }
 

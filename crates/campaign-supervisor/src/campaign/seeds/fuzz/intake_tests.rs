@@ -3428,6 +3428,116 @@ fn a_control_directory_moved_aside_under_its_worker_is_held_unfiled_and_uncounte
     assert_eq!(kept, ["first-failure.claim", "first-failure.input"]);
 }
 
+/// If `runs/0` names a different directory when the worker exits, the
+/// supervisor holds the run and leaves the failure artifacts in the
+/// replacement directory.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_run_directory_moved_aside_under_a_worker_is_held_unfiled_and_uncounted() {
+    let _processes = processes();
+    let host = Delegation::new("run-moved-worker");
+    let case = Case::new();
+    let mut plan = plan(&case, 1);
+    plan.seconds = 30;
+    let moved = format!(
+        "run=${{artifacts%/w0}}\nroot=${{run%/runs/0}}\nmv \"$run\" \"$root/aside\"\n\
+         mkdir -p \"$run/w0\"\n{}",
+        failing("the input", "a claim")
+    );
+    let fuzz = format!("case $artifacts in */w0) {moved};; esac\n{PASSING}");
+    let worker = worker_with(&case, "moved.sh", &fuzz, COPYING, "exit 1");
+    crate::sys::block_interruptions().unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let held = session.fuzzed(&host.root()).map(|ran| ran.ending);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("runs/0 gives another")),
+        "{held:?}"
+    );
+    let failed = session.failed.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(failed, 0);
+    assert!(findings(&plan.root).is_empty());
+    assert!(read(&plan.root).unwrap().unwrap().keys.is_empty());
+    assert!(!plan.root.join("failures").exists());
+    let kept = names(&plan.root.join("runs/0/w0"));
+    assert_eq!(kept, ["first-failure.claim", "first-failure.input"]);
+    assert!(names(&plan.root.join("aside/w0")).is_empty());
+}
+
+/// If `runs/0` names a different directory when the merge exits, the
+/// supervisor holds the run, leaves the merge's failure artifacts in the
+/// replacement directory and keeps the corpus in place.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_run_directory_moved_aside_under_the_merge_is_held_unfiled_and_unadopted() {
+    let _processes = processes();
+    let host = Delegation::new("run-moved-merge");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let merge = format!(
+        "run=${{artifacts%/merge}}\nroot=${{run%/runs/0}}\nmv \"$run\" \"$root/aside\"\n\
+         mkdir -p \"$run/merge\"\nprintf m > \"$new/merged\"\n{}",
+        failing("in the merge", "a merge claim").replace("exit 1", "exit 0")
+    );
+    let worker = worker_with(&case, "moved.sh", PASSING, &merge, "exit 1");
+    crate::sys::block_interruptions().unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    std::fs::write(plan.root.join("corpus/seed"), "seed").unwrap();
+    let held = session.fuzzed(&host.root()).map(|ran| ran.ending);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("runs/0 gives another")),
+        "{held:?}"
+    );
+    assert!(findings(&plan.root).is_empty());
+    assert!(read(&plan.root).unwrap().unwrap().keys.is_empty());
+    assert!(!plan.root.join("failures").exists());
+    let kept = names(&plan.root.join("runs/0/merge"));
+    assert_eq!(kept, ["first-failure.claim", "first-failure.input"]);
+    assert!(names(&plan.root.join("aside/merge")).is_empty());
+    assert_eq!(names(&plan.root.join("corpus")), ["seed"]);
+    assert_eq!(names(&plan.root.join("corpus.new")), ["merged"]);
+}
+
+/// If `failures/ID.tmp` names a different directory when the rerun exits,
+/// intake holds the failure before reading `rerun/` or renaming
+/// `failures/ID.tmp` to publish the key's directory.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_staged_directory_moved_aside_under_its_rerun_is_held_with_no_verdict_and_no_rename() {
+    let _processes = processes();
+    let host = Delegation::new("intake-rerun-moved");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let moved = "stage=${artifacts%/rerun}\nroot=${stage%/failures/*}\n\
+                 mv \"$stage\" \"$root/aside\"\nmkdir -p \"$stage/rerun\"\nexit 1";
+    let worker = worker_with(&case, "worker.sh", PASSING, COPYING, moved);
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let artifacts = left(&session, "w0", &[("first-failure.input", "the input")]);
+    let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
+    let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
+    let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+    let slot = std::sync::Mutex::new(None);
+    let (base, origin) = (session.base(), session.origin());
+    let held = session.intake(&base, &origin, &failure, Some((&pen, &slot)));
+    drop(slot);
+    let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
+    pen.remove().unwrap();
+    let key = "worker: input without a claim";
+    let staged = format!("failures/{}.tmp gives another", id(key));
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains(&staged)),
+        "{held:?}"
+    );
+    assert!(plan.root.join("aside/rerun.stderr").exists());
+    assert!(!plan.root.join("failures").join(id(key)).exists());
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, key), None);
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+    assert_eq!(names(&artifacts), ["first-failure.input"]);
+}
+
 #[test]
 fn a_failed_sync_ahead_of_a_missed_control_s_record_leaves_the_counts_and_the_alarm() {
     use crate::step::{Outcome, Script, Step};

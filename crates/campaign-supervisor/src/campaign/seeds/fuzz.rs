@@ -1721,6 +1721,7 @@ impl Session<'_> {
             let Some(mut one) = self.waited(pen, &job, slot)? else {
                 break;
             };
+            self.standing_run(&run)?;
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1805,6 +1806,7 @@ impl Session<'_> {
             let Some(mut ended) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
+            self.standing_run(&run)?;
             let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended)?;
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some(ended))
