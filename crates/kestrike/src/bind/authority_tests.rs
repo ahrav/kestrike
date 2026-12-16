@@ -5517,7 +5517,12 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
         }
     }
     let setup = Setup::new();
-    let before = (snapshot(&setup), marker_files(&setup), hold_files(&setup));
+    let before = (
+        snapshot(&setup),
+        marker_files(&setup),
+        hold_files(&setup),
+        entry_names(&setup),
+    );
     let steps = reached(|| {
         assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
         assert_eq!(
@@ -5531,13 +5536,19 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
     });
     assert!(steps.is_empty(), "{steps:?}");
     assert_eq!(
-        (snapshot(&setup), marker_files(&setup), hold_files(&setup)),
+        (
+            snapshot(&setup),
+            marker_files(&setup),
+            hold_files(&setup),
+            entry_names(&setup)
+        ),
         before
     );
     // A state directory with no authority record, where the fresh records take the binding: the binding is the
     // signed assignment's instance, volume and attachment, and the read leaves the record absent.
     let fresh = Setup::new();
     fs::remove_file(fresh.state.join("authority")).unwrap();
+    let standing = entry_names(&fresh);
     let signed = sample();
     let named = Binding {
         instance: signed.instance,
@@ -5552,6 +5563,52 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
     });
     assert!(steps.is_empty(), "{steps:?}");
     assert!(!fresh.state.join("authority").exists());
+    assert_eq!(entry_names(&fresh), standing);
+}
+
+/// The names of the state directory's entries, in name order: a file a read left behind is a new name.
+fn entry_names(setup: &Setup) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(&setup.state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The reads take the host key and the assignment behind the directory check, as the admission does: a state
+/// directory its group and others can read is refused as `StateDirectory` and one with no host key as `HostKey`,
+/// each before the instance metadata is asked, with no write step and the directory's entries as they stood.
+#[test]
+fn the_public_reads_refuse_a_public_state_directory_and_an_absent_host_key_before_the_metadata() {
+    type Fault<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Fault<'_>, AdmissionError); 2] = [
+        (
+            "a state directory open to its group and to others",
+            &|state| fs::set_permissions(state, fs::Permissions::from_mode(0o755)).unwrap(),
+            AdmissionError::StateDirectory,
+        ),
+        (
+            "no host key",
+            &|state| fs::remove_file(state.join("host.key")).unwrap(),
+            AdmissionError::HostKey,
+        ),
+    ];
+    for (name, fault, refused) in cases {
+        let setup = Setup::new();
+        fault(&setup.state);
+        let before = (snapshot(&setup), entry_names(&setup));
+        let steps = reached(|| {
+            assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+            assert_eq!(
+                setup.lock.admitted_binding(setup.host(), &Unreached),
+                Err(refused),
+                "{name}"
+            );
+        });
+        assert!(steps.is_empty(), "{name}: {steps:?}");
+        assert_eq!((snapshot(&setup), entry_names(&setup)), before, "{name}");
+    }
 }
 
 /// The pair is of one read by count: each admitted binding asks the held directory's reader for the `assignment`
@@ -5642,7 +5699,12 @@ fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_
             private(&setup.state.join("assignment"), &bytes);
         }
         let refused = AdmissionError::Assignment(error);
-        let before = (snapshot(&setup), marker_files(&setup), hold_files(&setup));
+        let before = (
+            snapshot(&setup),
+            marker_files(&setup),
+            hold_files(&setup),
+            entry_names(&setup),
+        );
         let steps = reached(|| {
             assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
             assert_eq!(
@@ -5653,7 +5715,12 @@ fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_
         });
         assert!(steps.is_empty(), "{name}: {steps:?}");
         assert_eq!(
-            (snapshot(&setup), marker_files(&setup), hold_files(&setup)),
+            (
+                snapshot(&setup),
+                marker_files(&setup),
+                hold_files(&setup),
+                entry_names(&setup)
+            ),
             before,
             "{name}"
         );

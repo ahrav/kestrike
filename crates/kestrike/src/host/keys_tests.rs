@@ -101,7 +101,21 @@ fn rows() -> Vec<Row> {
             format!("{}g", &digits(12)[..63]),
         ),
         malformed("a key behind a sign", format!("+{}", &digits(12)[1..])),
+        malformed(
+            "a key that holds a `=`",
+            format!("{}={}", &digits(12)[..31], &digits(12)[32..]),
+        ),
         malformed("no key", String::new()),
+        row(
+            "a principal behind a space",
+            format!("{} 12={}\n", line(11), digits(12)),
+            KeysError::Line(2),
+        ),
+        row(
+            "a principal ahead of a space",
+            format!("{}12 ={}\n", line(11), digits(12)),
+            KeysError::Line(2),
+        ),
         row(
             "a key behind which a carriage return ends the file",
             format!("{}12={}\r", line(11), digits(12)),

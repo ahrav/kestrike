@@ -150,7 +150,7 @@ fn row(name: &str, text: String, error: ConfigError, planted: &'static str) -> R
 }
 
 /// A value outside the type of its key.
-const MISTYPED: [(&str, &str); 25] = [
+const MISTYPED: [(&str, &str); 27] = [
     ("state", "var/lib/kestrike"),
     ("state", "/run/kestrike/owner-1"),
     ("state", "/var/run/kestrike"),
@@ -161,6 +161,8 @@ const MISTYPED: [(&str, &str); 25] = [
     ("keys", "/etc/kestrike/owner-1\0.keys"),
     ("endpoint", "4294967296"),
     ("port", "65536"),
+    ("port", " 4000"),
+    ("port", "4000 "),
     ("put", "11;twelve"),
     ("put", "11;"),
     ("hugepages", "dev/hugepages"),
@@ -212,6 +214,30 @@ fn rows() -> Vec<Row> {
             and("color=blue"),
             ConfigError::Unknown(26),
             "color",
+        ),
+        row(
+            "a line that begins with `#`",
+            and("# a comment"),
+            ConfigError::Line(26),
+            "comment",
+        ),
+        row(
+            "a key of the format behind a space",
+            and(" port=4001"),
+            ConfigError::Unknown(26),
+            "4001",
+        ),
+        row(
+            "a key of the format ahead of a space",
+            and("port =4001"),
+            ConfigError::Unknown(26),
+            "4001",
+        ),
+        row(
+            "a key of the format in capitals",
+            and("PORT=4001"),
+            ConfigError::Unknown(26),
+            "4001",
         ),
         row(
             "a client key with no number",
@@ -276,6 +302,12 @@ fn rows() -> Vec<Row> {
         row(
             "this format's line behind another line",
             without("format") + "format=1\n",
+            ConfigError::Missing(field("format")),
+            "",
+        ),
+        row(
+            "an empty file",
+            String::new(),
             ConfigError::Missing(field("format")),
             "",
         ),
@@ -505,6 +537,125 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     let spelled = edited(&spelled, "put", Some("+11;012"));
     let spelled = edited(&spelled, "client.1", None) + "client.01=012@10.0.0.12:4101\n";
     assert_eq!(parse(&spelled), parse(VALID));
+    // A line is cut at its first `=`, so a value keeps each later one.
+    let cut = parse(&with("state", "/var/lib/kestrike/owner=1")).unwrap();
+    assert_eq!(cut.state, PathBuf::from("/var/lib/kestrike/owner=1"));
+    // The key file's path and the hugepage directory are held to an absolute path alone: the rule on `/run`,
+    // on `/var/run` and on a `..` component is the state directory's.
+    let keys = "/run/credentials/../keys/owner-1.keys";
+    let elsewhere = edited(
+        &with("keys", keys),
+        "hugepages",
+        Some("/var/run/../hugepages"),
+    );
+    let elsewhere = parse(&elsewhere).unwrap();
+    assert_eq!(
+        (elsewhere.keys, elsewhere.hugepages),
+        (PathBuf::from(keys), PathBuf::from("/var/run/../hugepages"))
+    );
+    // The grant is kept as written, in its order and with a principal listed twice: the refusal of such a
+    // grant is the grant's own load's, which the key source runs.
+    assert_eq!(parse(&with("put", "12;11;12")).unwrap().put, [12, 11, 12]);
+}
+
+/// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so
+/// does the widest value of the type for the endpoint, the ports, the principals and the three sizing values,
+/// which the loader holds to their type alone.
+#[test]
+fn each_number_is_read_into_the_whole_width_of_its_type() {
+    const ABOVE_32_BITS: u64 = 1 << 32;
+    let wide = [
+        ("endpoint", "4294967295"),
+        ("port", "65535"),
+        ("client.1", "4294967295@10.0.0.12:65535"),
+        ("put", "4294967295"),
+        ("registrant_max", "65535"),
+        ("retry_max", "4294967295"),
+        ("window_us", "18446744073709551615"),
+        ("report_deadline_us", "4294967296"),
+        ("report_period_us", "4294967297"),
+        ("clock_error_us", "4294967298"),
+        ("preempt_deadline_us", "18446744073709551615"),
+        ("volume_bytes", "18446744073709551615"),
+        ("keys_max", "18446744073709551614"),
+        ("object_bytes", "18446744073709551613"),
+    ];
+    let text = wide.iter().fold(VALID.to_owned(), |text, (key, value)| {
+        edited(&text, key, Some(value))
+    });
+    let bounds = Bounds::new(
+        65_535,
+        u32::MAX,
+        u64::MAX,
+        ABOVE_32_BITS,
+        ABOVE_32_BITS + 1,
+        ABOVE_32_BITS + 2,
+    )
+    .unwrap();
+    let address = |host, port| SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, host), port);
+    let expected = Config {
+        endpoint: u32::MAX,
+        port: u16::MAX,
+        clients: vec![
+            Client {
+                principal: 11,
+                address: address(11, 4100),
+            },
+            Client {
+                principal: u32::MAX,
+                address: address(12, u16::MAX),
+            },
+        ],
+        put: vec![u32::MAX],
+        limits: ReservationLimits::new(65_535, 2, ABOVE_32_BITS, u64::MAX).unwrap(),
+        bounds,
+        clock_error_us: ABOVE_32_BITS + 2,
+        periods: Periods::new(&bounds, 50_000, 1_000_000, (5_000, 6_000)).unwrap(),
+        volume_bytes: u64::MAX,
+        keys_max: u64::MAX - 1,
+        object_bytes: u64::MAX - 2,
+        ..parse(VALID).unwrap()
+    };
+    assert_eq!(parse(&text), Ok(expected));
+}
+
+/// The loader takes a path and holds no disk, store or port: a load, taken or refused, leaves the paths its
+/// file names as they stood. The state directory, the key file and the hugepage directory the file names
+/// stand under the case's own directory and do not exist, and no load creates one of them.
+#[test]
+fn a_load_creates_nothing_at_the_paths_its_file_names() {
+    let scratch = Scratch::new("owner-config");
+    let names = ["state", "owner.keys", "hugepages"];
+    let named = |name: &str| scratch.path(name).into_os_string().into_string().unwrap();
+    let text = edited(
+        &with("state", &named(names[0])),
+        "keys",
+        Some(&named(names[1])),
+    );
+    let text = edited(&text, "hugepages", Some(&named(names[2])));
+    // The refusal stands behind the three paths' fields in the table's order.
+    let refused = edited(&text, "attachment", Some("attach-1"));
+    for (text, taken) in [(text, true), (refused, false)] {
+        let path = scratch.file("owner.conf", text.as_bytes(), 0o600);
+        let written = scratch.entries();
+        let loaded = Config::load(&path);
+        for name in names {
+            let made = fs::symlink_metadata(scratch.path(name)).map(|entry| entry.file_type());
+            assert!(made.is_err(), "{name}: the load left {made:?}");
+        }
+        assert_eq!(scratch.entries(), written);
+        match (loaded, taken) {
+            (Ok(config), true) => assert_eq!(
+                [config.state, config.keys, config.hugepages],
+                names.map(|name| scratch.path(name))
+            ),
+            (Err(refusal), false) => {
+                assert_eq!(refusal, ConfigError::Value(Key::Field("attachment")));
+            }
+            (loaded, _) => panic!("taken {taken}: loaded {loaded:?}"),
+        }
+        fs::remove_file(&path).unwrap();
+    }
 }
 
 /// The numbers the constructors refuse: each refusal is the constructor's own, beside the keys whose values the
@@ -870,6 +1021,29 @@ fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_sour
         .replace(FLAGS, "")
         .replace(".open(held)", ";File::open(held)");
     assert_eq!(held(&waiting), ((1, 0), (0, 1)));
+}
+
+/// The reader names its path in one open, the open that opens nothing of the file, and reads through the
+/// entry of the descriptor that open gave it. A case that told that read from a second open of the path
+/// would need a step between the two that puts another file under the name, so the rule is held in the
+/// reader's source: one open of `path`, one entry built from the held descriptor, one open of that entry.
+/// Each control is the same source with the read taken by the path: at the open, and at the entry.
+#[test]
+fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
+    const NAMED: &str = ".open(path)";
+    const ENTRY: &str =
+        r#"let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));"#;
+    const HELD: &str = ".open(held)";
+    let opens = |source: &str| {
+        let lines = |text: &str| code_lines(source, text);
+        (lines(NAMED), lines(ENTRY), lines(HELD))
+    };
+    let source = include_str!("config.rs");
+    assert_eq!(opens(source), (1, 1, 1));
+    let named_twice = source.replace(HELD, NAMED);
+    assert_eq!(opens(&named_twice), (2, 1, 0));
+    let entry_of_the_name = source.replace(ENTRY, "let held = PathBuf::from(path);");
+    assert_eq!(opens(&entry_of_the_name), (1, 0, 1));
 }
 
 /// The directories above a file decide which file its name leads to, so the file's parent passes the crate's
