@@ -2718,9 +2718,11 @@ its serving duties acknowledge; its duties run a capture pass of their own,
 which writes and reads back its units and sends its Publish at the version
 the duties hold as their read; and the tenure submits a fill's write, which the
 device has not executed when the fence lands. The Publish is refused on the
-record's version, the units of the slot the store names keep their bytes, the
-successor loads the named cut less the invalidated object, and the held write
-ends with no byte moved. The witness claims that composition. The refusal of
+record's version; the units of the slot the store names hold, at the window's
+end and after the successor's load, the bytes they held before the window,
+read as three images of the slot; the successor loads the named cut less the
+invalidated object; and the held write ends with no byte moved. The witness
+claims that composition. The refusal of
 a Publish on a stale version as one step belongs to the record
 `store-named-checkpoint-slots`.
 
