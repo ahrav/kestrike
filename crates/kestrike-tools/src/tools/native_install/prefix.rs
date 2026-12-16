@@ -9,6 +9,10 @@
 //!   a directory that the real user can search and write.
 //!
 //! A lookup that fails with another error than `ENOENT` is a refusal that carries the error.
+//!
+//! The kernel looks PREFIX up as spelled before `canonicalize` runs. A regular file in a
+//! nonfinal component causes `ENOTDIR`, also where a C library's `realpath` simplifies
+//! `file/..` lexically.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -16,7 +20,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::fis_controller::writable_and_searchable;
+use crate::tools::fis_controller::writable_and_searchable;
 use crate::tools::json_field::document::Stop;
 
 pub const LISTED: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-";
@@ -105,6 +109,16 @@ fn absent(spelled: &[u8], named: &str) -> Result<PathBuf, String> {
 ///
 /// `resolved` reports the first failed PREFIX check.
 pub fn resolved(prefix: &OsStr) -> Result<PathBuf, String> {
+    resolved_by(prefix, |path| fs::canonicalize(path))
+}
+
+/// `stat` walks every component of the spelled path in the kernel, so `file/../empty` fails the
+/// lookup with `ENOTDIR` before `canonicalize` runs. Where `canonicalize` simplifies
+/// `file/../empty` lexically, it looks up the sibling `empty` alone.
+fn resolved_by(
+    prefix: &OsStr,
+    canonicalize: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> Result<PathBuf, String> {
     let spelled = prefix.as_bytes();
     let named = shown(spelled);
     if !spelled.starts_with(b"/") {
@@ -112,9 +126,9 @@ pub fn resolved(prefix: &OsStr) -> Result<PathBuf, String> {
     }
     listed(spelled, &named)?;
     let path = Path::new(prefix);
-    let real = match fs::canonicalize(path) {
+    let real = match fs::metadata(path).and_then(|_| canonicalize(path)) {
         Ok(real) => real,
-        // `canonicalize` fails with `ENOENT` for a missing entry and for a link whose target is
+        // The lookup fails with `ENOENT` for a missing entry and for a link whose target is
         // missing; `symlink_metadata` finds the link.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return match fs::symlink_metadata(path) {

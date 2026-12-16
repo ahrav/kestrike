@@ -276,9 +276,24 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_s
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
     assert_eq!(disk.attach_facts(), Some(&before));
+    let native = super::disk_tests::calls().len();
+    let held = (disk.loss_word()).expect("a stopped driver hands out its loss handle");
+    assert!(!held.is_lost(), "a clean stop latches no loss");
+    assert_eq!(
+        super::disk_tests::calls().len(),
+        native,
+        "the stopped driver's handle takes no native call"
+    );
     assert!(
         disk.detach(&registration_tests::undone(registration))
             .is_ok()
+    );
+    let native = super::disk_tests::calls().len();
+    assert!(!held.is_lost(), "a clean detach latches no loss");
+    assert_eq!(
+        super::disk_tests::calls().len(),
+        native,
+        "the held handle's read behind the detach takes no native call"
     );
 }
 

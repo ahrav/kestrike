@@ -10,23 +10,18 @@ use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
-use super::super::store::tests::{remove, state};
+use super::super::store::tests::{Held, remove, state};
 use super::*;
-use crate::bind::fixture::{Live, quiet_noting};
+use crate::bind::fixture::quiet_noting;
 
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 ///
 /// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
 /// the case closes its descriptor first, the child's inherited descriptor keeps the lock held, and a nonblocking
-/// acquisition returns `WouldBlock` until the child closes it. `open` enters [`Live`] before acquiring the owner
-/// lock and releases the lock before leaving [`Live`].
+/// acquisition returns `WouldBlock` until the child closes it.
 fn open(path: &Path, state: &Path) -> Result<File, String> {
-    let live = Live::enter();
-    let opened = OwnerLock::acquire(state)
-        .map_err(|error| format!("owner lock: {error}"))
-        .and_then(|lock| open_receipt(path, &lock));
-    drop(live);
-    opened
+    let lock = Held::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
+    open_receipt(path, &lock)
 }
 
 /// Runs `body` as test `id` in a fresh child. After [`ExactChild::spawn`](crate::exact_child::ExactChild::spawn)
@@ -84,6 +79,7 @@ fn a_refused_receipt_removes_the_file_it_created_after_its_directory_link_moves(
     let hook = BEFORE_REMOVAL.take();
     let kept = fs::read(state.join("authority")).unwrap();
     let left = lookup(&created.join("authority"));
+    let rest = fs::read_dir(&created).unwrap().count();
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
     assert!(hook.is_none(), "the refusal followed a create: {refused}");
@@ -97,6 +93,7 @@ fn a_refused_receipt_removes_the_file_it_created_after_its_directory_link_moves(
         Some(std::io::ErrorKind::NotFound),
         "the cleanup removes the file the open created"
     );
+    assert_eq!(rest, 0, "the created file's directory keeps no aside entry");
 }
 
 fn looped_store_entry(state: &Path) {
@@ -107,6 +104,16 @@ fn looped_store_entry(state: &Path) {
 
 fn lookup(path: &Path) -> Option<std::io::ErrorKind> {
     fs::symlink_metadata(path).err().map(|error| error.kind())
+}
+
+/// Cleanup renames the entry at `receipt` to this path.
+fn aside(receipt: &Path) -> std::path::PathBuf {
+    let name = receipt.file_name().unwrap().to_string_lossy();
+    receipt.with_file_name(format!("{name}.{}.aside", std::process::id()))
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, std::io::ErrorKind> {
+    fs::read(path).map_err(|error| error.kind())
 }
 
 #[test]
@@ -129,6 +136,592 @@ fn a_refused_receipt_keeps_a_file_that_replaced_the_one_it_created() {
     assert!(refused.contains("soak-store/looped"), "{refused}");
     assert!(refused.contains("links another file"), "{refused}");
     assert_eq!(kept, b"another writer's file");
+}
+
+/// Another writer's file renamed over the receipt's name between the cleanup's comparison and its unlink keeps the
+/// name: cleanup unlinks the created file at the aside name.
+#[test]
+fn a_refused_receipt_keeps_a_file_that_replaced_it_behind_the_comparison() {
+    let state = state("receipt-replaced-behind");
+    looped_store_entry(&state);
+    let (receipt, written) = (state.join("fresh"), state.join("written"));
+    let replaced = receipt.clone();
+    BEHIND_COMPARE.set(Some(Box::new(move || {
+        fs::write(&written, b"another writer's file").unwrap();
+        fs::rename(&written, &replaced).unwrap();
+    })));
+
+    let refused = open(&receipt, &state).unwrap_err();
+
+    let hook = BEHIND_COMPARE.take();
+    let kept = read(&receipt);
+    let entries = records(&state);
+    remove(&state);
+    assert!(
+        hook.is_none(),
+        "the cleanup compared the created file: {refused}"
+    );
+    let looped = format!(
+        "soak-store/looped: {}",
+        std::io::Error::from_raw_os_error(libc::ELOOP)
+    );
+    assert!(
+        refused.starts_with("receipt: ") && refused.ends_with(&looped),
+        "the refusal is the check's alone: {refused}"
+    );
+    assert_eq!(kept, Ok(b"another writer's file".to_vec()));
+    assert_eq!(entries, 2, "the store directory and the writer's file stay");
+}
+
+/// `linked` keeps the created file reachable after the writer replaces the receipt. The symbolic link at the receipt
+/// name targets `linked`, so a comparison that follows links would match and unlink the writer's link. The table runs
+/// in a child so its deadline bounds the wait if cleanup blocks while opening the FIFO.
+#[test]
+fn a_refused_receipt_puts_another_writers_entry_of_each_kind_back_at_its_name() {
+    in_child(
+        "soak::receipt::tests::a_refused_receipt_puts_another_writers_entry_of_each_kind_back_at_its_name",
+        put_back_each_kind,
+    );
+}
+
+fn put_back_each_kind() {
+    use std::os::unix::fs::FileTypeExt;
+    type Plant = (&'static str, fn(&Path), fn(&fs::FileType) -> bool);
+    let plants: [Plant; 5] = [
+        (
+            "a file",
+            |at| fs::write(at, b"a file").unwrap(),
+            fs::FileType::is_file,
+        ),
+        ("a FIFO", make_fifo, FileTypeExt::is_fifo),
+        ("a socket", make_socket, FileTypeExt::is_socket),
+        (
+            "a symbolic link to the created file",
+            |at| std::os::unix::fs::symlink("linked", at).unwrap(),
+            fs::FileType::is_symlink,
+        ),
+        (
+            "a directory",
+            |at| fs::create_dir(at).unwrap(),
+            fs::FileType::is_dir,
+        ),
+    ];
+    let expected = plants.map(|(kind, ..)| (kind, true, true, None, 3));
+    let mut seen = Vec::new();
+    for (kind, plant, is) in plants {
+        let state = state("receipt-kinds");
+        looped_store_entry(&state);
+        let (receipt, linked) = (state.join("fresh"), state.join("linked"));
+        let (replaced, beside) = (receipt.clone(), linked.clone());
+        BEFORE_REMOVAL.set(Some(Box::new(move || {
+            fs::hard_link(&replaced, &beside).unwrap();
+            fs::remove_file(&replaced).unwrap();
+            plant(&replaced);
+        })));
+        let refused = open(&receipt, &state).unwrap_err();
+        let hook = BEFORE_REMOVAL.take();
+        let stands = fs::symlink_metadata(&receipt).map(|named| named.file_type());
+        let (link_kept, entries) = (lookup(&linked), records(&state));
+        fs::remove_dir_all(&state).unwrap();
+        assert!(
+            hook.is_none(),
+            "{kind}: the refusal followed a create: {refused}"
+        );
+        let stays = refused.contains("links another file, which stays");
+        let is_kind = stands.is_ok_and(|named| is(&named));
+        seen.push((kind, stays, is_kind, link_kept, entries));
+    }
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn a_refused_receipt_whose_name_is_gone_at_the_cleanup_moves_nothing() {
+    let state = state("receipt-absent");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    let removed = receipt.clone();
+    BEFORE_REMOVAL.set(Some(Box::new(move || fs::remove_file(&removed).unwrap())));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hook = BEFORE_REMOVAL.take();
+    let left = (lookup(&receipt), lookup(&aside(&receipt)), records(&state));
+    remove(&state);
+    let gone = Some(std::io::ErrorKind::NotFound);
+    assert!(hook.is_none(), "the refusal followed a create: {refused}");
+    let says = format!(
+        "{} names no entry, so the cleanup removes nothing",
+        receipt.display()
+    );
+    assert!(refused.contains(&says), "{refused}");
+    assert_eq!(left, (gone, gone, 1), "the store directory alone stays");
+}
+
+/// If the aside name is occupied, cleanup preserves both entries, and the refusal names both.
+#[test]
+fn a_refused_receipt_beside_a_taken_aside_name_moves_neither_entry() {
+    let state = state("receipt-aside-taken");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    fs::write(aside(&receipt), b"an earlier process's entry").unwrap();
+    BEFORE_REMOVAL.set(Some(Box::new(|| {})));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hook = BEFORE_REMOVAL.take();
+    let left = (read(&receipt), read(&aside(&receipt)));
+    remove(&state);
+    assert!(hook.is_none(), "the refusal followed a create: {refused}");
+    let says = format!(
+        "{} names an entry, so it and the entry at {} stay",
+        aside(&receipt).display(),
+        receipt.display()
+    );
+    assert!(refused.contains(&says), "{refused}");
+    assert_eq!(
+        left,
+        (Ok(Vec::new()), Ok(b"an earlier process's entry".to_vec()))
+    );
+}
+
+/// If an entry takes the receipt name while cleanup holds another writer's file aside, that entry keeps the name,
+/// and the refusal reports where the file stays.
+#[test]
+fn a_name_taken_while_the_cleanup_holds_an_entry_aside_keeps_it_and_the_entry_stays_aside() {
+    let state = state("receipt-name-retaken");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    let (replaced, took) = (receipt.clone(), receipt.clone());
+    BEFORE_REMOVAL.set(Some(Box::new(move || {
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"another writer's file").unwrap();
+    })));
+    BEHIND_COMPARE.set(Some(Box::new(move || {
+        fs::write(&took, b"a file that took the name").unwrap();
+    })));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hooks = (BEFORE_REMOVAL.take(), BEHIND_COMPARE.take());
+    let left = (read(&receipt), read(&aside(&receipt)));
+    remove(&state);
+    assert!(
+        hooks.0.is_none() && hooks.1.is_none(),
+        "both hooks ran: {refused}"
+    );
+    let says = format!(
+        "another entry took {}, so the entry set aside stays at {}",
+        receipt.display(),
+        aside(&receipt).display()
+    );
+    assert!(refused.contains(&says), "{refused}");
+    assert_eq!(
+        left,
+        (
+            Ok(b"a file that took the name".to_vec()),
+            Ok(b"another writer's file".to_vec())
+        )
+    );
+}
+
+#[test]
+fn a_refused_receipt_whose_aside_entry_is_gone_at_the_restore_names_the_empty_aside_name() {
+    let state = state("receipt-aside-gone");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    let (replaced, taken) = (receipt.clone(), aside(&receipt));
+    BEFORE_REMOVAL.set(Some(Box::new(move || {
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"another writer's file").unwrap();
+    })));
+    BEHIND_COMPARE.set(Some(Box::new(move || fs::remove_file(&taken).unwrap())));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hooks = (BEFORE_REMOVAL.take(), BEHIND_COMPARE.take());
+    let left = (lookup(&receipt), lookup(&aside(&receipt)));
+    remove(&state);
+    assert!(
+        hooks.0.is_none() && hooks.1.is_none(),
+        "both hooks ran: {refused}"
+    );
+    let says = format!(
+        "{} names no entry, so nothing returns to {}",
+        aside(&receipt).display(),
+        receipt.display()
+    );
+    assert!(refused.contains(&says), "{refused}");
+    let gone = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(left, (gone, gone));
+}
+
+#[test]
+fn a_refused_receipt_whose_aside_unlink_fails_names_the_entry_that_stays_there() {
+    if !unlink_binds() {
+        return;
+    }
+    let state = state("receipt-unlink-refused");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    let (writable, closed) = (Writable(state.clone()), state.clone());
+    BEHIND_COMPARE.set(Some(Box::new(move || shut(&closed))));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hook = BEHIND_COMPARE.take();
+    drop(writable);
+    let left = (lookup(&receipt), read(&aside(&receipt)));
+    remove(&state);
+    assert!(
+        hook.is_none(),
+        "the cleanup compared the created file: {refused}"
+    );
+    let says = format!(
+        "the entry at {}, which the lookup read as the created receipt, stays",
+        aside(&receipt).display()
+    );
+    assert!(refused.contains(&says), "{refused}");
+    assert_eq!(left, (Some(std::io::ErrorKind::NotFound), Ok(Vec::new())));
+}
+
+#[test]
+fn a_refused_receipt_whose_restore_fails_names_the_aside_name_where_the_writer_s_file_stays() {
+    if !unlink_binds() {
+        return;
+    }
+    let state = state("receipt-restore-refused");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    let replaced = receipt.clone();
+    BEFORE_REMOVAL.set(Some(Box::new(move || {
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"another writer's file").unwrap();
+    })));
+    let (writable, closed) = (Writable(state.clone()), state.clone());
+    BEHIND_COMPARE.set(Some(Box::new(move || shut(&closed))));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hooks = (BEFORE_REMOVAL.take(), BEHIND_COMPARE.take());
+    drop(writable);
+    let left = (lookup(&receipt), read(&aside(&receipt)));
+    remove(&state);
+    assert!(
+        hooks.0.is_none() && hooks.1.is_none(),
+        "both hooks ran: {refused}"
+    );
+    let says = format!(
+        "the entry set aside stays at {}: ",
+        aside(&receipt).display()
+    );
+    assert!(refused.contains(&says), "{refused}");
+    assert_eq!(
+        left,
+        (
+            Some(std::io::ErrorKind::NotFound),
+            Ok(b"another writer's file".to_vec())
+        )
+    );
+}
+
+#[test]
+fn a_refused_receipt_whose_matched_aside_entry_is_gone_at_the_unlink_names_the_empty_aside_name() {
+    let state = state("receipt-unlink-gone");
+    looped_store_entry(&state);
+    let receipt = state.join("fresh");
+    let taken = aside(&receipt);
+    BEHIND_COMPARE.set(Some(Box::new(move || fs::remove_file(&taken).unwrap())));
+    let refused = open(&receipt, &state).unwrap_err();
+    let hook = BEHIND_COMPARE.take();
+    let left = (lookup(&receipt), lookup(&aside(&receipt)), records(&state));
+    remove(&state);
+    assert!(
+        hook.is_none(),
+        "the cleanup compared the created file: {refused}"
+    );
+    let says = format!(
+        "; removing the receipt: {} names no entry at the unlink",
+        aside(&receipt).display()
+    );
+    assert!(refused.ends_with(&says), "{refused}");
+    let gone = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(left, (gone, gone, 1), "the store directory alone stays");
+}
+
+/// At the directory's name limit, appending the aside suffix makes the first rename fail with `ENAMETOOLONG`, and
+/// the refusal carries that error.
+#[test]
+fn a_refused_receipt_whose_name_leaves_no_room_for_the_aside_suffix_keeps_the_created_receipt() {
+    let state = state("receipt-long-name");
+    looped_store_entry(&state);
+    let directory = fs::File::open(&state).unwrap();
+    // SAFETY: `directory` keeps its file descriptor open throughout the call.
+    let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
+    drop(directory);
+    let receipt = state.join("r".repeat(usize::try_from(limit).unwrap()));
+    let refused = open(&receipt, &state).unwrap_err();
+    let left = (read(&receipt), records(&state));
+    remove(&state);
+    let long = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    let says = format!("; removing the receipt: {long}; the cleanup moved no entry");
+    assert!(
+        refused.starts_with("receipt: ") && refused.ends_with(&says),
+        "{refused}"
+    );
+    assert_eq!(
+        left,
+        (Ok(Vec::new()), 2),
+        "the store directory and the created receipt stay"
+    );
+}
+
+/// Cleanup syncs the receipt's directory once after it unlinks the created file or restores another writer's file.
+/// At the `DirectorySync` step, the aside lookup returns `NotFound`, and reading the receipt returns `NotFound`
+/// after the unlink or the other writer's bytes after the restore. A scripted sync error appends
+/// `syncing the receipt's directory: <error>` to the cleanup's text.
+#[test]
+fn a_refused_receipt_syncs_its_directory_after_the_unlink_or_the_restore_and_reports_a_failed_sync()
+{
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let failed = Scripted::Errno(libc::EIO);
+    let rows = [
+        (false, None),
+        (false, Some(failed)),
+        (true, None),
+        (true, Some(failed)),
+    ];
+    let mut seen = Vec::new();
+    for (replaced, outcome) in rows {
+        let state = state("receipt-sync");
+        looped_store_entry(&state);
+        let receipt = state.join("fresh");
+        if replaced {
+            let writer = receipt.clone();
+            BEFORE_REMOVAL.set(Some(Box::new(move || {
+                fs::remove_file(&writer).unwrap();
+                fs::write(&writer, b"another writer's file").unwrap();
+            })));
+        }
+        let at_sync = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (noted, named) = (std::rc::Rc::clone(&at_sync), receipt.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::from_iter(outcome.map(|outcome| (RecordStep::DirectorySync, outcome))),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::DirectorySync {
+                    noted.set(Some((read(&named), lookup(&aside(&named)))));
+                }
+            }),
+        }));
+        let refused = open(&receipt, &state).unwrap_err();
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        let hook = BEFORE_REMOVAL.take();
+        remove(&state);
+        assert!(hook.is_none(), "the refusal followed a create: {refused}");
+        let looped = format!(
+            "soak-store/looped: {}",
+            std::io::Error::from_raw_os_error(libc::ELOOP)
+        );
+        let (check, cleanup) = match refused.split_once("; removing the receipt: ") {
+            Some((check, cleanup)) => (check, Some(cleanup)),
+            None => (refused.as_str(), None),
+        };
+        assert!(check.ends_with(&looped), "{refused}");
+        let shown = aside(&receipt).display().to_string();
+        let cleanup = cleanup.map(|text| text.replace(&shown, "<aside>"));
+        seen.push((reached, at_sync.take(), cleanup));
+    }
+    let io = std::io::Error::from_raw_os_error(libc::EIO);
+    let gone = Err(std::io::ErrorKind::NotFound);
+    let written = Ok(b"another writer's file".to_vec());
+    let empty = Some(std::io::ErrorKind::NotFound);
+    let stays = "its name links another file, which stays";
+    let synced = |outcome| vec![(RecordStep::DirectorySync, outcome)];
+    assert_eq!(
+        seen,
+        [
+            (synced(None), Some((gone.clone(), empty)), None),
+            (
+                synced(Some(failed)),
+                Some((gone, empty)),
+                Some(format!(
+                    "the entry at <aside>, which the lookup read as the created receipt, is unlinked; syncing \
+                     the receipt's directory: {io}"
+                ))
+            ),
+            (
+                synced(None),
+                Some((written.clone(), empty)),
+                Some(stays.to_owned())
+            ),
+            (
+                synced(Some(failed)),
+                Some((written, empty)),
+                Some(format!("{stays}; syncing the receipt's directory: {io}"))
+            ),
+        ]
+    );
+}
+
+/// When the lookup cannot establish the aside entry's identity, cleanup restores the entry to the receipt name and
+/// the refusal carries the lookup's error. The lookup fails for want of a descriptor, and the case runs in a child
+/// because the descriptor limit applies process-wide.
+#[test]
+fn a_refused_receipt_whose_aside_lookup_fails_puts_the_writer_s_file_back_at_its_name() {
+    in_child(
+        "soak::receipt::tests::a_refused_receipt_whose_aside_lookup_fails_puts_the_writer_s_file_back_at_its_name",
+        || {
+            let state = state("receipt-lookup-failed");
+            looped_store_entry(&state);
+            let receipt = state.join("fresh");
+            let replaced = receipt.clone();
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is writable for one record.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+                0
+            );
+            BEFORE_REMOVAL.set(Some(Box::new(move || {
+                fs::remove_file(&replaced).unwrap();
+                fs::write(&replaced, b"another writer's file").unwrap();
+                let zero = libc::rlimit {
+                    rlim_cur: 0,
+                    ..limit
+                };
+                // SAFETY: `zero` is one initialized record; the lowered limit stays inside this one-case child.
+                assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &zero) }, 0);
+            })));
+            BEHIND_COMPARE.set(Some(Box::new(|| {})));
+            let opened = open(&receipt, &state);
+            // SAFETY: `limit` is one initialized record.
+            let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            assert_eq!(restored, 0);
+            let refused = opened.unwrap_err();
+            let hooks = (BEFORE_REMOVAL.take(), BEHIND_COMPARE.take());
+            let left = (read(&receipt), lookup(&aside(&receipt)));
+            remove(&state);
+            assert!(
+                hooks.0.is_none() && hooks.1.is_none(),
+                "both hooks ran: {refused}"
+            );
+            let failed = std::io::Error::from_raw_os_error(libc::EMFILE);
+            let shown = aside(&receipt);
+            let says = format!(
+                "; removing the receipt: {}: {failed}; the entry at {} is renamed back to {}",
+                shown.display(),
+                shown.display(),
+                receipt.display()
+            );
+            assert!(refused.ends_with(&says), "{refused}");
+            assert_eq!(
+                left,
+                (
+                    Ok(b"another writer's file".to_vec()),
+                    Some(std::io::ErrorKind::NotFound)
+                )
+            );
+        },
+    );
+}
+
+#[test]
+fn a_first_rename_that_moves_no_entry_names_the_state_it_met() {
+    use std::io::{Error, ErrorKind};
+    let (receipt, taken) = (Path::new("state/fresh"), Path::new("state/fresh.7.aside"));
+    let texts = [
+        Error::from(ErrorKind::NotFound),
+        Error::from(ErrorKind::AlreadyExists),
+        Error::from_raw_os_error(libc::EINVAL),
+        Error::from_raw_os_error(libc::ENAMETOOLONG),
+        Error::from(ErrorKind::InvalidInput),
+    ]
+    .map(|error| unmoved(&error, receipt, taken));
+    let (refused, long, invalid) = (
+        Error::from_raw_os_error(libc::EINVAL),
+        Error::from_raw_os_error(libc::ENAMETOOLONG),
+        Error::from(ErrorKind::InvalidInput),
+    );
+    assert_eq!(
+        texts,
+        [
+            "state/fresh names no entry, so the cleanup removes nothing".to_owned(),
+            "state/fresh.7.aside names an entry, so it and the entry at state/fresh stay"
+                .to_owned(),
+            format!(
+                "a no-replace rename is refused ({refused}), so the created receipt, or an entry that \
+                 replaced it, stays at state/fresh"
+            ),
+            format!("{long}; the cleanup moved no entry"),
+            format!("{invalid}; the cleanup moved no entry"),
+        ]
+    );
+}
+
+#[test]
+fn the_receipt_cases_open_holds_a_spawn_guard_membership_while_it_holds_the_owner_lock() {
+    in_child(
+        "soak::receipt::tests::the_receipt_cases_open_holds_a_spawn_guard_membership_while_it_holds_the_owner_lock",
+        || {
+            use crate::bind::fixture::{EDGES, Edge, memberships};
+            fn free(state: &Path) -> Result<(), std::io::ErrorKind> {
+                let taken = OwnerLock::acquire(state).map(drop);
+                taken.map_err(|error| error.kind())
+            }
+            let state = state("receipt-membership");
+            let receipt = state.join("fresh");
+            let during = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (seen, held) = (std::rc::Rc::clone(&during), state.clone());
+            BEHIND_PARENT.set(Some(Box::new(move || {
+                seen.set(Some((memberships(), free(&held))));
+            })));
+            let edges = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (noted, probed) = (std::rc::Rc::clone(&edges), state.clone());
+            EDGES.set(Some(Box::new(move |edge| {
+                noted
+                    .borrow_mut()
+                    .push((edge, memberships(), free(&probed)));
+            })));
+            let before = memberships();
+            let opened = open(&receipt, &state).map(drop);
+            let after = memberships();
+            drop((BEHIND_PARENT.take(), EDGES.take()));
+            remove(&state);
+            let would_block = Err(std::io::ErrorKind::WouldBlock);
+            assert_eq!(
+                (before, during.get(), opened, after),
+                (0, Some((1, would_block)), Ok(()), 0)
+            );
+            assert_eq!(
+                edges.take(),
+                [(Edge::Start, 0, Ok(())), (Edge::End, 1, Ok(()))],
+                "the owner lock is free where its membership starts and where it ends"
+            );
+        },
+    );
+}
+
+/// `Writable` attempts to restore directory mode 0o700 before assertions and during panic unwinding.
+struct Writable(std::path::PathBuf);
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _restored = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn shut(directory: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o500)).unwrap();
+}
+
+/// The refusal tests require mode 0o500 to block the caller from unlinking an entry.
+fn unlink_binds() -> bool {
+    let probe = state("receipt-unlink-probe");
+    fs::write(probe.join("entry"), b"").unwrap();
+    let writable = Writable(probe.clone());
+    shut(&probe);
+    let refused = fs::remove_file(probe.join("entry")).is_err();
+    drop(writable);
+    remove(&probe);
+    if !refused {
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: the caller passes the write check of a directory of mode 0o500"
+        );
+    }
+    refused
 }
 
 #[test]
@@ -428,7 +1021,11 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
     fs::create_dir(&outside).unwrap();
     let receipt = outside.join("receipt");
     let mut results = Vec::new();
-    for name in [REFUSAL.to_owned(), format!("{REFUSAL}.tmp")] {
+    for name in [
+        REFUSAL.to_owned(),
+        format!("{REFUSAL}.tmp"),
+        REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+    ] {
         let record = state.join(&name);
         for link in ["hard", "symbolic"] {
             fs::write(&record, RECORD).unwrap();
@@ -652,6 +1249,12 @@ fn reserved_names() -> Vec<String> {
     names.extend([
         "Authority".to_owned(),
         "HOST.KEY.TMP".to_owned(),
+        "mappings.t\u{ad}mp".to_owned(),
+        "authority.tmp\u{200b}".to_owned(),
+        "assignment.TMP.".to_owned(),
+        REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+        format!("\u{200b}{}", other_case(REFUSAL, "AUTHORITY-Refused-")),
+        "Authority-Unconf\u{ad}irmed-0f".to_owned(),
         other_case(REFUSAL, "AUTHORITY-Refused-"),
         format!("{}.tmp", other_case(REFUSAL, "AUTHORITY-Refused-")),
         // A regular file named `STORE_DIR` would occupy the path the soak store needs as a directory.
@@ -659,6 +1262,37 @@ fn reserved_names() -> Vec<String> {
         "Soak-Store".to_owned(),
     ]);
     names
+}
+
+#[test]
+fn a_receipt_at_the_staging_name_of_a_record_that_is_no_fixed_record_opens() {
+    let state = state("receipt-distinct-stem");
+    let names = [
+        "mappings\u{e9}.tmp",
+        "\u{e9}authority.TMP",
+        "host\u{e9}.key.tmp.",
+        "assignments.tmp",
+    ];
+    let mut results = Vec::new();
+    for name in names {
+        let receipt = state.join(name);
+        let opened = open(&receipt, &state).map(drop);
+        let listed: Vec<_> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|entry| entry != "bind.lock")
+            .collect();
+        results.push((name, opened, listed));
+        let _removed = fs::remove_file(&receipt);
+    }
+    remove(&state);
+    for (name, opened, listed) in results {
+        assert_eq!(
+            (opened, listed),
+            (Ok(()), vec![std::ffi::OsString::from(name)]),
+            "(the open of a receipt at {name}, the entries of the state directory beside the lock)"
+        );
+    }
 }
 
 #[test]
@@ -958,6 +1592,17 @@ fn make_fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// `make_socket` creates a filesystem-only socket inode at `path`.
+fn make_socket(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` keeps the NUL-terminated path valid throughout the call. `S_IFSOCK` permits `0` as the device
+    // argument.
+    assert_eq!(
+        unsafe { libc::mknod(name.as_ptr(), libc::S_IFSOCK | 0o600, 0) },
+        0
+    );
 }
 
 /// A blocking write-only open of a FIFO with no reader waits until a reader opens it, and the soak holds the owner

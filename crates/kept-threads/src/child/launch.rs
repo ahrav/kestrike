@@ -17,14 +17,18 @@
 //! `clone3` result from its report pipe before it claims the descriptor,
 //! both to confirm the child of a launch that succeeds and to clean up
 //! the child of a launch that fails. [`confirmed`] claims the descriptor
-//! to kill the child when [`filled`] returns [`Filled::Late`]
+//! to kill the child when [`filled`] returns [`Filled::Late`] or
+//! [`Filled::Untimed`]
 //! with a whole thread ID equal to the `clone3` result, and when
-//! [`filled`] returns an error and [`retold`] then returns that thread
+//! [`filled`] returns an error, or [`Filled::Untimed`] without that
+//! thread ID, and [`retold`] then returns that thread
 //! ID. The module's list retains the child if the kernel refuses
 //! `SIGKILL` with an error other than `ESRCH`, or if `reaped_by` or
 //! `released` returns `false`.
-//! When [`filled`] returns an error and [`retold`] returns another
-//! result, the launch leaves descriptor ownership unchanged. The launch
+//! When [`filled`] returns an error, or [`Filled::Untimed`] without that
+//! thread ID, and [`retold`] returns no thread ID or a thread ID that
+//! differs from the `clone3` result, the launch leaves descriptor
+//! ownership unchanged. The launch
 //! also leaves it unchanged when [`named`] returns an error, or a
 //! process ID or thread-group ID that differs from the `clone3` result.
 //! The launch preserves descriptor ownership if the second [`waits`]
@@ -43,13 +47,13 @@ use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::ptr;
 use std::sync::{Mutex, MutexGuard, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // `raw` requires a 64-bit `c_long` because it passes `c_long` words to
 // the variadic `syscall`; on x32 `c_long` holds 32 bits.
@@ -72,7 +76,12 @@ const SETUP: Duration = Duration::from_secs(60);
 /// once a poll has reported the child's descriptor.
 /// [`creating`] and [`Launched::reaped_by`] sleep at most `PACE` between
 /// two tries.
+/// [`retold`] requests a sleep of at most `PACE` between read attempts.
 const PACE: Duration = Duration::from_millis(10);
+
+/// Across failed clock reads, [`retold`] requests at most `UNCLOCKED`
+/// sleeps of `PACE` each.
+const UNCLOCKED: u128 = super::GRACE.as_millis() / PACE.as_millis();
 
 /// The directories a search for a slashless program name tries when the
 /// child's environment holds no `PATH`, as glibc's `execvp` does.
@@ -195,9 +204,12 @@ const CREATION: libc::c_int =
 /// The first result reports errors from size conversion, signal
 /// blocking, `clone3`, or [`written`]. A failed block creates no child
 /// and leaves the mask unchanged.
+///
+/// The first result also reports the error of [`Moment::left`] from
+/// either deadline check, and `create` then returns before `clone3`.
 fn create(
     stage: &Stage<'_>,
-    until: Instant,
+    until: Moment,
     bound: Duration,
 ) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_int>) {
     let mut descriptor: RawFd = UNWRITTEN;
@@ -216,29 +228,42 @@ fn create(
         Ok(size) => size,
         Err(error) => return (Err(io::Error::other(error)), Ok(())),
     };
-    let late = || {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!(
-                "the deadline passed ahead of the creation, and the launch created no child \
-                 inside {bound:?}"
-            ),
-        )
+    let early = || -> io::Result<()> {
+        if until.left()?.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the deadline passed ahead of the creation, and the launch created no child \
+                     inside {bound:?}"
+                ),
+            ));
+        }
+        Ok(())
     };
-    if Instant::now() >= until {
-        return (Err(late()), Ok(()));
+    if let Err(error) = early() {
+        return (Err(error), Ok(()));
     }
     let saved = match masked(Signals::MAX) {
         Ok(saved) => saved,
         Err(errno) => return (Err(call_error(errno)), Ok(())),
     };
-    if Instant::now() >= until {
-        return (Err(late()), masked(saved).map(drop));
+    if let Err(error) = early() {
+        return (Err(error), masked(saved).map(drop));
     }
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
     // All four live through the call. With a null stack the child runs on
-    // a copy of this stack, in a copy of the caller's memory.
+    // a copy of this stack, in a copy of the caller's memory. The call meets
+    // the four rules of `called` for a `clone3` that creates a process:
+    // `CREATION` keeps `CLONE_VM` and `CLONE_SETTLS` clear and
+    // `creation.stack` is 0; `masked` blocked every blockable signal across
+    // the call, and before the child restores the mask `executes` replaces
+    // each handler of the parent: `defaults` gives each signal in
+    // `RESERVED` the action `SIG_IGN` and each other handled signal its
+    // default action; the child's path through
+    // `executes` makes async-signal-safe calls alone and ends in `execve` or
+    // `_exit`; and among what the two processes share, the child writes the
+    // report pipe alone.
     let created = unsafe {
         called(
             libc::SYS_clone3,
@@ -751,12 +776,27 @@ impl Launch {
     /// When the kernel refuses to restore the caller's signal mask after
     /// `clone3`, the launch fails with that error and the calling thread
     /// keeps all blockable signals blocked.
+    ///
+    /// The launch samples `Moment::now()` at entry to set its setup
+    /// deadline. If that read fails, the launch returns the read's error
+    /// before it makes a pipe or a child. Each later deadline check calls
+    /// `Moment::now()`. If a clock read fails before `clone3` creates the
+    /// child, `spawn` returns the clock error. If a clock read fails
+    /// while `filled` reads the thread ID, `confirmed` handles a whole
+    /// thread ID equal to the `clone3` result as it handles
+    /// `Filled::Late`, with the clock error's kind in place of
+    /// `TimedOut`.
+    /// When a complete `Filled::Untimed` thread ID differs from the `clone3` result, `confirmed` returns the refusal immediately.
+    /// If a clock read fails while `filled` reads the setup report, `spawn` calls `Launched::abandoned`.
+    /// `Launched::abandoned` kills the child, and `spawn` returns the clock error.
+    /// If a clock read fails in `Launched::ended_by` after a setup error, `spawn` kills the child.
+    /// `spawn` then returns the setup error.
     pub fn spawn(&mut self) -> io::Result<Launched> {
         self.spawn_within(SETUP)
     }
 
     pub(super) fn spawn_within(&mut self, bound: Duration) -> io::Result<Launched> {
-        let until = Instant::now() + bound;
+        let until = Moment::now()?.after(bound);
         let image = Image::of(self)?;
         let (argv, envp) = (terminated(&image.args), terminated(&image.env));
         let creating = creating(until, bound)?;
@@ -829,7 +869,7 @@ impl Launch {
                 io::ErrorKind::TimedOut,
                 format!("the child executed no program inside {bound:?}"),
             ))),
-            Err(error) => Err(launched.abandoned(error)),
+            Ok(Filled::Untimed(_, error)) | Err((_, error)) => Err(launched.abandoned(error)),
         }
     }
 }
@@ -843,10 +883,11 @@ impl Launched {
     /// `ended_by` waits up to `until` to reap the child. After a poll
     /// that reported the descriptor, `ended_by` sleeps between waits for
     /// the lesser of [`PACE`] and the time left. When `try_wait` returns
-    /// `Ok(None)` and the deadline has arrived, `ended_by` calls
+    /// `Ok(None)` and the deadline has arrived or the clock read fails,
+    /// `ended_by` calls
     /// [`Self::killed`] with `awaited` set; when a sleep between two waits
     /// fails, it calls [`Self::killed`] with `awaited` clear.
-    fn ended_by(mut self, until: Instant) {
+    fn ended_by(mut self, until: Moment) {
         let mut reported = false;
         loop {
             match self.try_wait() {
@@ -854,10 +895,9 @@ impl Launched {
                 Ok(None) => {}
                 Err(_) => return self.kept(),
             }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let Some(left) = until.spare() else {
                 return self.killed(true);
-            }
+            };
             if reported {
                 if paused(left.min(PACE)) {
                     continue;
@@ -875,16 +915,16 @@ impl Launched {
     }
 
     /// `killed` sends the child `SIGKILL`. After a signal the kernel
-    /// accepted, `killed` calls [`Self::reaped_by`] with a bound of
+    /// accepted, `killed` calls [`Self::reaped_within`] with a bound of
     /// [`GRACE`](super::GRACE) when `awaited` is true and calls
     /// [`Self::released`] otherwise. On `ESRCH`, `killed`
     /// calls [`Self::released`]. The module's list retains the child
-    /// when [`Self::reaped_by`] or [`Self::released`] returns
+    /// when [`Self::reaped_within`] or [`Self::released`] returns
     /// `false`. After any other refusal, the module's list retains the
     /// child because the child may still run.
     fn killed(mut self, awaited: bool) {
         let gone = match self.kill() {
-            Ok(()) if awaited => self.reaped_by(Instant::now() + super::GRACE),
+            Ok(()) if awaited => self.reaped_within(super::GRACE),
             Ok(()) => self.released(),
             Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => self.released(),
             Err(_) => false,
@@ -906,7 +946,9 @@ impl Launched {
     /// and for a failed sleep. `reaped_by` calls [`Self::try_wait`] again
     /// only when the post-sleep clock reading precedes `until`; otherwise
     /// it returns `false`.
-    pub(super) fn reaped_by(&mut self, until: Instant) -> bool {
+    ///
+    /// A clock read that fails ends the wait as a failed sleep does.
+    fn reaped_by(&mut self, until: Moment) -> bool {
         loop {
             match self.try_wait() {
                 Ok(Some(_)) => return true,
@@ -914,10 +956,23 @@ impl Launched {
                 Ok(None) => {}
                 Err(_) => return false,
             }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || !paused(left.min(PACE)) || Instant::now() >= until {
+            let Some(left) = until.spare() else {
+                return false;
+            };
+            if !paused(left.min(PACE)) || until.spare().is_none() {
                 return false;
             }
+        }
+    }
+
+    /// `reaped_within` reads the clock and calls [`Self::reaped_by`] with
+    /// the deadline `bound` past that reading. If the clock read fails,
+    /// `reaped_within` returns the result of a single [`Self::released`]
+    /// call.
+    pub(super) fn reaped_within(&mut self, bound: Duration) -> bool {
+        match Moment::now() {
+            Ok(now) => self.reaped_by(now.after(bound)),
+            Err(_) => self.released(),
         }
     }
 }
@@ -1037,14 +1092,17 @@ pub(super) fn piped(standard: &mut Vec<(OwnedFd, OwnedFd)>) -> io::Result<(Owned
 /// or if the clock check after acquisition finds that `until` has been
 /// reached. In that case, `creating` releases the guard before returning
 /// `TimedOut`.
-fn creating(until: Instant, bound: Duration) -> io::Result<MutexGuard<'static, ()>> {
+///
+/// If [`Moment::left`] fails, `creating` releases the attempt's guard and
+/// returns the clock error.
+fn creating(until: Moment, bound: Duration) -> io::Result<MutexGuard<'static, ()>> {
     loop {
         let taken = match CREATING.try_lock() {
             Ok(held) => Some(held),
             Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => None,
         };
-        let left = until.saturating_duration_since(Instant::now());
+        let left = until.left()?;
         let told = match taken {
             Some(held) if !left.is_zero() => return Ok(held),
             Some(late) => {
@@ -1072,6 +1130,9 @@ enum Filled {
     /// been reached. If `filled` detects the deadline after a successful
     /// read, the count includes that read's bytes.
     Late(usize),
+    /// The total byte count when a clock read fails, and that read's
+    /// error.
+    Untimed(usize, io::Error),
 }
 
 /// `filled` reads `report` into `words` until `words` is full or the
@@ -1084,6 +1145,10 @@ enum Filled {
 /// a poll when `left` is zero, and before a read when the ready poll
 /// returns and `filled` then observes `now >= until`.
 ///
+/// If a clock read fails before a poll or after a successful poll or
+/// read, `filled` returns [`Filled::Untimed`] with the clock error and
+/// the total bytes read.
+///
 /// # Errors
 ///
 /// Before `until`, `filled` propagates poll errors and read errors other
@@ -1092,23 +1157,38 @@ enum Filled {
 /// with `InvalidData`. If `filled` observes `now >= until` after a poll
 /// error or a read error, `Interrupted` and `InvalidData` included, it
 /// returns `failed_past("poll", &error)` for a poll error or
-/// `failed_past("read", &error)` for a read error.
-fn filled(report: &mut File, words: &mut [u8], until: Instant, queued: bool) -> io::Result<Filled> {
+/// `failed_past("read", &error)` for a read error. If the clock read
+/// following a poll or read error fails, `filled` returns the original
+/// error, including `Interrupted`.
+/// Each `Err` pairs the error with `count`, the bytes that `filled` read before the failed poll or read.
+fn filled(
+    report: &mut File,
+    words: &mut [u8],
+    until: Moment,
+    queued: bool,
+) -> Result<Filled, (usize, io::Error)> {
     let mut count = 0;
     while count < words.len() {
-        let left = until.saturating_duration_since(Instant::now());
+        let left = match until.left() {
+            Ok(left) => left,
+            Err(unread) => return Ok(Filled::Untimed(count, unread)),
+        };
         if left.is_zero() && !queued {
             return Ok(Filled::Late(count));
         }
-        let ready = match polled(report.as_raw_fd(), left) {
-            Ok(ready) => ready,
-            Err(error) if left.is_zero() || Instant::now() >= until => {
-                return Err(failed_past("poll", &error));
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+        let ready = polled(report.as_raw_fd(), left);
+        let late = if left.is_zero() {
+            Ok(true)
+        } else {
+            until.left().map(|left| left.is_zero())
         };
-        let late = left.is_zero() || Instant::now() >= until;
+        let (ready, late) = match (ready, late) {
+            (Ok(ready), Ok(late)) => (ready, late),
+            (Ok(_), Err(unread)) => return Ok(Filled::Untimed(count, unread)),
+            (Err(error), Ok(true)) => return Err((count, failed_past("poll", &error))),
+            (Err(error), Ok(false)) if error.kind() == io::ErrorKind::Interrupted => continue,
+            (Err(error), _) => return Err((count, error)),
+        };
         if !ready || (late && !queued) {
             if late {
                 return Ok(Filled::Late(count));
@@ -1124,14 +1204,21 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant, queued: bool) -> 
                 format!("a read of the report returned {read} bytes for a room of {offered}"),
             )),
         });
-        let late = late || Instant::now() >= until;
-        match read {
-            Ok(read) if late => return Ok(Filled::Late(count.saturating_add(read))),
-            Ok(0) => break,
-            Ok(read) => count = count.saturating_add(read),
-            Err(error) if late => return Err(failed_past("read", &error)),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+        let late = if late {
+            Ok(true)
+        } else {
+            until.left().map(|left| left.is_zero())
+        };
+        match (read, late) {
+            (Ok(read), Ok(true)) => return Ok(Filled::Late(count.saturating_add(read))),
+            (Ok(read), Err(unread)) => {
+                return Ok(Filled::Untimed(count.saturating_add(read), unread));
+            }
+            (Ok(0), Ok(false)) => break,
+            (Ok(read), Ok(false)) => count = count.saturating_add(read),
+            (Err(error), Ok(true)) => return Err((count, failed_past("read", &error))),
+            (Err(error), Ok(false)) if error.kind() == io::ErrorKind::Interrupted => {}
+            (Err(error), _) => return Err((count, error)),
         }
     }
     Ok(Filled::Read(count))
@@ -1142,6 +1229,63 @@ fn failed_past(call: &str, error: &io::Error) -> io::Error {
         io::ErrorKind::TimedOut,
         format!("the report's {call} failed past the deadline: {error}"),
     )
+}
+
+/// A reading of `CLOCK_MONOTONIC`, as the time since the clock's origin.
+#[derive(Clone, Copy)]
+struct Moment(Duration);
+
+impl Moment {
+    fn now() -> io::Result<Self> {
+        // An unwritten `tv_sec` or `tv_nsec` retains the sentinel `-1`.
+        let mut time = libc::timespec {
+            tv_sec: -1,
+            tv_nsec: -1,
+        };
+        // SAFETY: `time` provides writable storage for one `timespec`
+        // throughout the `clock_gettime` call.
+        let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) };
+        Self::read(result, &time).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("the launch's read of the monotonic clock failed: {error}"),
+            )
+        })
+    }
+
+    /// `result` and the output buffer `time` must come from the same `clock_gettime` call.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns the error of [`zero`] for the [`decoded`] `result`.
+    /// After [`zero`] succeeds, `read` returns `InvalidData` if `tv_sec` is negative or `tv_nsec` lies outside `0..1_000_000_000`.
+    fn read(result: libc::c_int, time: &libc::timespec) -> io::Result<Self> {
+        zero("clock_gettime", decoded(libc::c_long::from(result)))?;
+        match (u64::try_from(time.tv_sec), u32::try_from(time.tv_nsec)) {
+            (Ok(seconds), Ok(nanos)) if nanos < 1_000_000_000 => {
+                Ok(Self(Duration::new(seconds, nanos)))
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "`clock_gettime` returned 0 and left its time words at {} and {}",
+                    time.tv_sec, time.tv_nsec
+                ),
+            )),
+        }
+    }
+
+    fn after(self, time: Duration) -> Self {
+        Self(self.0.saturating_add(time))
+    }
+
+    fn left(self) -> io::Result<Duration> {
+        Ok(self.0.saturating_sub(Self::now()?.0))
+    }
+
+    fn spare(self) -> Option<Duration> {
+        self.left().ok().filter(|left| !left.is_zero())
+    }
 }
 
 /// `paused` sleeps for `time` on the monotonic clock and returns `true`
@@ -1255,11 +1399,18 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// every other [`retold`] result `confirmed` returns a new error with the
 /// read error's kind, and `descriptor` remains open with unchanged
 /// ownership.
+///
+/// [`filled`] can return [`Filled::Untimed`] with a whole thread ID.
+/// For a complete ID equal to `pid`, `confirmed` returns a late-match error with the clock error's kind.
+/// When a complete [`Filled::Untimed`] thread ID differs from `pid`, `confirmed` returns the refusal immediately.
+/// That refusal has the clock error's kind.
+/// `confirmed` handles a [`Filled::Untimed`] of fewer than four bytes as a [`filled`] error.
+/// [`retold`] then reads the bytes that the thread ID still lacks.
 fn confirmed(
     report: &mut File,
     pid: u32,
     descriptor: RawFd,
-    until: Instant,
+    until: Moment,
     bound: Duration,
 ) -> io::Result<OwnedFd> {
     let mut thread = [0_u8; size_of::<libc::pid_t>()];
@@ -1304,6 +1455,16 @@ fn confirmed(
         unconfirmed.abandoned(failed)
     };
     let whole = u32::try_from(told) == Ok(pid);
+    let reread = |report: &mut File, count: usize, error: io::Error| {
+        let failed = refused(
+            error.kind(),
+            format!("and the read of its child's thread ID failed: {error}"),
+        );
+        match retold(report, until, thread, count).map(u32::try_from) {
+            Some(Ok(thread)) if thread == pid => abandoned(failed),
+            _ => failed,
+        }
+    };
     match read {
         Ok(Filled::Read(count)) if count == thread.len() && whole => {}
         Ok(Filled::Read(count)) if count == thread.len() => {
@@ -1332,16 +1493,20 @@ fn confirmed(
                 format!("and no child of it reported its thread ID inside {bound:?}"),
             ));
         }
-        Err(error) => {
-            let failed = refused(
-                error.kind(),
-                format!("and the read of its child's thread ID failed: {error}"),
-            );
-            let retold = retold(report, until).map(u32::try_from);
-            return Err(match retold {
-                Some(Ok(thread)) if thread == pid => abandoned(failed),
-                _ => failed,
-            });
+        Ok(Filled::Untimed(count, unread)) if count == thread.len() => {
+            let failed = if whole {
+                format!("and a clock read behind its child's thread ID failed: {unread}")
+            } else {
+                format!(
+                    "and its child reported the thread ID {told} ahead of a clock read that \
+                     failed: {unread}"
+                )
+            };
+            let failed = refused(unread.kind(), failed);
+            return Err(if whole { abandoned(failed) } else { failed });
+        }
+        Ok(Filled::Untimed(count, error)) | Err((count, error)) => {
+            return Err(reread(report, count, error));
         }
     }
     // `named` propagates `ESRCH` and `EBADF` from `PIDFD_GET_INFO`. For all
@@ -1376,16 +1541,25 @@ fn confirmed(
 /// native-endian thread ID. After a read that returns `WouldBlock` or
 /// `Interrupted`, `retold` sleeps at most [`PACE`] through [`paused`] and
 /// reads again.
+/// The caller passes the bytes it already read as the first `count` bytes of `thread`.
+/// On each of the first [`UNCLOCKED`] failures of `until.left()`, `retold` passes [`PACE`] to [`paused`].
 ///
 /// `retold` returns `None` when a read returns 0, more bytes than the
 /// room the read was offered, or an error other than `WouldBlock` and
-/// `Interrupted`. `retold` returns `None` if `until` has arrived when
-/// `retold` checks the clock after `WouldBlock` or `Interrupted`, if the
+/// `Interrupted`.
+/// `retold` returns `None` when the clock check after `WouldBlock` or `Interrupted` finds `until` reached.
+/// `retold` returns `None` when that clock check fails after [`UNCLOCKED`] earlier failed checks,
+/// if the
 /// sleep fails, if `F_SETFL` fails or returns a nonzero value, and if
 /// `F_GETFL` fails or returns flags with `O_NONBLOCK` clear. With
 /// `O_NONBLOCK` clear, a read can block past `until` if the child keeps
 /// the report open and empty.
-fn retold(report: &mut File, until: Instant) -> Option<libc::pid_t> {
+fn retold(
+    report: &mut File,
+    until: Moment,
+    mut thread: [u8; size_of::<libc::pid_t>()],
+    mut count: usize,
+) -> Option<libc::pid_t> {
     let nonblocking = Word::from(libc::O_NONBLOCK);
     // SAFETY: `fcntl` takes the descriptor, the command and the status
     // flags by value, and `report` keeps the descriptor open across the
@@ -1426,8 +1600,7 @@ fn retold(report: &mut File, until: Instant) -> Option<libc::pid_t> {
     if !flags.is_ok_and(|flags| flags & nonblocking != 0) {
         return None;
     }
-    let mut thread = [0_u8; size_of::<libc::pid_t>()];
-    let mut count = 0;
+    let mut unclocked = UNCLOCKED;
     loop {
         let room = thread.get_mut(count..).unwrap_or_default();
         let offered = room.len();
@@ -1445,8 +1618,15 @@ fn retold(report: &mut File, until: Instant) -> Option<libc::pid_t> {
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ) =>
             {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() || !paused(left.min(PACE)) {
+                let wait = match until.left() {
+                    Ok(left) if left.is_zero() => return None,
+                    Ok(left) => left.min(PACE),
+                    Err(_) => {
+                        unclocked = unclocked.checked_sub(1)?;
+                        PACE
+                    }
+                };
+                if !paused(wait) {
                     return None;
                 }
             }
@@ -1553,7 +1733,7 @@ impl Launched {
     pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.status.is_none() {
             let options = libc::WEXITED | libc::WNOHANG;
-            self.status = waited(self.descriptor.as_raw_fd(), options)?.exit();
+            self.status = waited(self.descriptor.as_fd(), options)?.exit();
         }
         Ok(self.status)
     }
@@ -1563,7 +1743,7 @@ impl Launched {
             if let Some(status) = self.status {
                 return Ok(status);
             }
-            match waited(self.descriptor.as_raw_fd(), libc::WEXITED) {
+            match waited(self.descriptor.as_fd(), libc::WEXITED) {
                 Ok(written) if written.signal == libc::SIGCHLD => self.status = written.exit(),
                 // On success, a blocking `waitid` call writes a `SIGCHLD`
                 // record.
@@ -1579,6 +1759,11 @@ impl Launched {
         }
     }
 
+    /// `released` makes one [`Self::try_wait`] and returns `true` where the
+    /// child is reaped, by this wait or an earlier one, or where the wait
+    /// answers `ECHILD`, as it does for a child the kernel has released. It
+    /// returns `false` for a child that still runs and for every other
+    /// wait error.
     pub(super) fn released(&mut self) -> bool {
         match self.try_wait() {
             Ok(status) => status.is_some(),
@@ -1594,7 +1779,7 @@ impl Launched {
     /// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
     /// process.
     pub(super) fn kill(&self) -> io::Result<()> {
-        send(self.descriptor.as_raw_fd(), libc::SIGKILL)
+        send(self.descriptor.as_fd(), libc::SIGKILL)
     }
 }
 
@@ -1686,7 +1871,13 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 unsafe fn called(number: libc::c_long, words: [Word; 6]) -> Result<libc::c_long, libc::c_int> {
     // SAFETY: `called` requires its caller to satisfy `raw`'s contract,
     // including the rules for a `clone3` that creates a process.
-    let result = unsafe { raw(number, words) };
+    decoded(unsafe { raw(number, words) })
+}
+
+/// `result` follows the `syscall` and `clock_gettime` convention: -1
+/// signals failure, and `errno` identifies the error.
+/// `decoded` reads the calling thread's `errno`, so the caller passes the result of that thread's latest C library call.
+fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int> {
     if result >= 0 {
         return Ok(result);
     }
@@ -1710,8 +1901,20 @@ unsafe fn called(number: libc::c_long, words: [Word; 6]) -> Result<libc::c_long,
 /// a process the kernel has already reaped. `waits` returns the
 /// `InvalidData` error from [`waited`] when `waitid` returns 0 and leaves
 /// a signal number outside {0, `SIGCHLD`}.
+///
+/// `waits` accepts a `RawFd` so that a caller can probe the descriptor
+/// word `clone3` wrote before any value owns it.
 pub(super) fn waits(descriptor: RawFd) -> io::Result<()> {
-    waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT).map(|_| ())
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: with `WNOWAIT` the `waitid` only queries `descriptor`, and
+    // the kernel answers `EBADF` for a number that names no open file.
+    unsafe { state(descriptor, options) }.map(|_| ())
+}
+
+fn waited(descriptor: BorrowedFd<'_>, options: libc::c_int) -> io::Result<Written> {
+    // SAFETY: `descriptor` borrows a descriptor that stays open for the
+    // borrow.
+    unsafe { state(descriptor.as_raw_fd(), options) }
 }
 
 /// `descriptor` identifies the child. `waited` returns the state reported
@@ -1725,7 +1928,12 @@ pub(super) fn waits(descriptor: RawFd) -> io::Result<()> {
 /// `libc::id_t` or if `waitid` fails. It returns `InvalidData` when
 /// `waitid` returns 0 and leaves a signal number outside {0, `SIGCHLD`},
 /// including [`UNWRITTEN`] if `waitid` leaves `state.si_signo` unchanged.
-fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
+///
+/// # Safety
+///
+/// The caller must hold `descriptor` open across the call or include
+/// `WNOWAIT` in `options`.
+unsafe fn state(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
     // bytes are a value of it.
@@ -1733,7 +1941,8 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     state.si_signo = UNWRITTEN;
     // SAFETY: `waitid` takes the ID's kind, the ID and the options by
     // value, writes `state`, storage for one `siginfo_t`, and takes a null
-    // pointer for the resource record. The kernel returns `EBADF` for an
+    // pointer for the resource record. The caller holds `descriptor` open
+    // across the call or passes `WNOWAIT`. The kernel returns `EBADF` for an
     // unassigned descriptor number.
     let waited = unsafe {
         called(
@@ -1809,18 +2018,32 @@ impl Written {
     }
 }
 
-pub(super) fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
+/// `send` counts each `SIGKILL` attempt in [`SIGNALS`] before the call,
+/// including failed attempts.
+///
+/// # Errors
+///
+/// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
+/// process.
+pub(super) fn send(descriptor: BorrowedFd<'_>, signal: libc::c_int) -> io::Result<()> {
     if signal == libc::SIGKILL {
         SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
     }
-    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
+    // SAFETY: `descriptor` borrows a descriptor that stays open for the
+    // borrow. `pidfd_send_signal` takes the descriptor, the signal and the
     // flags by value and a null `siginfo_t` pointer, which it reads as
-    // absent. The kernel validates the descriptor and answers `EBADF` for
-    // a number that names no open file.
+    // absent.
     let sent = unsafe {
         called(
             libc::SYS_pidfd_send_signal,
-            [Word::from(descriptor), Word::from(signal), 0, 0, 0, 0],
+            [
+                Word::from(descriptor.as_raw_fd()),
+                Word::from(signal),
+                0,
+                0,
+                0,
+                0,
+            ],
         )
     };
     zero("pidfd_send_signal", sent)
