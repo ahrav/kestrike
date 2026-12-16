@@ -86,7 +86,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 30] = [
+const CREDITED: [&str; 29] = [
     "binding/held_log_tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log_tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/held_log_tests.rs the_drain_ends_an_unterminated_last_line_ahead_of_its_count_and_empties_the_buffer_on_a_refused_write run crate::exact_child",
@@ -98,19 +98,18 @@ const CREDITED: [&str; 30] = [
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
     "commands_tests.rs stalled_by .spawn() quiet",
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
-    "device_tests.rs a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child run crate::exact_child",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
     "device_tests.rs written_where_another_directory_holds_the_roots_number unshare _quiet",
-    "device_tests.rs a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory run crate::exact_child",
     "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
     "extend_tests.rs launched .spawn() quiet",
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
-    "owner_tests.rs a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store unshare _quiet",
+    "owner_tests.rs removed_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
     "tools.rs captured .spawn() quiet",
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
+    "tools_tests.rs told_by_a_child_this_process_reaps spawn crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_stalled_marker spawn crate::exact_child",
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",

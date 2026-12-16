@@ -3157,6 +3157,70 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
     }
 }
 
+#[test]
+fn a_store_step_whose_extension_is_due_under_a_layout_that_fails_its_floor_records_nothing() {
+    use super::super::super::checkpoint::WriteRefused;
+    use super::super::super::device::BlockWrite;
+    let session = predecessor_session().get();
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let unfloored = Layout {
+        entries: layout().entries + 1,
+        ..layout()
+    };
+    assert_eq!(
+        (
+            layout().check_floor().is_ok(),
+            unfloored.check_floor().is_ok()
+        ),
+        (true, false)
+    );
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 8,
+        margin: 5,
+    };
+    let extended = Suffix { end: 12, ..mine };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (set, refused) in [(unfloored, true), (layout(), false)] {
+            let (storage, records) = open_below_the_cut(
+                write,
+                mine,
+                ((shard(), session), (shard(), session)),
+                (named(), None),
+            );
+            let mut possible = PossiblyNamed::new((shard(), session), set, Some(named()));
+            let mut host = client(&records);
+            let shard_key = super::super::super::store::Key::Shard(shard());
+            let read = host.read::<ShardRecord>(shard_key).unwrap();
+            let own = Own::of(read.value());
+            let sent = records.0.borrow().requests(&shard_key);
+            let (stepped, due) =
+                suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+            let stepped = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+            let after = (
+                storage.with_suffix(|log| log.recorded()).unwrap(),
+                records.0.borrow().requests(&shard_key) - sent,
+            );
+            assert!(
+                due.is_some(),
+                "{write:?} {refused}: the held step's signals"
+            );
+            if refused {
+                assert_eq!(stepped, Err(WriteRefused::Layout), "{write:?}");
+                assert_eq!(after, (mine, 0), "{write:?}: no request, the reserved end");
+            } else {
+                assert_eq!(stepped, Ok(vec![extended]), "{write:?}: the control");
+                assert_eq!(after, (extended, 1), "{write:?}: the control's request");
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Flags {
     inherited: bool,
@@ -3637,7 +3701,9 @@ fn a_change_another_check_refuses_records_nothing_in_the_open_suffix() {
 }
 
 /// A sealed block whose prefix unit lies outside the metadata area ends the metadata `MetadataFailed` at once, whatever
-/// `metadata_retries` allows, with nothing submitted and the journal cell empty, which closes admission.
+/// `metadata_retries` allows, with nothing submitted and the journal cell empty, which closes admission. The cold
+/// volume admits a layout over its own metadata units alone, so the delta writer refuses the log's layout before it
+/// takes the block: the recovery I/O share takes no charge.
 #[test]
 fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     let storage = storage(1);
@@ -3651,6 +3717,10 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
         slot_units: 1000,
         ..layout()
     };
+    assert!(
+        !dev.volume.admits_layout(&beyond),
+        "premise: the layout's units pass the volume's metadata units"
+    );
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -3660,6 +3730,11 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     let open = (SUFFIX_LIMITS, &beyond);
     let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
     assert_eq!(opened, Ok(true));
+    let unspent = dev.volume.recovery_io_peak();
+    assert_eq!(
+        unspent.0, 0,
+        "premise: no window of the share holds a charge, so a block's take raises its peak"
+    );
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     for _ in 0..8 {
         if dev.volume.metadata_outcome() != MetadataOutcome::Open {
@@ -3671,14 +3746,105 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
         dev.volume.metadata_outcome(),
         MetadataOutcome::MetadataFailed
     );
+    assert_eq!(
+        dev.volume.recovery_io_peak(),
+        unspent,
+        "the layout's refusal precedes the block's take"
+    );
+    let region = beyond.units - crate::storage::recovery::delta::blocks(&beyond)..beyond.units;
+    assert_eq!(region, 1009..1013, "premise: the layout's delta units");
     let beyond_units = (submitted(&dev.control, Operation::Write).into_iter())
-        .filter(|&(_, start)| (1001..1005).contains(&(start / IO_UNIT as u64)))
+        .filter(|&(_, start)| region.contains(&(start / IO_UNIT as u64)))
         .count();
     assert_eq!(
         beyond_units, 0,
         "no block was submitted to the layout's delta region"
     );
     assert!(dev.volume.metadata.commands[JOURNAL].is_none());
+    assert!(storage.is_closed(), "the failed suffix closes admission");
+}
+
+#[test]
+fn a_taken_delta_block_the_area_qualifies_no_write_of_ends_the_metadata_whatever_the_retries() {
+    use super::super::super::recovery::delta::Identity;
+    use super::super::super::volume_fixture::Unit;
+    use super::super::bootstrap_tests::{prefix_units_at, storage_at};
+    const UNIT: u32 = 12_288;
+    let _unit = Unit::hold(UNIT);
+    let storage = storage_at(UNIT);
+    storage.platform.ticks(&[Some(1)]);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    dev.volume.metadata.retries = u32::MAX;
+    let admitted = Layout {
+        units: prefix_units_at(UNIT),
+        slots: 3,
+        slot_units: 2,
+        entries: crate::failover::records::UNIT_ENTRIES as u32,
+    };
+    assert!(
+        dev.volume.admits_layout(&admitted),
+        "premise: the layout lies over the volume's metadata units"
+    );
+    let region =
+        admitted.units - crate::storage::recovery::delta::blocks(&admitted)..admitted.units;
+    assert_eq!(region, 15..18, "premise: the layout's delta units");
+    let area = &dev.volume.metadata.area;
+    let block = region.start * IO_UNIT as u64 / u64::from(UNIT);
+    assert!(
+        area.range(block).is_some() && region.clone().all(|unit| area.unit_range(unit).is_none()),
+        "premise: the area qualifies its own block over the delta region and no unit of it"
+    );
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 3,
+    };
+    let open = (SUFFIX_LIMITS, &admitted);
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true));
+    let unspent = dev.volume.recovery_io_peak();
+    assert_eq!(
+        unspent.0, 0,
+        "premise: no window of the share holds a charge, so a block's take raises its peak"
+    );
+    let remove = Record::Remove {
+        identity: Identity {
+            key: key(1),
+            allocation: 1,
+            session: predecessor_session().get(),
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    let recorded = storage.with_suffix(|log| log.append(1, &remove).is_ok());
+    assert_eq!(recorded, Ok(true), "premise: the open log takes the record");
+    dev.control.clear_capture();
+    let mut ticks = 0;
+    while dev.volume.metadata_outcome() == MetadataOutcome::Open && ticks < 8 {
+        tick(&mut dev.volume, &dev.control);
+        ticks += 1;
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert_eq!(
+        dev.volume.recovery_io_peak(),
+        (IO_UNIT as u64, 0),
+        "the block was taken once, ahead of its unit's range"
+    );
+    let delta_writes = (submitted(&dev.control, Operation::Write).into_iter())
+        .filter(|&(_, start)| region.contains(&(start / IO_UNIT as u64)))
+        .count();
+    assert_eq!(
+        delta_writes, 0,
+        "no block was submitted to the delta region"
+    );
+    assert!(dev.volume.metadata.commands[JOURNAL].is_none());
+    let queued = storage.pool().capture_lock().unwrap().suffix.pending();
+    assert!(queued, "the log keeps the block with no write outstanding");
     assert!(storage.is_closed(), "the failed suffix closes admission");
 }
 
@@ -4081,3 +4247,6 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
 
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
+
+#[path = "admitted_layout_tests.rs"]
+mod admitted_layout;

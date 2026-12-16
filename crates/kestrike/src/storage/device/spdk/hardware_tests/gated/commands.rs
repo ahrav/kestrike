@@ -193,6 +193,7 @@ pub(crate) fn carried(
     workload_sha256: &str,
     cpus: Option<Cpus>,
 ) -> Result<Pattern, String> {
+    exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
         return Err(format!(
