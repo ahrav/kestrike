@@ -259,9 +259,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
     /// gate and withdraws nothing, and neither does an open the loop refuses.
     ///
-    /// Reopening a `Halted` gate with `open_deploy` replaces the gate and clears its latched halt.
-    /// To preserve a `Halted` gate during repair, the caller must defer `open_deploy` until the repair is complete.
-    ///
     /// # Errors
     ///
     /// [`OpenRefusal::Unserved`] when `ZoneConfig::controller` of the loop's validated configuration is
@@ -301,9 +298,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if reopened.is_some() {
             self.survey.revoke();
         }
+        let gate = match &reopened {
+            Some(deploy) => Gate::succeeding(bounds, &deploy.gate),
+            None => Gate::new(bounds),
+        };
         let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
         self.deploy = Some(Deploy {
-            gate: Gate::new(bounds),
+            gate,
             started_s,
             counter: 0,
             deadline_us,

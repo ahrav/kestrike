@@ -1025,6 +1025,13 @@ impl Gate {
         }
     }
 
+    pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
+        Self {
+            halt: earlier.halt,
+            ..Self::new(bounds)
+        }
+    }
+
     /// Takes the controller's log of the actions admitted before this gate started, each unverified until graded.
     /// The log holds the actions the controller still counts in flight; the gate restores no halt, wave or
     /// verification from it. The admitted owner and tenure of each row restored unverified becomes its shard's
