@@ -595,8 +595,8 @@ fn a_refused_reservation_ends_the_pass_early_with_no_unit_staged() {
         "{cut:?}"
     );
     assert_eq!(
-        (pass.intact(), pass.units(), pass.word()),
-        (false, 0, Word::Out)
+        (pass.intact(), pass.units(), pass.word(), pass.encode_us()),
+        (false, 0, Word::Out, None)
     );
     stop(&mut sim, tenure).unwrap();
 }
@@ -682,5 +682,97 @@ fn an_abandoned_pass_ends_early_at_its_next_call_with_its_cut() {
         Ok(()),
         "the ended pass left the storage idle"
     );
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A pass steps only over the volume it was made over. A second simulated volume of the same shape, shard and session takes none of its units: stepped over that volume at a unit write that is due, the pass ends early by that step's words, its turn stays at the write, that volume's medium keeps every byte, and the pass does not read intact.
+#[test]
+fn a_step_over_another_volume_than_the_pass_s_ends_it_early_and_stages_nothing_there() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let (dir, elsewhere) = (Dir::new(), Dir::new());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let other_arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (mut sim, mut other_sim) = (
+        Sim::shaped(&arena, &plan.shape),
+        Sim::shaped(&other_arena, &plan.shape),
+    );
+    let (storages, other_storages) = (Storages::default(), Storages::default());
+    let now = Cell::new(FIRST_US);
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let of = (&plan, &tape);
+    let mut other = loaded(&mut other_sim, elsewhere.path(), of, &other_storages, &now);
+    let own = (tenure.volume().tenure().shard(), tenure.volume().session());
+    let theirs = (other.volume().tenure().shard(), other.volume().session());
+    assert!(own == theirs, "premise: one shard and session");
+
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    pass.borrow_mut().unpace();
+    let due = |pass: &Pass<'_>| pass.turn() == Turn::Unit(Unit::Write(0));
+    stepped(&mut sim, &mut tenure, (&pass, &now), due);
+
+    let medium = other_sim.media.borrow().clone();
+    let left = Cell::new(3);
+    let thrice = |_: &Pass<'_>| left.replace(left.get() - 1) == 0;
+    stepped(&mut other_sim, &mut other, (&pass, &now), thrice);
+    let cut = pass.borrow().ended_early().map(|cut| cut.what.clone());
+    assert_eq!(
+        cut.as_deref(),
+        Some("capture-step: a volume other than the pass's")
+    );
+    assert_eq!(pass.borrow().turn(), Turn::Unit(Unit::Write(0)));
+    assert!(
+        *other_sim.media.borrow() == medium,
+        "the other volume's medium keeps every byte"
+    );
+
+    stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    assert!(!pass.borrow().intact(), "an early end stays");
+    stop(&mut other_sim, other).unwrap();
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A span that stands open ahead of the pass's start counts nothing up to the start's reading, with or without a step of the idle pass between the two: opened at one reading, started 96 microseconds behind it and closed 4 microseconds behind that, the span holds 4 microseconds in flight.
+#[test]
+fn a_span_open_ahead_of_the_start_counts_no_time_before_the_start_s_reading() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let layout = plan.shape.admitted().unwrap();
+    let flown = Flight {
+        in_flight_us: 4,
+        released_us: 0,
+    };
+
+    let mut pass = Pass::new(tenure.volume(), layout, u64::MAX / 2).unwrap();
+    let begin_us = now.get();
+    pass.open(begin_us);
+    pass.start(begin_us + 96).unwrap();
+    assert_eq!(
+        pass.close(begin_us + 100),
+        flown,
+        "no step ahead of the start"
+    );
+    pass.unpace();
+    let pass = RefCell::new(pass);
+    now.set(begin_us + 100);
+    stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, u64::MAX / 2).unwrap());
+    let begin_us = now.get();
+    pass.borrow_mut().open(begin_us);
+    let left = Cell::new(2);
+    let twice = |_: &Pass<'_>| left.replace(left.get() - 1) == 0;
+    stepped(&mut sim, &mut tenure, (&pass, &now), twice);
+    let start_us = now.get() + 96;
+    pass.borrow_mut().start(start_us).unwrap();
+    let closed = pass.borrow_mut().close(start_us + 4);
+    assert_eq!(closed, flown, "idle steps ahead of the start");
+    pass.borrow_mut().unpace();
+    now.set(start_us + 4);
+    stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     stop(&mut sim, tenure).unwrap();
 }

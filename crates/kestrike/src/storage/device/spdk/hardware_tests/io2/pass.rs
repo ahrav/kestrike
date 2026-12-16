@@ -145,7 +145,7 @@ impl<'s> Pass<'s> {
         })
     }
 
-    /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A pass that has started is not started again.
+    /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A pass that has started is not started again. A span that stands open counts nothing ahead of this reading: an idle pass is not in flight, so the start moves the span's last read up to `now_us`.
     pub(crate) fn start(&mut self, now_us: u64) -> Result<(), Cut> {
         if !matches!(self.reached, Stage::Idle) {
             return Err(Cut::new("capture-start: the pass has started"));
@@ -156,6 +156,9 @@ impl<'s> Pass<'s> {
             (self.storage).try_start_capture(&mut self.policy, nanos(now_us), false, false, free);
         match started {
             Ok(Some(started)) => {
+                if let Some(span) = self.span.as_mut() {
+                    span.read_us = span.read_us.max(now_us);
+                }
                 self.counter = started.counter;
                 self.reached = Stage::Walking(checkpoint::Cut::new());
                 Ok(())
@@ -251,8 +254,15 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Reads the pass's word for the open span at the reading `now_us`, then makes at most one transition of the pass over `volume`.
+    /// Reads the pass's word for the open span at the reading `now_us`, then makes at most one transition of the pass over `volume`. `volume` is the one the pass was made over: a step over a volume that does not serve the pass's storage, or that holds another shard or session, ends the pass early ahead of the read and of every transition, so no unit is staged on that volume or taken from it and the pass's turn stays where it stood.
     pub(crate) fn step<D: Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>, now_us: u64) {
+        let own = volume.serves(self.storage)
+            && (volume.tenure().shard(), volume.session()) == self.tenure;
+        if !own {
+            let other = Cut::new("capture-step: a volume other than the pass's");
+            self.ended_early.get_or_insert(other);
+            return;
+        }
         if self.span.is_some() {
             self.read(now_us);
         }
@@ -300,9 +310,8 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Reserves the stage's slot and encodes the whole cut on the calling thread. The first unit write is due one pace behind the encode, and each later one a pace behind the write before it, so the stage's units spend one interval each.
+    /// Reserves the stage's slot and encodes the whole cut on the calling thread. The first unit write is due one pace behind the encode, and each later one a pace behind the write before it, so the stage's units spend one interval each. Only a step that encoded the cut keeps its reading for [`encode_us`](Self::encode_us): a refused reservation and a refused encode leave it `None`.
     fn encode(&mut self, cut: &checkpoint::Cut, now_us: u64) -> Stage {
-        self.encoded_at = Some(now_us);
         let checkpoint = Checkpoint {
             shard: self.tenure.0,
             session: self.tenure.1,
@@ -318,6 +327,7 @@ impl<'s> Pass<'s> {
         let kept = &mut Units::new();
         match StagedCheckpoint::encode(seal, reservation, (cut, kept), &EngineBudget::unlimited()) {
             Ok(staged) => {
+                self.encoded_at = Some(now_us);
                 self.units = staged.units().len() as u32;
                 self.pace_us = pace_us(self.outlast_us, self.units);
                 self.due_us = now_us.saturating_add(self.pace_us);
