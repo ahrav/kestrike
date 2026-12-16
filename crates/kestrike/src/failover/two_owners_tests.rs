@@ -220,6 +220,8 @@ struct Nvme {
     exhid: Option<Exhid>,
     store: Shared,
     reported: Option<Tenure>,
+    admitted: Rc<RefCell<BTreeMap<Who, Target>>>,
+    deposed: Option<Who>,
 }
 
 impl Nvme {
@@ -282,6 +284,18 @@ impl Nvme {
         if own.key == preempted && !held {
             reservation.entries.retain(|entry| entry.pair != own);
             return Ok(());
+        }
+        if held {
+            let admitted = self.admitted.borrow();
+            let named = tenure(Target::of(&shard_now(&self.store)));
+            let holder = reservation.entries.iter().find(|entry| entry.holder);
+            self.deposed = HOSTS.into_iter().find(|who| {
+                *who != self.who
+                    && admitted
+                        .get(who)
+                        .is_some_and(|serving| tenure(*serving) == named)
+                    && holder.is_some_and(|entry| entry.pair == who.pair())
+            });
         }
         reservation
             .entries
@@ -390,12 +404,17 @@ enum Event {
     },
     CoverWithdrew(Who),
     Transferred(Who),
+    /// The sequence of `act` preempted the serving `holder` and then ended refused.
+    Unseated {
+        act: Act,
+        holder: Who,
+    },
 }
 
 struct World {
     store: Shared,
     reservation: Rc<RefCell<Reservation>>,
-    admitted: RefCell<BTreeMap<Who, Target>>,
+    admitted: Rc<RefCell<BTreeMap<Who, Target>>>,
     fencings: RefCell<BTreeMap<Who, Fencing>>,
     outgoing: RefCell<BTreeMap<Who, Outgoing>>,
     acknowledged: RefCell<Vec<([u8; 32], Tenure)>>,
@@ -413,7 +432,7 @@ impl World {
         let world = Rc::new(Self {
             store,
             reservation: holds_registered(Who::A.pair(), &[]),
-            admitted: RefCell::default(),
+            admitted: Rc::default(),
             fencings: RefCell::default(),
             outgoing: RefCell::default(),
             acknowledged: RefCell::default(),
@@ -444,6 +463,8 @@ impl World {
             exhid: None,
             store: self.store.clone(),
             reported: None,
+            admitted: self.admitted.clone(),
+            deposed: None,
         }
     }
 
@@ -470,24 +491,48 @@ impl World {
         (holder != who && self.admitted.borrow().contains_key(&holder)).then_some(holder)
     }
 
+    /// The device accepts a medium command of `who` when `who` holds the reservation or the table holds no
+    /// reservation.
+    fn accepts(&self, who: Who) -> bool {
+        let reservation = self.reservation.borrow();
+        let mut holders = reservation.entries.iter().filter(|entry| entry.holder);
+        holders.next().is_none_or(|held| held.pair == who.pair())
+    }
+
     fn probe(&self) {
-        let Some(holder) = self.holder() else {
-            return;
-        };
-        let Some(serving) = self.admitted.borrow().get(&holder).copied() else {
-            return;
-        };
-        if tenure(serving) < self.written.get() {
-            self.fail(
-                "WRITES-RISE",
-                format!(
-                    "{holder:?} writes under {:?} after {:?}",
-                    tenure(serving),
-                    self.written.get()
-                ),
-            );
+        for who in HOSTS {
+            let Some(serving) = self.admitted.borrow().get(&who).copied() else {
+                continue;
+            };
+            if !self.accepts(who) {
+                continue;
+            }
+            if tenure(serving) < self.written.get() {
+                self.fail(
+                    "WRITES-RISE",
+                    format!(
+                        "{who:?} writes under {:?} after {:?}",
+                        tenure(serving),
+                        self.written.get()
+                    ),
+                );
+            }
+            self.written.set(self.written.get().max(tenure(serving)));
         }
-        self.written.set(self.written.get().max(tenure(serving)));
+    }
+
+    /// When `who`'s attachment ends, the provider removes `who`'s registration, releasing the reservation if
+    /// `who` held it.
+    fn vanish(&self, who: Who) {
+        let mut reservation = self.reservation.borrow_mut();
+        let held = reservation
+            .entries
+            .iter()
+            .any(|entry| entry.holder && entry.pair == who.pair());
+        reservation.entries.retain(|entry| entry.pair != who.pair());
+        if held {
+            reservation.rtype = 0;
+        }
     }
 
     fn admit(
@@ -571,12 +616,15 @@ impl World {
         }
         match result {
             Ok(done) => self.admit(who, act, done, (device.reported, first)),
-            Err(refused) => self.events.borrow_mut().push(Event::Refused {
-                act,
-                check: format!("{:?}", refused.check),
-                flip: false,
-                first,
-            }),
+            Err(refused) => {
+                self.events.borrow_mut().push(Event::Refused {
+                    act,
+                    check: format!("{:?}", refused.check),
+                    flip: false,
+                    first,
+                });
+                self.unseated(act, device.deposed);
+            }
         }
     }
 
@@ -594,12 +642,23 @@ impl World {
         }
         match result {
             Ok(done) => self.admit(who, act, done, (device.reported, first)),
-            Err(refused) => self.events.borrow_mut().push(Event::Refused {
-                act,
-                check: format!("{:?}", refused.check),
-                flip: refused.flip.is_some(),
-                first,
-            }),
+            Err(refused) => {
+                self.events.borrow_mut().push(Event::Refused {
+                    act,
+                    check: format!("{:?}", refused.check),
+                    flip: refused.flip.is_some(),
+                    first,
+                });
+                self.unseated(act, device.deposed);
+            }
+        }
+    }
+
+    fn unseated(&self, act: Act, deposed: Option<Who>) {
+        if let Some(holder) = deposed {
+            self.events
+                .borrow_mut()
+                .push(Event::Unseated { act, holder });
         }
     }
 
@@ -764,8 +823,17 @@ fn actor(act: Act) -> Who {
     }
 }
 
+fn kind(act: Act) -> &'static str {
+    match act {
+        Act::Takeover(_) => "takeover",
+        Act::Restart(_) => "restart",
+        Act::Designate(_) | Act::Cover(_) | Act::Transfer(_) => "other",
+    }
+}
+
 #[derive(Default)]
 struct Tally {
+    unseated_runs: u64,
     runs: u64,
     rows: BTreeMap<(String, String), u64>,
     broken: Option<String>,
@@ -779,6 +847,14 @@ impl Tally {
             | Event::Covered { .. }
             | Event::CoverWithdrew(_)
             | Event::Transferred(_) => return,
+            Event::Unseated { act, .. } => {
+                let row = ("a preempt unseated the tenure the record named", act);
+                *self
+                    .rows
+                    .entry((row.0.to_owned(), format!("{:?}", kind(*row.1))))
+                    .or_default() += 1;
+                return;
+            }
             Event::Admitted {
                 act, holds, first, ..
             } => (act, first, format!("admitted, holds: {holds}")),
@@ -789,11 +865,7 @@ impl Tally {
                 first,
             } => (act, first, format!("refused {check}, flip: {flip}")),
         };
-        let path = match act {
-            Act::Takeover(_) => "takeover",
-            Act::Restart(_) => "restart",
-            Act::Designate(_) | Act::Cover(_) | Act::Transfer(_) => "other",
-        };
+        let path = kind(*act);
         let beside = if first.is_some() {
             "beside a serving holder"
         } else {
@@ -809,7 +881,13 @@ impl Tally {
 impl Tally {
     fn take(&mut self, world: &World, label: impl FnOnce() -> String) {
         self.runs += 1;
-        for event in world.events.borrow().iter() {
+        let events = world.events.borrow();
+        self.unseated_runs += u64::from(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Unseated { .. })),
+        );
+        for event in events.iter() {
             self.count(event);
         }
         if let Some(broken) = world.broken.borrow().as_ref() {
@@ -820,6 +898,7 @@ impl Tally {
 
     fn merge(&mut self, other: Self) {
         self.runs += other.runs;
+        self.unseated_runs += other.unseated_runs;
         for (row, count) in other.rows {
             *self.rows.entry(row).or_default() += count;
         }
@@ -996,7 +1075,10 @@ fn on_threads(one: fn(&Setup, Act, usize) -> Tally, longest: usize) -> Tally {
 }
 
 fn matrix(tally: &Tally) -> String {
-    let mut table = format!("runs: {}\n", tally.runs);
+    let mut table = format!(
+        "runs: {}\nruns in which a preempt unseated the tenure the record named: {}\n",
+        tally.runs, tally.unseated_runs
+    );
     for ((path, outcome), count) in &tally.rows {
         table.push_str(&format!("{path} | {outcome} | {count}\n"));
     }
@@ -1035,4 +1117,63 @@ fn control_a_lineage_arm_with_no_final_reread_breaks_a_sweep_rule() {
     println!("{:?}", tally.broken);
     let broken = tally.broken.expect("the plant breaks a rule");
     assert!(broken.contains("RECORD-AT-REPORT-2"), "{broken}");
+}
+
+#[test]
+fn a_released_reservation_readmits_the_preempted_predecessor_until_its_next_report() {
+    use crate::failover::attachments::Peer;
+    use crate::failover::poll::{Reads, Verdict, poll};
+    use crate::failover::takeover::tests::instance_of;
+
+    let world = World::new();
+    let predecessor = world.admitted.borrow()[&Who::A];
+    world.run(Act::Takeover(Who::C), None);
+    world.run(Act::Cover(Who::C), None);
+    let successor = world.admitted.borrow()[&Who::C];
+    assert!(tenure(successor) > tenure(predecessor));
+    assert!(world.accepts(Who::C) && !world.accepts(Who::A));
+    assert_eq!(*world.broken.borrow(), None);
+    let (key, by) = world.acknowledged.borrow()[0];
+    assert_eq!(by, tenure(successor));
+
+    world.vanish(Who::C);
+    assert!(world.accepts(Who::A), "no reservation stands");
+    let fencings = world.fencings.borrow();
+    let stale = fencings[&Who::A].coverage().unwrap();
+    assert!(!stale.covers(&key, VERSION), "the successor's INVALIDATE");
+    drop(fencings);
+    world.probe();
+    let broken = world.broken.borrow().clone().expect("both tenures wrote");
+    assert!(broken.starts_with("WRITES-RISE"), "{broken}");
+
+    let entries = world.reservation.borrow().entries.clone();
+    let report = crate::failover::poll_tests::report_of(&entries);
+    let peers = [Who::B, Who::C].map(|who| Peer {
+        host: who.host(),
+        instance: instance_of(who.host()),
+    });
+    let listed = HOSTS.map(|who| instance_of(who.host()).as_str().to_owned());
+    let unread = Reads {
+        shard: None,
+        volume: None,
+        listed: Some(&listed),
+        peers: &peers,
+    };
+    let verdict = poll(
+        &holder_of(Who::A.host()),
+        predecessor,
+        Who::A.pair(),
+        crate::failover::records::attachment_seq(Who::A.pair().key),
+        Ok(&report),
+        &unread,
+        &crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits()),
+    );
+    println!("{verdict:?}");
+    assert!(
+        matches!(
+            verdict,
+            Verdict::Retire(_) | Verdict::Deposed | Verdict::Withdraw
+        ),
+        "{verdict:?}"
+    );
 }
