@@ -221,8 +221,8 @@ struct Drive<'d> {
     lookup_unwinds: bool,
     /// The tries of the `Starting` publication and of each hand-over of a final status ([`Announce::tries`]).
     tries: u32,
-    /// Sets the stop flag inside this call of `park`, counted from one, wherever the call stands in its view
-    /// period.
+    /// Sets the stop flag inside this call of `park`, counted from one. A call that ends a view period stores
+    /// the flag again behind it, as every such call does, so a case names a call inside a period.
     stops_in_park: Option<u32>,
     /// Gives the attachment a physical clock whose one reading is untrusted, so the bring-up holds on a clock
     /// refusal.
