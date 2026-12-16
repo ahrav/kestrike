@@ -5531,11 +5531,19 @@ const CLEANUP_ALONE: &str = concat!(
     "a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store",
 );
 const TABLE_REFUSED: &str = "KESTRIKE_CELL_CASE_TABLE_REFUSED";
+const FORCED: &str = "the refusal is forced";
 const REMOVED: &str = "the store is removed";
 const NOT_RUN: &str = "not run: the thread has no descriptor table of its own";
 
-fn cleaned_alone(env: &[(&str, &str)]) -> bool {
-    let reports = super::tools_tests::told_by_a_child_this_process_reaps(CLEANUP_ALONE, env);
+fn cleaned_alone(forced: bool) -> bool {
+    let mode = if forced { "1" } else { "0" };
+    let env = [(TABLE_REFUSED, mode)];
+    let reports = super::tools_tests::told_by_a_child_this_process_reaps(CLEANUP_ALONE, &env);
+    let told = reports.iter().any(|line| line == FORCED);
+    assert_eq!(
+        told, forced,
+        "the child's refusal is its starter's: {reports:?}"
+    );
     let ends = reports.iter().map(String::as_str);
     let ends: Vec<&str> = ends
         .filter(|line| [REMOVED, NOT_RUN].contains(line))
@@ -5552,7 +5560,7 @@ fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_st
     if crate::exact_child::is_child(CLEANUP_ALONE) {
         return removed_on_a_thread_with_a_descriptor_table_of_its_own();
     }
-    if !cleaned_alone(&[(TABLE_REFUSED, "0")]) {
+    if !cleaned_alone(false) {
         eprintln!("{NOT_RUN}: this host refuses `unshare(CLONE_FILES)`");
     }
 }
@@ -5560,7 +5568,7 @@ fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_st
 #[test]
 fn a_store_cleanup_on_a_thread_refused_a_descriptor_table_of_its_own_is_told_as_not_run() {
     assert!(
-        !cleaned_alone(&[(TABLE_REFUSED, "1")]),
+        !cleaned_alone(true),
         "a child whose thread removed nothing counts as a cleanup"
     );
 }
@@ -5606,6 +5614,9 @@ fn removed_on_a_thread_with_a_descriptor_table_of_its_own() {
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     let forced = std::env::var_os(TABLE_REFUSED).is_some_and(|mode| mode == "1");
+    if forced {
+        report(FORCED);
+    }
     let unshared = move || {
         let _quiet = super::binding::spawn_quiet();
         let status = match forced {
