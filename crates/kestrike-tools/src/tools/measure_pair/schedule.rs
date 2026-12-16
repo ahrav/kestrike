@@ -10,9 +10,11 @@
 //! and each miss holds a fill row directly behind it, acknowledged or not. The `saturation` rows
 //! follow the saturation section in order, from its start again where it ends. Every row's
 //! `bytes` is the body size of its key's class, and every hit's `compared` the metadata and body
-//! size of that class. The stamps and the order of the rows of neither closed-loop phase force
+//! size of that class. Each row of a closed-loop phase starts at or behind the row before it: a
+//! closed loop starts the tape's rows in their order, each behind the admission of the one
+//! before it, on one monotonic clock. The stamps and the order of the rows of neither closed-loop phase force
 //! more than `concurrency` requests in flight, the saturation phase spans `saturation_s` seconds
-//! or more and starts each of its rows ahead of its `begin_us` plus `saturation_s`, and the closing line holds
+//! or more and starts each of its rows ahead of its `begin_us` plus `saturation_s` in microseconds, and the closing line holds
 //! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
 //! rows and, as `read_back`, the acknowledged fills of the steady phase.
 
@@ -50,17 +52,26 @@ const SPARE: &str = "the workload file's restart_span_s is above its steady_s, s
                      would hold open rows that no steady phase reads";
 
 /// The refusal of a saturation row started at or behind the phase's `begin_us` plus the
-/// workload file's `saturation_s`. The closed loop of the saturation phase starts its requests
+/// workload file's `saturation_s` in microseconds, `begin_us + saturation_s * 1,000,000`. The closed loop of the saturation phase starts its requests
 /// for `saturation_s` seconds and lets those in flight end behind them, so a row may end past
 /// that instant and none starts at it.
 const LATE: &str = "is started at or behind the phase's begin_us plus the workload file's \
-                    saturation_s";
+                    saturation_s in microseconds";
+
+/// The refusal of a load or a saturation row that starts ahead of the row before it. The
+/// closed loop of either phase takes the tape's rows in their order and starts a row only
+/// behind the admission of the one before it, each start read on the driver's one monotonic
+/// clock, so a run's starts never run backwards in the rows' order. The count in flight reads
+/// that order as the loop's order of admission, and a file whose starts part from it holds
+/// other requests than a run made.
+const BACKWARD: &str = "is started ahead of the row before it";
 
 /// Every point that reads no tape row is held ahead of the tape's build, the points that ask
 /// the allocator for nothing first: the header's kind, digest and seed; the workload file's
 /// `restart_span_s` against its `steady_s`; the count of the load rows; the count of the steady
 /// GET rows; the saturation phase's span and the start of each of its rows; the closing line's counts; each steady fill against
-/// the miss directly ahead of it and each steady miss against the row directly behind it; and
+/// the miss directly ahead of it and each steady miss against the row directly behind it; the
+/// starts of the two closed loops' rows in the rows' order; and
 /// the requests in flight of the two closed loops. The workload file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
 /// held to the tape last, phase by phase, and that tape holds no more rows than twice the
@@ -73,6 +84,7 @@ const LATE: &str = "is started at or behind the phase's begin_us plus the worklo
 /// rows, then the first GET past them; the saturation phase's span, then its first row started
 /// at or behind its begin plus `saturation_s`; the closing line's counts;
 /// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
+/// first load row started ahead of the row before it, then the first such saturation row; the
 /// requests in flight of the load phase, then of the saturation phase; each phase's rows in
 /// the file's order, a row's place on the tape ahead of its sizes. A row's point holds the
 /// row's line number.
@@ -160,6 +172,12 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     }
 
     let concurrency = workload.concurrency();
+    for span in [load, saturation] {
+        let backward = |pair: &[Entry]| pair[1].start_us < pair[0].start_us;
+        if let Some(at) = span.entries.windows(2).position(backward) {
+            return Err(refuse(span, at + 1, BACKWARD));
+        }
+    }
     for (word, span) in [("load", load), ("saturation", saturation)] {
         let most = in_flight(span.entries.iter().map(|row| (row.start_us, row.end_us)));
         if most > concurrency {

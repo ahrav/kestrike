@@ -32,8 +32,10 @@
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
 //! that line and names the line's four members.
 //!
-//! Three members stand in the form for a reader of a later change, and no figure of a row reads
-//! them. `attempted_us` is the sample clock when the driver first tried to start the request,
+//! Three members stand in the form that no `MEASURE` line reads. The record of `--record` reads
+//! two of them, `attempted_us` through its `lag_us` and `owner` through its `owners`, and the
+//! form carries all three for the campaign's hardware run of an owner's loss under a client's
+//! load. `attempted_us` is the sample clock when the driver first tried to start the request,
 //! ahead of any wait for a slot; for a steady fill it is the first try of the fill behind its
 //! miss, and in `load` and `saturation` it equals `start_us`. `owner` is the index of the owner
 //! endpoint that answered, and `null` where none did. In the `failed` line `P` is `load`,
@@ -103,7 +105,9 @@ impl Driven {
     /// What the figures and the record read of the file.
     pub(super) fn run(&self, population: u64) -> Run {
         let staged = || Stage::ALL.into_iter().zip(&self.spans);
-        let requests = staged().flat_map(|(stage, span)| {
+        let rows = self.spans.iter().map(|span| span.entries.len()).sum();
+        let mut requests = Vec::with_capacity(rows);
+        requests.extend(staged().flat_map(|(stage, span)| {
             span.entries.iter().map(move |entry| Request {
                 stage,
                 fill: entry.fill,
@@ -116,7 +120,7 @@ impl Driven {
                 start_us: entry.start_us,
                 end_us: entry.end_us,
             })
-        });
+        }));
         Run {
             form: Form::Driven,
             seed: self.seed,
@@ -125,7 +129,7 @@ impl Driven {
             spans: staged()
                 .map(|(stage, span)| (stage, span.begin_us, span.end_us))
                 .collect(),
-            requests: requests.collect(),
+            requests,
         }
     }
 }

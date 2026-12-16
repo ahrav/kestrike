@@ -33,7 +33,7 @@
 //! its own comparison of every returned byte with the record it generates.
 
 use super::run::{Form, Request, Run, Stage, in_flight};
-use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Sample, Stratum};
+use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Refusal, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::workload::Workload;
@@ -80,6 +80,16 @@ fn sample(value: &Value, records: usize) -> Option<Sample> {
     )
 }
 
+/// The words of a refusal of the judge's `parse`: its sentence, and for a reservation that
+/// the judge's JSON reader was refused, whose refusal holds no sentence, that no memory holds
+/// `what`, the value it read.
+fn told(refusal: &Refusal, what: &str) -> String {
+    if refusal.is_unfit() {
+        return format!("no memory holds {what}");
+    }
+    refusal.to_string()
+}
+
 /// What the lines and the record read of a header that agrees with the workload file.
 struct Header {
     rate: u64,
@@ -92,10 +102,12 @@ struct Header {
 
 /// # Errors
 ///
-/// The first member in which `head` differs from the module's text.
+/// The first member in which `head` differs from the module's text, or the header's reading
+/// refused a reservation.
 fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
     let header = hit_gate::parse(head, &Text::from("the samples header"));
-    let header = match header.map_err(|refusal| refusal.to_string())? {
+    let unread = |refusal: Refusal| told(&refusal, "the JSON value of the samples header");
+    let header = match header.map_err(unread)? {
         Value::Object(header)
             if header.len() == HEADER_KEYS.len()
                 && HEADER_KEYS.iter().all(|key| header.get(key).is_some()) =>
@@ -161,9 +173,12 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
 /// # Errors
 ///
 /// The first point in which the file differs from the module's text, a line's point with the
-/// line's index, counted from 0 behind the header; or a refused reservation of the rows, one
-/// for each line the header plans, which is made once behind the count of lines.
-pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
+/// line's index, counted from 0 behind the header; or a refused reservation, of the judge's JSON
+/// reader for the header or a line, or of the rows, one
+/// for each line the header plans, which is made once behind the count of lines. The file's
+/// bytes are dropped behind the last line's reading, ahead of the count in flight, so the
+/// sweep's edges do not stand beside them.
+pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
     let header = headed(lines.next().unwrap_or_default(), workload)?;
     let (rate, seed) = (header.rate, header.seed);
@@ -200,7 +215,8 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
         if line.len() > LINE_MAX_BYTES {
             return Err(refuse(&format!("is longer than {LINE_MAX_BYTES} bytes")));
         }
-        let value = hit_gate::parse(line, &what).map_err(|refusal| refuse(&refusal.to_string()))?;
+        let unread = |refusal: Refusal| refuse(&told(&refusal, "its JSON value"));
+        let value = hit_gate::parse(line, &what).map_err(unread)?;
         let sample = sample(&value, sizes.len()).ok_or_else(|| {
             refuse(
                 "is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]",
@@ -243,6 +259,7 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             end_us: sample.end(),
         });
     }
+    drop(bytes);
     let flights = run.requests.iter();
     let most = in_flight(flights.map(|request| (request.start_us, request.end_us)));
     if most > header.slots {

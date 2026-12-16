@@ -2,15 +2,15 @@
 //! members, the record and the inputs the command does not take.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 
 use super::super::fixtures::{
     Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, latencies, member,
-    number, rows, with, workload,
+    number, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{created, ended};
+use super::{Ended, cleared, created, ended};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -46,6 +46,37 @@ fn targets(out: &str) -> Vec<String> {
 
 fn kind_rows(rows: &[&str]) -> Vec<String> {
     rows.iter().map(|row| format!("io2.{row}")).collect()
+}
+
+/// The command's ending on the samples file `lines` with `--record` at the name `name` of
+/// `desk`, which is exit 0, and the record it wrote there, one JSON object.
+fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Value) {
+    let path = desk.path(name);
+    let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let record = fs::read_to_string(&path).expect("the record stands");
+    (ended, json::parse(&record).expect("the record is JSON"))
+}
+
+/// The large row is held to its own requests. The driver's fixture with two hits of the large
+/// object ended in an error keeps its three hit quantiles, two of the 2,401 requests they
+/// expect, and the large row alone gives its note, two of the large object's GETs of a key of
+/// the population.
+#[test]
+fn the_large_row_alone_gives_its_note_where_its_own_requests_ended_otherwise() {
+    let driver = driver();
+    let steady = rows(&driver, "steady");
+    let large = |at: &usize| driver[*at].contains(",241011,\"hit\"");
+    let larges: Vec<usize> = steady.filter(large).collect();
+    let failed = larges[..2].iter();
+    let lines = failed.fold(driver.clone(), |lines, at| errored(&lines, *at));
+    let ended = Desk::new().lines(&lines, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[3]).collect();
+    assert_eq!(targets(&ended.out), kind_rows(&printed));
+    let note = others(ROWS[3], 2, larges.len());
+    assert!(ended.err.contains(&note), "{note}\n{:?}", ended.err);
+    assert_eq!(ended.err.len(), 2, "{:?}", ended.err);
 }
 
 /// The hit gate's file, with 368 hits of the large record or more, gives the kind's four
@@ -112,10 +143,12 @@ fn a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it() {
     for (at, line, named) in stopped {
         driver.truncate(at);
         driver.push(line.to_owned());
-        let ended = Desk::new().lines(&driver, &[]);
+        let desk = Desk::new();
+        let ended = desk.lines(&driver, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{line}");
         let refusal = format!("line {}: {named}", at + 1);
         assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+        desk.unrecorded(&text(&driver), &ended);
     }
 }
 
@@ -306,13 +339,7 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
         )
     };
     let desk = Desk::new();
-    let record = |lines: &[String], name: &str| {
-        let path = desk.path(name);
-        let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
-        assert_eq!(ended.code, 0, "{:?}", ended.err);
-        let record = fs::read_to_string(&path).expect("the record stands");
-        (ended, json::parse(&record).expect("the record is JSON"))
-    };
+    let record = |lines: &[String], name: &str| recorded(&desk, lines, name);
 
     let gate = gate();
     let hit = |large: bool| {
@@ -337,6 +364,13 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
         assert_eq!(held(&stated, &["expected", *row]), counts(3200, 3), "{row}");
     }
     assert_eq!(held(&stated, &["expected", ROWS[3]]), counts(larges, 0));
+    // The hit gate's record states the four hit-latency rows and no other.
+    let whole = format!(
+        r#"{{"hit-latency-p50": {0}, "hit-latency-p90": {0}, "hit-latency-p99": {0}, "hit-latency-large-p99": {1}}}"#,
+        counts(3200, 3),
+        counts(larges, 0)
+    );
+    assert_eq!(held(&stated, &["expected"]), whole);
     let (ended, stated) = record(&ended_as(hit(false), "\"error\""), "over.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..4]));
     let hits = ROWS[..3].iter().map(|row| others(row, 4, 3200));
@@ -449,9 +483,7 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
         (ended_as("\"hit\"", Some(compared)), misses - 1),
         (ended_as("\"refused\"", None), misses),
     ] {
-        let path = desk.path(&format!("record-{uncounted}.json"));
-        let ended = desk.lines(&lines, &["--record", path.to_str().expect("UTF-8")]);
-        assert_eq!(ended.code, 0, "{:?}", ended.err);
+        let (ended, record) = recorded(&desk, &lines, &format!("record-{uncounted}.json"));
         assert_eq!(targets(&ended.out), kind_rows(&printed));
         let notes = [
             format!(
@@ -461,10 +493,19 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
             others(ROWS[4], 1, 799),
         ];
         assert_eq!(ended.err, notes);
-        let record = fs::read_to_string(&path).expect("the record stands");
-        let record = json::parse(&record).expect("the record is JSON");
         let hits = r#"{"requests": 2401, "others": 0}"#;
         assert_eq!(held(&record, &["expected", ROWS[0]]), hits);
+        // The record's table by object size holds the samples of the lines: the hits of the
+        // GETs of a key of the population, and not the hit on the key outside it.
+        let population = workload().population_objects();
+        let kept = lines[rows(&lines, "steady")].iter();
+        let kept: Vec<String> = kept
+            .filter(|line| number(line, 4) < population)
+            .cloned()
+            .collect();
+        let sized = format!(",{body},\"hit\"");
+        let stated = held(&record, &["sizes", &body.to_string(), "hits"]);
+        assert_eq!(stated, table(&latencies(&kept, 2, &sized)));
     }
 }
 
@@ -599,11 +640,89 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     }
     assert!(held(&record, &["comparison"]).contains("its own comparison of every returned byte"));
 
-    let path = desk.path("refused.json");
     gate[5] = with(&gate[5], 6, 0);
-    let ended = desk.lines(&gate, &["--record", path.to_str().expect("UTF-8")]);
+    let ended = desk.lines(&gate, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-    assert!(!path.exists(), "a refused input creates no record");
+    desk.unrecorded(&super::super::fixtures::text(&gate), &ended);
+}
+
+/// The record counts each outcome under its own name. The hit gate's fixture holds one miss,
+/// one refusal and one error; with its miss ended as an error the record reads no miss, one
+/// refusal and two errors, and the four lines stand as three GETs in 3,200 are no hits. A
+/// driver's file with one steady fill refused and two steady hits ended in an error reads one
+/// refusal and two errors beside its other counts.
+#[test]
+fn the_record_counts_each_outcome_under_its_own_name() {
+    let desk = Desk::new();
+    let mut gate = gate();
+    let miss = gate.iter().position(|line| line.contains("\"miss\""));
+    let miss = miss.expect("the fixture holds a miss");
+    gate[miss] = gate[miss].replace("\"miss\"", "\"error\"");
+    let (ended, record) = recorded(&desk, &gate, "record.json");
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS[..4]));
+    let outcomes = r#"{"hit": 3197, "miss": 0, "acked": 0, "refused": 1, "error": 2}"#;
+    assert_eq!(held(&record, &["outcomes"]), outcomes);
+
+    // A driver's file with one steady fill refused and two steady hits ended in an error.
+    let driver = driver();
+    let steady = rows(&driver, "steady");
+    let count = |mark: &str| driver.iter().filter(|line| line.contains(mark)).count();
+    let (hits, misses, acked) = (count("\"hit\""), count("\"miss\""), count("\"acked\""));
+    let failed = steady.clone().filter(|at| driver[*at].contains("\"hit\""));
+    let failed: Vec<usize> = failed.take(2).collect();
+    let mut lines = failed
+        .iter()
+        .fold(driver.clone(), |lines, at| errored(&lines, *at));
+    let fill = steady.clone().find(|at| driver[*at].contains("\"fill\""));
+    let fill = fill.expect("a steady fill");
+    lines[fill] = lines[fill].replace("\"acked\"", "\"refused\"");
+    let last = lines.len() - 1;
+    let closing = counted(&lines[last], "fills", |fills| fills - 1);
+    lines[last] = counted(&closing, "read_back", |read| read - 1);
+    let (_, record) = recorded(&desk, &lines, "driver.json");
+    let outcomes = format!(
+        r#"{{"hit": {}, "miss": {misses}, "acked": {}, "refused": 1, "error": 2}}"#,
+        hits - 2,
+        acked - 1
+    );
+    assert_eq!(held(&record, &["outcomes"]), outcomes);
+}
+
+/// A latency row at exactly one in a thousand gives its line. At 125 requests a second the hit
+/// gate's file holds 1,000 GETs, one of them no hit: the three hit quantiles give their lines.
+/// With a second GET ended otherwise each of the three gives its note of 2 in 1,000.
+#[test]
+fn a_latency_row_at_exactly_one_in_a_thousand_gives_its_line() {
+    let slow = WORKLOAD.replace(
+        "\"requests_per_second\": 400",
+        "\"requests_per_second\": 125",
+    );
+    let desk = Desk::new();
+    desk.put("workload.json", &slow);
+    let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
+    let lines = gate_of(&slow, SEED);
+    let ended_otherwise = lines[1..].iter().filter(|line| !line.contains("\"hit\""));
+    assert_eq!((lines.len() - 1, ended_otherwise.count()), (1_000, 1));
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let hit_rows = kind_rows(&ROWS[..3]);
+    assert!(targets(&ended.out).starts_with(&hit_rows), "{}", ended.out);
+    let small = |at: &usize| lines[*at].contains("\"hit\"") && member(&lines[*at], 4) != "2";
+    let small = (1..lines.len())
+        .find(small)
+        .expect("a hit of a small record");
+    let mut two = lines.clone();
+    two[small] = two[small].replace("\"hit\"", "\"error\"");
+    let ended = desk.lines(&two, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    for (row, target) in ROWS[..3].iter().zip(&hit_rows) {
+        assert!(
+            ended.err.contains(&others(row, 2, 1_000)),
+            "{:?}",
+            ended.err
+        );
+        assert!(!targets(&ended.out).contains(target), "{}", ended.out);
+    }
 }
 
 /// The record counts in flight for each phase a driver's file opens: a saturation phase that
@@ -623,11 +742,7 @@ fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     let last = driver.len() - 1;
     let closing = counted(&driver[last], "hits", |all| all - hits);
     driver[last] = counted(&closing, "compared_bytes", |all| all - compared);
-    let path = desk.path("record.json");
-    let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
-    let text = fs::read_to_string(&path).expect("the record stands");
-    let record = json::parse(&text).expect("the record is JSON");
+    let (_, record) = recorded(&desk, &driver, "record.json");
     for (path, expected) in [
         (&["rates"][..], r#"{"load": 64000, "saturation": 0}"#),
         (&["in_flight", "load"], "4"),
@@ -655,11 +770,7 @@ fn the_record_counts_rows_by_owner_and_takes_its_lag_from_every_steady_get() {
     let late = number(&driver[missed], 0) + 50;
     driver[missed] = with(&with(&driver[missed], 8, late), 1, late);
     let rows_held = driver.iter().filter(|line| line.starts_with('[')).count();
-    let path = desk.path("record.json");
-    let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
-    let text = fs::read_to_string(&path).expect("the record stands");
-    let record = json::parse(&text).expect("the record is JSON");
+    let (_, record) = recorded(&desk, &driver, "record.json");
     for (path, expected) in [
         (
             &["owners"][..],
@@ -676,20 +787,17 @@ fn the_record_counts_rows_by_owner_and_takes_its_lag_from_every_steady_get() {
 }
 
 /// A closed-loop phase's rate in the record is its rows a second rounded down: 64 load rows
-/// over 3,000 microseconds read 21333, where the quotient is 21,333 and a third.
+/// over 6,000 microseconds read 10666, where the quotient is 10,666 and two thirds, which
+/// rounds to 10,667 both to the nearest and up.
 #[test]
 fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
     let desk = Desk::new();
     let mut driver = driver();
     let end = rows(&driver, "load").end;
     assert_eq!(driver[end], r#"{"phase":"load","end_us":1000}"#);
-    driver[end] = r#"{"phase":"load","end_us":3000}"#.to_owned();
-    let path = desk.path("record.json");
-    let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
-    let text = fs::read_to_string(&path).expect("the record stands");
-    let record = json::parse(&text).expect("the record is JSON");
-    let rates = r#"{"load": 21333, "saturation": 392}"#;
+    driver[end] = r#"{"phase":"load","end_us":6000}"#.to_owned();
+    let (_, record) = recorded(&desk, &driver, "record.json");
+    let rates = r#"{"load": 10666, "saturation": 392}"#;
     assert_eq!(held(&record, &["rates"]), rates);
 }
 
@@ -759,6 +867,55 @@ fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     );
 }
 
+/// An entry that is gone at the removal is no entry left: where the created entry is taken
+/// away between the comparison and the removal, the removal's own missing entry is no cause
+/// to name, and the refusal names no entry that stays. A removal that fails for another
+/// cause leaves the entry, and the words say that it stays, with the cause.
+#[test]
+fn an_entry_gone_at_the_removal_is_no_entry_left() {
+    let desk = Desk::new();
+    let path = desk.path("record.json");
+    let file = File::create_new(&path).expect("the record is created");
+    let left = cleared(&path, &file, |path| {
+        fs::remove_file(path)?;
+        fs::remove_file(path)
+    });
+    assert_eq!(left, None, "a missing entry at the removal");
+    let gone = fs::symlink_metadata(&path).expect_err("no entry stands");
+    assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+
+    let file = File::create_new(&path).expect("the record is created again");
+    let left = cleared(&path, &file, |_| Err(io::Error::other("busy")));
+    assert_eq!(left.as_deref(), Some("and its entry stays: busy"));
+    fs::symlink_metadata(&path).expect("the entry stands");
+}
+
+/// Where the entry at the record's path cannot be read behind a failed write, the command
+/// removes nothing and says that the entry may stay, with the cause. The record's directory
+/// is moved away inside the failing write and a file put under its name, so the path leads
+/// through a file: the created record stands in the moved directory, and the refusal names
+/// the path's fault and claims neither a removal nor an entry that stays.
+#[test]
+fn a_failed_record_write_whose_entry_is_unread_says_that_the_entry_may_stay() {
+    let desk = Desk::new();
+    let (held, moved) = (desk.path("records"), desk.path("moved"));
+    fs::create_dir(&held).expect("the record's directory is made");
+    let path = held.join("record.json");
+    let failed = created(&path, |file| {
+        file.write_all(b"{\"form\"")?;
+        fs::rename(&held, &moved)?;
+        fs::write(&held, "a file where the directory stood")?;
+        Err(io::Error::other("no room"))
+    });
+    let reason = failed.expect_err("the write failed");
+    let unread = fs::symlink_metadata(&path).expect_err("the path leads through a file");
+    assert_ne!(unread.kind(), io::ErrorKind::NotFound, "{unread}");
+    let may = format!("the record is not written: no room, and its entry may stay: {unread}");
+    assert!(reason.ends_with(&may), "{reason}");
+    let stands = fs::read_to_string(moved.join("record.json"));
+    assert_eq!(stands.expect("the created file stands"), "{\"form\"");
+}
+
 /// A command line outside the usage exits 2 with the usage and prints no line.
 #[test]
 fn a_command_line_outside_the_usage_exits_2() {
@@ -818,6 +975,21 @@ fn a_first_line_of_neither_form_prints_no_line() {
         ),
         (driver[2].clone(), "line 1 is no JSON object"),
         (" ".repeat(65_537), "line 1 is longer than 65536 bytes"),
+        // Three spellings of the hit gate's header that the command's first reading refuses,
+        // two of which the hit gate judge's own parse takes: a byte order mark ahead of the
+        // object, a member that stands twice, and a whole number above 2^64 - 1.
+        (format!("\u{feff}{}", gate()[0]), "line 1 is no JSON object"),
+        (
+            gate()[0].replace("\"slots\":2", "\"slots\":2,\"slots\":2"),
+            "line 1 is no JSON object",
+        ),
+        (
+            gate()[0].replace(
+                "\"started_unix_ms\":1700000000000",
+                "\"started_unix_ms\":18446744073709551616",
+            ),
+            "line 1 is no JSON object",
+        ),
     ] {
         let mut lines = driver.clone();
         lines[0] = first;
@@ -845,4 +1017,47 @@ fn a_first_line_of_neither_form_prints_no_line() {
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     assert!(ended.err[0].contains("absent.jsonl\""), "{:?}", ended.err);
     assert!(!ended.err[0].contains("line 1"), "{:?}", ended.err);
+}
+
+/// A header of form 2 reaches the form's reader through the command's reading of line 1. With
+/// blanks between its tokens alone the lines and the notes are the compact fixture's; with a
+/// carriage return behind it the file is refused at line 1 and prints no line.
+#[test]
+fn a_padded_header_of_form_2_is_read_by_the_form_s_reader() {
+    let desk = Desk::new();
+    let driver = driver();
+    let compact = desk.lines(&driver, &[]);
+    assert_eq!(compact.code, 0, "{:?}", compact.err);
+    let mut spaced = driver.clone();
+    spaced[0] = spaced[0].replace(",\"", ", \"").replace("\":", "\": ");
+    assert_ne!(spaced[0], driver[0]);
+    assert_eq!(desk.lines(&spaced, &[]), compact);
+    let mut returned = driver.clone();
+    returned[0].push('\r');
+    let ended = desk.lines(&returned, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "line 1: holds white space around its value";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+}
+
+/// A load phase that spans no time gives the note of `fill-throughput` and the six other lines,
+/// and its rate in the record is `null`: every load row of the fixture intended, started and
+/// ended at the phase's begin, where requests of no length at one stamp count as one in flight,
+/// and the phase closed at that stamp.
+#[test]
+fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
+    let desk = Desk::new();
+    let mut driver = driver();
+    let load = rows(&driver, "load");
+    for at in load.clone() {
+        let stamped = [0, 1, 2, 8].into_iter();
+        driver[at] = stamped.fold(driver[at].clone(), |row, place| with(&row, place, 0));
+    }
+    driver[load.end] = r#"{"phase":"load","end_us":0}"#.to_owned();
+    let (ended, record) = recorded(&desk, &driver, "record.json");
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS[..6]));
+    let note = "measure-pair: fill-throughput: phase load spans no time".to_owned();
+    assert!(ended.err.contains(&note), "{:?}", ended.err);
+    let rates = r#"{"load": null, "saturation": 392}"#;
+    assert_eq!(held(&record, &["rates"]), rates);
 }

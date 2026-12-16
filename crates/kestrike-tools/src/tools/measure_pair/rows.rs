@@ -13,13 +13,27 @@
 //! line stands on the latencies of the requests that ended as it expects, the hits' and the
 //! acknowledged fills'. A latency row's value stands at the
 //! nearest rank of its quantile, and its `low` and `high` at the two ranks of
-//! `measure::bounds::ranks`. `hit-throughput` takes the hits of the saturation phase and
-//! `fill-throughput` the acknowledged fills of the load phase: the value is their body bytes over
+//! `measure::bounds::ranks`.
+//!
+//! A throughput line stands on the requests its phase started, which are the phase's rows: a
+//! row is intended at or behind its phase's begin and ends at or ahead of its end.
+//! `hit-throughput` expects each of the saturation phase's GETs to end as a hit, which the
+//! driver gives only behind its comparison of every returned byte, and `fill-throughput` each
+//! of the load phase's fills to end acknowledged. The requests are counted by record size, the
+//! body size of a class of the workload file, the classes of one body size together. Where a
+//! record size of positive weight has no request that the phase started, or more than one in a
+//! thousand of the requests of one record size ended otherwise, the others times 1,000 above
+//! the started, the row gives a note with the counts by record size and no line. Under that
+//! bound the value is the body bytes of the requests that ended as the row expects over
 //! the phase's span, and `low` and `high` are the least and the greatest rate among ten equal
 //! parts of the span, a request counting in the part its end falls in. A row with no counting
-//! sample, with no rank on one side of the interval or over a phase that spans no time gives a
-//! note and no line. The hit gate's file, whose GETs all stand in one steady phase, gives the
-//! four hit-latency rows alone.
+//! sample, with no rank on one side of the interval or, for a throughput row under its bound,
+//! over a phase that spans no time gives a note and no line. Through the command only the load
+//! phase reaches the note of a span of no time: `schedule::held` refuses a saturation phase
+//! that spans less than `saturation_s`. The hit gate's file, whose GETs all stand in one steady
+//! phase, gives the four hit-latency rows alone.
+
+use std::collections::BTreeMap;
 
 use super::run::{Form, Request, Run, Stage};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
@@ -122,8 +136,8 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
         Form::Gate { .. } => &ROWS[..4],
         Form::Driven => {
             figures.row(&[(fill_p99, P99)], fills)?;
-            figures.throughput(hit_rate, run, Stage::Saturation, Outcome::Hit);
-            figures.throughput(fill_rate, run, Stage::Load, Outcome::Acked);
+            figures.throughput(hit_rate, workload, run, Stage::Saturation, Outcome::Hit);
+            figures.throughput(fill_rate, workload, run, Stage::Load, Outcome::Acked);
             &ROWS
         }
     };
@@ -131,9 +145,9 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     Ok(Verdict::new(workload.kind(), rows, lines, notes))
 }
 
-fn sorted(name: &str, values: impl Iterator<Item = u64>) -> Result<Vec<u64>, String> {
+fn sorted(name: &str, values: impl Iterator<Item = u64>, limit: u64) -> Result<Vec<u64>, String> {
     let mut sorted: Vec<u64> = values.collect();
-    if sorted.len() as u64 > COUNT_MAX {
+    if sorted.len() as u64 > limit {
         let count = sorted.len();
         return Err(format!(
             "{name} counts {count} samples, above the limit of one measure"
@@ -153,10 +167,22 @@ impl Figures {
     /// A tally that counts more latencies than [`COUNT_MAX`], whether or not the bound leaves
     /// its rows out.
     fn row(&mut self, quantiles: &[(&'static str, Quantile)], tally: Tally) -> Result<(), String> {
+        self.row_within(quantiles, tally, COUNT_MAX)
+    }
+
+    /// [`Figures::row`] with `limit`, at most [`COUNT_MAX`], as the most latencies a tally
+    /// counts: a tally past it is refused ahead of the bound on other outcomes, so a row that
+    /// the bound would leave out refuses the file all the same.
+    fn row_within(
+        &mut self,
+        quantiles: &[(&'static str, Quantile)],
+        tally: Tally,
+        limit: u64,
+    ) -> Result<(), String> {
         let over = tally.over();
         let (expected, others) = (tally.expected, tally.others);
         let name = quantiles.first().map_or("", |(name, _)| name);
-        let sorted = sorted(name, tally.latencies.into_iter())?;
+        let sorted = sorted(name, tally.latencies.into_iter(), limit)?;
         for (name, q) in quantiles {
             if over {
                 self.notes.push(format!(
@@ -195,20 +221,51 @@ impl Figures {
         self.lines.push(line);
     }
 
-    /// The line of `name` over the requests of `stage` that ended as `outcome`.
-    fn throughput(&mut self, name: &'static str, run: &Run, stage: Stage, outcome: Outcome) {
-        let counted = run.requests.iter();
-        let counted = counted.filter(|request| request.stage == stage);
-        let mut counted = counted
-            .filter(|request| request.outcome == outcome)
-            .peekable();
+    /// The line of `name` over the requests that the phase `stage` started, where each record
+    /// size of positive weight holds one or more and at most one in a thousand of each record
+    /// size's ended otherwise than as `outcome`; a note with the counts by record size past
+    /// that bound, and a note for a phase under it that spans no time.
+    fn throughput(
+        &mut self,
+        name: &'static str,
+        workload: &Workload,
+        run: &Run,
+        stage: Stage,
+        outcome: Outcome,
+    ) {
+        let word = stage.word();
+        let started = || run.requests.iter().filter(|request| request.stage == stage);
+        // For each record size: whether a class of it has weight, the requests the phase
+        // started and those of them that ended otherwise.
+        let mut sizes: BTreeMap<u64, (bool, u64, u64)> = BTreeMap::new();
+        for (size, weight) in workload.object_bytes().iter().zip(workload.weights()) {
+            sizes.entry(*size).or_default().0 |= *weight > 0;
+        }
+        for request in started() {
+            let (_, requests, others) = sizes.entry(request.bytes).or_default();
+            *requests += 1;
+            *others += u64::from(request.outcome != outcome);
+        }
+        let over = |&(weighted, requests, others): &(bool, u64, u64)| {
+            (weighted && requests == 0) || u128::from(others) * 1_000 > u128::from(requests)
+        };
+        if sizes.values().any(over) {
+            let counts = sizes.iter();
+            let counts = counts
+                .map(|(size, (_, requests, others))| format!("{size}: {others} of {requests}"));
+            let counts = counts.collect::<Vec<_>>().join(", ");
+            self.notes.push(format!(
+                "{name}: of the requests the phase {word} started, by record size, {counts} \
+                 ended with another outcome, above one in a thousand of a record size or with \
+                 none started of a record size of positive weight"
+            ));
+            return;
+        }
+        let counted = started().filter(|request| request.outcome == outcome);
         let span = run.spans.iter().find(|(held, ..)| *held == stage);
         let span = span.map(|&(_, begin_us, end_us)| (begin_us, u128::from(end_us - begin_us)));
-        let (Some((begin_us, span)), Some(_)) =
-            (span.filter(|(_, span)| *span > 0), counted.peek())
-        else {
-            let word = stage.word();
-            let note = format!("{name}: phase {word} holds no counting sample or spans no time");
+        let Some((begin_us, span)) = span.filter(|(_, span)| *span > 0) else {
+            let note = format!("{name}: phase {word} spans no time");
             self.notes.push(note);
             return;
         };

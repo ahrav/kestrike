@@ -109,7 +109,8 @@ const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 /// in `load`, a fill in `saturation`, a phase out of order or closed before it begins, a row past
 /// its phase's end, a line behind the closing line, a line longer than its bound, a line with a
 /// blank ahead of its value or a carriage return behind it, line 1 among them, and a file with
-/// no closing line or no final line feed.
+/// no final line feed. A file that ends ahead of its closing line is refused with no line
+/// number.
 #[test]
 fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let steady = "is no row of the phase steady in form 2";

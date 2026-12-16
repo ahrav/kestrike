@@ -34,15 +34,25 @@ interval or, for a driver's load phase, over a span of no time gives a note and 
 a latency row where more than one in a thousand of the requests it expects ended with another
 outcome: a hit row expects the steady GETs of a key of the population, every GET in the hit
 gate's file, the large row those of the large object, and the fills' row the steady GETs of a
-key outside the population with their fills; the note names both counts.
+key outside the population with their fills; the note names both counts. A throughput row
+stands on the requests its phase started, counted by record size, the body size of a class of
+the workload file: it gives a note with those counts and no line where a record size of positive
+weight has no request that the phase started, or where more than one in a thousand of the
+requests of one record size ended otherwise than as an acknowledged fill in the load phase or a
+hit in the saturation phase.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
-workload file and the header's seed, where a closed loop holds more requests in flight than the
+workload file and the header's seed, where a row of a closed loop starts ahead of the row before
+it or the loop holds more requests in flight than the
 workload file's concurrency, where the saturation phase spans less than its saturation_s or a
-row of it starts at or behind its begin plus saturation_s, where
-it holds no closing line, and where it ends in a failed line, which the refusal names. Beside a
+row of it starts at or behind its begin plus saturation_s in microseconds, where
+it holds no closing line, and where it ends in a failed line, which the refusal names. A steady
+fill is refused unless it stands directly behind a miss of its key and intended send and is
+first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
+behind it. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header differs
-from the workload file, where it holds another count of lines than its header plans, where a
+from the workload file, where its header plans more than 4,194,304 requests, the most one run of
+the cell plans, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
 the header's, where a line is first tried or admitted ahead of the line before it, and where
 more of its GETs stand between admission and end at one instant than its
@@ -52,15 +62,20 @@ file's digest, which the samples file does not attest.
 A file of either form in which a latency row counts more than 33,554,432 samples is refused,
 whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
 and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
-most 4,096.
+most 4,096, a line's bytes counted without its line feed.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row and its closed-loop
-rates; an entry at FILE is refused, and where the write or its sync fails the command removes
-the entry it created. The sync covers the record's bytes and not its directory entry, so a host
-crash behind the command's end can leave no entry at FILE.
+rates; an entry at FILE is refused. Where the write or its sync fails, the command removes the
+entry at FILE only where it is still the file it created; another file found there stays, and a
+removal that fails or an entry that cannot be read is named in the refusal. The comparison and
+the removal are two steps, so a file put at FILE between the two is removed in the created
+file's place: the command takes FILE's directory as the run's own, which no other program
+writes while it runs. The sync covers the record's bytes and neither the creation nor a removal
+of its directory entry, so a host crash behind the command's end can leave no entry at FILE, or
+the entry of a record the command removed.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
@@ -69,8 +84,9 @@ stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
 An allocation the allocator refuses ends the process by a signal, with no exit status of the
-tool's. The reservations of an input file's buffer and of the rows of the hit gate's file, one
-for each line its header plans, are the allocations whose refusal the tool detects, as exit 1.";
+tool's. The reservations of an input file's buffer, of the rows of the hit gate's file, one
+for each line its header plans, and of the hit gate judge's JSON reader for that file's header
+and lines are the allocations whose refusal the tool detects, as exit 1.";
 
 #[derive(Debug)]
 struct Asked {
@@ -92,7 +108,9 @@ pub(super) struct Ended {
 /// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops,
 /// of the record or of standard output where that is a file, returns an error in place of
 /// ending the run by the signal: a record not written is exit 1 and lines not written whole
-/// are exit 3.
+/// are exit 3. The handler stays installed for the process behind the return, a usage fault
+/// among the returns, and where it cannot be installed SIGXFSZ stays blocked in the calling
+/// thread: a caller that keeps a signal policy of its own starts the tool in a child.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     entered(args, catch_file_size_signal)
 }
@@ -223,8 +241,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         schedule::held(&workload, &driven).map_err(refused)?;
         driven.run(workload.population_objects())
     } else if gated.iter().all(|key| holds(key).is_some()) {
-        let mut run = gate::read(&bytes, &workload).map_err(refused)?;
-        drop(bytes);
+        let mut run = gate::read(bytes, &workload).map_err(refused)?;
         run.members.clone_from(&asked.members);
         run
     } else {
@@ -251,39 +268,54 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
 
 /// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
 /// Where `write` fails, the entry at `path` is removed only where it is still the file this
-/// call created: the open file's device and inode are those of the entry, read with no link
-/// followed. A record that is not written whole then leaves no entry and the same words can
-/// run again. An entry that is another file by then, put there since the creation, stays as
-/// it is, and the error says so. The comparison and the removal are two calls on the path: an
-/// entry put there between the two is removed in the created file's place, and that window
-/// stays.
+/// call created, as [`cleared`] reads it. A record that is not written whole then leaves no
+/// entry and the same words can run again.
 ///
 /// # Errors
 ///
 /// The path with the cause: an entry that stands or another failed creation, or a failed
-/// `write`, with what became of the entry behind it where it stays.
+/// `write`, with what [`cleared`] learned of the entry behind it where one stays or may stay.
 fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     let created = OpenOptions::new().write(true).create_new(true).open(path);
     let mut file = created.map_err(unwritten)?;
-    write(&mut file).map_err(|error| {
-        let identity = |entry: fs::Metadata| (entry.dev(), entry.ino());
-        let made = file.metadata().map(identity);
-        let stands = fs::symlink_metadata(path).map(identity);
-        let kept = match (made, stands) {
-            (Ok(made), Ok(stands)) if made == stands => fs::remove_file(path).err(),
-            (Ok(_), Ok(_)) => {
-                let other = "and the entry at its path is another file, which stays";
-                return format!("{}, {other}", unwritten(error));
-            }
-            (_, Err(gone)) if gone.kind() == io::ErrorKind::NotFound => None,
-            (Err(unread), _) | (_, Err(unread)) => Some(unread),
-        };
-        match kept {
+    write(&mut file).map_err(
+        |error| match cleared(path, &file, |path| fs::remove_file(path)) {
             None => unwritten(error),
-            Some(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
-        }
-    })
+            Some(left) => format!("{}, {left}", unwritten(error)),
+        },
+    )
+}
+
+/// What became of the entry at `path` behind a failed write of `file`, the file [`created`]
+/// made there: `None` where no entry is left, and otherwise the words of the refusal.
+///
+/// The entry is removed, through `remove`, only where it is still `file`: the open file's
+/// device and inode are those of the entry, read with no link followed. An entry that is
+/// another file by then, put there since the creation, stays as it is. An entry that is gone,
+/// at the comparison or at the removal, is no entry left. Where the entry or the open file
+/// cannot be read for another cause, the comparison is not made and nothing is removed: the
+/// entry may stay, and the words say so with the cause. The comparison and the removal are
+/// two calls on the path: an entry put there between the two is removed in the created file's
+/// place, and that window stays. The record's directory is taken as the run's own, which no
+/// other program writes while the command runs.
+fn cleared(
+    path: &Path,
+    file: &File,
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+) -> Option<String> {
+    let identity = |entry: fs::Metadata| (entry.dev(), entry.ino());
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let made = file.metadata().map(identity);
+    match (made, fs::symlink_metadata(path).map(identity)) {
+        (Ok(made), Ok(stands)) if made == stands => match remove(path) {
+            Err(kept) if !gone(&kept) => Some(format!("and its entry stays: {kept}")),
+            _ => None,
+        },
+        (Ok(_), Ok(_)) => Some("and the entry at its path is another file, which stays".to_owned()),
+        (_, Err(unread)) if gone(&unread) => None,
+        (Err(unread), _) | (_, Err(unread)) => Some(format!("and its entry may stay: {unread}")),
+    }
 }
 
 /// `text` with `members` as the last member of each line's object, where the run names any.

@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
+use std::io;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -161,6 +162,17 @@ impl Desk {
         args.extend(more.iter().map(OsString::from));
         ended(&args)
     }
+
+    /// Holds that the command, given the bytes `samples` it refused with the ending `refused`,
+    /// ends the same way with `--record` and leaves no entry at the record's path, read with
+    /// no link followed: a refused input creates no record.
+    pub(crate) fn unrecorded(&self, samples: &str, refused: &Ended) {
+        let record = self.path("unrecorded.json");
+        let words = ["--record", record.to_str().expect("UTF-8")];
+        assert_eq!(&self.file(samples, &words), refused, "with --record");
+        let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
+        assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    }
 }
 
 /// The lines of a samples file in the hit gate's form for [`WORKLOAD`] and [`SEED`].
@@ -238,9 +250,14 @@ pub(crate) fn driver() -> Vec<String> {
 /// one latency; and 392 saturation hits, four in flight, that end inside a phase of exactly
 /// `saturation_s`.
 pub(crate) fn driver_of(seed: u64) -> Vec<String> {
-    let workload = workload();
+    driver_for(&workload(), seed)
+}
+
+/// The lines of [`driver_of`] for `workload`, a workload file of [`WORKLOAD`]'s rates, spans
+/// and population, and `seed`.
+pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     let mut tape_text = Vec::new();
-    tape::write(&workload, seed, &mut tape_text).expect("the tape is written");
+    tape::write(workload, seed, &mut tape_text).expect("the tape is written");
     let tape_text = String::from_utf8(tape_text).expect("the tape is UTF-8");
     let mut sections: Vec<Vec<(u64, u64, usize)>> = Vec::new();
     for line in tape_text.lines().skip(1) {

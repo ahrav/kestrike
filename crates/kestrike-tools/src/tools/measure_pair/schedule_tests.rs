@@ -4,9 +4,10 @@
 
 use super::super::driven;
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_of, member, rows, text, with, workload,
+    self, Desk, SEED, WORKLOAD, counted, driver, driver_of, errored, member, number, rows, text,
+    with, workload,
 };
-use super::super::rows::lines;
+use super::super::rows::{ROWS, lines};
 use super::super::run::in_flight;
 use super::held;
 use crate::heap;
@@ -26,7 +27,28 @@ const COUNTS: &str = "the closing line holds other counts than the rows give";
 const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its tape would \
                      hold open rows that no steady phase reads";
 const LATE: &str = "is started at or behind the phase's begin_us plus the workload file's \
-                    saturation_s";
+                    saturation_s in microseconds";
+const BACKWARD: &str = "is started ahead of the row before it";
+
+/// `lines` with the rows `at` and `at + 1` holding each other's key, bytes and compared, their
+/// stamps and the rest as they were: two requests of a closed loop in the other order.
+fn exchanged(lines: &[String], at: usize) -> Vec<String> {
+    let places = [4, 5, 7].into_iter();
+    places.fold(lines.to_vec(), |mut turned, place| {
+        turned[at] = with(&turned[at], place, member(&lines[at + 1], place));
+        turned[at + 1] = with(&turned[at + 1], place, member(&lines[at], place));
+        turned
+    })
+}
+
+/// `lines` with the closed-loop row `at` intended, first tried and started `add` microseconds
+/// later, its end as it was.
+fn started_later(lines: &[String], at: usize, add: u64) -> Vec<String> {
+    let later = [0, 1, 8].into_iter();
+    later.fold(lines.to_vec(), |lines, place| {
+        raised(&lines, at, place, add)
+    })
+}
 
 /// The last load row of `lines`, at `last`, again, started behind the end of every other load
 /// row, so the phase holds no more requests in flight with it.
@@ -50,7 +72,7 @@ fn late_hit(lines: &[String]) -> usize {
 /// `lines` with `add` added to the member `place` of the row `at`.
 fn raised(lines: &[String], at: usize, place: usize, add: u64) -> Vec<String> {
     let mut lines = lines.to_vec();
-    let value: u64 = member(&lines[at], place).parse().expect("a number");
+    let value = number(&lines[at], place);
     lines[at] = with(&lines[at], place, value + add);
     lines
 }
@@ -89,8 +111,11 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// miss; a miss
 /// with no fill row behind it, ahead of another GET and as the phase's last row; the order of
 /// the saturation rows in the section's second pass; a row's bytes in each phase, in a steady
-/// miss and in a steady fill; the requests in flight in each closed loop; the saturation phase's span
-/// and a saturation row started at the phase's begin plus `saturation_s`; a hit's
+/// miss and in a steady fill; a row of each closed loop started ahead of the row before it, in a
+/// file that holds no more requests in flight for it; the requests in flight in each closed
+/// loop, also where the request that crowds it counts for no measure; the saturation phase's span
+/// and a saturation row started at the phase's begin plus `saturation_s`, and one intended ahead
+/// of that instant and started behind it in a phase that closes later; a hit's
 /// compared bytes in `steady` and in `saturation`; each count of the closing line, and a hit's
 /// compared bytes whose sum with the others passes a `u64`, under the closing count that a
 /// wrapped sum would give; and the
@@ -105,7 +130,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let hit = late_hit(&base);
     let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
     let (miss, fill) = (miss.expect("a miss"), miss.expect("a miss") + 1);
-    let ended: u64 = member(&base[miss], 2).parse().expect("the miss's end");
+    let ended = number(&base[miss], 2);
     let second = saturation.start + load.len()..saturation.end - 1;
     let turn = second
         .clone()
@@ -136,9 +161,37 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         )
     };
     let digest = workload().sha256().to_owned();
-    let spanned: u64 = member(&base[saturation.start + 5], 1)
-        .parse()
-        .expect("a start");
+    let spanned = number(&base[saturation.start + 5], 1);
+    // The last saturation row intended a microsecond ahead of the phase's begin plus
+    // `saturation_s` and started a microsecond behind it, in a phase that closes 10,000
+    // microseconds later: neither the row's intended send nor the phase's end stands at the
+    // instant the refusal reads.
+    let closes = spanned - 12_500 + 1_000_000;
+    let stamps = [
+        (0, closes - 1),
+        (1, closes + 1),
+        (8, closes + 1),
+        (2, closes + 5_000),
+    ];
+    let late_row = stamps
+        .into_iter()
+        .fold(base[saturation.end - 1].clone(), |row, (place, stamp)| {
+            with(&row, place, stamp)
+        });
+    let late_start = edited(&base, |lines| {
+        lines[saturation.end - 1] = late_row;
+        lines[saturation.end] = counted(&base[saturation.end], "end_us", |end| end + 10_000);
+    });
+    // The fifth request in flight of each closed loop again, as a request that counts for no
+    // measure: the load's as a refused fill, under the closing count of the fills that stay,
+    // and the saturation's, in the table, as a GET that ended in an error.
+    let crowding = load.start + 5;
+    let refused_crowding = closed(
+        edited(&raised(&base, crowding, 2, 10), |lines| {
+            lines[crowding] = lines[crowding].replace("\"acked\"", "\"refused\"");
+        }),
+        &[("fills", -1)],
+    );
     let mut cases = vec![
         (
             headed("\"kind\":\"io2\"", "\"kind\":\"io9\""),
@@ -154,7 +207,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (headed("\"seed\":1", "\"seed\":2"), row(load.start, bytes)),
         (
-            edited(&base, |lines| lines.swap(load.start, load.start + 1)),
+            exchanged(&base, load.start),
             row(load.start, "is not the tape's load row"),
         ),
         (
@@ -215,7 +268,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             row(fill + 1, UNANSWERED),
         ),
         (
-            edited(&base, |lines| lines.swap(turn, turn + 1)),
+            exchanged(&base, turn),
             row(turn, "is not the tape's saturation row"),
         ),
         (raised(&base, load.start, 5, 1), row(load.start, bytes)),
@@ -227,6 +280,22 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             row(saturation.start + 70, bytes),
         ),
         (raised(&base, load.start + 5, 2, 10), flown("load")),
+        (refused_crowding, flown("load")),
+        (
+            errored(
+                &raised(&base, saturation.start + 5, 2, 2_500),
+                saturation.start + 5,
+            ),
+            flown("saturation"),
+        ),
+        (
+            started_later(&base, load.start + 4, 11),
+            row(load.start + 5, BACKWARD),
+        ),
+        (
+            started_later(&base, saturation.start + 4, 2_501),
+            row(saturation.start + 5, BACKWARD),
+        ),
         (
             raised(&base, saturation.start + 5, 2, 2_500),
             flown("saturation"),
@@ -251,6 +320,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             instant(&base, saturation.end - 1, spanned - 12_500 + 1_000_000),
             row(saturation.end - 1, LATE),
         ),
+        (late_start, row(saturation.end - 1, LATE)),
         (
             closed(raised(&base, hit, 7, 1), &[("compared_bytes", 1)]),
             row(hit, uncompared),
@@ -280,10 +350,21 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         cases.push((lines, whole(COUNTS)));
     }
     let desk = Desk::new();
+    // A row started behind the start of the row after it crowds no slot: without the
+    // comparison of the starts each of the two files is taken.
+    for at in [load.start + 4, saturation.start + 4] {
+        let add = if at < load.end { 11 } else { 2_501 };
+        let later = started_later(&base, at, add);
+        let phase = if at < load.end { &load } else { &saturation };
+        let flights = later[phase.clone()].iter();
+        let flights = flights.map(|line| (number(line, 1), number(line, 2)));
+        assert!(in_flight(flights) <= 4, "the later start crowds no slot");
+    }
     for (lines, reason) in cases {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(&reason), "{reason}: {:?}", ended.err);
+        desk.unrecorded(&text(&lines), &ended);
     }
 }
 
@@ -319,7 +400,8 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
 /// fixture with one steady GET over, a saturation phase a microsecond short, a saturation row
 /// started at the phase's begin plus `saturation_s`, one more hit in
 /// its closing line, a steady fill left out, the last steady row read as a miss with no fill
-/// behind it, a fill of another key, or a fifth request in
+/// behind it, a fill of another key, a load row started ahead of the row before it, or a fifth
+/// request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
 /// flight in the saturation phase for less than 32 KiB, the two edges a row of the two sweeps.
 /// The command exits 1 with no line for each file.
@@ -357,8 +439,7 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         &[("hits", 1), ("compared_bytes", compared)],
     );
     let ended = saturation.end;
-    let closes: u64 = member(&base[saturation.start], 1).parse().expect("a start");
-    let closes = closes + 1_000_000;
+    let closes = number(&base[saturation.start], 1) + 1_000_000;
     let brief = edited(&base, |lines| {
         lines[ended] = counted(&base[ended], "end_us", |end| end - 1)
     });
@@ -405,6 +486,12 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
             WORKLOAD,
             raised(&base, fill, 4, 1),
             row(fill, UNANSWERED),
+            1 << 12,
+        ),
+        (
+            WORKLOAD,
+            started_later(&base, load.start + 4, 11),
+            row(load.start + 5, BACKWARD),
             1 << 12,
         ),
         (
@@ -464,12 +551,16 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     assert_eq!(desk.lines(&lines, &[]).code, 0);
 }
 
-/// The files the schedule takes beside the fixture, each with exit 0 and its lines: the file
+/// The files the schedule takes beside the fixture, each with exit 0 and the lines of its rows:
+/// the seven, or six beside the one note of the row its point leaves out, the fills' latency
+/// row for a steady GET with no acknowledged fill and `hit-throughput` for a saturation miss,
+/// one request of its record size's. The files: the file
 /// made for the workload's second seed, held through every phase; a steady GET that was
 /// refused where the fixture's missed, with no fill behind it; a miss whose fill ended in an
 /// error; a saturation GET that missed, which gets no fill; and a load row intended ahead of
 /// its start, whose time from its intended send would hold a fifth request in flight and
-/// whose time from its start holds four; a saturation GET started a microsecond ahead of
+/// whose time from its start holds four; a saturation row intended ahead of its start the same
+/// way; a saturation GET started a microsecond ahead of
 /// the phase's begin plus `saturation_s` and ended behind it, in a phase that closes later;
 /// and, in each closed loop, a request of no length on
 /// the row ahead of a request that starts at its stamp while three others span it, which holds
@@ -495,9 +586,13 @@ fn the_schedule_takes_each_file_the_form_allows() {
     let early = load.start + 7;
     assert_eq!(member(&base[early], 1), "70", "the row starts at 70");
     let early = edited(&base, |lines| lines[early] = with(&base[early], 0, 40));
+    // A saturation row intended 5,000 microseconds ahead of its start: from its intended send
+    // it would stand beside four others, and from its start beside three.
+    let waited = saturation.start + 7;
+    let sent = number(&base[waited], 1) - 5_000;
+    let waited = edited(&base, |lines| lines[waited] = with(&base[waited], 0, sent));
     let (last, closing) = (saturation.end - 1, saturation.end);
-    let closes: u64 = member(&base[saturation.start], 1).parse().expect("a start");
-    let closes = closes + 1_000_000;
+    let closes = number(&base[saturation.start], 1) + 1_000_000;
     let stamps = [
         (0, closes - 1),
         (1, closes - 1),
@@ -516,40 +611,68 @@ fn the_schedule_takes_each_file_the_form_allows() {
     // In the phase that starts at `first`, the fifth row ends later, so three requests span
     // the start of the ninth, and the eighth starts and ends at that stamp.
     let ahead = |first: usize, longer: u64| {
-        let stamp = |at: usize, place: usize| -> u64 {
-            let stamp = member(&base[at], place).parse();
-            stamp.expect("a stamp")
-        };
+        let stamp = |at: usize, place: usize| number(&base[at], place);
         let held = with(&base[first + 4], 2, stamp(first + 4, 2) + longer);
         let lines = edited(&base, |lines| lines[first + 4] = held);
         instant(&lines, first + 7, stamp(first + 8, 1))
     };
     let desk = Desk::new();
-    for (lines, what) in [
-        (driver_of(2), "the second seed's file"),
-        (closed(refused, &unfilled), "a refused GET with no fill"),
-        (closed(failed, &unfilled), "a fill that ended in an error"),
+    let (fills, hit_rate) = (ROWS[4], ROWS[5]);
+    for (lines, left, what) in [
+        (driver_of(2), None, "the second seed's file"),
+        (
+            closed(refused, &unfilled),
+            Some(fills),
+            "a refused GET with no fill",
+        ),
+        (
+            closed(failed, &unfilled),
+            Some(fills),
+            "a fill that ended in an error",
+        ),
         (
             closed(missed, &[("hits", -1), ("compared_bytes", -compared)]),
+            Some(hit_rate),
             "a saturation miss with no fill",
         ),
-        (early, "a load row intended ahead of its start"),
+        (early, None, "a load row intended ahead of its start"),
+        (waited, None, "a saturation row intended ahead of its start"),
         (
             lasting,
+            None,
             "a saturation GET started ahead of the deadline and ended behind it",
         ),
         (
             ahead(load.start, 10),
+            None,
             "a load row of no length on the row ahead of a start at its stamp",
         ),
         (
             ahead(saturation.start, 2_500),
+            None,
             "a saturation row of no length on the row ahead of a start at its stamp",
         ),
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
-        assert!(ended.out.starts_with("MEASURE "), "{what}: {}", ended.out);
+        let printed = |row: &&str| ended.out.contains(&format!("\"io2.{row}\""));
+        let printed: Vec<&str> = ROWS.iter().copied().filter(printed).collect();
+        let expected: Vec<&str> = ROWS
+            .iter()
+            .copied()
+            .filter(|row| Some(*row) != left)
+            .collect();
+        assert_eq!(printed, expected, "{what}: {:?}", ended.err);
+        let noted = ended
+            .err
+            .iter()
+            .filter(|note| left.is_some_and(|row| note.contains(row)));
+        assert_eq!(
+            noted.count(),
+            usize::from(left.is_some()),
+            "{what}: {:?}",
+            ended.err
+        );
     }
 }
 
@@ -567,10 +690,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let hit = late_hit(&base);
     let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
     let fill = miss.expect("a miss") + 1;
-    let number = |at: usize, place: usize| -> u64 {
-        let number = member(&base[at], place).parse();
-        number.expect("the member is a number")
-    };
+    let number = |at: usize, place: usize| fixtures::number(&base[at], place);
     let planted = |from: usize| {
         let mut lines = base.clone();
         let last = lines.len() - 1;

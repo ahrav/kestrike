@@ -4,15 +4,31 @@
 use std::fs;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
+    self, Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
 };
-use crate::hit_gate::{self, HEADER_KEYS};
+use super::told;
+use crate::hit_gate::{self, HEADER_KEYS, Refusal};
 use crate::measure::workload::Workload;
+use crate::text::Text;
+
+/// A refusal of the judge's parse is told by its sentence, and one of a reservation its JSON
+/// reader was refused, which holds no sentence, by what no memory holds.
+#[test]
+fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
+    let unfit = told(&Refusal::unfit(), "its JSON value");
+    assert_eq!(unfit, "no memory holds its JSON value");
+    let refused = Refusal::refused(Text::from("a sample is not JSON: a reason"));
+    assert_eq!(
+        told(&refused, "its JSON value"),
+        "a sample is not JSON: a reason"
+    );
+}
 
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
 /// source, length, text or order of times, one line's first attempt and admission behind those
-/// of the line after it, the last line's line feed, and one line's admission
+/// of the line after it, one line's first attempt alone behind that of the line after it and
+/// one line's admission alone, the last line's line feed, and one line's admission
 /// where both of the header's slots hold a GET; and each point of a line's form has one: a
 /// line of eight members and of six, a stratum of no name, a record past the workload's
 /// classes, and a time that is no whole number or below 0. The command prints
@@ -39,10 +55,7 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         lines[0] = lines[0].replace(from, to);
         lines
     };
-    let number = |at: usize, place: usize| {
-        let number = member(&base[at], place).parse::<u64>();
-        number.expect("the member is a number")
-    };
+    let number = |at: usize, place: usize| fixtures::number(&base[at], place);
     let lined = |at: usize, place: usize, value: u64| {
         let mut lines = base.clone();
         lines[at] = with(&lines[at], place, value);
@@ -83,8 +96,47 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     };
     let late = (2..base.len() - 1).find(|at| flying(&pushed(*at)[1..], 2, 3) <= 2);
     let late = late.expect("a sample whose delay crowds no slot");
-    let behind = format!("sample {late}: is first tried or admitted ahead of the sample before it");
+    let ahead = |sample: usize| {
+        format!("sample {sample}: is first tried or admitted ahead of the sample before it")
+    };
+    let behind = ahead(late);
+    // The two comparisons, each alone. A GET that waited for its slot past the first attempt
+    // of the GET behind it, first tried only as it was admitted: the first attempt of the
+    // sample behind it alone lies below its own, and every admission stands as it was. And of
+    // two GETs in flight together, the earlier admitted a microsecond behind the later: the
+    // later sample's admission alone lies below the earlier one's, the first attempts stand as
+    // they were, and the shorter flight crowds no slot.
+    let ordered = |lines: &[String], place: usize| {
+        let stamps: Vec<u64> = lines[1..]
+            .iter()
+            .map(|line| fixtures::number(line, place))
+            .collect();
+        stamps.is_sorted()
+    };
+    let tried = (2..base.len()).find(|at| number(at - 1, 2) > number(*at, 1));
+    let tried = tried.expect("a GET waits past the first attempt of the one behind it");
+    let tried_late = lined(tried - 1, 1, number(tried - 1, 2));
+    assert!(!ordered(&tried_late, 1) && ordered(&tried_late, 2));
+    let met = (2..base.len()).find(|at| number(at - 1, 3) > number(*at, 2));
+    let met = met.expect("two GETs in flight together");
+    let admitted_late = lined(met - 1, 2, number(met, 2) + 1);
+    assert!(ordered(&admitted_late, 1) && !ordered(&admitted_late, 2));
+    assert!(flying(&admitted_late[1..], 2, 3) <= 2, "no slot is crowded");
+    let (tried_behind, admitted_behind) = (ahead(tried - 1), ahead(met - 1));
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
+    // Three files that agree with their own headers and differ from the workload file in one
+    // member each: a file made at 401 requests a second, the fixture's first 3,199 lines
+    // under a header of as many requests, and a file drawn under a seed the workload file
+    // does not list.
+    let paced = WORKLOAD.replace(
+        "\"requests_per_second\": 400",
+        "\"requests_per_second\": 401",
+    );
+    let paced = Workload::read(paced.as_bytes()).expect("the faster workload reads");
+    let mut short = base[..base.len() - 1].to_vec();
+    short[0] = short[0].replace("\"requests\":3200", "\"requests\":3199");
+    let unlisted = gate_of(&workload(), 3);
+    assert!(unlisted[0].contains("\"seed\":3"), "{}", unlisted[0]);
     let cases = [
         (
             headed("\"slots\":2", "\"slots\":2,\"spare\":0"),
@@ -127,19 +179,21 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             "the header's weights are not the workload file's",
         ),
         (
-            headed("\"rate\":400", "\"rate\":401"),
+            gate_of(&paced, SEED),
             "the header's rate is not the workload file's requests_per_second",
         ),
         (
-            headed("\"requests\":3200", "\"requests\":3199"),
+            short,
             "the header's requests are not its rate times the workload file's steady_s",
         ),
         (
-            headed("\"seed\":1", "\"seed\":3"),
+            unlisted,
             "the header's seed is none of the workload file's seeds",
         ),
         (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
         (pushed(late), behind.as_str()),
+        (tried_late, tried_behind.as_str()),
+        (admitted_late, admitted_behind.as_str()),
         (
             base[..base.len() - 1].to_vec(),
             "the file holds 3199 samples where its header plans 3200",
@@ -204,26 +258,23 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         (texted(4, &with(&base[4], 3, "-1")), unordered),
     ];
     let desk = Desk::new();
-    let record = desk.path("record.json");
-    let recorded = ["--record", record.to_str().expect("UTF-8")];
     for (lines, reason) in cases {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(reason), "{reason}: {:?}", ended.err);
-        assert_eq!(desk.lines(&lines, &recorded), ended, "{reason}");
-        assert!(
-            !record.exists(),
-            "{reason}: a refused file creates no record"
-        );
+        desk.unrecorded(&text(&lines), &ended);
     }
-    let ended = desk.lines(&texted(6, "["), &[]);
+    let raw = text(&texted(6, "["));
+    let ended = desk.file(&raw, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "no JSON");
     assert!(ended.err[0].contains(": sample 5: "), "{:?}", ended.err);
+    desk.unrecorded(&raw, &ended);
     let cut = text(&base);
     let ended = desk.file(&cut[..cut.len() - 1], &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "no line feed");
     let reason = "sample 3199: ends with no line feed";
     assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+    desk.unrecorded(&cut[..cut.len() - 1], &ended);
 
     let digest = format!("\"previous\":\"{}\"", "0f".repeat(32));
     for (lines, what) in [
@@ -263,7 +314,7 @@ fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
     desk.put("workload.json", &slow);
     let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
     let lines = gate_of(&slow, SEED);
-    let sent = |at: usize| member(&lines[at], 0).parse::<u64>().expect("a number");
+    let sent = |at: usize| fixtures::number(&lines[at], 0);
     let offsets = [1, 2, 3, 4].map(|at| sent(at) - sent(1));
     assert_eq!(offsets, [0, 333_333, 666_666, 1_000_000]);
     let ended = desk.lines(&lines, &[]);
@@ -353,8 +404,6 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
 #[test]
 fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
     let desk = Desk::new();
-    let record = desk.path("record.json");
-    let recorded = ["--record", record.to_str().expect("UTF-8")];
     let header = |rate: u64, steady_s: u64| {
         let planned = format!("\"requests\":{}", rate * steady_s);
         let header = gate()[0].replace("\"rate\":400", &format!("\"rate\":{rate}"));
@@ -381,10 +430,6 @@ fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
         let ended = desk.lines(&header(rate, steady_s), &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
-        assert_eq!(desk.lines(&header(rate, steady_s), &recorded), ended);
-        assert!(
-            !record.exists(),
-            "{reason}: a refused file creates no record"
-        );
+        desk.unrecorded(&text(&header(rate, steady_s)), &ended);
     }
 }

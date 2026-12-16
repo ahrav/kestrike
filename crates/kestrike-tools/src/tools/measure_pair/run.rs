@@ -52,7 +52,8 @@ pub(super) struct Request {
 }
 
 impl Request {
-    /// Whether the request counts for a measure: a hit or an acknowledged fill.
+    /// Whether the request ended as a hit or as an acknowledged fill. A latency line stands on
+    /// those among them that its row expects by the tape's role.
     pub(super) fn counts(&self) -> bool {
         matches!(self.outcome, Outcome::Hit | Outcome::Acked)
     }
