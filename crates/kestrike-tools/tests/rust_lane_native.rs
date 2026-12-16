@@ -710,11 +710,49 @@ const FAILING_MKTEMP: &str = concat!(
     "PATH=${PATH#*:} exec mktemp \"$@\"\n",
 );
 
-const CUT_CAT: &str = concat!(
-    "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
-    "[ $# -ne 0 ] || { head -c 20; exit 1; }\n",
-    "exec cat \"$@\"\n",
-);
+fn cut_publish(lane: &Lane) {
+    let launcher = lane.path("scripts/tool.sh");
+    fs::remove_file(&launcher).unwrap_or_else(|error| panic!("{}: {error}", launcher.display()));
+    let script = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "if [ \"${{1-}} ${{2-}}\" = 'native-install publish' ]; then\n",
+            "  ulimit -f 1 || exit 97\n",
+            "  exec {binary} . \"$@\"\n",
+            "fi\n",
+            "exec bash {launcher} \"$@\"\n",
+        ),
+        binary = shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+        launcher = shell_word(&top().join("scripts/tool.sh")),
+    );
+    executable(&launcher, &script);
+}
+
+struct Reopened<'a>(&'a [&'a Path]);
+
+impl Drop for Reopened<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for directory in self.0 {
+            let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+fn closed(directory: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o555))
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+}
+
+fn takes_a_new_file(directory: &Path) -> bool {
+    let probe = directory.join("probe");
+    let made = fs::File::create_new(&probe).is_ok();
+    if made {
+        fs::remove_file(&probe).unwrap_or_else(|error| panic!("{}: {error}", probe.display()));
+    }
+    made
+}
 
 fn stand_in(lane: &Lane, name: &str, program: &str, script: &str, behind: &[PathBuf]) -> OsString {
     let directory = lane.path(name);
@@ -1143,31 +1181,59 @@ fn the_controlled_build_refuses_where_an_allocation_behind_its_install_fails() {
     let count = lane.path("mktemp-calls");
     let failing = stand_in(&lane, "failing", "mktemp", FAILING_MKTEMP, &[lane.bin()]);
     let build_txt = rig.install.join("share/spdk-sys/build.txt");
-    let receipt = format!(
-        "install.sh: making a file in {}",
-        rig.install.join("share/spdk-sys").display()
+    let step = rig.build(
+        &lane,
+        &[
+            ("PATH", failing.as_os_str()),
+            ("STUB_COUNT", count.as_os_str()),
+            ("STUB_FAILS", OsStr::new("1")),
+        ],
     );
-    for (fails, reason, built) in [
-        (1, receipt.as_str(), false),
-        (2, "install.sh: making a scratch directory", true),
-        (3, "install.sh: making a file in src/generated", true),
-    ] {
-        let step = rig.build(
-            &lane,
-            &[
-                ("PATH", failing.as_os_str()),
-                ("STUB_COUNT", count.as_os_str()),
-                ("STUB_FAILS", OsStr::new(&fails.to_string())),
-            ],
+    refused(&step, "install.sh: making a scratch directory");
+    assert_eq!(read(&count), "call\n");
+    assert!(!absent(&build_txt), "the receipt stands ahead of `record`");
+    let kept = bytes(&rig.record) == record;
+    assert!(kept, "the refused build changed the record");
+    removed(&rig.install);
+    let staged = rig.staged.join("share/spdk-sys");
+    let placed = rig.install.join("share/spdk-sys");
+    let generated = rig.krate.join("src/generated");
+    made(&staged);
+    written(&staged.join("build-inputs.txt"), "");
+    let directories = [staged.as_path(), placed.as_path(), generated.as_path()];
+    let _reopened = Reopened(&directories);
+    closed(&staged);
+    if takes_a_new_file(&staged) {
+        eprintln!(
+            "the_controlled_build_refuses_where_an_allocation_behind_its_install_fails: this \
+             process makes a file in a mode 0555 directory, as root does, so the mode binds \
+             nothing and the two rows of a directory that takes no new file are skipped"
         );
-        refused(&step, reason);
-        assert_eq!(read(&count), "call\n".repeat(fails), "call {fails}");
-        assert_eq!(!absent(&build_txt), built, "call {fails}");
-        let kept = bytes(&rig.record) == record;
-        assert!(kept, "call {fails}: the refused build changed the record");
-        removed(&rig.install);
-        fs::remove_file(&count).unwrap_or_else(|error| panic!("{}: {error}", count.display()));
+        return;
     }
+    let step = rig.build(&lane, &[]);
+    let receipt = format!(
+        "native-install: a file in {} cannot be made: Permission denied",
+        rig.resolved.join("share/spdk-sys").display()
+    );
+    refused(&step, &receipt);
+    assert_eq!(
+        entries(&placed),
+        [OsString::from("build-inputs.txt")],
+        "{}",
+        step.stderr
+    );
+    let kept = bytes(&rig.record) == record;
+    assert!(kept, "the refused build changed the record");
+    drop(Reopened(&directories));
+    removed(&rig.install);
+    closed(&generated);
+    let step = rig.build(&lane, &[]);
+    let reason = "native-install: a file in src/generated cannot be made: Permission denied";
+    refused(&step, reason);
+    assert!(!absent(&build_txt), "the receipt stands ahead of `record`");
+    let kept = bytes(&rig.record) == record;
+    assert!(kept, "the refused build changed the record");
 }
 
 #[test]
@@ -1178,12 +1244,23 @@ fn the_controlled_build_leaves_no_receipt_behind_a_copy_that_fails_midway() {
         return;
     }
     let record = bytes(&rig.record);
-    let cut = stand_in(&lane, "cut-cat", "cat", CUT_CAT, &[lane.bin()]);
-    let step = rig.build(&lane, &[("PATH", cut.as_os_str())]);
+    let lib = rig.staged.join("lib");
+    for row in 0..12 {
+        copied(
+            &lib.join(ARCHIVES[0]),
+            &lib.join(format!("libspdk_row_{row:02}.a")),
+        );
+    }
+    cut_publish(&lane);
+    let step = rig.build(&lane, &[]);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let reason = format!(
+        "native-install: {} cannot be written: File too large",
+        rig.resolved.join("share/spdk-sys/build.txt").display()
+    );
+    let last = step.stderr.lines().last().unwrap_or_default();
+    assert!(last.starts_with(&reason), "{}", step.stderr);
     let share = rig.install.join("share/spdk-sys");
-    let reason = format!("install.sh: writing {}", share.join("build.txt").display());
-    assert!(step.stderr.contains(&reason), "{}", step.stderr);
     assert_eq!(
         entries(&share),
         [OsString::from("build-inputs.txt")],
@@ -1231,23 +1308,20 @@ impl Recorder {
         format!("Archive: {}  libgone.a\n", "9".repeat(64))
     }
 
-    fn run(&self, path: Option<&OsStr>) -> Run {
+    fn run(&self) -> Run {
         let mut command = self.lane.command("bash");
         command
             .arg(&self.script)
             .arg("record")
             .arg(&self.install)
             .env("SPDK_PKG_CONFIG_PATH", self.install.join("lib/pkgconfig"));
-        if let Some(path) = path {
-            command.env("PATH", path);
-        }
         self.lane.run(command)
     }
 
     #[track_caller]
     fn refused_keeping(&self, reason: &str) {
         let before = bytes(&self.record);
-        refused(&self.run(None), reason);
+        refused(&self.run(), reason);
         let after = bytes(&self.record);
         assert!(after == before, "{reason}: the refusal changed the record");
     }
@@ -1341,13 +1415,13 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
         "the refused record lost its lineage: {kept}"
     );
     written(record, format!("{head}{OLD}{gone}"));
-    let step = recorder.run(None);
+    let step = recorder.run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let rewritten = read(record);
     let lineage = format!("{source}\n{}", inputs_of(&measure));
     assert_eq!(rewritten, format!("{head}{lineage}"));
     assert_eq!(recorder.generated(), [OsString::from("installs")]);
-    let step = recorder.run(None);
+    let step = recorder.run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let again = read(record);
     assert_eq!(again, rewritten, "a second record changes the bytes");
@@ -1421,7 +1495,7 @@ fn record_keeps_each_line_of_a_record_that_holds_a_nul_byte() {
         &recorder.record,
         format!("{}{notes}{OLD}{}", recorder.head, Recorder::gone()),
     );
-    let step = recorder.run(None);
+    let step = recorder.run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let expected = format!("{}{notes}{}\n{patches}\n", recorder.head, recorder.source());
     assert!(
@@ -1434,16 +1508,20 @@ fn record_keeps_each_line_of_a_record_that_holds_a_nul_byte() {
 fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
     let recorder = Recorder::new();
     recorder.receipt();
-    let behind = [recorder.lane.bin()];
-    let cut = stand_in(&recorder.lane, "cut-cat", "cat", CUT_CAT, &behind);
-    let before = bytes(&recorder.record);
-    let step = recorder.run(Some(&cut));
+    let notes = "Note: n\n".repeat(200);
+    let standing = format!("{}{notes}{OLD}{}", recorder.head, Recorder::gone());
+    written(&recorder.record, &standing);
+    cut_publish(&recorder.lane);
+    let step = recorder.run();
     assert_eq!(step.code, Some(1), "{}", step.stderr);
-    let reason = "install.sh: writing src/generated/installs/";
-    assert!(step.stderr.contains(reason), "{}", step.stderr);
+    let reason = Regex::new(
+        r"(?m)^native-install: src/generated/installs/\S+ cannot be written: File too large ",
+    )
+    .expect("the pattern compiles");
+    assert!(reason.is_match(&step.stderr), "{}", step.stderr);
     let after = bytes(&recorder.record);
     assert!(
-        after == before,
+        after == standing.as_bytes(),
         "a copy that fails midway changed the record: {}",
         step.stderr
     );
@@ -1462,7 +1540,7 @@ fn record_gives_the_record_it_writes_the_mode_of_the_record_it_replaces() {
     let record = &recorder.record;
     let replaced = fs::Permissions::from_mode(0o640);
     fs::set_permissions(record, replaced).expect("the record takes a mode");
-    let step = recorder.run(None);
+    let step = recorder.run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(step.stdout.contains("wrote the lineage"), "{}", step.stdout);
     let written = fs::metadata(record).expect("the record stands");
@@ -1474,7 +1552,7 @@ fn a_second_record_of_the_same_lineage_leaves_the_record_unwritten() {
     let recorder = Recorder::new();
     recorder.receipt();
     let record = &recorder.record;
-    let step = recorder.run(None);
+    let step = recorder.run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let written = bytes(record);
     let day = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
@@ -1482,7 +1560,7 @@ fn a_second_record_of_the_same_lineage_leaves_the_record_unwritten() {
     let opened = opened.unwrap_or_else(|error| panic!("{}: {error}", record.display()));
     opened.set_modified(day).expect("the record takes a time");
     drop(opened);
-    let step = recorder.run(None);
+    let step = recorder.run();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(
         bytes(record) == written,

@@ -6,7 +6,9 @@ use std::path::Path;
 
 use super::NAME;
 use super::apply::applied;
+use super::destinations::destinations;
 use super::prefix::judged;
+use super::publish::published;
 use super::register::arm_part;
 use super::sums::{archives, patches};
 use crate::tools::json_field::document::{Stop, finish};
@@ -15,8 +17,10 @@ pub const USAGE: &str = "\
 usage: native-install apply ROOT COPY TREE
        native-install archives LIBDIR
        native-install arm-part FILE
+       native-install destinations
        native-install patches ROOT
-       native-install prefix PREFIX";
+       native-install prefix PREFIX
+       native-install publish FILE DIRECTORY";
 
 /// # Errors
 ///
@@ -31,8 +35,10 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         ("apply", [root, copy, tree]) => applied(root, copy, tree),
         ("archives", [libdir]) => archives(libdir),
         ("arm-part", [file]) => arm_part(file),
+        ("destinations", []) => destinations(),
         ("patches", [root]) => patches(root),
         ("prefix", [prefix]) => judged(prefix),
+        ("publish", [file, directory]) => published(file, directory),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }

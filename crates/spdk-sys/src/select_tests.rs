@@ -1157,7 +1157,7 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
         let stderr = std::string::String::from_utf8_lossy(&refused.stderr);
         assert!(!refused.status.success(), "{name}: {stderr}");
         let reason = std::format!(
-            "install.sh: the environment sets {name}, which can move the installation away from PREFIX"
+            "native-install: the environment sets {name}, which can move the installation away from PREFIX"
         );
         assert!(stderr.contains(&reason), "{name}: {stderr}");
         assert_eq!(

@@ -2792,15 +2792,21 @@ binary Cargo built for the test executable.
 bash scripts/tool.sh native-install apply ROOT COPY TREE
 bash scripts/tool.sh native-install archives LIBDIR
 bash scripts/tool.sh native-install arm-part FILE
+bash scripts/tool.sh native-install destinations
 bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
+bash scripts/tool.sh native-install publish FILE DIRECTORY
 ```
 
-`crates/spdk-sys/native/install.sh` starts the five words and stops at a nonzero exit with that exit
-code. `build` starts `prefix` and `arm-part` ahead of its clone and `apply` behind it. `measure`,
+`crates/spdk-sys/native/install.sh` starts the seven words and stops at a nonzero exit with that exit
+code. `build` starts `destinations`, `prefix` and `arm-part` ahead of its clone, `apply` behind it and
+`publish` for its receipt `build.txt`. `record`, which `build` runs last, starts `publish` for an
+install record it changes. `measure`,
 which `build`, `record` and the lanes run, starts `patches` and `archives`. The script keeps the
-build's recipe and its pins, and the tool holds the two reads of the build host and the listing and
-hashing of the patch set and of an install's archives. `build`, `record` and `measure` therefore need
+build's recipe and its pins, and the tool holds the two reads of the build host, the check of the
+build's environment, the listing and
+hashing of the patch set and of an install's archives, and the replacement of the receipt and of a
+record. `build`, `record` and `measure` therefore need
 `rustup` and the pinned stable toolchain, as every caller of the launcher does. A `build` run as another user, root for a PREFIX
 under `/opt` say, stops at the launcher with exit 127 where that user has no `rustup` or no pinned
 toolchain. Where that user has both, the launcher builds the binary as that user and leaves that
@@ -2853,9 +2859,13 @@ from PREFIX as spelled, `build-inputs.txt` ends with the line `prefix PREFIX res
 `build.txt` nor the install record holds such a line, and a PREFIX that is its own resolved path, as
 `/usr/local`, adds no line to any file.
 
-Ahead of the word `prefix`, `build` refuses an environment that sets `CONFIG_PREFIX`, `CONFIG_LIBDIR`,
-`bindir`, `libdir` or `includedir`, or that gives `DESTDIR`, `prefix`, `MAKEFLAGS`, `GNUMAKEFLAGS`,
-`MAKEFILES`, `PIP_ROOT` or `PIP_CONFIG_FILE` a value. At the pinned SPDK commit `mk/spdk.common.mk`
+`destinations` prints nothing at exit 0 and exits 1 with the line
+`native-install: the environment sets NAME, which can move the installation away from PREFIX; unset it`
+for the first variable it finds: one of `DESTDIR`, `MAKEFLAGS`, `GNUMAKEFLAGS`, `MAKEFILES`,
+`PIP_ROOT`, `PIP_CONFIG_FILE` and `prefix`, in that order, that holds a value, or else one of
+`CONFIG_PREFIX`, `CONFIG_LIBDIR`, `bindir`, `libdir` and `includedir`, in that order, that the
+environment sets, to the empty value too. `build` starts the word first, ahead of the word `prefix`.
+At the pinned SPDK commit `mk/spdk.common.mk`
 installs under `$(DESTDIR)`, which it assigns with `?=`, takes `prefix` in place of the configured
 prefix and assigns `bindir`, `libdir` and `includedir` with `?=`, as `configure` writes
 `CONFIG_PREFIX` and `CONFIG_LIBDIR` into `mk/config.mk`. Make takes variables and options from
@@ -2899,6 +2909,22 @@ that is not UTF-8 or holds a carriage return, and for a selected entry that it c
 that is no regular file by its opened descriptor. `apply` also exits 1 for a COPY it cannot make and
 for a `git apply` that fails, with the command and Git's standard error on its line.
 
+`publish FILE DIRECTORY` replaces FILE with the bytes of its standard input and prints nothing at
+exit 0. It makes a new file in DIRECTORY, named `.written.` and eight letters, at mode 0600 less the
+umask, by a create that takes no name an entry holds, and writes the input into it up to the input's
+end. It
+then gives the new file FILE's mode, or mode 0666 less the umask where FILE names no entry, and
+renames it to FILE, so a reader of FILE meets the bytes that stood there or the whole input. The
+word exits 1 with one line for a new file it cannot make. Behind the create it exits 1 with one line
+for a read of the input or a write that fails, for a mode or a umask it cannot read and for a rename
+that fails, and removes the new file; where the removal fails, the line names the file that stays.
+Behind each refusal FILE stands as it stood. `build` names the receipt's own directory,
+`PREFIX/share/spdk-sys`, as DIRECTORY. `record` names `src/generated`, the directory above
+`installs/`, since the build script reads each entry of `installs/` as a record. The rename needs
+FILE and DIRECTORY on one file system: across a mount the word exits 1 with the kernel's error. The
+word syncs neither the new file nor a directory, and a signal that ends it between the create and
+the rename leaves the new file in DIRECTORY.
+
 The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` and `prefix_tests.rs`
 hold each acceptance and refusal on directories of their own. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
@@ -2909,11 +2935,22 @@ the line `arm-part` prints, the lines of `archives` and the digest of `patches` 
 `sha256sum`, and `apply` to a Git tree of its own. The cases of
 `crates/kestrike-tools/src/tools/native_install/sums_tests.rs` hold the selection, the order, the
 line's form and each refusal; a listing that fails gives `selected` a failed open and a failed read
-as values. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
+as values. The cases of `destinations_tests.rs` hold the two lists and their order over an
+environment given as a value. The cases of `publish_tests.rs` give `replaced` a reader that lists
+DIRECTORY and reads FILE at each read, a reader that fails behind its first bytes, an absent
+DIRECTORY, a mask that cannot be read and a FILE that is an occupied directory.
+`crates/kestrike-tools/tests/native_install.rs` starts the built `destinations` under each of the
+twelve variables, and the built `publish` under three umasks, under `ulimit -f 1` with an input past
+that limit, and with a directory as its standard input. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the cases of
-`crates/kestrike-tools/tests/rust_lane_native.rs` that run its `build` or its `measure`, start the
+`crates/kestrike-tools/tests/rust_lane_native.rs` that run its `build`, its `record` or its `measure`, start the
 tool through the launcher: they fail on a
 host without the pinned toolchain, and the first of them starts the launcher once in the test
 process's own environment, ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
-refusal.
+refusal. The two cases of a copy that fails midway put a stand-in in the launcher's place: it starts
+`publish` of the binary Cargo built for the test executable under `ulimit -f 1` and passes every
+other word to the launcher. The two rows of
+`the_controlled_build_refuses_where_an_allocation_behind_its_install_fails` that set a directory's
+mode to 0555 are skipped with a line where the process makes a file in such a directory, as root
+does.

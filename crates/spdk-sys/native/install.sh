@@ -104,24 +104,6 @@ absolute() {
   done
 }
 
-publish() {
-  local file=$1 beside=$2 written
-  written=$(mktemp "$beside/.written.XXXXXX") || die "making a file in $beside"
-  cat > "$written" && chmod "$(printf '%o' $((0666 & ~$(umask))))" "$written" \
-    && { [ ! -e "$file" ] || chmod --reference="$file" -- "$written"; } && mv -fT -- "$written" "$file" \
-    || { rm -f -- "$written"; die "writing $file"; }
-}
-
-destinations() {
-  local name
-  for name in DESTDIR MAKEFLAGS GNUMAKEFLAGS MAKEFILES PIP_ROOT PIP_CONFIG_FILE prefix; do
-    [ -z "${!name:-}" ] || die "the environment sets $name, which can move the installation away from PREFIX; unset it"
-  done
-  for name in CONFIG_PREFIX CONFIG_LIBDIR bindir libdir includedir; do
-    [ -z "${!name+set}" ] || die "the environment sets $name, which can move the installation away from PREFIX; unset it"
-  done
-}
-
 build_inputs() {
   local inputs=$1 option text
   [ -f "$inputs" ] || { echo unrecorded; return; }
@@ -234,7 +216,7 @@ record() (
   case $status in
     0) echo "install.sh: $install holds the lineage of $prefix" ;;
     1)
-      publish "$install" src/generated < "$scratch/record"
+      bash ../../scripts/tool.sh native-install publish "$install" src/generated < "$scratch/record" || exit
       echo "install.sh: wrote the lineage of $prefix to $install"
       ;;
     *) die "comparing the lineage of $prefix with the copy of $install" ;;
@@ -242,7 +224,7 @@ record() (
 )
 
 build() (
-  destinations
+  bash ../../scripts/tool.sh native-install destinations || exit
   local spelled=$1 prefix part tree spdk dpdk option variable variables=() applied
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
@@ -285,7 +267,8 @@ build() (
     || die "native/patches hashes otherwise than the set this build applied, whose digest is $applied; $prefix holds that build's install and no build.txt, so empty it and build again from a checkout that keeps its patches through the build"
   { echo "Source: SPDK $spdk DPDK $dpdk"
     cat "$tree/lineage"; } > "$tree/build.txt"
-  publish "$prefix/share/spdk-sys/build.txt" "$prefix/share/spdk-sys" < "$tree/build.txt"
+  bash ../../scripts/tool.sh native-install publish "$prefix/share/spdk-sys/build.txt" "$prefix/share/spdk-sys" \
+    < "$tree/build.txt" || exit
   record "$prefix"
 )
 
