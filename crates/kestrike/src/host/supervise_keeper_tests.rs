@@ -2,7 +2,7 @@
 //! a status at, and for which incarnation it hands a status out.
 
 use super::table_tests::{S, end, inc, policy, published, start, tick, wake};
-use super::{Core, Output, Unpublished};
+use super::{Core, Event, Output, State, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Status;
@@ -149,7 +149,9 @@ fn an_end_out_of_place_during_a_hand_over_leaves_the_kept_status_and_the_hand_ov
 }
 
 /// The end of an earlier incarnation, given again while the next child runs, leaves the core and the keeper
-/// as they were, with a status and without one: the child runs on, and its own end hands over its own status.
+/// as they were, with no status, with a third incarnation's and with the running child's own: the keeper
+/// reads the ended child from the end and not from the status given with it. The child runs on, and its own
+/// end hands over its own status.
 #[test]
 fn an_end_of_another_incarnation_while_a_child_runs_leaves_the_child_and_the_kept_status() {
     let mut core = Core::new(policy(), None);
@@ -164,16 +166,95 @@ fn an_end_of_another_incarnation_while_a_child_runs_leaves_the_child_and_the_kep
     assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
     let (running, kept) = (core.clone(), keeper.clone());
     assert_eq!(keeper.end(&mut core, inc(3 * S), 7 * S, None, None), None);
-    assert_eq!(
-        keeper.end(&mut core, inc(3 * S), 7 * S, label, Some(held(9 * S))),
-        None
-    );
-    assert_eq!((&core, &keeper), (&running, &kept));
+    for of in [9 * S, 6 * S] {
+        assert_eq!(
+            keeper.end(&mut core, inc(3 * S), 7 * S, label, Some(held(of))),
+            None,
+            "with the status of {of}"
+        );
+        assert_eq!(
+            (&core, &keeper),
+            (&running, &kept),
+            "with the status of {of}"
+        );
+    }
     assert_eq!(keeper.status(inc(3 * S)), Some(&*held(3 * S)));
+    assert_eq!(keeper.status(inc(6 * S)), None);
     assert_eq!(
         keeper.end(&mut core, inc(6 * S), 8 * S, label, Some(held(6 * S))),
         publish(6 * S)
     );
+    assert_eq!(keeper.status(inc(6 * S)), Some(&*held(6 * S)));
+    assert_eq!(keeper.status(inc(3 * S)), None);
+}
+
+/// The running child's own end that carries a status of another incarnation, here a later one, is that
+/// child's end all the same: the core takes the event the keeper states, opens no hand-over and backs off, and
+/// the keeper gives up the earlier child's status and hands none out for the ended child.
+#[test]
+fn the_running_child_s_end_with_another_incarnation_s_status_backs_off_and_hands_nothing_over() {
+    let mut core = Core::new(policy(), None);
+    let mut keeper = Unpublished::new();
+    assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
+    let label = Some(Ended::Held);
+    assert_eq!(
+        keeper.end(&mut core, inc(3 * S), 5 * S, label, Some(held(3 * S))),
+        publish(3 * S)
+    );
+    assert_eq!(core.step(published(3 * S, true)), wake(6 * S));
+    assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
+    let mut stated = core.clone();
+    assert_eq!(
+        stated.step(end(6 * S, 8 * S, label, Some(9 * S))),
+        wake(10 * S)
+    );
+    assert_eq!(
+        keeper.end(&mut core, inc(6 * S), 8 * S, label, Some(held(9 * S))),
+        wake(10 * S)
+    );
+    assert_eq!(core, stated);
+    assert_eq!(keeper.status(inc(6 * S)), None);
+    assert_eq!(keeper.status(inc(3 * S)), None);
+    assert_eq!(core.step(tick(10 * S)), start(10 * S, label));
+}
+
+/// Behind a forwarded stop request the keeper takes a status at the stopping child's own end alone. The end of
+/// an earlier incarnation, with a third incarnation's status and with the stopping child's own, leaves the
+/// core and the keeper as they were. The stopping child's own end exits with no publish try and leaves the
+/// keeper with that child's status in place of the earlier one.
+#[test]
+fn behind_a_forwarded_stop_request_only_the_stopping_child_s_end_replaces_the_kept_status() {
+    let mut core = Core::new(policy(), None);
+    let mut keeper = Unpublished::new();
+    assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
+    let label = Some(Ended::Held);
+    assert_eq!(
+        keeper.end(&mut core, inc(3 * S), 5 * S, label, Some(held(3 * S))),
+        publish(3 * S)
+    );
+    assert_eq!(core.step(published(3 * S, true)), wake(6 * S));
+    assert_eq!(core.step(tick(6 * S)), start(6 * S, label));
+    assert_eq!(core.step(Event::Stop), Some(Output::Forward));
+    let (stopping, kept) = (core.clone(), keeper.clone());
+    for of in [9 * S, 6 * S] {
+        assert_eq!(
+            keeper.end(&mut core, inc(3 * S), 7 * S, label, Some(held(of))),
+            None,
+            "with the status of {of}"
+        );
+        assert_eq!(
+            (&core, &keeper),
+            (&stopping, &kept),
+            "with the status of {of}"
+        );
+    }
+    assert_eq!(keeper.status(inc(3 * S)), Some(&*held(3 * S)));
+    let stopped = Some(Ended::Stopped);
+    assert_eq!(
+        keeper.end(&mut core, inc(6 * S), 8 * S, stopped, Some(held(6 * S))),
+        Some(Output::Exit)
+    );
+    assert_eq!(*core.state(), State::Stopped);
     assert_eq!(keeper.status(inc(6 * S)), Some(&*held(6 * S)));
     assert_eq!(keeper.status(inc(3 * S)), None);
 }

@@ -140,7 +140,8 @@ mod verification {
                     now_us,
                     ..
                 } => {
-                    stopped |= stopping == Some(incarnation) && output == Some(Output::Exit);
+                    stopped |=
+                        stopping == Some(incarnation) && matches!(output, Some(Output::Exit));
                     match running {
                         Some((child, started_us)) if child == incarnation => {
                             ended_us = now_us.max(started_us);

@@ -64,10 +64,17 @@ pub(super) struct Subject {
 }
 
 impl Subject {
-    /// Steps the core, or does what the plant does in the core's place for the pair the plant names.
+    /// Steps the core, or does what the plant does in the core's place for the pair the plant names. A plant of
+    /// a child's end acts on the end that names the running child alone, so an end of another incarnation meets
+    /// the core as it is; `AnyEnd` is the plant that reads no incarnation.
     pub(super) fn step(&mut self, event: Event) -> Option<Output> {
+        let own = matches!(
+            (self.core.state, event),
+            (State::Running { incarnation: running, .. }, Event::End { incarnation, .. })
+                if running == incarnation
+        );
         match (self.plant, self.core.state, event) {
-            (Some(Plant::NoBackoff), State::Running { .. }, Event::End { now_us, .. }) => {
+            (Some(Plant::NoBackoff), _, Event::End { now_us, .. }) if own => {
                 let _ = self.core.step(event);
                 self.core.state = State::Idle;
                 self.core.step(Event::Tick { now_us })
@@ -106,24 +113,20 @@ impl Subject {
             (Some(Plant::DeafInBackoff), State::Backoff { .. }, Event::Stop) => None,
             (
                 Some(Plant::QuitsOnStoppedEnd),
-                State::Running { .. },
+                _,
                 Event::End {
                     label: Some(Ended::Stopped),
                     ..
                 },
-            ) => {
+            ) if own => {
                 self.core.state = State::Stopped;
                 Some(Output::Exit)
             }
-            (
-                Some(Plant::IdleAfterSignal),
-                State::Running { .. },
-                Event::End { label: None, .. },
-            ) => {
+            (Some(Plant::IdleAfterSignal), _, Event::End { label: None, .. }) if own => {
                 self.core.state = State::Idle;
                 None
             }
-            (Some(Plant::FlatBackoff), State::Running { .. }, Event::End { .. }) => {
+            (Some(Plant::FlatBackoff), _, Event::End { .. }) if own => {
                 self.core.streak = 0;
                 self.core.step(event)
             }
@@ -387,9 +390,15 @@ fn early_rows() -> Vec<Row> {
             (core(running(true), 7, 3, held), None),
         ),
         stay(
-            "a Serving status of another incarnation is dropped",
+            "a Serving status of an earlier incarnation is dropped",
             (CELL, Arm::Note),
             (runs(), serving(6)),
+            None,
+        ),
+        stay(
+            "a Serving status of a later incarnation is dropped",
+            (CELL, Arm::Note),
+            (runs(), serving(8)),
             None,
         ),
     ];
@@ -463,9 +472,15 @@ fn early_rows() -> Vec<Row> {
             ),
         ),
         row(
-            "an unpublished final status of another incarnation is not handed over",
+            "an unpublished final status of an earlier incarnation is not handed over",
             (CELL, Arm::End),
             (runs(), end(7, 100 * S, held, Some(6))),
+            (core(backoff(Some(U)), 7, 1, held), wake(U)),
+        ),
+        row(
+            "an unpublished final status of a later incarnation is not handed over",
+            (CELL, Arm::End),
+            (runs(), end(7, 100 * S, held, Some(8))),
             (core(backoff(Some(U)), 7, 1, held), wake(U)),
         ),
         row(
@@ -528,7 +543,7 @@ fn waiting_rows() -> Vec<Row> {
     let again = Some(Output::Publish {
         incarnation: inc(7),
     });
-    vec![
+    let mut rows = vec![
         stay(
             "a tick past the backoff's end starts nothing while the hand-over is pending",
             (rules::HAND_OVER, Arm::Keep),
@@ -560,16 +575,16 @@ fn waiting_rows() -> Vec<Row> {
             (core(handing(1, Some(U)), 7, 1, held), again),
         ),
         row(
+            "a refused try with one try left sends the status out again and leaves none",
+            (rules::EACH_TRY, Arm::Settle),
+            (core(handing(1, Some(U)), 7, 1, held), published(7, false)),
+            (core(handing(0, Some(U)), 7, 1, held), again),
+        ),
+        row(
             "the last refused try abandons the hand-over into the backoff",
             (rules::TRIES, Arm::Settle),
             (core(handing(0, Some(U)), 7, 1, held), published(7, false)),
             (waits(), wake(U)),
-        ),
-        stay(
-            "an answer that names another incarnation than the pending status's is ignored",
-            (CELL, Arm::Settle),
-            (hands(), published(6, true)),
-            None,
         ),
         row(
             "a hand-over that closes into an endless backoff has no wake",
@@ -664,7 +679,19 @@ fn waiting_rows() -> Vec<Row> {
             (waits(), Event::Stop),
             (core(State::Stopped, 7, 1, held), Some(Output::Exit)),
         ),
-    ]
+    ];
+    // An answer for an earlier and for a later incarnation than the pending status's, each accepted and refused,
+    // while tries are left.
+    let foreign = [(6, true), (6, false), (8, true), (8, false)];
+    rows.extend(foreign.map(|(of, accepted)| {
+        stay(
+            "an answer that names another incarnation than the pending status's is ignored",
+            (CELL, Arm::Settle),
+            (hands(), published(of, accepted)),
+            None,
+        )
+    }));
+    rows
 }
 
 /// The rows behind a stop request.
@@ -672,7 +699,7 @@ fn stopped_rows() -> Vec<Row> {
     let held = Some(Ended::Held);
     let stops = || core(stopping(), 7, 1, held);
     let stopped = || core(State::Stopped, 7, 1, held);
-    vec![
+    let mut rows = vec![
         stay(
             "a tick behind a forwarded stop request starts nothing",
             (rules::STOP, Arm::Keep),
@@ -685,16 +712,16 @@ fn stopped_rows() -> Vec<Row> {
             (stops(), serving(7)),
             None,
         ),
-        row(
-            "the stopped child's end exits and abandons its final status",
-            (rules::STOP, Arm::End),
-            (stops(), end(7, 200 * S, Some(Ended::Stopped), Some(7))),
-            (stopped(), Some(Output::Exit)),
-        ),
         stay(
-            "an end that names another incarnation than the stopped child's is dropped",
+            "an end that names an earlier incarnation than the stopped child's is dropped",
             (CELL, Arm::End),
             (stops(), end(6, 200 * S, Some(Ended::Stopped), Some(6))),
+            None,
+        ),
+        stay(
+            "an end that names a later incarnation than the stopped child's is dropped",
+            (CELL, Arm::End),
+            (stops(), end(8, 200 * S, Some(Ended::Stopped), Some(7))),
             None,
         ),
         stay(
@@ -739,7 +766,16 @@ fn stopped_rows() -> Vec<Row> {
             (stopped(), Event::Stop),
             None,
         ),
-    ]
+    ];
+    rows.extend(LABELS.map(|label| {
+        row(
+            "the stopped child's end under any exit label, and by a signal, exits and abandons its final status",
+            (rules::STOP, Arm::End),
+            (stops(), end(7, 200 * S, label, Some(7))),
+            (stopped(), Some(Output::Exit)),
+        )
+    }));
+    rows
 }
 
 fn rows() -> Vec<Row> {

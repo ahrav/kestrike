@@ -4,13 +4,11 @@
 //! Half the seeds build the core with no last incarnation. Beside the runs stand the scripted cases of rules 1, 2
 //! and 4 and the controls that run the planted cores over the same seeds.
 
-use super::table_tests::{
-    Plant, Run, S, Subject, end, inc, judged, policy, published, start, tick, wake,
-};
+use super::table_tests::{Plant, Run, S, end, inc, judged, policy, published, start, tick, wake};
 use super::{Core, EVENTS, Event, Output, STATES, State, Terms};
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Incarnation;
-use crate::host::supervise_rules::{Judge, LABELS, PHASES};
+use crate::host::supervise_rules::{LABELS, PHASES};
 use crate::storage::seeded::SplitMix64;
 
 /// The seeds of the generated runs.
@@ -93,10 +91,9 @@ impl Model {
                 label,
                 unpublished,
             } => {
-                // An end that names another incarnation than the child's is not that child's.
+                // An end that names another incarnation than the child's is not that child's and leaves it.
                 let (incarnation, started_us, served) =
-                    self.child.filter(|child| child.0 == ended)?;
-                self.child = None;
+                    self.child.take_if(|child| child.0 == ended)?;
                 if self.stop == Stop::Forwarded {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
@@ -167,22 +164,22 @@ impl Model {
         match (self.stop, self.child, self.handing, self.due) {
             (Stop::Done, ..) => State::Stopped,
             (Stop::Forwarded, Some((incarnation, ..)), ..) => State::Stopping { incarnation },
+            // The model forwards a stop request only to a child and exits at that child's end.
+            (Stop::Forwarded, None, ..) => {
+                unreachable!("a stop request stands forwarded only while its child runs")
+            }
             (Stop::Unasked, Some((incarnation, started_us, served)), ..) => State::Running {
                 incarnation,
                 started_us,
                 served,
             },
-            (Stop::Unasked | Stop::Forwarded, None, Some((incarnation, tried)), due) => {
-                State::HandingOver {
-                    incarnation,
-                    tries_left: self.terms.tries - tried,
-                    until_us: due.flatten(),
-                }
-            }
-            (Stop::Unasked | Stop::Forwarded, None, None, Some(until_us)) => {
-                State::Backoff { until_us }
-            }
-            (Stop::Unasked | Stop::Forwarded, None, None, None) => State::Idle,
+            (Stop::Unasked, None, Some((incarnation, tried)), due) => State::HandingOver {
+                incarnation,
+                tries_left: self.terms.tries - tried,
+                until_us: due.flatten(),
+            },
+            (Stop::Unasked, None, None, Some(until_us)) => State::Backoff { until_us },
+            (Stop::Unasked, None, None, None) => State::Idle,
         }
     }
 
@@ -195,7 +192,8 @@ impl Model {
 
     /// Draws the next event of a run and moves its clock. Two readings in eight stand at the due time or one
     /// microsecond short of it, one a microsecond past it, one goes backward and one stands still. An event's
-    /// incarnation names the running or the pending one three times in four and any other otherwise.
+    /// incarnation is the running or the pending one three times in four where there is one, and otherwise any
+    /// incarnation of the first 20 s, which can be that one again.
     fn draw(&self, rng: &mut SplitMix64, now_us: &mut u64) -> Event {
         *now_us = match (rng.below(8), self.due.flatten()) {
             (0, _) => *now_us,
@@ -238,31 +236,31 @@ const MODEL: &str = "the core agrees with its reference model";
 
 /// A core, sound or planted, under the judge and beside the reference model.
 struct Modelled {
-    subject: Subject,
-    judge: Judge,
+    run: Run,
     model: Model,
 }
 
 impl Modelled {
     /// A run from an idle core built behind `last`.
     fn new(plant: Option<Plant>, last: Option<Incarnation>) -> Self {
-        let core = Core::new(policy(), last);
         Self {
-            subject: Subject { core, plant },
-            judge: Judge::new(&policy(), last),
+            run: Run::new(plant, last),
             model: Model::new(last),
         }
     }
 
-    /// Steps the core, judges the step and compares the core's output and state with the model's.
+    fn core(&self) -> &Core {
+        &self.run.subject.core
+    }
+
+    /// Steps the core under the judge and compares the core's output and state with the model's.
     ///
     /// # Errors
     ///
     /// The rule the step breaks, or [`MODEL`] for a step the judge passes and the model answers otherwise.
     fn step(&mut self, event: Event) -> Result<Option<Output>, &'static str> {
-        let output = self.subject.step(event);
-        self.judge.judge(event, output)?;
-        if output != self.model.step(event) || !self.model.agrees(&self.subject.core) {
+        let output = self.run.step(event)?;
+        if output != self.model.step(event) || !self.model.agrees(self.core()) {
             return Err(MODEL);
         }
         Ok(output)
@@ -296,11 +294,11 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
         let mut now_us = rng.below(3 * S);
         for at in 0..1 + rng.below(EVENTS_MAX) {
             let event = run.model.draw(&mut rng, &mut now_us);
-            let before = run.subject.core.state;
+            let before = run.core().state;
             reached.pairs[before.row()][event.column()] = true;
             let output = run.step(event).map_err(|rule| (rule, seed, at))?;
             let closed = matches!(before, State::HandingOver { .. })
-                && matches!(run.subject.core.state, State::Backoff { .. });
+                && matches!(run.core().state, State::Backoff { .. });
             let accepted = matches!(event, Event::Published { accepted: true, .. });
             reached.published += u32::from(closed && accepted);
             reached.abandoned += u32::from(closed && !accepted);
@@ -395,7 +393,7 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
         assert_eq!(run.step(tick(5 * S)), Ok(start(5 * S, fault)));
         assert_eq!(run.step(end(3 * S, 6 * S, fault, None)), Ok(None));
         assert_eq!(run.step(end(3 * S, 6 * S, None, Some(3 * S))), Ok(None));
-        assert_eq!(run.subject.core.state, second);
+        assert_eq!(run.core().state, second);
         assert_eq!(run.step(tick(900 * S)), Ok(None));
         if stops {
             assert_eq!(run.step(Event::Stop), Ok(Some(Output::Forward)));
@@ -421,9 +419,10 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
 /// end, sent again while the second runs, for the second's. The judge passes that step, whose wake breaks no
 /// rule by itself, and the model, which drops the end, refuses it. Behind a forwarded stop request that core
 /// exits at an end that names another incarnation than the stopping child's: the judge, which holds no time
-/// for the exit, passes the step and the model refuses it. Over the generated runs the judge refuses that core
-/// first, at an end that names another incarnation beside the running child's unpublished status, which that
-/// core answers with a publish try.
+/// for the exit, passes the step and the model refuses it. Where the end that names another incarnation
+/// carries the running child's unpublished status, that core answers it with a publish try, which the judge
+/// refuses in a run of two events that the sound core passes. Over the generated runs that core is refused
+/// under one of the two names, whichever of those ends a seed's draws reach first.
 #[test]
 fn control_a_core_that_takes_an_end_sent_again_fails_the_reference_model() {
     let fault = Some(Ended::Fault);
@@ -442,7 +441,18 @@ fn control_a_core_that_takes_an_end_sent_again_fails_the_reference_model() {
         run.step(end(2 * S, 4 * S, fault, None)),
         Err("the core agrees with its reference model")
     );
-    assert_eq!(broken(Plant::AnyEnd), Err("hand-over precedes Starting"));
+    let beside = [tick(3 * S), end(2 * S, 4 * S, fault, Some(3 * S))];
+    assert_eq!(
+        judged(Some(Plant::AnyEnd), None, &beside),
+        Err("hand-over precedes Starting")
+    );
+    assert_eq!(judged(None, None, &beside), Ok(()));
+    let refusals = [
+        Err("hand-over precedes Starting"),
+        Err("the core agrees with its reference model"),
+    ];
+    let generated = broken(Plant::AnyEnd);
+    assert!(refusals.contains(&generated), "{generated:?}");
 }
 
 /// Rule 2: each start carries the clock's reading where that is ahead of the last incarnation and the number
@@ -560,11 +570,34 @@ fn control_a_core_that_never_abandons_a_hand_over_fails_publish_tries_are_bounde
 
 /// Control of the reference model: the planted core `FlatBackoff` keeps the backoff at its first value at a
 /// streak of two. The judge passes it, since its wake lies between the first backoff and the cap, and the
-/// model, which doubles the backoff, refuses the step.
+/// model, which doubles the backoff, refuses the step. In a run of two ends that core passes the first end,
+/// the restart and the first incarnation's end sent again, which it drops as the sound core does, and is
+/// refused at the second end, where it stands in a backoff of 1 s and the sound core answers with one of 2 s.
 #[test]
 fn control_a_core_whose_backoff_never_doubles_fails_the_reference_model() {
     assert_eq!(
         broken(Plant::FlatBackoff),
         Err("the core agrees with its reference model")
     );
+    let fault = Some(Ended::Fault);
+    let script = [
+        (tick(3 * S), start(3 * S, None)),
+        (end(3 * S, 4 * S, fault, None), wake(5 * S)),
+        (tick(5 * S), start(5 * S, fault)),
+        (end(3 * S, 6 * S, fault, None), None),
+    ];
+    let second = end(5 * S, 6 * S, fault, None);
+    let mut flat = Modelled::new(Some(Plant::FlatBackoff), None);
+    let mut sound = Modelled::new(None, None);
+    for (event, output) in script {
+        assert_eq!(flat.step(event), Ok(output), "{event:?}");
+        assert_eq!(sound.step(event), Ok(output), "{event:?}");
+    }
+    assert_eq!(
+        flat.step(second),
+        Err("the core agrees with its reference model")
+    );
+    let until_us = Some(7 * S);
+    assert_eq!(flat.core().state, State::Backoff { until_us });
+    assert_eq!(sound.step(second), Ok(wake(8 * S)));
 }
