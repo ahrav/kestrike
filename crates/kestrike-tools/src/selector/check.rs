@@ -1491,8 +1491,8 @@ fn spelled(tokens: &Tokens, text: &str, group: usize) -> String {
 /// `Line` is a `mod` item of a source file or of an inline module's body. `start` is the byte offset
 /// of its `mod` token, and `name` is the module's name as [`listed_name`] gives it. `attributes`
 /// stores each outer attribute's bracket contents as [`spelled`] joins their tokens. `file` is true
-/// when the item ends in `;` and so declares a module file. `inner_cfg` is true when an inline
-/// module's body satisfies the [`inner_cfg`] predicate. `inner` holds the `mod` items of an inline
+/// when the item ends in `;` and so declares a module file. `inner_gate` is true when an inline
+/// module's body satisfies the [`inner_gate`] predicate. `inner` holds the `mod` items of an inline
 /// module's body. `paths` holds the entries [`path_values`] gives for the item's outer attributes,
 /// in their order, followed by those of the inner attributes of an inline module's body. `moved`
 /// is true when the name of one of those attributes is `path` after [`unraw`]. `call` is the name
@@ -1504,7 +1504,7 @@ struct Line {
     paths: Vec<Option<String>>,
     moved: bool,
     file: bool,
-    inner_cfg: bool,
+    inner_gate: bool,
     call: Option<String>,
     inner: Vec<Line>,
 }
@@ -1616,9 +1616,9 @@ fn lines(tokens: &Tokens, text: &str, scope: Option<usize>) -> Vec<Line> {
                         .is_some_and(|(_, first)| unraw(word(text, first)) == "path")
                 }),
                 file: is(place + 2, ";"),
-                inner_cfg: inside
+                inner_gate: inside
                     .as_ref()
-                    .is_some_and(|inside| inner_cfg(tokens, text, inside)),
+                    .is_some_and(|inside| inner_gate(tokens, text, inside)),
                 call: inside
                     .as_ref()
                     .and_then(|inside| unlisted_call(tokens, text, inside)),
@@ -1770,12 +1770,12 @@ fn inner_groups(text: &str, entries: &[(usize, &Entry)]) -> Vec<usize> {
         .collect()
 }
 
-/// `inner_cfg` is true where `entries`, the tokens of a file's top level or of an inline module's
+/// `inner_gate` is true where `entries`, the tokens of a file's top level or of an inline module's
 /// body, hold an inner attribute that decides the scope from the inside: one whose name starts
 /// with `cfg`, which sets whether or how the scope builds; `macro_use`, which carries the scope's
 /// macros, a `unit_test!` among them, into the scope around it; or one that installs a `path`,
 /// which moves the files of the modules the scope declares.
-fn inner_cfg(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> bool {
+fn inner_gate(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> bool {
     inner_groups(text, entries).into_iter().any(|group| {
         let inside = siblings(tokens, Some(group));
         inside.first().is_some_and(|(_, first)| {
@@ -1843,14 +1843,14 @@ fn inner_attribute_mark(text: &str) -> bool {
 }
 
 /// `gated_file` is true where the top level of the file at `path` holds an inner attribute that
-/// [`inner_cfg`] counts, so the file's own text decides whether or how its module builds.
+/// [`inner_gate`] counts, so the file's own text decides whether or how its module builds.
 fn gated_file(path: &Path) -> Result<bool, Error> {
     let text = rust_source(path)?;
     if !inner_attribute_mark(&text) {
         return Ok(false);
     }
     let tokens = tokens_of(path, &text)?;
-    Ok(inner_cfg(&tokens, &text, &siblings(&tokens, None)))
+    Ok(inner_gate(&tokens, &text, &siblings(&tokens, None)))
 }
 
 enum Place {
@@ -1876,7 +1876,7 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
     }
     let tokens = tokens_of(path, text)?;
     let top = siblings(&tokens, None);
-    let top_cfg = inner_cfg(&tokens, text, &top);
+    let top_cfg = inner_gate(&tokens, text, &top);
     let mut found = Vec::new();
     let mut scopes = vec![(None, Place::Top)];
     while let Some((scope, place_of)) = scopes.pop() {
@@ -1904,7 +1904,8 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
                     _ if raw => Err(RAW),
                     Place::Nested => Err(OTHER_MODULE),
                     _ if top_cfg
-                        || *scope_cfg.get_or_insert_with(|| inner_cfg(&tokens, text, &entries)) =>
+                        || *scope_cfg
+                            .get_or_insert_with(|| inner_gate(&tokens, text, &entries)) =>
                     {
                         Err(OTHER_ATTRIBUTE)
                     }
@@ -2238,9 +2239,9 @@ enum Mount {
 }
 
 struct Items {
-    /// `inner_cfg` records whether the file's top level holds an inner attribute that
-    /// [`inner_cfg`] counts, which then decides every module the file declares.
-    inner_cfg: bool,
+    /// `inner_gate` records whether the file's top level holds an inner attribute that
+    /// [`inner_gate`] counts.
+    inner_gate: bool,
     call: Option<String>,
     lines: Vec<Line>,
 }
@@ -2279,7 +2280,7 @@ fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result
             plain_names(place.key(), &text, &lines)?;
             let top = siblings(&tokens, None);
             place.insert(Items {
-                inner_cfg: inner_cfg(&tokens, &text, &top),
+                inner_gate: inner_gate(&tokens, &text, &top),
                 call: unlisted_call(&tokens, &text, &top),
                 lines,
             })
@@ -2317,6 +2318,8 @@ fn default_files(module: &str) -> [String; 2] {
     [format!("{module}.rs"), format!("{module}/mod.rs")]
 }
 
+/// `lines` contains the `mod` items from a single scope. `base` is the directory that the
+/// scope's `path` values join, and `files` holds the files that count as the module's own.
 fn declaration(lines: &[Line], name: &str, base: &str, files: &[String]) -> Declaration {
     let mut renamed = false;
     for line in lines
@@ -2423,7 +2426,7 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         let keeper = |words: &str| declares_keeper(&shown(), name, words);
         let absent = || holds_no_line(&shown(), name);
         let items = cached(tree.directory, &parent, parents)?;
-        let gated = inline.is_empty() && items.inner_cfg;
+        let gated = inline.is_empty() && items.inner_gate;
         let mut lines = &items.lines[..];
         for at in &inline {
             lines = &lines[*at].inner;
@@ -2464,7 +2467,7 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         if !last && !line.paths.is_empty() {
             return Ok(Mount::Absent(failed.unwrap_or_else(|| keeper(UNREAD_LINE))));
         }
-        let refused = if gated || line.inner_cfg {
+        let refused = if gated || line.inner_gate {
             Some(UNREAD_LINE)
         } else if !last {
             (tree.above)(&line.attributes)
@@ -2931,7 +2934,7 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         .into_iter()
         .partition(|line| line.start < definition.start);
     for line in &above {
-        let mut read = !line.inner_cfg
+        let mut read = !line.inner_gate
             && match &line.attributes[..] {
                 [] => true,
                 [one] => ORDINARY_LINES.contains(&one.as_str()),
