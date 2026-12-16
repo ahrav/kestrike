@@ -1840,8 +1840,10 @@ and closes on one line, and it refuses:
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
   `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a
-  page can read the pair as a link around the closed one. A `](` that closes no link is text,
-  which the rules of this list read as any other;
+  page can read the pair as a link around the closed one. It refuses a link whose parentheses
+  nest more than 32 pairs of parentheses, the deepest at which `cmark-gfm` reads a link, since a
+  page then reads the `](` as text and can close a `[` ahead of it as a link. A `](` that closes
+  no link is text, which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
 - in a table, from the line above a delimiter row to the next blank line, a row with more cells than

@@ -4,8 +4,8 @@
 use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
-    ADDRESS, BEHIND, BOM, CELLS, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO, LEFT, LONG, MATH,
-    OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
+    ADDRESS, BEHIND, BOM, CELLS, DEEP, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO, LEFT, LONG,
+    MATH, OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -288,6 +288,7 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     ] {
         refused(&tree, name, text, ANCHORED, line, form);
     }
+    refused(&tree, "deep.md", &nested(33), ANCHORED, 1, DEEP);
     for (name, text, line) in [
         (
             "inline.md",
@@ -482,6 +483,14 @@ fn a_span_or_a_fence_that_a_page_pairs_otherwise_than_the_reader_refuses_its_doc
 }
 
 const ANCHORED: &str = "the-gate-holds";
+
+fn nested(pairs: usize) -> String {
+    format!(
+        "See [a [b](x{}y{}) c](the-gate-holds).\n",
+        "(".repeat(pairs),
+        ")".repeat(pairs)
+    )
+}
 
 /// Each text holds `ANCHORED` inside a link's destination or a fence's info string alone. An `in`
 /// row reports that the mark stands veiled alone, a `count` row counts 0 places, a cut at the
@@ -714,6 +723,14 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
             "{name}"
         );
     }
+    let level = nested(32);
+    tree.write("level.md", level.as_bytes());
+    assert_eq!(tree.row(&row_on("level.md", "[]", &within(ANCHORED))), NONE);
+    failed_on(
+        "level.md",
+        tree.row(&row_on("level.md", "[]", &within("y"))),
+        &[&format!("key in \"y\": {VEILED}")],
+    );
     let text = "See ](the-gate-holds). See \\[name](the-gate-holds). See [a](the-gate-holds).\n";
     tree.write("three.md", text.as_bytes());
     let counted = |places: usize| format!(r#", "count": {{"{ANCHORED}": {places}}}"#);

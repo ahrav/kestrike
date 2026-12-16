@@ -22,6 +22,9 @@ const ADDRESSES: [&str; 4] = ["://", "www.", "mailto:", "xmpp:"];
 /// The reader uses the same length limit for backtick runs and opening fence runs.
 const LONGEST: usize = 80;
 
+/// The deepest nesting of parentheses at which a page reads a link's destination.
+const DEEPEST: usize = 32;
+
 pub(super) const BOM: &str = "a byte order mark ahead of its first character; a Markdown document that the \
      word tables read opens with the text of its first line, since a page reads \
      that line without the mark";
@@ -42,6 +45,11 @@ pub(super) const MATH: &str = "`$` outside a code span and a fenced block; a Mar
 pub(super) const TICK: &str = "a backtick inside a link's parentheses; a Markdown document that the word tables \
      read writes a link's destination with no backtick, since a page reads the \
      destination ahead of the code span that the backtick opens for the reader";
+
+pub(super) const DEEP: &str = "a link whose parentheses nest more than 32 pairs of parentheses; a Markdown \
+     document that the word tables read nests at most 32 pairs in a link's \
+     parentheses, since a page reads no link at a deeper pair and can close the `[` \
+     ahead of it as a link";
 
 pub(super) const OPENER: &str = "an unescaped `[` inside a link's parentheses; a Markdown document that the word \
      tables read writes a `[` of a link's destination as `\\[`, since a page that shows \
@@ -493,7 +501,28 @@ fn destination(line: &str, at: usize) -> Result<usize, &'static str> {
     if close == line.len() || inside.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
         return Err(TITLE);
     }
+    if depth(inside) > DEEPEST {
+        return Err(DEEP);
+    }
     Ok(close)
+}
+
+fn depth(inside: &str) -> usize {
+    let bytes = inside.as_bytes();
+    let (mut open, mut deepest, mut at) = (0usize, 0usize, 0);
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\\' if bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) => at += 1,
+            b'(' => {
+                open += 1;
+                deepest = deepest.max(open);
+            }
+            b')' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        at += 1;
+    }
+    deepest
 }
 
 fn row_of(line: &str) -> &str {
