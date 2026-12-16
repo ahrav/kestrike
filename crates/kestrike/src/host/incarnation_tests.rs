@@ -272,6 +272,9 @@ enum Handed {
     Volume(Option<QuiesceProgress>, usize),
     Owner,
     Transport,
+    /// What a release that unwound left: whether the transport came with it, and the driver calls the device had
+    /// counted at the stop.
+    Unwound(bool, usize),
 }
 
 /// Clears the hook a case planted for the points inside an incarnation, on return and on unwind.
@@ -474,6 +477,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Held::Volume { kept, .. } => Handed::Volume(kept.1, device.driver_calls()),
             Held::Owner(_) => Handed::Owner,
             Held::Transport(_) => Handed::Transport,
+            Held::Unwound(transport) => Handed::Unwound(transport.is_some(), device.driver_calls()),
         }));
         match held {
             Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
@@ -481,7 +485,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             | Held::Table { .. }
             | Held::Volume { .. }
             | Held::Owner(_)
-            | Held::Transport(_) => Err(()),
+            | Held::Transport(_)
+            | Held::Unwound(_) => Err(()),
         }
     };
     let mut readings = 0_u32;
@@ -2198,6 +2203,82 @@ fn a_volume_in_custody_is_released_only_behind_a_drain_that_quiesced() {
             "{drain:?}"
         );
     }
+}
+
+/// The last driver call of a custody's release runs inside an unwind boundary. The consuming release of a volume
+/// behind a drain that quiesced, and the last shutdown of an owner's teardown, each close the volume once more,
+/// which picks from the driver. Where that pick unwinds, the incarnation still ends through its one exit,
+/// [`Rerun::Unwound`]: the caller is told of its open, its stop runs once with what the unwind left, the
+/// transport behind a volume's release and nothing behind an owner's shutdown, the lane ends, the client
+/// returns, and no driver call follows the pick that unwound.
+#[test]
+fn a_release_whose_last_driver_call_unwinds_ends_unwound_through_the_stop() {
+    // A volume in custody: the drain's first close quiesces with one pick, and the pick of the release's close
+    // unwinds.
+    let (world, link) = (World::warm(false), Link::default());
+    let calls = Rc::new(Cell::new(None));
+    let armed = Rc::clone(&calls);
+    let drive = Drive {
+        crowded: true,
+        drain: Box::new(move |control, reading| {
+            if reading == 1 {
+                armed.set(Some(control.driver_calls()));
+                control.unwind_after(1, Some(Unwind::Pick));
+            }
+        }),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound));
+    // The refused open keeps the bring-up's cause: the unwind of the release changes the exit alone.
+    assert!(
+        matches!(&ending.open, Opening::Refused(cause) if *cause != Cause::Exit(ending.exit.clone())),
+        "{:?}",
+        ending.open
+    );
+    assert_eq!(ran.opened.as_ref(), Some(&ending.open));
+    assert_eq!(ending.fallback, Some(Fell::Back(Fallback::Kept)));
+    assert_eq!(ran.events, ["short", "told", "stop"]);
+    let before = calls.get().expect("the drain read its clock");
+    assert_eq!(ran.custody, Some(Handed::Unwound(true, before + 2)));
+    assert_eq!(
+        (ending.stopped, ending.left),
+        (Stopped::Custody(Err(())), None)
+    );
+    assert!(ending.client.is_some());
+
+    // An owner behind a served tenure: the teardown's close quiesces with one pick, and the pick of the last
+    // shutdown's release unwinds. The reading that arms it is the teardown's first, the first one that reads
+    // the stop request set.
+    let (world, link) = (World::warm(false), Link::default());
+    let calls = Rc::new(Cell::new(None));
+    let armed = Rc::clone(&calls);
+    let drive = Drive {
+        reading: Box::new(move |_, control, stop| {
+            if stop.load(Ordering::Acquire) && armed.get().is_none() {
+                armed.set(Some(control.driver_calls()));
+                control.unwind_after(1, Some(Unwind::Pick));
+            }
+        }),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound));
+    assert!(
+        matches!(ending.open, Opening::Warm(..)),
+        "{:?}",
+        ending.open
+    );
+    assert_eq!(ran.events, ["told", "turn", "stop", "lane"]);
+    let before = calls.get().expect("the teardown read its clock");
+    assert_eq!(ran.custody, Some(Handed::Unwound(false, before + 2)));
+    assert_eq!(
+        (ending.stopped, ending.left),
+        (Stopped::Custody(Err(())), None)
+    );
+    assert!(ending.client.is_some());
 }
 
 /// A park waits in the role its incarnation's outcome implies, and judges its first role read by that role as

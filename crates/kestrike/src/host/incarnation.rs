@@ -31,7 +31,9 @@
 //!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
 //!   park, since a parked process holds no device. A park follows only a stop that returned `Ok`. An
 //!   incarnation that took no custody and does not park, and a role that waits, return the transport in the
-//!   result with no stop.
+//!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
+//!   or shuts an owner down, runs inside an unwind boundary: where it unwinds, the stop takes what the unwind
+//!   left ([`Held::Unwound`]) and the incarnation ends [`Rerun::Unwound`].
 //! - CAUSE-KEPT: a refused open's [`Cause`] is the value the refusing step returned, where the step returns a
 //!   typed value ([`cause`](super::cause) lists them). A role read that failed or unwound, a lane that failed to
 //!   start and a capture policy that was refused carry no value of their own: their cause is the exit, whose
@@ -343,6 +345,13 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// released no disk says nothing of the device behind the transport its caller built, and a parked process
     /// holds no device, so the caller's stop takes the transport ahead of the park.
     Transport(T),
+    /// What is left of a custody whose consuming release unwound. A volume's release behind a drain that quiesced
+    /// and an owner's last shutdown close and poll the driver once more, and an unwind there drops the volume or
+    /// the owner in its frame, the driver with it. The transport is here where a volume's release unwound, and
+    /// `None` where an owner's shutdown did, since the owner held it. The incarnation ends [`Rerun::Unwound`],
+    /// which does not park, and calls no driver behind the unwind; the stop proves what it can of a device it
+    /// was not handed.
+    Unwound(Option<T>),
 }
 
 impl<'s, 'a, 'm, P: Platform, D: Disk, T> Held<'s, 'a, 'm, P, D, T> {
@@ -354,10 +363,39 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T> Held<'s, 'a, 'm, P, D, T> {
         Self::Driver { disk, transport }
     }
 
-    /// The custody a teardown leaves: the driver of an owner that shut down, or the owner that refused.
-    fn torn(torn: Teardown<'s, 'a, 'm, P, D, T>) -> Self {
-        torn.map_or_else(Self::Owner, Self::shut)
+    /// The custody a teardown leaves: the driver of an owner that shut down, the owner that refused, or nothing
+    /// of an owner whose last shutdown unwound (`None`).
+    fn torn(torn: Option<Teardown<'s, 'a, 'm, P, D, T>>) -> Self {
+        torn.map_or(Self::Unwound(None), |torn| {
+            torn.map_or_else(Self::Owner, Self::shut)
+        })
     }
+
+    /// The exit of an incarnation that leaves this custody: [`Rerun::Unwound`] where its release unwound, and
+    /// `exit` otherwise.
+    fn ending(&self, exit: Exit) -> Exit {
+        match self {
+            Self::Unwound(_) => Exit::Rerun(Rerun::Unwound),
+            _ => exit,
+        }
+    }
+}
+
+/// [`teardown`] inside an unwind boundary. A teardown contains its close, its clock readings and its polls, and
+/// leaves one driver call unguarded, the volume's release in the owner's last shutdown; an unwind there drops
+/// the owner in its frame, with its volume, its driver and its transport. `None` is that end.
+fn torn_down<'s, 'a, 'm, P, D, T>(
+    gate: &HostGate,
+    owner: Owner<'s, 'a, 'm, P, D, T>,
+    now_us: impl FnMut() -> u64,
+    patience_us: u64,
+) -> Option<Teardown<'s, 'a, 'm, P, D, T>>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    contain(|| teardown(gate, owner, now_us, patience_us)).ok()
 }
 
 /// What the one cold fallback of a bring-up that ended short of `Live` came to.
@@ -371,7 +409,7 @@ pub enum Fell {
 /// A bring-up that ended short of `Live`, settled.
 #[must_use = "the custody is the caller's to stop, and the unpublished status the supervisor's to hand over"]
 pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
-    /// The bring-up's exit, or [`Rerun::Unwound`] where the fallback unwound.
+    /// The bring-up's exit, or [`Rerun::Unwound`] where the fallback or the custody's release unwound.
     pub exit: Exit,
     pub cause: Cause,
     pub fallback: Fell,
@@ -384,7 +422,10 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// final status that is left unpublished over to `cell` in up to `tries` tries, and releases the custody down to
 /// its driver, an owner through [`teardown`] and a volume through its close, each bounded by `patience_us` on
 /// `now_us`: a drain ends on that bound only as the readings of `now_us` advance inside the call, so a clock that
-/// stands still never ends one. A fallback that unwinds ends [`Rerun::Unwound`] and hands nothing over. A caller
+/// stands still never ends one. A fallback that unwinds ends [`Rerun::Unwound`] and hands nothing over. The
+/// release's last driver call, the one that consumes a quiesced volume or shuts the owner down, runs inside an
+/// unwind boundary too: an unwind there ends [`Rerun::Unwound`] with [`Held::Unwound`], the custody dropped in
+/// the frame that unwound. A caller
 /// that steps its bring-up one turn a call builds the value this function takes with `serve::ended_short`, from
 /// the owner its last turn left short and that turn's exit.
 ///
@@ -436,19 +477,22 @@ where
         }
         (_, Custody::Owner(owner)) => Cause::Open(owner.open_reason()),
     });
+    let held = released(gate, custody, now_us, patience_us);
     Settled {
-        exit,
+        exit: held.ending(exit),
         cause,
         fallback: fallen.map_or(Fell::Unwound, Fell::Back),
         unpublished,
-        held: released(gate, custody, now_us, patience_us),
+        held,
     }
 }
 
 /// The custody of a bring-up that ended short of `Live`, released down to its driver where its owner shut down or
 /// its volume quiesced within `patience_us`. The volume's consuming release closes and polls the driver once
-/// more, outside every unwind boundary, so it runs only behind a drain that returned with its last close
-/// quiesced. A drain that ran out of patience or that unwound, in a clock reading, a close or a poll, hands the
+/// more, so it runs only behind a drain that returned with its last close quiesced, and inside an unwind
+/// boundary of its own: an unwind there drops the volume and its driver in that frame and leaves
+/// [`Held::Unwound`] with the transport, as an owner's last shutdown that unwinds leaves it with none. A drain
+/// that ran out of patience or that unwound, in a clock reading, a close or a poll, hands the
 /// same volume back with no further driver call: a driver whose call unwound is not entered again.
 fn released<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
@@ -463,7 +507,7 @@ where
 {
     match custody {
         Custody::Driver { disk, transport } => Held::Driver { disk, transport },
-        Custody::Owner(owner) => Held::torn(teardown(gate, *owner, now_us, patience_us)),
+        Custody::Owner(owner) => Held::torn(torn_down(gate, *owner, now_us, patience_us)),
         Custody::Volume {
             mut volume,
             transport,
@@ -492,13 +536,14 @@ where
                 let kept = Box::new((*volume, closed));
                 return Held::Volume { kept, transport };
             }
-            match volume.release_driver() {
-                Ok((_, disk)) => Held::Driver { disk, transport },
-                Err(kept) => {
+            match contain(|| volume.release_driver()) {
+                Ok(Ok((_, disk))) => Held::Driver { disk, transport },
+                Ok(Err(kept)) => {
                     let (volume, progress) = *kept;
                     let kept = Box::new((volume, Some(progress)));
                     Held::Volume { kept, transport }
                 }
+                Err(_) => Held::Unwound(Some(transport)),
             }
         }
     }
@@ -725,7 +770,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// [`Exit::Fault`] before it serves, as duties that refuse their capture policy do, whose started lane ends
 /// behind the caller's stop and returns its client; and a start, a reading of the turn clock behind it or a
 /// build of the duties that unwinds ends it [`Rerun::Unwound`]. Each of these ends goes through the owner's
-/// teardown and the caller's stop. A started lane no duties were built over ends behind the caller's stop too
+/// teardown and the caller's stop. A teardown's last shutdown, behind these ends and behind the serving loop,
+/// runs inside an unwind boundary as [`settle`]'s release does: where it unwinds the incarnation ends
+/// [`Rerun::Unwound`] and the stop takes [`Held::Unwound`]. A started lane no duties were built over ends behind the caller's stop too
 /// and returns its client: the lane behind a reading that unwound, and a lane that came from its start with a
 /// job outstanding, which ends the tenure with the fault [`OUTSTANDING`]. One end is no such lane's: a build of
 /// the duties that unwinds takes the lane with it, ahead of the stop, and that lane is idle, so its end waits
@@ -973,7 +1020,7 @@ where
         let mut duties = match built {
             Ok(duties) => duties,
             Err((fault, store)) => {
-                let torn = teardown(gate, owner, &mut now_us, patience_us);
+                let torn = torn_down(gate, owner, &mut now_us, patience_us);
                 break 'ended Unstopped {
                     open: Opening::Refused(Cause::Exit(fault.clone())),
                     exit: fault,
@@ -992,7 +1039,7 @@ where
             .take()
             .map_or(Ok(()), |opened| contain(|| opened(&accepted)));
         if told.is_err() {
-            let torn = teardown(gate, owner, &mut now_us, patience_us);
+            let torn = torn_down(gate, owner, &mut now_us, patience_us);
             break 'ended Unstopped {
                 exit: Exit::Rerun(Rerun::Unwound),
                 open: accepted,
@@ -1021,10 +1068,15 @@ where
             stops.store(stop, Ordering::Release);
             duty.or(hooked)
         };
-        let served = serve(gate, owner, &stops, &mut now_us, turns, record, patience_us);
+        // The serving loop ends in the owner's teardown, whose last shutdown makes the one driver call it leaves
+        // unguarded: an unwind there drops the owner in its frame, and the tenure ends through its one exit with
+        // nothing of the disk side left to hand over.
+        let served =
+            contain(|| serve(gate, owner, &stops, &mut now_us, turns, record, patience_us));
         let (exit, held) = match served {
-            Served::Ended { exit, shutdown } => (exit, Held::shut(*shutdown)),
-            Served::Kept { ending, kept } => (ending, Held::Owner(kept)),
+            Ok(Served::Ended { exit, shutdown }) => (exit, Held::shut(*shutdown)),
+            Ok(Served::Kept { ending, kept }) => (ending, Held::Owner(kept)),
+            Err(_) => (Exit::Rerun(Rerun::Unwound), Held::Unwound(None)),
         };
         let unpublished = duties.take_unpublished();
         Unstopped {
@@ -1048,6 +1100,11 @@ where
         parks_on,
         parking,
     } = unstopped;
+    // A custody whose release unwound ends the incarnation unwound, whatever exit its phases named.
+    let exit = match &held {
+        Ok(held) => held.ending(exit),
+        Err(_) => exit,
+    };
     if let Some(opened) = opened {
         // A report of a refused open that unwinds is discarded: the caller's stop still follows.
         let _ = contain(|| opened(&open));
