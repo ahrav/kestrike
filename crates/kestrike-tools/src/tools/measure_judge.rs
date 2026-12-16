@@ -87,10 +87,12 @@ or write, of a split of several sizes is one job for each size: the job holds bs
 rate, the section's request cap times the size's percent of the split in bytes a second, rounded
 up. fio paces a job of one size at rate / bs requests a second, so the section issues each size at
 its share of the cap. The section's first job holds its name, and each of its jobs holds
-group_reporting=1 and the section's depth. fio reports such a section as one entry: the totals and
-the merged latency percentiles of its jobs, a job_runtime that is the sum of their run times, a
-side's runtime that is the longest of theirs, and the options of the last job, which
-measure-judge fio holds; the options of the section's other jobs are not in the output. The write
+group_reporting=1 and the section's depth, so a section of K sizes can hold K times that depth in
+flight, and under raw_flush K writes or syncs at once. fio reports such a section as one entry: the
+totals and the merged latency percentiles of its jobs, a job_runtime that is the sum of their run
+times, a side's runtime that is the longest of theirs, the description of the first job as desc,
+and the options of the last job. measure-judge fio holds that desc and those options; the options
+of the section's other jobs are not in the output. The write
 section is then one sequential stream for each size, each from the span's start. A rated section
 of a split of one size is one job, paced in bytes at its request cap times that size.
 measure-judge fio holds a rated section's requests to its request cap by a rule below. read-rate
@@ -98,8 +100,11 @@ and write-rate run with no cap, one job each, which draws its sizes by the split
 split of several sizes holds randseed=137, so a pass that begins again continues the draw of sizes
 where the pass before it ended.
 In a job that draws its sizes a block of L bytes starts only at an offset up to span - L; offsets
-past that take a smaller size of the split. A job of one size begins its pass again where its next
-block would pass the span's end. fio-job and measure-judge fio refuse a split block above
+past that take a smaller size of the split. fio holds a job of one size to the length of DEVICE
+alone, so fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
+size that leaves a remainder of the span could move more than a pass's whole blocks in the
+section's seconds, at its rate plus 1 percent and two blocks; no write of such a job then ends past
+the span. fio-job and measure-judge fio refuse a split block above
 1/1024 of the span, a split whose sequential writes could hold more than 1 in 100 of a size the
 span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
@@ -107,26 +112,29 @@ total would hold more than 4,194,304 entries. The table holds (D - 1) * E + 1 en
 E are the largest and the second largest distance of a size from the least size, counted in steps
 of the greatest common divisor of those distances. Every split of two sizes is taken.
 The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
-refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each by one rule:
-- a rated section that moved more than its rate plus 1 percent and its slack over its job_runtime,
-  counted up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and its
+refused: its fio version reads exactly fio-3.32. For the rules below a section's run time is its
+job_runtime where the section is one job. For a section of one job a size, of K jobs, it is
+job_runtime - (K - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other job
+ran its seconds less 1 ms. A section's window is its run time, counted up to its seconds plus 1 ms.
+measure-judge fio refuses, each by one rule:
+- a rated section that moved more than its rate plus 1 percent and its slack over its window, and
+  one that moved less than its rate less 1 percent and its
   slack over its seconds. The rate of a section of one job a size is the sum of its jobs' byte
   rates. The slack is two blocks of each size for a section of one job a size, one block for a byte
   rate over one size, and one request for a rate in requests: a job issues its first request at its
   start, and a job of such a section was seen to issue one more as its seconds ended. The
   under-rate bound refuses nothing where rate times seconds is below its slack;
 - a section paced in bytes whose requests (total_ios) are above its request cap plus 1 percent and
-  its slack over its job_runtime, counted up to its seconds plus 1 ms, or below its request cap
+  its slack over its window, or below its request cap
   less 1 percent and its slack over its seconds. That slack is two requests for each size of a
   section of one job a size and one request for one size. The rule holds a section's total: no
   single second's requests and no single size's;
-- for a section of one job a size, of K jobs, each bound on job_runtime K times over: it is
-  refused below K times its seconds less 1 ms, and above K times the sum of its seconds, its
-  longest request and 1 percent of its seconds. One job's run time is taken as job_runtime less
-  K - 1 times its seconds less 1 ms. That run time, counted up to its seconds plus 1 ms, is the
-  window of the two rules above, and the side's runtime is refused above it plus 1 ms, or where K
-  times the sum of the runtime and 1 percent of its seconds is below job_runtime;
-- a timed job whose job_runtime is below its seconds less 1 ms, or above them by more than its
+- a section of one job a size, of K jobs, whose job_runtime is below K * (seconds * 1000 - 1) ms,
+  or above K times the sum of its seconds, its longest request and 1 percent of its seconds; one
+  whose side's runtime is above its run time plus 1 ms, or above that sum for one job plus 1 ms;
+  and one whose job_runtime is above K times the sum of that runtime and 1 percent of its seconds;
+- a timed job that is its section's one job whose job_runtime is below its seconds less 1 ms, or
+  above them by more than its
   driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
   seconds;
 - a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns whose min is above
@@ -137,7 +145,8 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   uses as a grace is held to N times the mean less the minimum above the minimum, so on a side of
   many samples a runtime can be stretched inside that bound with three members of the summary
   changed; the check does not authenticate an output;
-- a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
+- a timed side whose runtime is 0, and the side of a section's one job whose runtime is above its
+  job_runtime plus 1 ms, or below its job_runtime by
   more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
   request or a latency sample, a sync or a sync latency sample where it holds no fsync among them;
@@ -157,9 +166,9 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   syncs. Where a pass of the writes can end short of the span's end, fio counts one more sync at
   each pass that ends so. In a section of one job that is where a size of the split is no multiple
   of its least size, or the span is no multiple of that size, and the judge admits up to
-  writes + floor(bytes / (span - least + 1)) syncs. In a section of one job a size it is where the
-  span is no multiple of one of the sizes, and the judge admits up to
-  writes + floor(bytes / (span - largest + 1)) syncs.
+  writes + floor(bytes / (span - least + 1)) syncs. In a section of one job a size no pass ends
+  short: a job whose size divides the span ends each pass at the span's end, the fit check refuses
+  a job of another size that could end a pass, and the judge admits no sync above the writes.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 The fio output is the file that fio writes under --output in
   fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
@@ -178,8 +187,9 @@ once for each of them, ahead of the JSON. measure-judge fio reads past exactly t
 past none, and refuses any other text ahead of the JSON. fio
 truncates the file it is given under --output. Each job
 of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
-measure-judge fio refuses an output whose jobs hold another digest or none: an output is judged
-with the workload file its job file was printed from. DEVICE
+measure-judge fio refuses an output that reports another digest or none for a job: an output is
+judged with the workload file its job file was printed from. Of a section of one job a size the
+output reports the digest of the first job and of the last. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control

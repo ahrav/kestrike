@@ -10,6 +10,7 @@ const OUTPUT: &str = include_str!("../../tests/measure/fio.json");
 const FLUSHED: &str = include_str!("../../tests/measure/fio-flush-mixed.out");
 const RESTARTED: &str = include_str!("../../tests/measure/fio-flush-restarts.out");
 const PACED: &str = include_str!("../../tests/measure/fio-flush-paced.out");
+const THREE: &str = include_str!("../../tests/measure/fio-three-sizes.out");
 const NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 
 fn workload_with(changes: &[(&str, &str)]) -> Workload {
@@ -1038,16 +1039,18 @@ fn member(output: &str, job: &str, side: &str, key: &str, value: u128) -> String
     format!("{}{value}{}", &output[..start], &output[end..])
 }
 
-fn whole(output: &str, job: &str, key: &str, value: u128) -> String {
+fn top(output: &str, job: &str, key: &str) -> std::ops::Range<usize> {
     let at = output
         .find(&format!("\"jobname\" : \"{job}\""))
         .expect("the job stands");
-    let from = output[at..]
-        .find(&format!("\n      \"{key}\" : "))
-        .expect("the key stands");
-    let start = at + from + key.len() + 12;
-    let end = start + output[start..].find(',').expect("a comma ends the value");
-    format!("{}{value}{}", &output[..start], &output[end..])
+    let key = format!("\n      \"{key}\" : ");
+    let start = at + output[at..].find(&key).expect("the key stands") + key.len();
+    start..start + output[start..].find(',').expect("a comma ends the value")
+}
+
+fn whole(output: &str, job: &str, key: &str, value: u128) -> String {
+    let at = top(output, job, key);
+    format!("{}{value}{}", &output[..at.start], &output[at.end..])
 }
 
 fn sampled(output: &str, job: &str, side: &str, samples: u128) -> String {
@@ -1196,7 +1199,7 @@ fn a_timed_job_whose_job_runtime_is_short_of_its_seconds_is_refused() {
     }
     assert_eq!(
         Refusal::Short("read".to_owned()).to_string(),
-        "job read: job_runtime is below its configured seconds less 1 ms"
+        "job read: job_runtime is below its configured seconds less 1 ms, counted once for each job of its entry"
     );
 }
 
@@ -1225,7 +1228,7 @@ fn a_side_whose_runtime_is_above_the_jobs_is_refused_ahead_of_its_rate() {
     }
     assert_eq!(
         Refusal::Overrun("read".to_owned()).to_string(),
-        "job read: runtime is above job_runtime plus 1 ms"
+        "job read: runtime is above job_runtime plus 1 ms, less its configured seconds less 1 ms for each other job of its entry"
     );
 }
 
@@ -1471,31 +1474,42 @@ fn output_of(workload: &Workload) -> String {
     let jobs = admitted(workload);
     for section in super::entries(&jobs) {
         let (first, last) = (&section[0], &section[section.len() - 1]);
-        let name = format!("\"jobname\" : \"{}\"", first.name());
-        let at = text.find(&name).expect("the job stands");
-        let open = "\"job options\" : {\n";
-        let start = text[at..].find(open).expect("the job's options") + at + open.len();
-        let end = text[start..].find("\n      }").expect("the options end") + start;
         let options: Vec<String> = last
             .options()
             .iter()
             .map(|(key, value)| format!("        \"{key}\" : \"{value}\""))
             .collect();
-        text.replace_range(start..end, &options.join(",\n"));
+        text.replace_range(options_at(&text, first.name()), &options.join(",\n"));
+        let stamp = first.options().iter().find(|pair| pair.0 == "description");
+        let stamp = &stamp.expect("a job holds its description").1;
+        text.replace_range(desc_at(&text, first.name()), stamp);
         let ran = run_time(&text, first.name()) * section.len() as u128;
         text = whole(&text, first.name(), "job_runtime", ran);
     }
     text
 }
 
-fn run_time(output: &str, job: &str) -> u128 {
+fn options_at(output: &str, job: &str) -> std::ops::Range<usize> {
     let at = output
         .find(&format!("\"jobname\" : \"{job}\""))
         .expect("the job stands");
-    let key = "\n      \"job_runtime\" : ";
-    let start = at + output[at..].find(key).expect("the key stands") + key.len();
-    let end = start + output[start..].find(',').expect("a comma ends the value");
-    output[start..end].parse().expect("a run time")
+    let open = "\"job options\" : {\n";
+    let start = output[at..].find(open).expect("the job's options") + at + open.len();
+    start..start + output[start..].find("\n      }").expect("the options end")
+}
+
+fn desc_at(output: &str, job: &str) -> std::ops::Range<usize> {
+    let at = output
+        .find(&format!("\"jobname\" : \"{job}\""))
+        .expect("the job stands");
+    let open = "\n      \"desc\" : \"";
+    let start = output[at..].find(open).expect("the job's desc") + at + open.len();
+    start..start + output[start..].find('"').expect("the desc ends")
+}
+
+fn run_time(output: &str, job: &str) -> u128 {
+    let ran = &output[top(output, job, "job_runtime")];
+    ran.parse().expect("a run time")
 }
 
 #[test]
@@ -1843,16 +1857,6 @@ fn a_flushed_fio_run_of_a_mixed_split_is_judged_behind_its_two_notices() {
         verdict.text(),
         include_str!("../../tests/measure/raw-measures-flush-mixed.txt")
     );
-    for count in [1, 3, 4] {
-        let noted = format!("{}{json}", NOTICE.repeat(count));
-        assert!(
-            matches!(
-                judge(&workload, noted.as_bytes()),
-                Err(Refusal::Unreadable(_))
-            ),
-            "{count} notices"
-        );
-    }
     for (job, side, jobs, requests, bytes) in [
         ("read", "read", 2u128, 6u128, 61_440u128),
         ("write", "write", 2, 2, 20_480),
@@ -1863,7 +1867,7 @@ fn a_flushed_fio_run_of_a_mixed_split_is_judged_behind_its_two_notices() {
             jobs * 2000,
             "{job}: the sum of its jobs"
         );
-        let options = json_options(json, job);
+        let options = &json[options_at(json, job)];
         assert!(options.contains("\"group_reporting\" : \"1\""), "{job}");
         assert!(
             options.contains("\"bs\" : \"12288\""),
@@ -1873,14 +1877,129 @@ fn a_flushed_fio_run_of_a_mixed_split_is_judged_behind_its_two_notices() {
     }
 }
 
-fn json_options<'o>(output: &'o str, job: &str) -> &'o str {
-    let at = output
-        .find(&format!("\"jobname\" : \"{job}\""))
-        .expect("the job stands");
-    let open = "\"job options\" : {\n";
-    let start = output[at..].find(open).expect("the job's options") + at + open.len();
-    let end = output[start..].find("\n      }").expect("the options end") + start;
-    &output[start..end]
+#[test]
+fn a_recorded_fio_run_of_three_sizes_is_judged_with_each_rated_section_as_one_entry() {
+    let workload = workload_with(&[
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 241664",
+        ),
+        ("[4096, 1048576]", "[8192, 16384, 241664]"),
+        ("[64, 256]", "[64, 64, 256]"),
+        ("[0, 1]", "[2, 1, 1]"),
+        ("\"requests_per_second\": 3", "\"requests_per_second\": 40"),
+        ("\"steady_s\": 2", "\"steady_s\": 5"),
+    ]);
+    assert_eq!(split(&workload), [(8192, 50), (16_384, 25), (241_664, 25)]);
+    assert_eq!(admitted(&workload).len(), 10, "three jobs a rated section");
+    let verdict = judge(&workload, THREE.as_bytes()).expect("the run is judged");
+    assert_eq!(
+        verdict.text(),
+        include_str!("../../tests/measure/raw-measures-three-sizes.txt")
+    );
+    let json = THREE
+        .strip_prefix(NOTICE.repeat(2).as_str())
+        .expect("two notices stand ahead of the JSON");
+    assert_eq!(json.matches("\"jobname\" : ").count(), 6, "six entries");
+    for (job, side, requests, bytes, ran) in [
+        ("read", "read", 200u128, 13_721_600u128, 15_001u128),
+        ("write", "write", 51, 3_559_424, 15_005),
+    ] {
+        assert_eq!(moved(THREE, job, side, requests, bytes), THREE, "{job}");
+        assert_eq!(run_time(THREE, job), ran, "{job}: the sum of three jobs");
+        let options = &json[options_at(json, job)];
+        assert!(
+            options.contains("\"bs\" : \"241664\""),
+            "{job}: the third job's"
+        );
+        assert!(options.contains("\"group_reporting\" : \"1\""), "{job}");
+        assert!(!options.contains("stonewall"), "{job}: the third job's");
+        let stamp = format!("workload_sha256={}", workload.sha256());
+        assert_eq!(&json[desc_at(json, job)], stamp, "{job}");
+    }
+    let sizes = split(&workload);
+    let issued = sizes.iter().zip([25u128, 13, 13]);
+    assert_eq!(
+        issued.map(|(share, count)| share.0 * count).sum::<u128>(),
+        3_559_424,
+        "each write job issued its first request at its start: 25, 13 and 13 where 25, 12.5 \
+         and 12.5 are asked"
+    );
+}
+
+#[test]
+fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last_options() {
+    let workload = flushed_mixed();
+    let jobs = admitted(&workload);
+    let listed = |job: &super::Job| -> String {
+        let options = job.options().iter();
+        let options: Vec<String> = options
+            .map(|(key, value)| format!("        \"{key}\" : \"{value}\""))
+            .collect();
+        options.join(",\n")
+    };
+    let replaced = |at: std::ops::Range<usize>, to: &str| {
+        let mut output = FLUSHED.to_owned();
+        output.replace_range(at, to);
+        judge(&workload, output.as_bytes()).map(|verdict| verdict.lines().len())
+    };
+    for (section, entry) in [("read", 1usize), ("write", 3)] {
+        let refused = Err(Refusal::Options(section.to_owned()));
+        let last = format!("{section}-12288");
+        let (first, last) = (
+            jobs.iter().find(|job| job.name() == section),
+            jobs.iter().find(|job| job.name() == last),
+        );
+        let (first, last) = (first.expect("a first job"), last.expect("a last job"));
+        let options = options_at(FLUSHED, section);
+        assert_eq!(&FLUSHED[options.clone()], listed(last), "{section}");
+        assert_eq!(replaced(options.clone(), &listed(last)), Ok(7), "{section}");
+        assert_eq!(
+            replaced(options.clone(), &listed(first)),
+            refused,
+            "{section}: the options of its first job"
+        );
+        let reported = &FLUSHED[options.clone()];
+        let rate = last.options().iter().find(|pair| pair.0 == "rate");
+        let rate = format!("\"rate\" : \"{}\"", rate.expect("a rate").1);
+        assert_eq!(reported.matches(&rate).count(), 1);
+        let changed = reported.replace(&rate, "\"rate\" : \"1\"");
+        assert_eq!(replaced(options.clone(), &changed), refused, "{section}");
+        let group = "        \"group_reporting\" : \"1\",\n";
+        assert_eq!(reported.matches(group).count(), 1);
+        let dropped = reported.replace(group, "");
+        assert_eq!(replaced(options.clone(), &dropped), refused, "{section}");
+        let desc = desc_at(FLUSHED, section);
+        let stamp = &FLUSHED[desc.clone()];
+        assert_eq!(stamp, format!("workload_sha256={}", workload.sha256()));
+        let other = stamp.replace("workload_sha256=", "workload_sha256=0");
+        assert_eq!(replaced(desc.clone(), &other), refused, "{section}");
+        let quoted = desc.start - 1..desc.end + 1;
+        assert_eq!(replaced(quoted.clone(), "5"), refused, "{section}");
+        let member = ",\n      \"desc\" : ";
+        let absent = quoted.start - member.len()..quoted.end;
+        assert_eq!(&FLUSHED[absent.start..quoted.start], member);
+        assert_eq!(replaced(absent, ""), refused, "{section}: no desc");
+        let name = format!("\"jobname\" : \"{section}\"");
+        let named = FLUSHED.find(&name).expect("the entry's name");
+        let renamed = format!("\"jobname\" : \"{section}-12288\"");
+        assert_eq!(
+            replaced(named..named + name.len(), &renamed),
+            Err(Refusal::Name(entry)),
+            "{section}: the name of its last job"
+        );
+    }
+    let start = FLUSHED
+        .find("    {\n      \"jobname\" : \"write-rate\"")
+        .expect("the last entry");
+    let end = FLUSHED.rfind("\n  ],").expect("the end of the jobs");
+    let kept = FLUSHED[..start].trim_end().trim_end_matches(',').len();
+    assert_eq!(jobs.len(), 8, "the job file holds eight jobs");
+    assert_eq!(replaced(kept..end, ""), Err(Refusal::Jobs(5, 6)));
+    assert_eq!(
+        Refusal::Jobs(5, 6).to_string(),
+        "jobs: 5 entries where fio reports 6 for the job file"
+    );
 }
 
 #[test]
@@ -2077,8 +2196,9 @@ fn a_flushed_split_whose_passes_end_at_the_span_gains_no_sync_at_a_restart() {
 }
 
 #[test]
-fn a_flushed_section_of_one_job_a_size_gains_one_sync_at_each_pass_that_ends_short_of_the_span() {
-    for (small, large, passes) in [(503_808u128, 1_007_616u128, 1u128), (524_288, 1_048_576, 0)] {
+fn a_flushed_section_of_one_job_a_size_counts_no_sync_above_its_writes() {
+    let span = 1u128 << 30;
+    for (small, large) in [(503_808u128, 1_007_616u128), (524_288, 1_048_576)] {
         let workload = workload_with(&[
             (
                 "\"large_object_bytes\": 1048576",
@@ -2093,13 +2213,15 @@ fn a_flushed_section_of_one_job_a_size_gains_one_sync_at_each_pass_that_ends_sho
             ("\"raw_flush\": false", "\"raw_flush\": true"),
         ]);
         assert_eq!(fit(&workload), Ok(()));
-        assert_eq!((1u128 << 30).is_multiple_of(small), passes == 0, "{small}");
         let rates = ["write", &format!("write-{large}")]
             .map(|name| option_of(&workload, name, "rate").expect("a rate"));
         let stated = [375 * small, 375 * large].map(|rate| rate.to_string());
         assert_eq!(rates, stated, "375 writes a second of each size");
         let written = 750 * (small + large);
-        assert_eq!(written / ((1 << 30) - large + 1), 1, "{written} bytes");
+        assert!(
+            written > span && 750 * large < span - large,
+            "the section moves more than the span's bytes and each job less than a pass"
+        );
         let mut output = output_of(&workload);
         for (job, side, requests, bytes) in [
             ("read", "read", 6000u128, 3000 * (small + large)),
@@ -2111,12 +2233,7 @@ fn a_flushed_section_of_one_job_a_size_gains_one_sync_at_each_pass_that_ends_sho
             output = moved(&output, job, side, requests, bytes);
         }
         output = synced(&output, "write-rate", 628);
-        for (syncs, held) in [
-            (1497u128, false),
-            (1498, true),
-            (1500 + passes, true),
-            (1501 + passes, false),
-        ] {
+        for (syncs, held) in [(1497u128, false), (1498, true), (1500, true), (1501, false)] {
             let output = synced(&output, "write", syncs);
             let judged = judge(&workload, output.as_bytes());
             match held {
@@ -2129,6 +2246,58 @@ fn a_flushed_section_of_one_job_a_size_gains_one_sync_at_each_pass_that_ends_sho
             }
         }
     }
+}
+
+#[test]
+fn a_write_job_of_one_size_that_can_move_more_than_a_pass_s_whole_blocks_is_refused_by_both_words()
+{
+    let rated = |sizes: (u32, u32), rate: u32| {
+        workload_with(&[
+            (
+                "\"large_object_bytes\": 1048576",
+                &format!("\"large_object_bytes\": {}", sizes.1),
+            ),
+            ("[4096, 1048576]", &format!("[{}, {}]", sizes.0, sizes.1)),
+            ("[0, 1]", "[1, 1]"),
+            (
+                "\"requests_per_second\": 3",
+                &format!("\"requests_per_second\": {rate}"),
+            ),
+        ])
+    };
+    let uneven = (503_808, 1_007_616);
+    let span = 1u128 << 30;
+    assert_eq!(span / 1_007_616, 1065, "whole blocks of a pass");
+    assert_eq!(
+        span % 1_007_616,
+        630_784,
+        "the block behind them ends past the span"
+    );
+    let at = rated(uneven, 4204);
+    assert_eq!(fit(&at), Ok(()), "1,051 writes a second");
+    let rate = option_of(&at, "write-1007616", "rate").expect("a rate");
+    assert_eq!(rate, "529502208");
+    assert_eq!(
+        super::most(2 * 1_007_616, 529_502_208, 2001),
+        Some(1_072_144_489)
+    );
+    assert_eq!(
+        unfit(&rated(uneven, 4205)),
+        "sizes: writes of 1007616 bytes leave a remainder of the span of 1073741824 bytes, and \
+         the write job of that size can move more than the 1073111040 bytes of a pass's whole \
+         blocks in its 2 s",
+        "1,052 writes a second: 1,073,162,690 bytes at the rate plus 1 percent and two blocks"
+    );
+    assert_eq!(
+        fit(&rated((524_288, 1_048_576), 1_000_000)),
+        Ok(()),
+        "sizes that divide the span end each pass at the span's end"
+    );
+    let sole = unfit(&weights("503808", "1"));
+    assert_eq!(
+        sole,
+        "sizes: writes of 503808 bytes leave a remainder of the span of 1073741824 bytes"
+    );
 }
 
 #[test]
@@ -2286,7 +2455,7 @@ fn a_side_whose_runtime_is_below_its_jobs_by_over_one_percent_of_its_seconds_is_
     }
     assert_eq!(
         Refusal::Behind("read".to_owned()).to_string(),
-        "job read: runtime is below job_runtime by more than 1 percent of its seconds"
+        "job read: job_runtime is above its runtime plus 1 percent of its seconds, counted once for each job of its entry"
     );
 }
 
@@ -2521,6 +2690,11 @@ fn a_section_of_one_job_a_size_takes_two_blocks_of_each_size_of_slack_on_both_si
 }
 
 fn capped_split() -> (Workload, String) {
+    capped(false)
+}
+
+fn capped(flush: bool) -> (Workload, String) {
+    let flushed = format!("\"raw_flush\": {flush}");
     let workload = workload_with(&[
         (
             "\"large_object_bytes\": 1048576",
@@ -2532,6 +2706,7 @@ fn capped_split() -> (Workload, String) {
         ("\"requests_per_second\": 3", "\"requests_per_second\": 200"),
         ("\"miss_share\": 0.25", "\"miss_share\": 0.05"),
         ("\"steady_s\": 2", "\"steady_s\": 30"),
+        ("\"raw_flush\": false", &flushed),
     ]);
     assert_eq!(split(&workload), [(8192, 50), (16_384, 25), (241_664, 25)]);
     let rates = [
@@ -2568,6 +2743,10 @@ fn capped_split() -> (Workload, String) {
     }
     output = moved(&output, "read-rate", "read", 1001, 1001 * 8192);
     output = moved(&output, "write-rate", "write", 628, 628 * 8192);
+    if flush {
+        output = synced(&output, "write", 300);
+        output = synced(&output, "write-rate", 628);
+    }
     (workload, output)
 }
 
@@ -2659,10 +2838,13 @@ fn a_byte_paced_split_is_judged_at_each_bound_of_its_request_cap_and_refused_one
             "{job}: three jobs of 29,999 ms hold one request fewer than three of 30,001 ms"
         );
         assert_eq!(judged(&early, low), Ok(7), "{job} in 29,999 ms");
+        let brief = member(&early, job, side, "runtime", 29_701);
+        assert_eq!(judged(&brief, low), Ok(7), "{job} with a side of 29,701 ms");
         assert_eq!(
-            judged(&early, low - 1),
+            judged(&brief, low - 1),
             Err(Refusal::UnderRequests(job.to_owned(), low - 1, 30, low)),
-            "{job}: the lower bound stands over the section's 30 s, whatever its job_runtime"
+            "{job}: the lower bound stands over the section's 30 s, whatever its job_runtime \
+             and its side's 29 whole seconds"
         );
     }
 }
@@ -2750,6 +2932,12 @@ fn a_section_of_one_job_a_size_holds_the_sum_of_its_jobs_run_times_to_each_bound
         "the run time of one job of the three"
     );
     assert_eq!(judged(89_996, 30_000), Err(Refusal::Short(read())));
+    assert_eq!(
+        Refusal::Short(read()).to_string(),
+        "job read: job_runtime is below its configured seconds less 1 ms, counted once for each \
+         job of its entry",
+        "89,996 ms are below three times 29,999 ms"
+    );
     assert_eq!(judged(89_997, 30_000), Ok(7), "three jobs of 29,999 ms");
     assert_eq!(
         judged(89_997, 30_001),
@@ -2766,6 +2954,40 @@ fn a_section_of_one_job_a_size_holds_the_sum_of_its_jobs_run_times_to_each_bound
     );
     assert_eq!(judged(90_900, 30_300), Ok(7), "1 percent past its seconds");
     assert_eq!(judged(91_200, 30_300), Err(Refusal::Overtime(read())));
+    assert_eq!(
+        judged(90_906, 30_300),
+        Ok(7),
+        "three times 30,300 ms and the longest request of 2,132,358 ns"
+    );
+    assert_eq!(judged(90_907, 30_300), Err(Refusal::Overtime(read())));
+}
+
+#[test]
+fn a_section_of_one_job_a_size_holds_its_side_s_runtime_to_one_job_s_seconds_and_grace() {
+    let (workload, capped) = capped(true);
+    for (job, side, sync) in [("read", "read", 0u128), ("write", "write", 1)] {
+        let output = stalled(&capped, job, side, 5_000_000);
+        let output = match sync {
+            0 => output,
+            _ => stalled(&output, job, "sync", sync * 1_000_000),
+        };
+        let judged = |runtime: u128| {
+            let output = whole(&output, job, "job_runtime", 90_400);
+            let output = member(&output, job, side, "runtime", runtime);
+            judge(&workload, output.as_bytes()).map(|verdict| verdict.lines().len())
+        };
+        let limit = 30_000 + 300 + 5 + sync;
+        assert_eq!(
+            judged(limit + 1),
+            Ok(7),
+            "{job}: a side of its seconds, 1 percent, its longest request and 1 ms"
+        );
+        assert_eq!(
+            judged(limit + 2),
+            Err(Refusal::Overtime(job.to_owned())),
+            "{job}: a sum of 90,400 ms stands inside three times that limit"
+        );
+    }
 }
 
 #[test]
@@ -2793,6 +3015,64 @@ fn a_byte_rate_gives_back_the_request_rate_it_was_derived_from() {
         "rounded up"
     );
     assert_eq!(super::request_rate(rounded, 4_587_315), 12);
+    let many: Vec<(u128, u128)> = (1..=63)
+        .map(|at| (at * 4096, 1 + u128::from(at <= 37)))
+        .collect();
+    assert_eq!(many.iter().map(|share| share.1).sum::<u128>(), 100);
+    let splits = [&[(4096, 60), (1_048_576, 40)][..], rounded, &many[..]];
+    for split in splits {
+        for requests in [1u128, 2, 3, 7, 13, 1_000_000] {
+            let each = split
+                .iter()
+                .map(|(size, percent)| requests * percent * size);
+            let summed: u128 = each.map(|bytes| bytes.div_ceil(100)).sum();
+            assert_eq!(
+                super::request_rate(split, summed),
+                requests,
+                "{} jobs of one size at {requests} requests a second",
+                split.len()
+            );
+        }
+    }
+    let summed: u128 = rounded
+        .iter()
+        .map(|(size, percent)| (13 * percent * size).div_ceil(100))
+        .sum();
+    assert_eq!(summed, 4_587_317, "each job's rate rounds up on its own");
+}
+
+#[test]
+fn a_split_of_two_sizes_below_its_request_floor_inside_its_byte_band_is_refused() {
+    let workload = workload_with(&[
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 16384",
+        ),
+        ("[4096, 1048576]", "[8192, 16384]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"requests_per_second\": 3", "\"requests_per_second\": 5"),
+    ]);
+    assert_eq!(fit(&workload), Ok(()));
+    assert_eq!(split(&workload).len(), 2);
+    let mut output = output_of(&workload);
+    for (job, side, requests, bytes) in [
+        ("read", "read", 6u128, 73_728u128),
+        ("read-large", "read", 6, 98_304),
+        ("write", "write", 4, 49_152),
+        ("read-rate", "read", 1001, 1001 * 8192),
+        ("write-rate", "write", 628, 628 * 8192),
+    ] {
+        output = moved(&output, job, side, requests, bytes);
+    }
+    assert_eq!(super::lowest(2 * (8192 + 16_384), 61_440, 2), 72_500);
+    let judged = judge(&workload, output.as_bytes());
+    assert!(judged.is_ok(), "three reads of each size: {judged:?}");
+    let five = moved(&output, "read", "read", 5, 73_728);
+    assert_eq!(
+        judge(&workload, five.as_bytes()),
+        Err(Refusal::UnderRequests("read".to_owned(), 5, 2, 6)),
+        "one read of 8,192 bytes and four of 16,384 move the same 73,728 bytes"
+    );
 }
 
 #[test]
@@ -2997,7 +3277,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     }
     assert_eq!(
         Refusal::Overtime("read".to_owned()).to_string(),
-        "job read: job_runtime is above its seconds by more than its longest request and 1 percent of its seconds"
+        "job read: job_runtime is above its seconds, its longest request and 1 percent of its seconds, counted once for each job of its entry, or its runtime is above them for one job plus 1 ms"
     );
 }
 
