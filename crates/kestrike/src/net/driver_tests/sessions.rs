@@ -320,7 +320,10 @@ fn stalled(stall: Stall, rounds: u64) -> Stalled {
                 opening = !opening;
                 if opening { &mut opened } else { &mut ended }.push(now);
             }
-            // The abandoning turn may still return the retry time of a send the port refused in its poll.
+            // The turn that opens returns at once, for the HELLO that waits to leave in the next. The abandoning turn may still return the retry time of a send the port refused in its poll.
+            if changed && opening {
+                assert_eq!(returned, Some(0), "the turn that opens returns at once");
+            }
             if let Standing::Down { next_open_us } = scene.driver.record().standing
                 && !changed
             {

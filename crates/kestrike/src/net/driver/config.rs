@@ -48,7 +48,7 @@ pub enum DriverError {
     Entries,
     /// The slots are not one slot that holds endpoint 0 alone.
     Slots,
-    /// `policy.backoff_ceiling_us` lies below the client's opening time `(bootstrap_attempts + 1) × bootstrap_retry_us`, or that time passes `u64`.
+    /// `policy.backoff_ceiling_us` lies below the client's opening time `(bootstrap_attempts + 1) × bootstrap_retry_us`, or that time is zero or passes `u64`.
     BackoffCeiling,
     /// `policy.silence_floor_us` lies below the larger retry interval of the client's fetch and upload.
     SilenceFloor,
