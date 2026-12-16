@@ -152,6 +152,9 @@ pub struct SuffixLog {
     identity: Option<(Crc32c, Shard)>,
     /// The entry cap `N_max` of the layout the log opened over; `0` before the open.
     entry_cap: u64,
+    /// The layout the log opened over, whose delta region maps each block to its prefix unit; kept after a close,
+    /// so the delta writer checks it against the layout its volume admits for every block it drains.
+    layout: Option<Layout>,
     /// Whether the store's record names a checkpoint or a suffix of another tenure, whose replay this tenure cannot
     /// count: set by [`inherits`](Self::inherits).
     inherited: bool,
@@ -178,9 +181,10 @@ impl SuffixLog {
     /// Opens an unopened log at `suffix`, the tenure's recorded suffix whose `end` is the reserved end and whose
     /// `certified` is the certified end, over the delta region of `layout` and required history from `floor`, and
     /// returns whether admission opened. Limits with no queue block or no uncertified block, a layout with no delta
-    /// block, a stall bound at or below the flush interval, a suffix of session 0 or one certified past its start,
-    /// whose blocks this log never wrote, place the log at `suffix.start` with admission closed and leave it
-    /// unopened, still required when it was. A used log is unchanged.
+    /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
+    /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
+    /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
+    /// it was. A used log is unchanged.
     pub fn open(
         &mut self,
         (crc, shard): (Crc32c, Shard),
@@ -193,7 +197,10 @@ impl SuffixLog {
         }
         let j = blocks(layout);
         let bounded = limits.bounded() && j > 0;
-        let valid = bounded && suffix.session != 0 && suffix.certified == suffix.start;
+        let valid = bounded
+            && suffix.session != 0
+            && suffix.certified == suffix.start
+            && suffix.start >= floor;
         if valid {
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);
@@ -201,6 +208,7 @@ impl SuffixLog {
             self.region = (j, layout.units - j, limits.flush_ns);
             self.identity = Some((crc, shard));
             self.entry_cap = u64::from(layout.entries);
+            self.layout = Some(*layout);
         }
         self.covered(floor);
         self.extend(suffix.end);
@@ -213,6 +221,11 @@ impl SuffixLog {
 
     pub(crate) fn tenure(&self) -> Option<(Shard, u64)> {
         self.identity.map(|(_, shard)| (shard, self.session))
+    }
+
+    /// The layout the log opened over; `None` for a log that never opened, which maps no block to a unit.
+    pub(crate) fn layout(&self) -> Option<Layout> {
+        self.layout
     }
 
     /// Sets the packer of an unused log to pack under `write`: a log that never opened, holds no sealed or outstanding

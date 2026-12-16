@@ -1,15 +1,17 @@
-//! The nearest-rank property of the latency lines, with its control, and the throughput lines
-//! with their bound by record size.
+//! The nearest-rank property of the latency lines, with its control, the throughput lines with
+//! their bound by record size, and each line against the line the first form's judge gives the
+//! same rows.
 
 use std::collections::BTreeMap;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, latencies, number, rows,
-    with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, latencies, member, number,
+    rows, text, with, workload,
 };
-use super::{Figures, Tally};
+use super::{Figures, ROWS, Tally};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
-use crate::measure::judge::{Line, Unit, Verdict};
+use crate::measure::judge::{self, Line, Unit, Verdict};
+use crate::measure::samples::Samples;
 use crate::measure::workload::Workload;
 
 /// A latency row: its name, its quantile, the quantile's fraction and its ascending samples.
@@ -487,5 +489,68 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
         assert!(note.contains("241011: 0 of 0"), "{note}");
         assert!(ended.err.contains(&note), "{note}\n{:?}", ended.err);
         assert!(!named(&ended.out, name), "{}", ended.out);
+    }
+}
+
+/// The rows of a driver fixture's `lines` as a samples file of the first form, the one
+/// `measure::judge` reads: that form's header, each row cut to the seven members the two forms
+/// share, the closing line left out, and the phases `restart` and `refill` empty behind the
+/// saturation phase.
+fn first_form(lines: &[String]) -> String {
+    let digest = workload().sha256().to_owned();
+    let mut first = vec![format!(
+        "{{\"form\":1,\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{digest}\",\
+         \"run\":\"fixture\"}}"
+    )];
+    let closing = lines.len() - 1;
+    for line in &lines[1..closing] {
+        if !line.starts_with('[') {
+            first.push(line.clone());
+            continue;
+        }
+        let shared: Vec<&str> = (0..7).map(|at| member(line, at)).collect();
+        first.push(format!("[{}]", shared.join(",")));
+    }
+    let end = lines[closing - 1].rsplit(':').next().expect("a stamp");
+    let end = end.trim_end_matches('}');
+    for name in ["restart", "refill"] {
+        first.push(format!(
+            "{{\"phase\":\"{name}\",\"begin_us\":{end},\"command_us\":{end}}}"
+        ));
+        first.push(format!("{{\"phase\":\"{name}\",\"end_us\":{end}}}"));
+    }
+    text(&first)
+}
+
+/// The seven lines of a driver's file are, text for text, the first seven lines that
+/// `measure::judge` gives the same rows in the first form, so a change of the rank, the
+/// interval, the clamp, the unit or the ten parts of a phase in one of the two programs alone
+/// fails here: on the fixture's 2,401 steady hits, and with one hit of another object than the
+/// large one ended as an error, where 2,400 hits make each `q * n` a whole rank. The judge's
+/// eighth line is a row of its restart phase, which a driver's file does not hold.
+#[test]
+fn each_line_is_the_line_the_first_form_s_judge_gives_the_same_rows() {
+    let base = driver();
+    let small =
+        |at: &usize| base[*at].contains("\"hit\"") && !base[*at].contains(",241011,\"hit\"");
+    let small = rows(&base, "steady").find(small);
+    let whole = errored(
+        &base,
+        small.expect("a hit of another object than the large one"),
+    );
+    for driver in [base, whole] {
+        let ended = Desk::new().lines(&driver, &[]);
+        assert_eq!(ended.code, 0, "{:?}", ended.err);
+        let found: Vec<&str> = ended.out.lines().collect();
+        let named = |(line, row): &(&&str, &str)| {
+            line.starts_with(&format!("MEASURE {{\"target\": \"io2.{row}\", "))
+        };
+        let named = found.iter().zip(ROWS).filter(named).count();
+        assert_eq!((found.len(), named), (7, 7), "{found:?}");
+        let samples = Samples::read(first_form(&driver).as_bytes());
+        let samples = samples.expect("the first form's reader takes the rows");
+        let judged = judge::judge(&workload(), &samples).expect("the judge takes the rows");
+        let judged = judged.text();
+        assert_eq!(found, judged.lines().take(7).collect::<Vec<_>>());
     }
 }

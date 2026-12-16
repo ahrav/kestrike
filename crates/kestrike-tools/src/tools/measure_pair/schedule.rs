@@ -1,5 +1,11 @@
-//! [`held`] holds a driver's samples file to the schedule its workload file and seed give, so
-//! no program between the driver and this command shapes a figure.
+//! [`held`] holds a driver's samples file to the schedule its workload file and seed give: the
+//! key and the sizes of each row, the intended send of each steady GET, the pairing of fills
+//! with misses, the order of each closed loop's starts, the instant behind which the saturation
+//! phase starts no row, the requests in flight and the closing line's counts. It does not
+//! authenticate the file. When a request ended, how it ended and how many requests the
+//! saturation phase made are the file's word alone: a program between the driver and this
+//! command that changes them inside those points, and the closing counts with them, gives a
+//! file `held` takes and other figures.
 //!
 //! The header's `kind` and `workload_sha256` are the workload file's and its `seed` one of the
 //! workload's. The workload file's `restart_span_s` is at or under its `steady_s`, as the kind
