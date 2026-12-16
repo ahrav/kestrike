@@ -71,6 +71,7 @@ struct Get {
 #[derive(Debug, Default)]
 struct Run {
     since: u64,
+    generation: u64,
     opened: Option<u64>,
     created: Option<u64>,
     named: Option<u64>,
@@ -129,6 +130,7 @@ fn run(case: Case) -> (Run, Report) {
         LISTED.with(|listed| listed.set(true));
         let since = fleet.round;
         out.since = since;
+        out.generation = fleet.record_now(at).generation.get();
         let n = (fleet.cells[at].world.objects.first()).map(|object| object.n);
         let n = n.expect("a seeded object");
         let mut sent = None;
@@ -229,6 +231,9 @@ struct Row {
     fired: BTreeMap<String, i64>,
     /// The owner host's reports the evaluator received at or after the flip.
     reports: u32,
+    /// Those of its reports, from the listing to the flip and from the flip on, whose entry of the shard at the
+    /// listed volume's generation reads serving with no refusal.
+    serving_reports: (u32, u32),
     failed: Vec<&'static str>,
 }
 
@@ -256,7 +261,9 @@ fn row(case: Case) -> Row {
     }
     let owner = report.evidence.histories[hosts::FAULTED].1.last();
     let owner = owner.map(|record| record.owner.get());
-    let (mut stale_us, mut reports) = (None, 0);
+    let (mut stale_us, mut reports, mut serving_reports) = (None, 0, (0, 0));
+    let shard = u64::from(report.evidence.histories[hosts::FAULTED].0.get());
+    let listed_us = run.since * ROUND_US;
     for input in &inputs {
         let Input::Record {
             at_us,
@@ -269,6 +276,19 @@ fn row(case: Case) -> Row {
         if *source == "report" {
             let own = view["writer"]["host"].as_u64() == owner;
             reports += u32::from(own && *at_us >= origin_us);
+            let serves = |entry: &serde_json::Value| {
+                entry["shard"].as_u64() == Some(shard)
+                    && entry["tenure"]["g"].as_u64() == Some(run.generation)
+                    && entry["serving"] == "serving"
+                    && entry["refusal"].is_null()
+            };
+            let serving = own
+                && view["entries"]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().any(serves));
+            let flipped = run.flip.is_some() && *at_us >= origin_us;
+            serving_reports.0 += u32::from(serving && !flipped && *at_us >= listed_us);
+            serving_reports.1 += u32::from(serving && flipped);
             continue;
         }
         let zone = &view["zones"][0];
@@ -304,6 +324,7 @@ fn row(case: Case) -> Row {
         stale_us,
         fired,
         reports,
+        serving_reports,
         failed: failed.collect(),
     }
 }
@@ -328,6 +349,10 @@ fn the_zone_loop_flips_a_listed_loss_beside_a_serving_tenure() {
         let answered = printed(Case { idle, ..BASE });
         assert!(answered.steps[3].is_some(), "the loop flipped");
         assert!(answered.hits_before > 0, "the tenure served up to the flip");
+        assert!(
+            answered.serving_reports.0 > 0,
+            "its host reported it serving up to the flip"
+        );
         assert_eq!(answered.hits, 0);
         let (ended, exit, cause) = answered.ended.clone().expect("the displaced tenure's exit");
         assert_eq!(
@@ -359,6 +384,7 @@ fn a_tenure_whose_host_reads_no_record_serves_the_retired_volume_to_the_horizon(
         let row = printed(case);
         assert!(row.steps[3].is_some(), "{case:?}: the loop flipped");
         assert!(row.serving_at_end && row.ended.is_none(), "{case:?}");
+        assert_eq!(row.serving_reports.1, row.reports, "{case:?}");
         assert!(
             row.hits >= 140 && row.misses == 0 && row.others == 0,
             "{case:?}"
@@ -386,7 +412,10 @@ fn with_the_host_s_reports_withheld_no_row_names_the_serving_tenure() {
         ..OUT
     });
     assert!(row.steps[3].is_some() && row.serving_at_end && row.hits >= 140);
-    assert_eq!((row.stale_us, row.reports), (None, 0));
+    assert_eq!(
+        (row.stale_us, row.reports, row.serving_reports.1),
+        (None, 0, 0)
+    );
     let fired: Vec<&str> = row.fired.keys().map(String::as_str).collect();
     assert_eq!(fired, ["host-silent/ticket", "volume-lost/page"]);
 }
