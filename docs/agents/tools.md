@@ -273,7 +273,7 @@ of the executable, whether or not the case uses `Start`:
   A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
   run. A child whose request for SIGKILL the kernel refuses, or whose handoff to the watcher fails,
-  writes one line on descriptor 2, where that descriptor takes it at once, and ends by SIGKILL
+  attempts at most one write of a line on descriptor 2 and ends by SIGKILL
   before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
@@ -295,7 +295,12 @@ for its rows of a pipe. The row of a socket with a peer in the second and the ro
 room in the third need Linux 6.5, where a socket takes one. The third's row of a named FIFO requires
 a kernel that answers
 `RWF_NOWAIT` on a named FIFO with `EOPNOTSUPP`, as Linux 6.12 does. A character device on
-descriptor 2 other than the null device, a terminal included, takes no failure line.
+descriptor 2 other than the null device, a terminal included, takes no failure line, and no more
+does a descriptor of a type other than a regular file, a pipe, a FIFO or a socket. A pipe, a FIFO or
+a socket takes the line through one `RWF_NOWAIT` write, and takes none where the kernel answers that
+write with `EOPNOTSUPP`: on a pipe before Linux 6.4, on a socket before Linux 6.5 and on a named
+FIFO on Linux 6.12. The child writes the line only with SIGPIPE and SIGXFSZ blocked, so a child
+whose block the kernel refuses writes none.
 
 A case that starts a child puts a stand-in in the place of each program the tool starts, so the crate's
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
