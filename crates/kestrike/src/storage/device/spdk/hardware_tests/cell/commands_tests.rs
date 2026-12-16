@@ -16342,6 +16342,60 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
     );
 }
 
+#[test]
+fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_without_its_start_s_record()
+ {
+    use super::exercise::GATED_SUCCESSOR;
+    use super::rules::Arm;
+    for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
+        for noted in [false, true] {
+            let (mut cell, mut mem) = gated_cell(open);
+            if noted {
+                gated_noted(&cell, &gated_start(&cell, true));
+            }
+            gated_former(&mut cell);
+            let gated = cell.dir().join(record_name("gated", 1));
+            assert_eq!(gated.exists(), noted, "{open:?}");
+            let workload = cell.exercise.snapshot().unwrap();
+            for arm in [Arm::Control, Arm::Event] {
+                let row = format!("{open:?}, the gated start's record: {noted}, {arm:?}");
+                cell.exercise.arm = arm;
+                assert_eq!(
+                    last_open(&cell.exercise, &workload),
+                    Err(GATED_SUCCESSOR.to_owned()),
+                    "{row}"
+                );
+                let before = tree(cell.dir());
+                let (probes, connects) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+                let listening = |_: &Path| -> Result<bool, String> {
+                    probes.set(probes.get() + 1);
+                    Ok(true)
+                };
+                let owner = &mut mem;
+                let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+                    connects.set(connects.get() + 1);
+                    Ok::<_, String>(owner)
+                };
+                let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+                let seen = seen("b1", true);
+                let seams = (listening, connect);
+                let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out);
+                assert_eq!(
+                    (exit, out.as_slice(), probes.get(), connects.get()),
+                    (2, &b""[..], 0, 0),
+                    "{row}: check"
+                );
+                assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{row}: fill");
+                assert_eq!(
+                    (cell.connects.get(), tree(cell.dir())),
+                    (0, before),
+                    "{row}"
+                );
+            }
+        }
+    }
+}
+
 fn gated_former(cell: &mut Cell) {
     use super::exercise::composing;
     use super::rules::{Composition, OPENED_WARM};
