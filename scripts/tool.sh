@@ -26,7 +26,7 @@ function refuse {
   \exit 126
 } || {
   [[ -R POSIXLY_CORRECT ]] || ! (POSIXLY_CORRECT=1) 2>/dev/null || POSIXLY_CORRECT=1
-  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null
+  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null || :
   \printf 'tool.sh: no build outside a clean shell: %s\n' "the caller's shell holds a readonly function named refuse" \
     >&2 || :
   [[ ${1-} != --build ]] || \printf no-clean-shell || :

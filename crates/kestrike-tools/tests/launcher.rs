@@ -3685,6 +3685,29 @@ fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
         assert_eq!(tree.take_log(), Vec::<String>::new(), "{row}");
         assert!(!tree.at("marks").exists(), "{row}: a planted function ran");
     }
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    let marks = tree.at("marks").display().to_string();
+    let startup = format!(
+        "set -e\nprintf() {{ echo ran >> '{marks}'; }}\nreadonly -f printf\n{}",
+        planted.replace("@MARKS@", &marks)
+    );
+    fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &[("BASH_ENV", file.as_str())],
+        &["scan-weakened-tests"],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(126),
+        "a readonly refuse and printf under errexit: {output:?}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(tree.take_log(), Vec::<String>::new(), "a readonly printf");
 }
 
 #[test]
