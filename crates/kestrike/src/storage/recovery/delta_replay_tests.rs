@@ -2103,7 +2103,8 @@ fn a_hole_at_each_position_of_a_suffix_keeps_the_untouched_set_and_the_entry_its
 }
 
 /// Control of the replay table: under `Plant::SkipHoles` an insert behind a hole applies, so an arm whose hole lies
-/// ahead of two inserts keeps them beside its untouched set and fails the kept-set comparison.
+/// ahead of two inserts keeps them beside its untouched set and fails the kept-set comparison. The plant covers the
+/// replay under the hole alone.
 #[test]
 fn control_inserts_applied_behind_a_hole_fail_the_replay_table_s_kept_set_comparison() {
     let arm = Arm {
@@ -2112,7 +2113,8 @@ fn control_inserts_applied_behind_a_hole_fail_the_replay_table_s_kept_set_compar
         held: Held::Eviction,
     };
     assert_eq!(arm.kept(), Ok([3, 1, 2]), "the arm with no plant");
-    let refused = planted(Plant::SkipHoles, || arm.kept()).expect_err("the comparison fails");
+    let refused = arm.kept_under(Some(Plant::SkipHoles));
+    let refused = refused.expect_err("the comparison fails");
     assert!(
         refused.starts_with("the kept entries differ from the reference: 5 kept, 3 untouched"),
         "{refused}"
