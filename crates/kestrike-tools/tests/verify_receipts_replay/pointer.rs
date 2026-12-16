@@ -1521,7 +1521,12 @@ const CASES: &[Case] = &[
         falsifier: "PT2: one test name with a lone surrogate empties the list of tests, and the record's other cases pass",
         head: &[&[Set(CATALOG, "records/4/tests/3", r#""binder-safety\ud800""#)]],
         refused: &[("nonexistent-test", RECORD, ""),
-            ("ledger-link", P, "which is no text of the language, so the Quint runner lists none under it")], ..ON_F },
+            ("ledger-link", P, r#"its record names the case "binder-safety\\ud800", which is no text of the language, so the Quint runner lists none under it"#)], ..ON_F },
+    Case { name: "a record with a control whose test is a name that is no text of the language",
+        falsifier: "PT2: a control's test with a lone surrogate is dropped, and the record's other cases pass",
+        head: &[&[Set(CATALOG, "records/4/controls/0/test", r#""binder-mutant\ud800""#)]],
+        refused: &[("nonexistent-test", RECORD, ""),
+            ("ledger-link", P, r#"its record names the case "binder-mutant\\ud800", which is no text of the language"#)], ..ON_F },
     Case { name: "a record whose tests hold a stale case ahead of a name that is no text of the language",
         falsifier: "PT2: a name that is no text hides the record's first unlisted case, and the refusal names no case",
         head: &[&[Set(CATALOG, "records/4/tests/3", r#""binder-no-such-case""#), Set(CATALOG, "records/4/tests/4", r#""binder-safety\ud800""#)]],
@@ -2465,10 +2470,11 @@ fn a_listing_that_warns_of_a_directory_it_could_not_read_is_a_crash() {
 /// A frozen file rewritten with other bytes of the same count, behind the index's record of its
 /// size and times, is refused by its bytes: in a repository that is set to compare a file with
 /// the index by its size and the second of its last change alone, Git's comparison takes the
-/// file as unchanged and names nothing, and the comparison with the base's blob names it.
+/// file as unchanged and names nothing, and the comparison with the base's blob names it. The
+/// same settings and the same old time with the file's bytes as the base holds them pass.
 #[test]
 fn a_frozen_file_rewritten_behind_the_index_s_record_of_its_size_and_times_is_refused() {
-    let left = |top: &Path| {
+    fn behind(top: &Path, text: &str) {
         let aged = || {
             let file = fs::File::options().write(true).open(top.join(E_FROZEN));
             let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
@@ -2483,12 +2489,14 @@ fn a_frozen_file_rewritten_behind_the_index_s_record_of_its_size_and_times_is_re
         }
         aged();
         git(top, &["update-index", "--refresh"]).expect("the index takes the file's old time");
-        write(top, E_FROZEN, "the statemenT\n");
+        write(top, E_FROZEN, text);
         aged();
         let unseen = git(top, &["diff", "--name-only", "HEAD"]).expect("git compares");
         assert!(unseen.is_empty(), "Git's comparison names no file");
-    };
-    let (code, stdout) = based(&[], left, |_| ());
+    }
+    let (code, stdout) = based(&[], |top| behind(top, "the statement\n"), |_| ());
+    assert_eq!(code, 0, "the file with the base's bytes: {stdout}");
+    let (code, stdout) = based(&[], |top| behind(top, "the statemenT\n"), |_| ());
     let named =
         stdout.contains("is not held with the bytes and the execute bit of the base's entry");
     assert!(code == 1 && named, "exit {code}, report {stdout}");

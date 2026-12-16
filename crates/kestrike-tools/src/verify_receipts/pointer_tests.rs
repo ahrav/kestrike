@@ -736,6 +736,13 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
         "its target's paths hold no quint/read.qnt, a model that a case of its record reads";
     let refused = said(&[kept.clone(), case("twice", "a", reads)], "");
     assert_eq!(refused, [format!("{head}{reason}")]);
+    // An input that names a model the tree lacks is asked of the target's paths as well: only
+    // the instance the runner generates is left out, by its one name.
+    let gone = r#""inputs": {"a.qnt": "", "case.qnt": "", "gone.qnt": ""}"#;
+    let reason =
+        "its target's paths hold no quint/gone.qnt, a model that a case of its record reads";
+    let refused = said(&[kept.clone(), case("twice", "a", gone)], "");
+    assert_eq!(refused, [format!("{head}{reason}")]);
     let reason =
         r#"its record names the case "twice", whose inputs the Quint runner does not list"#;
     let refused = said(&[kept, twice], r#"{"name": "another", "inputs": {}}"#);
