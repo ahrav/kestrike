@@ -75,6 +75,32 @@
 //! within two seconds, leaves ready unreported: the start releases and
 //! exits 1.
 //!
+//! A reader of the unit's output that takes none of it does not hold the
+//! start. The `READY` line and its flush wait at most two seconds on
+//! standard output; a line that did not go out whole in that time leaves
+//! ready unreported as well: the start sends no `READY=1`, waits for no
+//! stop, releases, publishes an `end` record with `ready=false` and exits
+//! with status 1. The `ready` record, published ahead of the line, is no
+//! proof that
+//! the line went out. The two waits add: between the `ready` record's
+//! publication and the wait for the stop, or the release, lie at most two
+//! seconds for the line and then at most two for the notify, four seconds
+//! in all. Between its first stage and the `end` record's publication a
+//! start writes no line on the error stream. Behind that publication it
+//! writes its reasons on the error stream and then its `END` line and
+//! waits at most two seconds for the two streams to take them: a reader
+//! that takes none holds the process, and the locks it keeps to its exit,
+//! no longer than that on the program's own lines. A line a
+//! stream did not take in that time is lost, and it changes neither the
+//! `end` record nor the exit status. A start whose `READY` line was still
+//! waiting at its bound writes no `END` line, and that `READY` line can
+//! still go out where its reader takes it before the process exits: the
+//! `end` record's `ready=false` is the start's verdict. These bounds cover the
+//! program's own lines, not what the native libraries write to the same
+//! streams while the dataplane comes up and while it is released, and
+//! they do not bound the stop as a
+//! whole, which the last part of this text sizes.
+//!
 //! The level equals the first count minus the environment's share.
 //! A start reads the free hugepages once after its arena is mapped and once after the storage environment starts; the drop between those two reads is the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay, so the rule cannot tell a page the environment keeps from another stage's page within that share.
 //! The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
@@ -189,15 +215,19 @@
 //! one inside the wait for the state directory's lock finds the records as
 //! the start found them.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
-//! the `ready` record's publication, the `READY` line and up to two
-//! seconds of notify, all of which run before the release begins. Then the
+//! the `ready` record's publication, up to two seconds for the `READY`
+//! line and up to two seconds of notify, four seconds at most for the two,
+//! all of which run before the release begins. Then the
 //! port's stop, which waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts, and
 //! the pools' release, none under a deadline of the program; the
 //! `--teardown-ms` deadline, which is armed only behind those; the arena's
-//! release, the third count, the `end` record and the `END` line, with a
+//! release, the third count, the `end` record and up to two seconds for
+//! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the
-//! host to schedule the process and on its I/O to make progress, and the
+//! host to schedule the process and on its I/O to make progress, the four
+//! seconds bound the start's two waits on its readers and no other step,
+//! and the
 //! stop timeout is no fence for a stop the device does not prove. The counts are the host's free hugepages,
 //! not pages this process owns: they show this start's release only while
 //! no other user of hugepages takes, returns or reserves a page between the

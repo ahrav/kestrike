@@ -81,16 +81,32 @@
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
 //!   spell them.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
-//!   first count until its end line is written, so the service manager's
+//!   first count until its end line is written or its wait for that line
+//!   has ended, so the service manager's
 //!   stop ends the body and the one release path runs. The guard stands
 //!   behind the locks: a stop that arrives ahead of it ends the process by
 //!   the signal, with no count read and no record written, and the kernel
 //!   gives back a lock the process held; a stop inside the wait for the
 //!   state directory's lock finds the records as the start found them.
-//!   Between its first
-//!   stage and its end record's publication a start writes no line on the
-//!   error stream, so a reader that takes none of that stream holds no
-//!   release back.
+//!   The thread that holds the port releases it and publishes the end
+//!   record inside a bound that no reader of the start's two output
+//!   streams can extend: each wait of that thread on a stream is bounded.
+//!   Between its first stage and its end record's
+//!   publication a start writes no line on the error stream, and its one
+//!   line on the output stream there, the ready line of a `serve`, goes
+//!   out with its flush on a helper thread that the start waits on for at
+//!   most [`TOLD`]. A line that did not go out whole in that time leaves
+//!   ready unreported: the start tells the service manager nothing, waits
+//!   for no stop and releases. The notify behind a line that went out
+//!   waits at most [`TOLD`] too, so the two waits keep that thread from
+//!   its wait for the stop, or from its release, for at most twice
+//!   [`TOLD`] behind the ready record's publication. Behind the end
+//!   record's publication the start's lines for the error stream and its
+//!   end line go out on one helper thread, which the start waits on for at
+//!   most [`SAID`]: a line no reader takes is lost, changes no status and
+//!   holds the process and its locks no longer than that. These bounds
+//!   cover the lines this module writes for a start under its guard, and
+//!   nothing the native libraries write to the process's streams.
 //!
 //! The start runs the bring-up's coordinator over the native stages and
 //! builds no client: its body reports ready and waits. Asked to contain,
@@ -102,15 +118,17 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
+use std::fs::File;
 use std::io::Write;
 use std::net::Ipv4Addr;
+use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use super::bringup::{
@@ -147,8 +165,15 @@ const FORMAT: &str = "1";
 const RECORD_BYTES: u64 = 1 << 16;
 /// How long a served start waits between two reads of the stop request.
 const TURN: Duration = Duration::from_millis(50);
-/// How long the ready datagram waits on a notify socket that takes none.
+/// How long the ready datagram waits on a notify socket that takes none,
+/// and how long a served start waits on an output stream that does not
+/// take its ready line whole.
 const TOLD: Duration = Duration::from_secs(2);
+/// How long a start waits, behind its end record's publication, on the
+/// streams that take its last lines.
+const SAID: Duration = Duration::from_secs(2);
+/// The program's name, which opens each of its lines on the error stream.
+const PROGRAM: &str = "kestrike-client";
 /// How long a start waits for the state directory's lock while another
 /// holder has it. A `check` holds that lock for the read of one record and
 /// one count, so a start that begins beside one finds the lock free well
@@ -902,16 +927,17 @@ impl Supervisor for Parked {
 
 /// Writes `line` on the error stream. A case's line goes through the print
 /// family, which the test harness captures with the case's own output, and
-/// first to the case's listener where it set one.
+/// first to the case's listener where it set one. A start under its guard
+/// writes no line this way: SIGNAL gives its lines to a helper thread.
 fn complain(line: impl Display) {
     #[cfg(test)]
     {
         let line = line.to_string();
         HEARD.with_borrow_mut(|heard| heard.iter_mut().for_each(|hear| hear(&line)));
-        eprintln!("kestrike-client: {line}");
+        eprintln!("{PROGRAM}: {line}");
     }
     #[cfg(not(test))]
-    let _ = writeln!(std::io::stderr().lock(), "kestrike-client: {line}");
+    let _ = writeln!(std::io::stderr().lock(), "{PROGRAM}: {line}");
 }
 
 /// A case's listener on the error stream: it gets each line where the line
@@ -932,6 +958,84 @@ fn failed(reason: impl Display) -> u8 {
     1
 }
 
+/// One output stream of a start, as a handle the start owns. A helper
+/// thread writes each line to it whole, so no write of a start under its
+/// guard takes a lock of the process's standard streams.
+pub(crate) type Stream = Box<dyn Write + Send>;
+
+/// The two output streams of one start: `out` takes its `READY` and `END`
+/// lines and `err` the lines that say why it ended otherwise than at 0.
+pub(crate) struct Streams {
+    pub(crate) out: Stream,
+    pub(crate) err: Stream,
+}
+
+impl Streams {
+    /// Duplicates of the process's standard output and standard error that
+    /// the start owns. Neither buffers: a line written to one is on its
+    /// descriptor when the write returns.
+    ///
+    /// # Errors
+    ///
+    /// The error of a descriptor that could not be duplicated.
+    fn standard() -> std::io::Result<Self> {
+        let out = std::io::stdout().as_fd().try_clone_to_owned()?;
+        let err = std::io::stderr().as_fd().try_clone_to_owned()?;
+        Ok(Self {
+            out: Box::new(File::from(out)),
+            err: Box::new(File::from(err)),
+        })
+    }
+}
+
+/// Runs `job` on a helper thread and waits at most `bound` for what it
+/// returns. A job that has not returned by then is left running and is
+/// never joined: it keeps what it was given, and the process's exit ends
+/// it. `None` for such a job, for one that unwound and for one whose
+/// thread could not start.
+fn within<T: Send + 'static>(
+    bound: Duration,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (done, returned) = mpsc::sync_channel(1);
+    let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
+    let job = move || {
+        // The waiting thread may have gone on: its end of the channel is closed then.
+        let _ = done.send(job());
+    };
+    // The thread's handle is dropped unjoined.
+    helper.spawn(job).ok()?;
+    returned.recv_timeout(bound).ok()
+}
+
+/// Writes `line`, which ends with its line feed, to the stream `slot`
+/// holds and flushes it, on a helper thread that the caller waits on for
+/// at most `bound`. The stream is back in `slot` once the helper is done
+/// with it; `slot` stays empty while the helper still holds it.
+///
+/// # Errors
+///
+/// The error of a write or a flush the stream refused, `WriteZero` for a
+/// stream that took only part of the line, and `TimedOut` where the line
+/// and its flush did not return inside `bound` or `slot` held no stream.
+fn printed(slot: &mut Option<Stream>, line: String, bound: Duration) -> std::io::Result<()> {
+    let late = || {
+        let late = "no helper thread wrote the whole line in time";
+        std::io::Error::new(std::io::ErrorKind::TimedOut, late)
+    };
+    let stream = slot.take().ok_or_else(late)?;
+    let job = move || {
+        let mut stream = stream;
+        let written = stream
+            .write_all(line.as_bytes())
+            .and_then(|()| stream.flush());
+        (stream, written)
+    };
+    let (stream, written) = within(bound, job).ok_or_else(late)?;
+    *slot = Some(stream);
+    written
+}
+
 /// What one start is given beside its stages: its kind, its words, the
 /// identity both its records hold, the state directory it holds open and
 /// the mappings read under their lock.
@@ -947,13 +1051,13 @@ pub(crate) struct Given<'a> {
 /// One start over `stages`: COUNTS around the start and its release, then
 /// the end record. `at_ready` gets the ready record of a `serve` that came
 /// up, once it is published, and returns when the stop was asked for; its
-/// error says why ready went unreported. SIGNAL: what the start has to say
-/// ahead of its release, an unpublished ready record and an unreported
-/// ready among it, is kept and written behind the end record's
-/// publication, as every line this writes on the error stream is, so a
-/// reader that takes no more of that stream delays no release and no
-/// record. Returns the end record and whether it is published and reads
-/// `ok`.
+/// error says why ready went unreported. SIGNAL: this writes no line on
+/// the error stream. What the start has to say, an unpublished ready
+/// record and an unreported ready among it, is kept and returned behind
+/// the end record's publication, so a reader that takes no more of that
+/// stream delays no release and no record. Returns the end record, whether
+/// it is published and reads `ok`, and the start's lines for the error
+/// stream, in the order its caller writes them.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
     stages: &mut S,
@@ -961,7 +1065,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     supervisor: Arc<dyn Supervisor>,
     counts: &mut dyn FnMut() -> Option<Free>,
     at_ready: impl FnOnce(&Record) -> Result<(), String>,
-) -> (Record, bool) {
+) -> (Record, bool, Vec<String>) {
     let Given {
         kind,
         words,
@@ -980,7 +1084,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         second: None,
     };
     let (config, mut budget) = (words.config(), EngineBudget::new(words.budget));
-    let mut unsaid = None;
+    let mut unready = None;
     let Ended { body, release } = start(
         stages,
         &config,
@@ -1008,7 +1112,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             let ready = record
                 .publish(state, READY)
                 .and_then(|()| at_ready(&record));
-            unsaid = ready.as_ref().err().cloned();
+            unready = ready.as_ref().err().cloned();
             (transport, ready.is_ok())
         },
     );
@@ -1034,19 +1138,18 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&probe.times);
     let published = record.publish(state, END);
-    for line in unsaid.iter().chain(published.as_ref().err()) {
-        complain(line);
-    }
+    let mut unsaid: Vec<String> = unready.into_iter().collect();
+    unsaid.extend(published.as_ref().err().cloned());
     if let Err(error) = &body {
-        complain(format_args!("the start failed: {error:?}"));
+        unsaid.push(format!("the start failed: {error:?}"));
     }
     if let Err(held) = &release {
-        complain(format_args!("the release held: {held:?}"));
+        unsaid.push(format!("the release held: {held:?}"));
     }
     if let Some(unmet) = end.unmet() {
-        complain(format_args!("the start ended otherwise than at 0: {unmet}"));
+        unsaid.push(format!("the start ended otherwise than at 0: {unmet}"));
     }
-    (record, published.is_ok() && end.ok())
+    (record, published.is_ok() && end.ok(), unsaid)
 }
 
 /// Tells the service manager's notify socket `socket` that the unit is
@@ -1101,8 +1204,21 @@ pub(crate) struct Locked<'a> {
 
 /// A start under SIGNAL: the guard, the start, and for a `serve` that came
 /// up the ready line, the service manager's notify and the wait for its
-/// stop. Prints the end record's line under the guard and returns the
-/// step's status.
+/// stop. Writes the start's lines for the error stream and then the end
+/// record's line, under the guard, and returns the step's status.
+///
+/// The thread that runs this holds the port, so it writes no line itself.
+/// The ready line and its flush run on a helper thread, which this thread
+/// waits on for at most [`TOLD`]; only this thread tells the service
+/// manager, and only behind a line that went out whole. A line that did
+/// not is the error of a ready that went unreported: no notify, no wait
+/// for a stop, the transport back to the release and an end record that
+/// reads `ready=false`. The ready record published ahead of the line is no
+/// proof that the line went out. The last lines run on one helper thread
+/// behind the end record's publication, as a best effort this thread
+/// waits on for at most [`SAID`]: a stream the ready line's helper still
+/// holds gets no end line, a helper that has not returned is left behind
+/// unjoined, and a line no reader took changes no status.
 ///
 /// The guard is the last thing that can refuse a start ahead of its first
 /// count. A start it refuses gives its locks back as this returns. Behind
@@ -1115,7 +1231,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     supervisor: Arc<dyn Supervisor>,
     counts: &mut dyn FnMut() -> Option<Free>,
     notify: Option<&OsStr>,
-    out: &mut dyn Write,
+    streams: Streams,
 ) -> u8 {
     let _serving = match Serving::try_installed() {
         Ok(serving) => serving,
@@ -1141,9 +1257,12 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         state: own.as_ref().map_or(lock.directory(), OwnerLock::directory),
         mappings,
     };
+    let Streams { out, err } = streams;
+    // The output stream, and `None` while the ready line's helper holds it.
+    let mut out = Some(out);
     let at_ready = |ready: &Record| {
-        writeln!(out, "{}", ready.line("READY"))
-            .and_then(|()| out.flush())
+        let line = format!("{}\n", ready.line("READY"));
+        printed(&mut out, line, TOLD)
             .and_then(|()| notify.map_or(Ok(()), notified))
             .map_err(|error| format!("ready went unreported: {error}"))?;
         while !Serving::requested() {
@@ -1151,9 +1270,19 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         }
         Ok(())
     };
-    let (end, ok) = started(given, stages, platform, supervisor, counts, at_ready);
-    // The status is the rule's; the line repeats the record for the unit's journal.
-    let _ = writeln!(out, "{}", end.line("END"));
+    let (end, ok, unsaid) = started(given, stages, platform, supervisor, counts, at_ready);
+    // The status is the rule's; the lines repeat the record and its reasons for the unit's journal.
+    let last = format!("{}\n", end.line("END"));
+    let _ = within(SAID, move || {
+        let mut err = err;
+        for line in unsaid {
+            let _ = err.write_all(format!("{PROGRAM}: {line}\n").as_bytes());
+        }
+        let _ = err.flush();
+        if let Some(mut out) = out {
+            let _ = out.write_all(last.as_bytes()).and_then(|()| out.flush());
+        }
+    });
     u8::from(!ok)
 }
 
@@ -1260,16 +1389,16 @@ fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), 
 
 /// A start over the process's native stages: what [`admitted`] gives, with
 /// `wait` as the bound of its wait for the state directory's lock, then
-/// the guarded start with the parking supervisor. A start refused ahead of
-/// its first count, the guard's refusal included, gives its locks back
-/// ahead of its line on the error stream.
+/// the guarded start with the parking supervisor and `streams` as its
+/// output. A start refused ahead of its first count, the guard's refusal
+/// included, gives its locks back ahead of its line on the error stream.
 pub(crate) fn native(
     kind: Kind,
     words: &Start,
     wait: Duration,
     notify: Option<&OsStr>,
     counts: &mut dyn FnMut() -> Option<Free>,
-    out: &mut dyn Write,
+    streams: Streams,
 ) -> u8 {
     let (locks, mappings, run) = match admitted(words, wait) {
         Ok(admitted) => admitted,
@@ -1290,7 +1419,7 @@ pub(crate) fn native(
         supervisor,
         counts,
         notify,
-        out,
+        streams,
     )
 }
 
@@ -1424,12 +1553,15 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
         }
     };
     let mut counts = || free_hugepages(Path::new(HUGEPAGES));
-    // Each line takes the stream's lock for its own write: a served start holds none while it waits.
-    let out = &mut std::io::stdout();
     match step {
         Step::Start(kind, words) => {
+            // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
+            let streams = match Streams::standard() {
+                Ok(streams) => streams,
+                Err(error) => return failed(format_args!("the output streams: {error}")),
+            };
             let notify = notify.as_deref();
-            native(kind, &words, LOCK_WAIT, notify, &mut counts, out)
+            native(kind, &words, LOCK_WAIT, notify, &mut counts, streams)
         }
         Step::Stop {
             state,
@@ -1452,6 +1584,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 });
             let state = lock.as_ref().map(OwnerLock::directory);
             // The line stands ahead of the refusal's line on the error stream.
+            let out = &mut std::io::stdout();
             let status = check(state.map_err(|(_, code)| *code), &mut counts, out);
             if let Err((refused, _)) = &lock {
                 complain(format_args!("--state: {refused}"));

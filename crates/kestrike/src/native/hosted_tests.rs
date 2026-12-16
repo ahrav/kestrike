@@ -3,28 +3,30 @@
 //! status each step ends at, the arena's backing pages the count behind the
 //! arena's stage is held to, the two records, the check's line, and, each
 //! in a process of its own, the service manager's ready and stop reaching a
-//! served start. Two cases run a start through the process's own admission,
+//! served start and a served start whose output streams take no byte. Two
+//! cases run a start through the process's own admission,
 //! over directories with no mappings file, for its wait for the state
 //! directory's lock.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::Permissions;
-use std::os::fd::AsRawFd;
+use std::fs::{File, Permissions};
+use std::io::{BufRead, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::bringup::{ReleaseStage, Stage};
 use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Free, Given, Kind, Locked, START_WORDS, Start, Step, check, free_hugepages, guarded, native,
-    notified, parse, started,
+    Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
+    guarded, native, notified, parse, started,
 };
 use crate::bind::fixture::Live;
 use crate::bind::{HeldDirectory, Mappings, OwnerLock};
@@ -39,6 +41,14 @@ const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const UNGUARDED: &str =
     "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
+const STALLED: &str = "native::hosted_tests::a_ready_line_its_stream_does_not_take_leaves_ready_unreported_and_the_start_releases";
+const UNFLUSHED: &str = "native::hosted_tests::a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_start_releases";
+const UNSAID: &str =
+    "native::hosted_tests::an_untold_start_ends_and_exits_while_its_error_stream_takes_no_line";
+const UNPUBLISHED: &str = "native::hosted_tests::an_unpublished_ready_ends_and_exits_while_the_error_stream_takes_no_line";
+const UNENDED: &str =
+    "native::hosted_tests::a_served_start_ends_at_zero_though_its_stream_takes_no_end_line";
+const DRAINED: &str = "native::hosted_tests::a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A peer the fixture's inventory records a next hop for, and one it records none for.
@@ -202,6 +212,8 @@ struct Shown {
     ready_at: Option<(usize, usize)>,
     /// The acquisition and release steps the scripted stages had recorded at each count read, in order.
     reads: Vec<(usize, usize)>,
+    /// The lines the start returned for the error stream, in order.
+    said: Vec<String>,
 }
 
 /// One start of `step` over fresh scripted stages with `fail` and `plant`,
@@ -259,7 +271,7 @@ fn run_over(
         state,
         mappings: inventory,
     };
-    let (_, ok) = started(
+    let (_, ok, said) = started(
         given,
         &mut process.stages,
         TestPlatform::heap(4096),
@@ -278,6 +290,7 @@ fn run_over(
         reported: ready_at.is_some(),
         ready_at,
         reads,
+        said,
     }
 }
 
@@ -852,7 +865,7 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
 const ONE_PAGE_SHARE: [u64; 5] = [1024, 1015, 1014, 1013, 1023];
 
 /// One start of `step` over pools that back nine pages, reading `counts`, with what it said of its rule.
-/// The optional reason contains the suffix of the last line beginning with `the start ended otherwise than at 0: `.
+/// The optional reason contains the suffix of the last returned line beginning with `the start ended otherwise than at 0: `.
 fn run_heard(step: &str, state: &Path, counts: &[Option<Free>]) -> (Shown, Option<String>) {
     run_heard_over(step, state, &NINE_PAGES, counts)
 }
@@ -865,17 +878,12 @@ fn run_heard_over(
     counts: &[Option<Free>],
 ) -> (Shown, Option<String>) {
     let peer = if step == "serve" { ROUTED } else { UNROUTED };
-    let heard = Rc::new(std::cell::RefCell::new(None));
-    let listener = Rc::clone(&heard);
-    super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
-        if let Some(reason) = line.strip_prefix("the start ended otherwise than at 0: ") {
-            *listener.borrow_mut() = Some(reason.to_owned());
-        }
-    })));
     let (kind, start) = start_over(step, state, peer, pools, &[UNIT_BUDGET]);
     let shown = run_in(kind, &start, &held(state), (None, None), counts, true);
-    super::hosted::HEARD.set(None);
-    let reason = heard.borrow_mut().take();
+    let rule = "the start ended otherwise than at 0: ";
+    let unmet = shown.said.iter().rev();
+    let reason = unmet.filter_map(|line| line.strip_prefix(rule)).next();
+    let reason = reason.map(str::to_owned);
     (shown, reason)
 }
 
@@ -1507,61 +1515,64 @@ fn the_ready_datagram_gives_up_on_a_notify_socket_that_takes_none() {
     assert_eq!(refused, Ok(Err(std::io::ErrorKind::WouldBlock)));
 }
 
-/// The end record stands ahead of every line a start writes on the error
-/// stream behind its release, so a reader that takes no more of that
-/// stream keeps no record back: where the failed start's reason is
-/// written, the end record is published.
+/// The end record stands ahead of every line a start has for the error
+/// stream: the start writes none of them itself and returns them with its
+/// end record published, in the order its caller writes them, so a reader
+/// that takes no more of that stream keeps no record back.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn the_end_record_stands_ahead_of_the_lines_on_the_error_stream() {
+    // Each line the start writes on the error stream itself, with whether the end record stood there.
+    let listened = |state: &Path| {
+        let end = state.join("end");
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push((line.to_owned(), end.exists()));
+        })));
+        heard
+    };
     let state = scratch("said");
-    let end = state.join("end");
-    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let listener = Rc::clone(&heard);
-    super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
-        listener.borrow_mut().push((line.to_owned(), end.exists()));
-    })));
+    let heard = listened(&state);
     let counts = no_share(free(10), free(6), free(9));
     let shown = run_start("start-fail", &state, UNROUTED, (None, None), &counts, true);
     super::hosted::HEARD.set(None);
     assert!(!shown.ok);
-    let heard = heard.borrow();
-    let said = |start: &str| heard.iter().find(|(line, _)| line.starts_with(start));
-    let failed = said("the start failed: ").expect("the failed stage's line");
-    assert!(failed.1, "the end record stood where the line was written");
+    assert_eq!(*heard.borrow(), [], "the start wrote a line itself");
+    assert!(state.join("end").exists(), "the lines come back published");
+    assert_eq!(shown.said.len(), 2, "{:?}", shown.said);
+    assert!(
+        shown.said[0].starts_with("the start failed: "),
+        "the failed stage's line: {:?}",
+        shown.said
+    );
     // A start that ended otherwise than its rule asks says which fact failed.
-    let unmet = said("the start ended otherwise than at 0: ").expect("the rule's line");
+    let unmet = shown.said[1].strip_prefix("the start ended otherwise than at 0: ");
     let third = "the third count is lower than the first less the environment's share";
-    assert!(unmet.0.ends_with(third), "{}", unmet.0);
-    assert!(unmet.1);
+    assert_eq!(unmet, Some(third), "the rule's line: {:?}", shown.said);
     let _ = std::fs::remove_dir_all(&state);
 
     // A served start that cannot publish its ready record says so behind its end record as well: while the dataplane is up it writes no line on the error stream. A directory under the record's name refuses the publication.
     let state = scratch("unsaid");
     std::fs::create_dir(state.join("ready")).unwrap();
-    let end = state.join("end");
-    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let listener = Rc::clone(&heard);
-    super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
-        listener.borrow_mut().push((line.to_owned(), end.exists()));
-    })));
+    let heard = listened(&state);
     let counts = no_share(free(10), free(6), free(10));
     let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
     super::hosted::HEARD.set(None);
     assert!(!shown.ok && !shown.reported, "ready went unpublished");
-    let heard = heard.borrow();
-    let unpublished = heard
-        .iter()
-        .find(|(line, _)| line.starts_with("the ready record: "));
-    let unpublished = unpublished.expect("the ready record's line");
+    assert_eq!(*heard.borrow(), [], "the start wrote a line itself");
+    assert!(state.join("end").exists(), "the lines come back published");
+    assert_eq!(shown.said.len(), 2, "{:?}", shown.said);
     assert!(
-        unpublished.1,
-        "the end record stood where the line was written"
+        shown.said[0].starts_with("the ready record: "),
+        "the ready record's line comes first: {:?}",
+        shown.said
     );
-    assert!(heard.iter().all(|(_, stood)| *stood), "{heard:?}");
+    let unmet = "the start ended otherwise than at 0: ready went unreported";
+    assert_eq!(shown.said[1], unmet);
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -1691,13 +1702,16 @@ impl Client {
         super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
             listener.borrow_mut().push(line.to_owned());
         })));
-        let mut out = Vec::new();
+        let ((out, printed), (err, _)) = (Kept::over(&self.state), Kept::over(&self.state));
         let mut counts =
             || -> Option<Free> { panic!("a start that ends ahead of its first count reads none") };
-        let status = native(self.kind, &self.start, wait, None, &mut counts, &mut out);
+        let streams = Streams { out, err };
+        let status = native(self.kind, &self.start, wait, None, &mut counts, streams);
         super::hosted::HEARD.set(None);
         let heard = heard.borrow().clone();
-        (status, heard, out)
+        let printed = printed.lock().unwrap();
+        let out = printed.iter().flat_map(|(bytes, _)| bytes.clone());
+        (status, heard, out.collect())
     }
 
     /// Asserts that the start took its locks, removed the earlier start's
@@ -1831,18 +1845,42 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
     }
 }
 
-/// The lines a guarded start prints. At the end line it raises SIGTERM on
-/// the writing thread: the guard stands until that line is written, so the
-/// signal sets the stop's flag again and ends no process.
-struct Lines(Vec<u8>);
+/// What a case's stream took: the bytes of each write, with whether the
+/// start's end record stood where the write was made.
+type Taken = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
 
-impl std::io::Write for Lines {
+/// A stream of a guarded start that keeps what it is written. At the end
+/// line it raises SIGTERM on the writing thread: the guard stands until
+/// that line is written, so the signal sets the stop's flag again and ends
+/// no process.
+struct Kept {
+    taken: Taken,
+    /// The end record of the start the stream is given to.
+    end: PathBuf,
+}
+
+impl Kept {
+    /// A stream for the start over `state`, with what it will have taken.
+    fn over(state: &Path) -> (Stream, Taken) {
+        let taken = Taken::default();
+        let end = state.join("end");
+        let kept = Self {
+            taken: Arc::clone(&taken),
+            end,
+        };
+        (Box::new(kept), taken)
+    }
+}
+
+impl std::io::Write for Kept {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.starts_with(b"END ") {
             // SAFETY: `raise` takes a valid signal number and reads no memory.
             assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
         }
-        self.0.write(bytes)
+        let write = (bytes.to_vec(), self.end.exists());
+        self.taken.lock().unwrap().push(write);
+        Ok(bytes.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -1850,14 +1888,28 @@ impl std::io::Write for Lines {
     }
 }
 
+/// The lines `taken` holds, each with whether the end record stood where
+/// it was written. Each write a start makes is one whole line.
+fn lines_of(taken: &Taken) -> Vec<(String, bool)> {
+    let taken = taken.lock().unwrap();
+    let line = |(bytes, stood): &(Vec<u8>, bool)| {
+        let line = std::str::from_utf8(bytes).expect("a line of text");
+        let line = line.strip_suffix('\n').expect("a whole line");
+        assert!(!line.contains('\n'), "one line a write: {line:?}");
+        (line.to_owned(), *stood)
+    };
+    taken.iter().map(line).collect()
+}
+
 /// A served start under its guard over fresh scripted stages, with `read`
-/// as its count reader and `notify` as its notify socket: its status and
-/// the lines it printed. Each caller runs in a process of its own.
-fn serve_guarded(
+/// as its count reader, `notify` as its notify socket and `streams` as its
+/// output: its status. Each caller runs in a process of its own.
+fn serve_over(
     state: &Path,
     read: &mut dyn FnMut() -> Option<Free>,
     notify: Option<&str>,
-) -> (u8, Vec<String>) {
+    streams: Streams,
+) -> u8 {
     let mut process = Process::new();
     let (kind, start) = start_of("serve", state, ROUTED);
     let locked = Locked {
@@ -1867,7 +1919,6 @@ fn serve_guarded(
         mappings: &mappings(false),
         locks: (OwnerLock::acquire(state).unwrap(), None),
     };
-    let mut out = Lines(Vec::new());
     let status = guarded(
         locked,
         &mut process.stages,
@@ -1875,11 +1926,35 @@ fn serve_guarded(
         process.supervisor.clone(),
         read,
         notify.map(AsRef::as_ref),
-        &mut out,
+        streams,
     );
     assert_eq!(process.supervisor.requests(), 0);
-    let out = String::from_utf8(out.0).unwrap();
-    (status, out.lines().map(str::to_owned).collect())
+    status
+}
+
+/// What a guarded start over streams that keep their lines showed.
+struct Served {
+    status: u8,
+    /// The lines it printed.
+    lines: Vec<String>,
+    /// Its lines on the error stream, each with whether the end record stood where it was written.
+    said: Vec<(String, bool)>,
+}
+
+/// [`serve_over`] with streams that keep what the start writes.
+fn serve_guarded(
+    state: &Path,
+    read: &mut dyn FnMut() -> Option<Free>,
+    notify: Option<&str>,
+) -> Served {
+    let ((out, printed), (err, said)) = (Kept::over(state), Kept::over(state));
+    let status = serve_over(state, read, notify, Streams { out, err });
+    let lines = lines_of(&printed).into_iter().map(|(line, _)| line);
+    Served {
+        status,
+        lines: lines.collect(),
+        said: lines_of(&said),
+    }
 }
 
 /// Sends this process the SIGTERM the service manager's stop sends its unit.
@@ -1924,10 +1999,12 @@ fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
             }
             counts.pop_front().expect("a count the case scripted")
         };
-        let (status, lines) = serve_guarded(&state, &mut read, Some(&format!("@{name}")));
+        let served = serve_guarded(&state, &mut read, Some(&format!("@{name}")));
         stop.join()
             .expect("the manager's thread saw ready, the wait and sent the stop");
-        assert_eq!(status, 0);
+        let lines = served.lines;
+        assert_eq!(served.status, 0);
+        assert_eq!(served.said, [], "a start that met its rule says nothing");
         assert_eq!(lines.len(), 2, "{lines:?}");
         let ready = format!("READY format=1 word=serve run={RUN} first=");
         assert!(lines[0].starts_with(&ready), "{lines:?}");
@@ -1962,7 +2039,7 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
             }
             counts.pop_front().expect("a count the case scripted")
         };
-        let (status, lines) = serve_guarded(&state, &mut read, None);
+        let Served { status, lines, .. } = serve_guarded(&state, &mut read, None);
         assert_eq!(status, 0);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
@@ -1988,15 +2065,9 @@ fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one(
         let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
         let mut read = || counts.pop_front().expect("a count the case scripted");
         let absent = state.join("no-socket");
-        let end = state.join("end");
-        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let listener = Rc::clone(&heard);
-        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
-            listener.borrow_mut().push((line.to_owned(), end.exists()));
-        })));
-        let (status, lines) = serve_guarded(&state, &mut read, absent.to_str());
-        super::hosted::HEARD.set(None);
-        assert_eq!(status, 1);
+        let served = serve_guarded(&state, &mut read, absent.to_str());
+        let lines = served.lines;
+        assert_eq!(served.status, 1);
         assert_eq!(
             lines.len(),
             2,
@@ -2005,15 +2076,16 @@ fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one(
         let end = record(&state, "end");
         let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
         assert_eq!(facts, ["false", "none", "false"]);
-        // The start says why ready went unreported behind its release and its end record, not while the transport is up.
-        let heard = heard.borrow();
-        let unreported = heard
-            .iter()
-            .find(|(line, _)| line.starts_with("ready went unreported: "));
-        let unreported = unreported.expect("the line on the unreported ready");
+        // The start says why ready went unreported behind its release and its end record, not while the transport is up, and each of its lines opens with the program's name.
+        let said = served.said;
+        assert_eq!(said.len(), 2, "{said:?}");
+        let unreported = "kestrike-client: ready went unreported: ";
+        assert!(said[0].0.starts_with(unreported), "{said:?}");
+        let unmet = "kestrike-client: the start ended otherwise than at 0: ready went unreported";
+        assert_eq!(said[1].0, unmet);
         assert!(
-            unreported.1,
-            "the end record stood where the line was written"
+            said.iter().all(|(_, stood)| *stood),
+            "the end record stood where each line was written: {said:?}"
         );
         // A start that passed its guard keeps its lock to the process's exit.
         let kept = OwnerLock::acquire(&state).map(drop);
@@ -2033,7 +2105,7 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         let state = scratch("unguarded");
         let standing = Serving::try_installed().expect("the case's own guard");
         let mut read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
-        let (status, lines) = serve_guarded(&state, &mut read, None);
+        let Served { status, lines, .. } = serve_guarded(&state, &mut read, None);
         drop(standing);
         assert_eq!(status, 1);
         assert!(lines.is_empty(), "{lines:?}");
@@ -2044,6 +2116,321 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         let free = OwnerLock::acquire(&state).map(drop);
         let free = free.map_err(|error| error.kind());
         assert_eq!(free, Ok(()), "the refused start gave its lock back");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// A pipe of the case's own, apart from the test's output: its read end
+/// and its write end.
+fn pipe() -> (File, File) {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
+    (File::from(reader), File::from(writer))
+}
+
+/// Another opening of `pipe`'s write side, one that never waits, so a case
+/// fills and probes the pipe while the start's own handle writes as the
+/// program's does.
+fn unwaiting(pipe: &File) -> File {
+    let path = format!("/proc/self/fd/{}", pipe.as_raw_fd());
+    let mut open = std::fs::OpenOptions::new();
+    let open = open.write(true).custom_flags(libc::O_NONBLOCK);
+    open.open(path).expect("the pipe's write side opens again")
+}
+
+/// Whether `pipe` has room for no byte.
+fn full(pipe: &File) -> bool {
+    let refused = unwaiting(pipe).write(b".");
+    refused.map_err(|error| error.kind()) == Err(std::io::ErrorKind::WouldBlock)
+}
+
+/// Fills `pipe` until it has room for no byte.
+fn fill(pipe: &File) {
+    let mut filler = unwaiting(pipe);
+    for piece in [&[b'.'; 4096][..], b"."] {
+        while filler.write(piece).is_ok() {}
+    }
+    assert!(full(pipe), "the pipe takes no byte");
+}
+
+/// The write end of a pipe with room for no byte, twice: one handle for
+/// the start and one the case probes the pipe through. The read end is
+/// leaked, so it stays open and unread to the process's exit and a write
+/// to the pipe waits for good.
+fn stalled() -> (File, File) {
+    let (reader, writer) = pipe();
+    std::mem::forget(reader);
+    fill(&writer);
+    let probe = writer.try_clone().expect("a second handle");
+    (writer, probe)
+}
+
+/// A stream that takes every byte and whose flush does not return.
+struct Unflushed(Taken);
+
+impl std::io::Write for Unflushed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().push((bytes.to_vec(), false));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+/// The scripted counts of a served start that came up and released.
+fn served_counts() -> VecDeque<Option<Free>> {
+    VecDeque::from(no_share(free(10), free(6), free(10)))
+}
+
+/// The three facts of `state`'s end record a stalled stream is held to.
+fn ended(state: &Path) -> [String; 3] {
+    let end = record(state, "end");
+    ["ready", "held", "ok"].map(|key| value(&end, key))
+}
+
+/// A notify socket of the case's own in the abstract namespace, with the
+/// word a start names it by.
+fn manager(state: &Path) -> (UnixDatagram, String) {
+    let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
+    let address = SocketAddr::from_abstract_name(&name).unwrap();
+    let manager = UnixDatagram::bind_addr(&address).unwrap();
+    manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
+    (manager, format!("@{name}"))
+}
+
+/// A served start whose ready line does not go out whole over `out`,
+/// while the service manager's stop comes: the start tells the manager
+/// nothing and waits for no stop, its release runs to its end, its end
+/// record reads a ready that went unreported, it says why behind that
+/// record, and it ends at 1. The stop is sent once the ready record
+/// stands, which is where the line is on its way to a stream that does not
+/// take it.
+fn unreported_at_the_ready_line(name: &str, out: Stream) {
+    let state = scratch(name);
+    let (manager, socket) = manager(&state);
+    let ready = state.join("ready");
+    let stop = std::thread::spawn(move || {
+        let began = Instant::now();
+        while !ready.exists() {
+            assert!(began.elapsed() < DEADLINE, "the ready record is published");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop_the_unit();
+    });
+    let mut counts = served_counts();
+    let mut read = || counts.pop_front().expect("a count the case scripted");
+    let (err, said) = Kept::over(&state);
+    let status = serve_over(&state, &mut read, Some(&socket), Streams { out, err });
+    stop.join()
+        .expect("the stop was sent behind the ready record");
+    assert_eq!(status, 1);
+    assert!(counts.is_empty(), "the release ran to the third count");
+    assert_eq!(ended(&state), ["false", "none", "false"]);
+    manager.set_nonblocking(true).unwrap();
+    let told = manager.recv(&mut [0; 64]).map_err(|error| error.kind());
+    let untold = Err(std::io::ErrorKind::WouldBlock);
+    assert_eq!(told, untold, "the manager is told of no ready");
+    let said = lines_of(&said);
+    assert_eq!(said.len(), 2, "{said:?}");
+    let unreported = "kestrike-client: ready went unreported: ";
+    assert!(said[0].0.starts_with(unreported), "{said:?}");
+    assert!(said.iter().all(|(_, stood)| *stood), "{said:?}");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// In a process of its own, a served start whose output stream takes no
+/// byte of its ready line, a pipe with no room that nothing reads, is not
+/// held by that stream: with the stop sent while the line waits, it
+/// releases, publishes an end record that reads no ready, and ends at 1,
+/// and the pipe has taken no byte when it has.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_ready_line_its_stream_does_not_take_leaves_ready_unreported_and_the_start_releases() {
+    crate::exact_child::run(STALLED, DEADLINE, || {
+        let (out, probe) = stalled();
+        unreported_at_the_ready_line("stalled", Box::new(out));
+        assert!(full(&probe), "the stream took no byte of the line");
+    });
+}
+
+/// In a process of its own, the same holds for a stream that takes the
+/// whole ready line and whose flush does not return: the bound on the
+/// line covers its flush.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_start_releases() {
+    crate::exact_child::run(UNFLUSHED, DEADLINE, || {
+        let taken = Taken::default();
+        let out = Unflushed(Arc::clone(&taken));
+        unreported_at_the_ready_line("unflushed", Box::new(out));
+        let lines = lines_of(&taken);
+        assert_eq!(lines.len(), 1, "the ready line and no end line: {lines:?}");
+        let ready = format!("READY format=1 word=serve run={RUN} first=");
+        assert!(lines[0].0.starts_with(&ready), "{lines:?}");
+    });
+}
+
+/// A served start whose ready goes unreported while its error stream is a
+/// pipe with no room that nothing reads: the start ends with the failed
+/// verdict, its end record is published though the line that says why
+/// cannot go out, and it comes back with the pipe as full as it was.
+/// `unpublished` plants a directory under the ready record's name, which
+/// refuses the record; otherwise the notify socket is one nothing is bound
+/// to. The end line waits behind the error stream's lines, so the output
+/// stream holds the ready line of a published ready and nothing else.
+fn ends_over_a_stalled_error_stream(name: &str, unpublished: bool) {
+    let state = scratch(name);
+    if unpublished {
+        std::fs::create_dir(state.join("ready")).unwrap();
+    }
+    let absent = state.join("no-socket");
+    let notify = absent.to_str().filter(|_| !unpublished);
+    let (err, probe) = stalled();
+    let (out, printed) = Kept::over(&state);
+    let mut counts = served_counts();
+    let mut read = || counts.pop_front().expect("a count the case scripted");
+    let err: Stream = Box::new(err);
+    let status = serve_over(&state, &mut read, notify, Streams { out, err });
+    assert_eq!(status, 1);
+    assert!(counts.is_empty(), "the release ran to the third count");
+    assert_eq!(ended(&state), ["false", "none", "false"]);
+    let printed = lines_of(&printed);
+    assert_eq!(printed.len(), usize::from(!unpublished), "{printed:?}");
+    assert!(printed.iter().all(|(line, _)| line.starts_with("READY ")));
+    assert!(full(&probe), "the error stream took no byte of a line");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// In a process of its own, a served start that cannot tell the service
+/// manager, with an error stream that takes no byte, publishes its end
+/// record with the failed verdict, ends at 1 and lets the process exit
+/// while that stream stays full.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_untold_start_ends_and_exits_while_its_error_stream_takes_no_line() {
+    crate::exact_child::run(UNSAID, DEADLINE, || {
+        ends_over_a_stalled_error_stream("unsaid-stalled", false);
+    });
+}
+
+/// In a process of its own, the same holds for a served start that cannot
+/// publish its ready record.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_unpublished_ready_ends_and_exits_while_the_error_stream_takes_no_line() {
+    crate::exact_child::run(UNPUBLISHED, DEADLINE, || {
+        ends_over_a_stalled_error_stream("unpublished-stalled", true);
+    });
+}
+
+/// In a process of its own, a served start whose ready line went out and
+/// whose output stream then fills, a pipe nothing reads, ends as a start
+/// over a stream that is read does: behind the stop it releases, publishes
+/// an end record that reads `ok`, and ends at 0, though its end line
+/// cannot go out. The manager's datagram comes behind the whole ready
+/// line; the case's thread then fills the pipe and sends the stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_ends_at_zero_though_its_stream_takes_no_end_line() {
+    crate::exact_child::run(UNENDED, DEADLINE, || {
+        let state = scratch("unended");
+        let (manager, socket) = manager(&state);
+        let (reader, out) = pipe();
+        std::mem::forget(reader);
+        let filler = out.try_clone().expect("a second handle");
+        let stop = std::thread::spawn(move || {
+            let mut datagram = [0; 64];
+            let read = manager.recv(&mut datagram).expect("the unit reports ready");
+            assert_eq!(&datagram[..read], b"READY=1");
+            fill(&filler);
+            stop_the_unit();
+            filler
+        });
+        let mut counts = served_counts();
+        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let (err, said) = Kept::over(&state);
+        let out: Stream = Box::new(out);
+        let status = serve_over(&state, &mut read, Some(&socket), Streams { out, err });
+        let probe = stop.join().expect("the manager's thread saw ready");
+        assert_eq!(status, 0);
+        assert!(counts.is_empty(), "the release ran to the third count");
+        assert_eq!(ended(&state), ["true", "none", "true"]);
+        assert_eq!(
+            lines_of(&said),
+            [],
+            "a start that met its rule says nothing"
+        );
+        assert!(full(&probe), "the stream took no byte of the end line");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// In a process of its own, the control of the stalled streams' cases: a
+/// served start whose output stream is a pipe that is read prints its
+/// ready line, tells the service manager, waits for the stop, prints its
+/// end line, closes the stream and ends at 0.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() {
+    crate::exact_child::run(DRAINED, DEADLINE, || {
+        let state = scratch("drained");
+        let (manager, socket) = manager(&state);
+        let (reader, out) = pipe();
+        let (line, lines) = mpsc::channel();
+        let drain = std::thread::spawn(move || {
+            let lines = std::io::BufReader::new(reader).lines();
+            lines.for_each(|read| line.send(read.expect("a line")).expect("the case reads"));
+        });
+        let stop = std::thread::spawn(move || {
+            let mut datagram = [0; 64];
+            let read = manager.recv(&mut datagram).expect("the unit reports ready");
+            assert_eq!(&datagram[..read], b"READY=1");
+            stop_the_unit();
+        });
+        let mut counts = served_counts();
+        let mut read = || counts.pop_front().expect("a count the case scripted");
+        let (err, said) = Kept::over(&state);
+        let out: Stream = Box::new(out);
+        let status = serve_over(&state, &mut read, Some(&socket), Streams { out, err });
+        stop.join().expect("the manager's thread saw ready");
+        assert_eq!(status, 0);
+        assert_eq!(ended(&state), ["true", "none", "true"]);
+        assert_eq!(
+            lines_of(&said),
+            [],
+            "a start that met its rule says nothing"
+        );
+        // The start's handle closes behind its end line, so the pipe ends there and the reader's thread with it.
+        drain.join().expect("the pipe ended behind the last line");
+        let printed: Vec<String> = lines.try_iter().collect();
+        assert_eq!(printed.len(), 2, "{printed:?}");
+        let ready = format!("READY format=1 word=serve run={RUN} first=");
+        assert!(printed[0].starts_with(&ready), "{printed:?}");
+        let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
+        assert!(printed[1].starts_with(&end), "{printed:?}");
+        assert!(printed[1].ends_with(" ok=true"), "{printed:?}");
         let _ = std::fs::remove_dir_all(&state);
     });
 }
