@@ -42,8 +42,7 @@
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
 
-// The modules `cell`, `gated` and `warm_cycle` declared below take this macro, so their
-// tests build in the library's target.
+// The modules declared below take this macro, so their tests build in the library's target.
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
