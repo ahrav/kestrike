@@ -4,11 +4,10 @@
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
-use super::controls::{Tree, failed_on, row_on};
+use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::read::read_text;
 use super::{cut, document, written};
 
-const NONE: [String; 0] = [];
 const GUARD: &str = "if !unsettled.retires {";
 const ARM: &str = "Err(unsettled) => { if !unsettled.retires { self.owed.remove(&shard); } \
                    Err(self.failed(unsettled.error)) }";
@@ -43,14 +42,6 @@ const TAIL: &str = "    }
     }
 }
 ";
-
-fn within(mark: &str) -> String {
-    format!(r#", "in": ["{mark}"]"#)
-}
-
-fn without(mark: &str) -> String {
-    format!(r#", "out": ["{mark}"]"#)
-}
 
 /// The row counts the guarded arm and the removal once each in `retire_lost` and holds the
 /// insert, the retirement and the arm in order. It passes on the function as written. With the
@@ -190,10 +181,16 @@ fn the_reading_of_a_rust_file_blanks_each_comment_and_keeps_its_lines() {
 }
 
 /// A block comment that never closes refuses its document with the comment's line, and a row of
-/// the document fails with the refusal. A row behind the cut `written` reads the file.
+/// the document fails with the refusal. A row behind the cut `written` reads the file. A string
+/// that never closes refuses its document with the string's line.
 #[test]
 fn a_rust_file_whose_block_comment_never_closes_is_refused_with_the_comment_s_line() {
     let tree = Tree::new();
+    tree.write("quote.rs", b"fn f() {}\nfn g() { let a = \"b; }\n");
+    assert_eq!(
+        tree.document("quote.rs"),
+        Err("line 2 opens a literal that never closes".to_owned())
+    );
     let refusal = "line 2 opens a block comment that never closes";
     tree.write("open.rs", b"fn f() {}\n/* a\nfn g() {}\n");
     assert_eq!(tree.document("open.rs"), Err(refusal.to_owned()));
@@ -269,19 +266,11 @@ fn the_exported_readers_give_a_committed_rust_file_as_code_and_as_it_stands() {
     );
 }
 
-const VEILED: &str = "stands in the region only inside a literal's content or a link's destination";
-
-fn keyed(key: &str, mark: &str) -> String {
-    format!(
-        r#", "{key}": [{}]"#,
-        json::line(&Value::String(Text::from(mark)))
-    )
-}
-
 /// Each text holds `GUARD` inside a literal's content alone: a string, a raw string, a byte
-/// string, a format string and a string over lines. An `in` row reports that the guard stands
-/// inside a literal alone, a `count` row counts 0 places, an `out` row reports the guard as
-/// present, and the `in` row behind the cut `written` passes.
+/// string, a format string, a string over lines and a string behind a literal with a suffix,
+/// whose `r` opens no raw string. An `in` row reports that the guard stands inside a literal
+/// alone, a `count` row counts 0 places, an `out` row reports the guard as present, and the `in`
+/// row behind the cut `written` passes.
 #[test]
 fn a_mark_inside_a_literal_s_content_alone_holds_no_place_of_a_code_row() {
     let tree = Tree::new();
@@ -305,6 +294,10 @@ fn a_mark_inside_a_literal_s_content_alone_holds_no_place_of_a_code_row() {
         (
             "lines.rs",
             "const A: &str = \"a\nif !unsettled.retires {\nb\";\n",
+        ),
+        (
+            "suffixed.rs",
+            "fn f() { let a = stringify!(\"note\"r\"prefix \\\" if !unsettled.retires {\"); }\n",
         ),
     ] {
         tree.write(name, text.as_bytes());
@@ -372,7 +365,7 @@ fn a_mark_that_holds_a_character_of_code_beside_a_literal_s_content_holds_its_pl
         "; g(a) }",
     ] {
         assert_eq!(
-            tree.row(&row_on("held.rs", "[]", &keyed("in", mark))),
+            tree.row(&row_on("held.rs", "[]", &within(mark))),
             NONE,
             "{mark}"
         );
@@ -401,4 +394,172 @@ fn a_mark_that_holds_a_character_of_code_beside_a_literal_s_content_holds_its_pl
         )),
         NONE
     );
+}
+
+/// The compiler reads a line comment through a lone carriage return to the next line feed, so a
+/// file that holds one is refused with its line: `GUARD` behind it stands in the comment. A row
+/// behind the cut `written` reads the file with the return as a line's end. A file whose lines
+/// end in a carriage return and a line feed is read as the same file with line feeds: a row finds
+/// `GUARD` in its code and not in its comment.
+#[test]
+fn a_rust_file_with_a_lone_carriage_return_is_refused_and_crlf_line_ends_are_read() {
+    let tree = Tree::new();
+    let refusal = "line 2 holds a carriage return with no line feed behind it";
+    tree.write(
+        "lone.rs",
+        b"fn f() {\n    // a\rif !unsettled.retires {\n}\n",
+    );
+    assert_eq!(tree.document("lone.rs"), Err(refusal.to_owned()));
+    for keys in [within(GUARD), without(GUARD)] {
+        failed_on(
+            "lone.rs",
+            tree.row(&row_on("lone.rs", "[]", &keys)),
+            &[refusal],
+        );
+    }
+    let line = r#"[{"written": true}, {"line": "if !unsettled"}]"#;
+    assert_eq!(tree.row(&row_on("lone.rs", line, &within(GUARD))), NONE);
+    tree.write(
+        "crlf.rs",
+        b"fn f() {\r\n    if !unsettled.retires { }\r\n}\r\n// if !settled {\r\n",
+    );
+    let code = format!(
+        "fn f() {{\n    if !unsettled.retires {{ }}\n}}\n{}\n",
+        " ".repeat("// if !settled {".len())
+    );
+    assert_eq!(tree.document("crlf.rs"), Ok(code));
+    assert_eq!(tree.row(&row_on("crlf.rs", "[]", &within(GUARD))), NONE);
+    failed_on(
+        "crlf.rs",
+        tree.row(&row_on("crlf.rs", "[]", &within("if !settled {"))),
+        &["key in \"if !settled {\": absent from the region"],
+    );
+}
+
+/// The compiler drops a leading byte order mark and a shebang line, so the reading blanks them
+/// and keeps the line feed: a mark on the shebang line alone is absent from the code, a comment
+/// opener or a quote on that line opens nothing, and a block comment that never closes below it
+/// keeps its line. A row behind the cut `written` finds the shebang's words. A line that opens
+/// with `#!` ahead of `[`, with white space or a comment between, is an inner attribute and code.
+#[test]
+fn a_shebang_line_and_a_leading_byte_order_mark_are_no_code() {
+    let tree = Tree::new();
+    let body = "fn f() { let a = \"x\"; if !unsettled.retires { } let b = \"y\"; }\n";
+    for (name, shebang) in [
+        (
+            "script.rs",
+            "#!/usr/bin/env run /* the-gate-holds".to_owned(),
+        ),
+        ("quote.rs", "#!/bin/sh \" the-gate-holds".to_owned()),
+        ("marked.rs", "\u{feff}#!/bin/sh the-gate-holds".to_owned()),
+    ] {
+        tree.write(name, format!("{shebang}\n{body}").as_bytes());
+        let blanks = " ".repeat(shebang.chars().count());
+        assert_eq!(
+            tree.document(name),
+            Ok(format!("{blanks}\n{body}")),
+            "{name}"
+        );
+        assert_eq!(
+            tree.row(&row_on(name, "[]", &within(GUARD))),
+            NONE,
+            "{name}"
+        );
+        failed_on(
+            name,
+            tree.row(&row_on(name, "[]", &within("the-gate-holds"))),
+            &["key in \"the-gate-holds\": absent from the region"],
+        );
+        let whole = r#"[{"written": true}]"#;
+        assert_eq!(
+            tree.row(&row_on(name, whole, &within("the-gate-holds"))),
+            NONE,
+            "{name}"
+        );
+    }
+    tree.write("open.rs", b"#!/bin/sh\nfn f() {}\n/* a\n");
+    assert_eq!(
+        tree.document("open.rs"),
+        Err("line 3 opens a block comment that never closes".to_owned())
+    );
+    for (name, text) in [
+        ("attribute.rs", "#![allow(the_gate_holds)]\nfn f() {}\n"),
+        (
+            "spaced.rs",
+            "#! /* a */ [allow(the_gate_holds)]\nfn f() {}\n",
+        ),
+    ] {
+        tree.write(name, text.as_bytes());
+        assert_eq!(
+            tree.row(&row_on(name, "[]", &within("the_gate_holds"))),
+            NONE,
+            "{name}"
+        );
+    }
+}
+
+/// A step, a field and a section end at the next line that opens with their lead in code. A line
+/// with that lead inside a string over lines ends no region: the region runs through the string,
+/// so an `out` row finds the code behind it, and the code behind the next such line of code stays
+/// outside the region.
+#[test]
+fn a_step_a_field_and_a_section_run_through_a_lead_inside_a_literal_to_the_next_in_code() {
+    let tree = Tree::new();
+    for (name, text, region) in [
+        (
+            "section.rs",
+            "## Rules\nconst HIDDEN: &str = \"\n## Inside\n\";\nfn after() {}\n## Later\nfn beyond() {}\n",
+            r###"[{"section": "## Rules"}]"###,
+        ),
+        (
+            "step.rs",
+            "### Step 1: A\nconst HIDDEN: &str = \"\n# inside\n\";\nfn after() {}\n#[later]\nfn beyond() {}\n",
+            r#"[{"step": "1"}]"#,
+        ),
+        (
+            "field.rs",
+            "### Step 1: A\n- **Action:** const HIDDEN: &str = \"\n- **Inside:** x\n\";\nfn after() {}\n- **Next:** fn beyond() {}\n",
+            r#"[{"step": "1", "field": "Action"}]"#,
+        ),
+    ] {
+        tree.write(name, text.as_bytes());
+        assert_eq!(
+            tree.row(&row_on(name, region, &within("fn after()"))),
+            NONE,
+            "{name}"
+        );
+        failed_on(
+            name,
+            tree.row(&row_on(name, region, &without("fn after()"))),
+            &["key out \"fn after()\": present in the region"],
+        );
+        assert_eq!(
+            tree.row(&row_on(name, region, &without("fn beyond()"))),
+            NONE,
+            "{name}"
+        );
+    }
+}
+
+/// A `member` cut refuses a region that holds a literal's content: a string cut out of its file
+/// by text cuts and decoded as JSON would give its words with no mask. The same cuts behind the
+/// cut `written` read the file as it stands and decode the string.
+#[test]
+fn a_member_cut_refuses_a_region_that_holds_a_literal_s_content() {
+    let tree = Tree::new();
+    tree.write(
+        "record.rs",
+        b"const A: &str = r#\"[\"if !unsettled.retires {\"]\"#;\n",
+    );
+    let cuts = r##"{"after": "r#\""}, {"before": "\"#;"}, {"member": [0]}"##;
+    failed_on(
+        "record.rs",
+        tree.row(&row_on("record.rs", &format!("[{cuts}]"), &within(GUARD))),
+        &[
+            "cut member [0]: the region holds a literal's content, a link's destination or a \
+             fence's info string, which a member cut reads as no JSON",
+        ],
+    );
+    let whole = format!(r#"[{{"written": true}}, {cuts}]"#);
+    assert_eq!(tree.row(&row_on("record.rs", &whole, &within(GUARD))), NONE);
 }

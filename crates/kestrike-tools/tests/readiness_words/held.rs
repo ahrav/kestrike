@@ -14,8 +14,8 @@ use super::cuts::{Cut, Fault, Found, Reading, Step, cut_element, cut_reading};
 use super::read::{Form, Keys, Row, read_file};
 use super::{markdown, shown, source, top};
 
-/// `document` reads `path` relative to the tree's top as UTF-8, normalizes `\r\n` and `\r` to
-/// `\n`, and returns the text as [`reading`] returns it. A row's cuts and keys read the result.
+/// `document` reads `path` relative to the tree's top as UTF-8 and returns the text as
+/// [`reading`] returns it. A row's cuts and keys read the result.
 ///
 /// # Errors
 ///
@@ -26,8 +26,8 @@ pub(crate) fn document(path: &str) -> Result<String, String> {
 }
 
 /// `written` reads the Rust source at `path` relative to the tree's top as the file stands, with
-/// its comments, and normalizes `\r\n` and `\r` to `\n`. A hand case that reads a doc comment or
-/// the words of a literal reads the file through `written`.
+/// its comments, and normalizes `\r\n` and `\r` to `\n`. A hand case that reads a comment, a doc
+/// comment included, reads the file through `written`; `document` keeps each literal's words.
 ///
 /// # Errors
 ///
@@ -37,22 +37,26 @@ pub(crate) fn written(path: &str) -> Result<String, String> {
     if !path.ends_with(".rs") {
         return Err("the path names no `.rs` file".to_owned());
     }
-    source_in(&top(), path)
+    source_in(&top(), path).map(text::newlines)
 }
 
 pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     reading(path, source_in(root, path)?)
 }
 
-/// `read_as` returns the reading of the document at `path` with its mask. A Markdown document
-/// that [`markdown::shown`] passes veils each link's destination, a Rust file veils each
-/// literal's content in the code [`source::code`] gives, and every other text veils nothing.
+/// `read_as` returns the reading of the document at `path` with its mask. `text` holds the line
+/// endings of its file. A Rust file is read as [`source::code`] gives it, with each literal's
+/// content veiled. Every other text has `\r\n` and `\r` read as `\n`: a Markdown document that
+/// [`markdown::shown`] passes veils each link's destination and each fence's info string, and
+/// every other text veils nothing.
 pub(super) fn read_as(path: &str, text: String) -> Result<Reading, String> {
+    if path.ends_with(".rs") {
+        return source::code(&text);
+    }
+    let text = text::newlines(text);
     if path.ends_with(".md") {
         let veils = markdown::shown(&text)?;
         Ok(Reading::veiled(text, &veils))
-    } else if path.ends_with(".rs") {
-        source::code(&text)
     } else {
         Ok(Reading::plain(text))
     }
@@ -69,15 +73,16 @@ fn source_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
-    read_file(&root.join(relative)).map(text::newlines)
+    read_file(&root.join(relative))
 }
 
 /// `reading` returns the text of the document at `path` that a row's cuts and keys read. `text`
-/// ends its lines with line feeds.
+/// holds the line endings of its file.
 ///
-/// For a `path` that ends in `.md`, the result is `text` unchanged once [`markdown::shown`] passes
-/// it. For a `path` that ends in `.rs`, the result is the code [`source::code`] gives, with one
-/// blank in place of each character of each comment. Every other `text` is returned unchanged.
+/// For a `path` that ends in `.rs`, the result is the code [`source::code`] gives, with one blank
+/// in place of each character of each comment. Every other `text` has `\r\n` and `\r` read as
+/// `\n`: for a `path` that ends in `.md`, the result is that text once [`markdown::shown`] passes
+/// it, and for every other `path` it is that text.
 ///
 /// # Errors
 ///
@@ -97,10 +102,7 @@ impl Read {
     fn parsed(&self) -> Result<&Value, String> {
         let text = self.text.as_ref().map_err(Clone::clone)?;
         self.parsed
-            .get_or_init(|| {
-                json::parse_unique(text.text())
-                    .map_err(|error| format!("the document is no JSON: {error}"))
-            })
+            .get_or_init(|| text.json())
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -126,7 +128,7 @@ impl<'a> Documents<'a> {
             let source = source_in(root, path);
             Read {
                 text: source.clone().and_then(|text| read_as(path, text)),
-                source,
+                source: source.map(text::newlines),
                 parsed: OnceCell::new(),
             }
         })
@@ -318,8 +320,10 @@ fn shortened(text: &str) -> String {
     format!("{head} ... {}", tail.iter().rev().collect::<String>())
 }
 
-/// What an `in` key reports for a mark whose every place in the region stands veiled.
-const VEILED: &str = "stands in the region only inside a literal's content or a link's destination";
+/// What an `in` key reports for a mark whose every place in the region stands veiled: inside a
+/// literal's content, a link's destination or a fence's info string.
+const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
+                      fence's info string";
 
 /// `contains` is `true` where a place of `mark` in a text region holds, and where a list holds an
 /// element equal to `mark` or an object holds it as a key.

@@ -1,28 +1,19 @@
 //! The Markdown reader reports the offending line and form when a visibility or delimiter check
 //! fails.
 
-use super::controls::{Tree, failed_on, row_on};
+use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
-    ADDRESS, BEHIND, CELLS, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, LEFT, SEPARATOR, TITLE,
-    UNPAIRED,
+    ADDRESS, BEHIND, BOM, CELLS, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO, LEFT, LONG, MATH,
+    SEPARATOR, TICK, TITLE, UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
 
-const NONE: [String; 0] = [];
 const ACTIVATION: &str = "docs/runbooks/failover/RB-activation.md";
 const SHOWN: &str = "Activation goes ahead when the operator on duty";
 const ANCHOR: &str =
     "#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake";
-
-fn within(mark: &str) -> String {
-    format!(r#", "in": ["{mark}"]"#)
-}
-
-fn without(mark: &str) -> String {
-    format!(r#", "out": ["{mark}"]"#)
-}
 
 fn refusal(line: usize, form: &str) -> String {
     format!("line {line} holds {form}")
@@ -116,9 +107,11 @@ fn a_committed_row_fails_on_a_runbook_that_keeps_its_sentence_in_an_attribute_or
 
 const MARK: &str = "The gate holds.";
 
-/// Each text keeps `MARK` where a page shows another text or none: in an element's attribute, in
-/// a hidden element, in a link's title or angle-bracket destination, in an image, in a link
-/// reference definition, in a table cell past the delimiter row's cells, and in a diagram block.
+/// Each text holds `MARK` in a form the reader refuses: in an element's attribute, in a hidden
+/// element, in a link's title or angle-bracket destination, in an image, in a link reference
+/// definition, in a table cell past the delimiter row's cells, in a diagram block, between dollar
+/// signs and behind a byte order mark that hides the first line's form. A page shows the address
+/// of `address.md` as text; the reader refuses it with the elements.
 #[test]
 fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     let tree = Tree::new();
@@ -205,14 +198,91 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             1,
             DIAGRAM,
         ),
+        (
+            "reference.md",
+            "```&#109;ermaid\ngraph TD\n%% The gate holds.\n```\n",
+            1,
+            INFO,
+        ),
+        (
+            "escape.md",
+            "~~~m\\ermaid\ngraph TD\n%% The gate holds.\n~~~\n",
+            1,
+            INFO,
+        ),
+        (
+            "inline.md",
+            "The gate opens $\\phantom{The gate holds.}$ now.\n",
+            1,
+            MATH,
+        ),
+        (
+            "display.md",
+            "Shown.\n\n$$\n\\phantom{The gate holds.}\n$$\n",
+            3,
+            MATH,
+        ),
+        (
+            "ticked.md",
+            "The gate opens $`\\phantom{The gate holds.}`$ now.\n",
+            1,
+            MATH,
+        ),
+        (
+            "wider.md",
+            "| a | b |\n| - | - |\n| - | - | - |\n| x | y | The gate holds. |\n",
+            3,
+            CELLS,
+        ),
+        (
+            "escaped.md",
+            "The gate [opens](#a\\ \"x) The gate holds. (y\").\n",
+            1,
+            TITLE,
+        ),
+        (
+            "ending.md",
+            "The gate [opens](#a\\\nThe gate holds.\n",
+            1,
+            TITLE,
+        ),
+        (
+            "angled.md",
+            "The gate [opens](<a)The gate holds.>).\n",
+            1,
+            HTML,
+        ),
+        ("unlinked.md", "x](<?)The gate holds. ?>\n", 1, HTML),
+        (
+            "marked-definition.md",
+            "\u{feff}[The gate holds.]: #a\n",
+            1,
+            BOM,
+        ),
+        (
+            "marked-fence.md",
+            "\u{feff}~~~\ncode\n~~~\n<span title=\"The gate holds.\"></span>\n",
+            1,
+            BOM,
+        ),
     ] {
         refused(&tree, name, text, MARK, line, form);
+    }
+    for (name, text, form) in [
+        ("pictured.md", "x](![the-gate-holds](a.png))\n", IMAGE),
+        ("framed.md", "[x](![the-gate-holds](a.png))\n", IMAGE),
+        ("priced.md", "[x](a$the-gate-holds$b)\n", MATH),
+    ] {
+        refused(&tree, name, text, ANCHORED, 1, form);
     }
 }
 
 /// Each text holds `MARK` where a page shows it: in a code span, in a fenced block of text, as a
 /// link's text, in a cell within the delimiter row's cells, and beside a `<` that white space or
-/// the line's end follows.
+/// the line's end follows. A dollar sign stands in a code span and in a fenced block, a table
+/// below a blank line takes its own width, a delimiter-shaped row of its table's width narrows
+/// nothing, a pipe behind two backslashes stays in its cell, and a run of 80 backticks opens a
+/// code span.
 #[test]
 fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
     let tree = Tree::new();
@@ -238,13 +308,37 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
         ("text.md", "  ~~~text\n  %% The gate holds.\n\n  ~~~\n"),
         ("runs.md", "``a ` b`` The gate holds. \\` ```c```\n"),
         ("apart.md", "See http://a.example/ `b` The gate holds.\n"),
+        (
+            "dollars.md",
+            "Run `echo $HOME` and `$\\phantom{The gate holds.}$`.\n",
+        ),
+        ("shell.md", "```sh\necho $HOME The gate holds.\n```\n"),
+        (
+            "tables.md",
+            "| a | b |\n| - | - |\n| x | y |\n\n| a | b | c |\n| - | - | - |\n| x | y | The gate holds. |\n",
+        ),
+        (
+            "ruled.md",
+            "| a | b |\n| - | - |\n| - | - |\n| x | The gate holds. |\n",
+        ),
+        (
+            "slashes.md",
+            "| a | b |\n| - | - |\n| `x \\\\| y` | The gate holds. |\n| x \\\\| y | z |\n",
+        ),
+        ("after.md", "See [a](#a) and `The gate holds.`\n"),
     ] {
         read(&tree, name, text, MARK);
     }
+    let run = "`".repeat(80);
+    let text = format!("a {run} <span title=\"The gate holds.\"></span> {run}\n");
+    read(&tree, "eighty.md", &text, MARK);
 }
 
-/// Each text sets an element that keeps `MARK` in an attribute where the reader pairs a code span
-/// or a fence around it and a page ends the span or the block ahead of it.
+/// The reader pairs code spans and fences by its own rules, and each text holds a form under
+/// which a page can pair otherwise, around an element that keeps `MARK` in an attribute. In
+/// `lines.md` and `lone.md` a page pairs the backticks around the element and shows it as code;
+/// the reader refuses the unpaired run. In each other text a page ends the span or the block
+/// ahead of the element, or reads a link's destination through the backtick.
 #[test]
 fn a_span_or_a_fence_that_a_page_pairs_otherwise_than_the_reader_refuses_its_document() {
     let hidden = "<span title=\"The gate holds.\"></span>";
@@ -313,20 +407,45 @@ fn a_span_or_a_fence_that_a_page_pairs_otherwise_than_the_reader_refuses_its_doc
             5,
             LEFT,
         ),
+        ("linked.md", format!("[a](b`c) {hidden} ` x\n"), 1, TICK),
+        (
+            "bare.md",
+            "| a | b |\n| - | - |\n| `x | y` | The gate holds. |\n".to_owned(),
+            3,
+            SEPARATOR,
+        ),
+        (
+            "long.md",
+            format!("a {0} {hidden} {0}\n", "`".repeat(81)),
+            1,
+            LONG,
+        ),
+        (
+            "tall.md",
+            format!("{}\ncode\n{}\n{hidden}\n", "`".repeat(300), "`".repeat(255)),
+            1,
+            LONG,
+        ),
+        (
+            "waved.md",
+            format!("{}\ncode\n{}\n{hidden}\n", "~".repeat(300), "~".repeat(255)),
+            1,
+            LONG,
+        ),
     ] {
         refused(&tree, name, &text, MARK, line, form);
     }
 }
 
-const VEILED: &str = "stands in the region only inside a literal's content or a link's destination";
 const ANCHORED: &str = "the-gate-holds";
 
-/// Each text holds `ANCHORED` inside a link's destination alone. An `in` row reports that the
-/// mark stands inside a destination alone, a `count` row counts 0 places, a cut at the mark finds
-/// no place, and an `out` row reports the mark as present. A field's joined region keeps the
-/// destination veiled behind a character of several bytes.
+/// Each text holds `ANCHORED` inside a link's destination or a fence's info string alone. An `in`
+/// row reports that the mark stands veiled alone, a `count` row counts 0 places, a cut at the
+/// mark finds no place, and an `out` row reports the mark as present. A field's joined region
+/// keeps the destination veiled behind a character of several bytes, a link's text can open on
+/// the line above its destination, and an escaped parenthesis stays inside its destination.
 #[test]
-fn a_mark_inside_a_link_s_destination_alone_holds_no_place_of_a_row() {
+fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_place_of_a_row() {
     let tree = Tree::new();
     let field = r#"[{"step": "1", "field": "Action"}]"#;
     for (name, text, region) in [
@@ -337,6 +456,15 @@ fn a_mark_inside_a_link_s_destination_alone_holds_no_place_of_a_row() {
         ),
         ("nested.md", "See [a](b(the-gate-holds)c) d.\n", "[]"),
         ("empty.md", "See [](#the-gate-holds).\n", "[]"),
+        (
+            "above.md",
+            "See [the\nstep](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
+        ("ticks.md", "```text the-gate-holds\ncode\n```\n", "[]"),
+        ("waves.md", "~~~text the-gate-holds\ncode\n~~~\n", "[]"),
+        ("language.md", "```the-gate-holds\ncode\n```\n", "[]"),
         (
             "joined.md",
             "### Step 1: A\n- **Action:** see é\n  [the step](RB-x.md#the-gate-holds)\n  now\n",
@@ -380,7 +508,8 @@ fn a_mark_inside_a_link_s_destination_alone_holds_no_place_of_a_row() {
 }
 
 /// A mark that holds a character of a link's text or of its brackets beside the destination
-/// holds, and so does a mark in a destination-shaped text of a code span or a fenced block.
+/// holds, and so does a mark in a destination-shaped text of a code span or a fenced block, a
+/// mark that opens at a fence's run and a mark in a fenced block's body.
 #[test]
 fn a_mark_that_holds_a_shown_character_beside_a_link_s_destination_holds_its_place() {
     let tree = Tree::new();
@@ -417,6 +546,13 @@ fn a_mark_that_holds_a_shown_character_beside_a_link_s_destination_holds_its_pla
             ANCHORED,
         ),
         (
+            "opener.md",
+            "```text the-gate-holds\ncode\n```\n",
+            "[]",
+            "```text the-gate-holds",
+        ),
+        ("body.md", "~~~text\nthe-gate-holds\n~~~\n", "[]", ANCHORED),
+        (
             "joined.md",
             "### Step 1: A\n- **Action:** see é\n  [the step](RB-x.md#the-gate-holds)\n  now\n",
             field,
@@ -439,4 +575,122 @@ fn a_mark_that_holds_a_shown_character_beside_a_link_s_destination_holds_its_pla
             "{name}"
         );
     }
+}
+
+/// A `](` whose `]` meets no `[` that opens a link is text a page shows, so a mark in its
+/// parentheses holds: behind a `]` with no `[` ahead of it, behind an escaped `[`, behind a `[`
+/// of the paragraph above a blank line or a fenced block, and behind the `]` of a `[` that
+/// stands ahead of a link. In one line that holds two such forms and a link, the two shown
+/// places count and the link's destination stays veiled.
+#[test]
+fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
+    let tree = Tree::new();
+    for (name, text) in [
+        ("closer.md", "See ](the-gate-holds).\n"),
+        ("escaped.md", "See \\[name](the-gate-holds).\n"),
+        ("apart.md", "See [the\n\nstep](the-gate-holds).\n"),
+        (
+            "fenced.md",
+            "See [the\n```text\ncode\n```\nstep](the-gate-holds).\n",
+        ),
+        ("outer.md", "See [[a](#x)](the-gate-holds).\n"),
+    ] {
+        tree.write(name, text.as_bytes());
+        assert_eq!(
+            tree.row(&row_on(name, "[]", &within(ANCHORED))),
+            NONE,
+            "{name}"
+        );
+    }
+    let text = "See ](the-gate-holds). See \\[name](the-gate-holds). See [a](the-gate-holds).\n";
+    tree.write("three.md", text.as_bytes());
+    let counted = |places: usize| format!(r#", "count": {{"{ANCHORED}": {places}}}"#);
+    assert_eq!(tree.row(&row_on("three.md", "[]", &counted(2))), NONE);
+    let last = r#"[{"after_last": "See "}]"#;
+    failed_on(
+        "three.md",
+        tree.row(&row_on("three.md", last, &within(ANCHORED))),
+        &[&format!("key in {ANCHORED:?}: {VEILED}")],
+    );
+}
+
+const DECISIONS: &str = "| Id | A | B | C | D |
+| --- | --- | --- | --- | --- |
+| `one` | a \\| b | c | The gate holds. | e |
+| `two` | `a \\| b` | c | d | |
+| `short` | a \\| b | c | d |
+";
+
+/// A `cells` cut splits a decision row where the Markdown reader splits it: a `|` behind a
+/// backslash stays in its cell, inside a code span and outside one, and one `|` at the row's end
+/// closes no cell. The cut gives the cell behind an escaped pipe by its index, keeps an empty
+/// last cell as the fifth, and counts four cells in a row that a split at every `|` reads as
+/// five.
+#[test]
+fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
+    let tree = Tree::new();
+    tree.write("doc.md", DECISIONS.as_bytes());
+    let cell = |id: &str, cell: usize| format!(r#"[{{"cells": "{id}", "cell": {cell}}}]"#);
+    for (region, equal) in [
+        (cell("one", 3), "The gate holds."),
+        (cell("one", 1), r"a \\| b"),
+        (cell("two", 1), r"`a \\| b`"),
+        (cell("two", 3), "d"),
+    ] {
+        let keys = format!(r#", "equals": "{equal}""#);
+        assert_eq!(
+            tree.row(&row_on("doc.md", &region, &keys)),
+            NONE,
+            "{region}"
+        );
+    }
+    failed_on(
+        "doc.md",
+        tree.row(&row_on("doc.md", &cell("two", 4), &within("d"))),
+        &["cut cells \"two\" cell 4: the cut leaves an empty text"],
+    );
+    failed_on(
+        "doc.md",
+        tree.row(&row_on("doc.md", &cell("short", 4), &within("d"))),
+        &["cut cells \"short\" cell 4: its row holds 4 cells, and five are asked"],
+    );
+}
+
+const MASKED: &str = "the region holds a literal's content, a link's destination or a fence's info \
+                      string, which a member cut reads as no JSON";
+const RECORD: &str = r##"{"a": "[n](#the-gate-holds)", "list": [{"id": "x", "b": "[n](#the-gate-holds)"}]}
+"##;
+
+/// A `member` cut refuses a region that holds a veiled character: its values would hold the
+/// destination's text with no mask. Over a Markdown document whose JSON text holds `ANCHORED` in
+/// a link's destination alone, a row on the whole text reports the mark as veiled, and a row
+/// behind a first `member` cut, a row behind a `member` cut that follows a text cut and an
+/// entries row each fail with the cut's refusal.
+#[test]
+fn a_member_cut_refuses_a_region_that_holds_a_link_s_destination() {
+    let tree = Tree::new();
+    tree.write("record.md", RECORD.as_bytes());
+    failed_on(
+        "record.md",
+        tree.row(&row_on("record.md", "[]", &within(ANCHORED))),
+        &[&format!("key in {ANCHORED:?}: {VEILED}")],
+    );
+    for region in [
+        r#"[{"member": ["a"]}]"#,
+        r#"[{"line": "{"}, {"member": ["a"]}]"#,
+    ] {
+        failed_on(
+            "record.md",
+            tree.row(&row_on("record.md", region, &within(ANCHORED))),
+            &[&format!("cut member [\"a\"]: {MASKED}")],
+        );
+    }
+    let entries = format!(
+        r#"{{"case": "c", "document": "record.md", "each": ["list"], "ids": ["x"], "in": ["{ANCHORED}"], "region": [{{"member": ["b"]}}]}}"#
+    );
+    failed_on(
+        "record.md",
+        tree.row(&entries),
+        &[&format!("each cut member [\"list\"]: {MASKED}")],
+    );
 }

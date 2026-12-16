@@ -13,9 +13,9 @@
 //! text in which a rendered page keeps text off the page, with an error that names the line and the
 //! form, and `held` reports the refusal for each row of the document. A Rust file, whose path ends
 //! in `.rs`, is read as its code, with each comment blanked. `held` finds a mark of a row at a
-//! place that holds a character outside a link's destination and outside a literal's content. A
-//! row whose region opens with the cut `written`, and a hand case through `written`, read a Rust
-//! file as it stands.
+//! place that holds a character outside a link's destination, outside a fence's info string and
+//! outside a literal's content. A row whose region opens with the cut `written`, and a hand case
+//! through `written`, read a Rust file as it stands.
 //!
 //! The reader, the cuts and the text functions are `pub(crate)` so that other case modules read their
 //! own tables through them.

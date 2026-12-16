@@ -3,12 +3,10 @@
 //! opener, and for text read from a path with another suffix or none, `document` returns the text
 //! with CRLF and CR normalized to LF.
 
-use super::controls::{Tree, failed_on, row_on};
+use super::controls::{NONE, Tree, failed_on, row_on, within, without};
 use super::read::read_text;
 use super::walking::Kind;
 use super::{document, held, reading};
-
-const NONE: [String; 0] = [];
 
 fn refusal(line: usize) -> String {
     format!(
@@ -16,14 +14,6 @@ fn refusal(line: usize) -> String {
          comment and no comment opener, inside a fenced block or outside one, so the writer takes \
          it out of the document"
     )
-}
-
-fn within(mark: &str) -> String {
-    format!(r#", "in": ["{mark}"]"#)
-}
-
-fn without(mark: &str) -> String {
-    format!(r#", "out": ["{mark}"]"#)
 }
 
 /// Each tuple contains the case name, input text, first opener's 1-based line number, and mark, in

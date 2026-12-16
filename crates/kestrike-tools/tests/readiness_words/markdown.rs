@@ -1,12 +1,13 @@
 //! The Markdown reader accepts a document whose every line passes its visibility and delimiter
 //! checks.
 //!
-//! The reader follows a fenced block that opens behind at most three spaces and a code span that
-//! opens and closes on one line. It reads a line as code exactly where a rendered page shows the
-//! line as code, and outside code it refuses each form whose text a page keeps off the page. Each
-//! constant below is the text of one refusal.
+//! The reader treats fenced blocks indented by at most three spaces and single-line code spans as
+//! code. Outside code, the reader rejects forms that hide text when rendered and forms whose
+//! spans, fences or links a page pairs differently than the reader does.
 
 use std::ops::Range;
+
+use kestrike_tools::readiness;
 
 /// The bytes between a line's start and its container's content: indentation, a quote mark, a
 /// bullet and an ordered item's number.
@@ -17,6 +18,29 @@ const DIAGRAMS: [&str; 5] = ["mermaid", "geojson", "topojson", "stl", "math"];
 
 /// These markers identify bare addresses whose link text can absorb an adjacent backtick.
 const ADDRESSES: [&str; 4] = ["://", "www.", "mailto:", "xmpp:"];
+
+/// The reader uses the same length limit for backtick runs and opening fence runs.
+const LONGEST: usize = 80;
+
+pub(super) const BOM: &str = "a byte order mark ahead of its first character; a Markdown document that the \
+     word tables read opens with the text of its first line, since a page reads \
+     that line without the mark";
+
+pub(super) const LONG: &str = "a run of more than 80 backticks, or of more than 80 tildes that opens its line; a \
+     Markdown document that the word tables read opens a code span and a fenced block \
+     with a run of at most 80, since a page pairs a longer run otherwise than the reader";
+
+pub(super) const INFO: &str = "a fence whose info string holds `&` or `\\`; a Markdown document that the word \
+     tables read writes an info string in plain characters, since a page decodes a \
+     character reference and an escape before it reads the block's language";
+
+pub(super) const MATH: &str = "`$` outside a code span and a fenced block; a Markdown document that the word \
+     tables read sets a dollar sign in a code span or a fenced block, since a page can \
+     draw the text between two dollar signs as math in place of the text";
+
+pub(super) const TICK: &str = "a backtick inside a link's parentheses; a Markdown document that the word tables \
+     read writes a link's destination with no backtick, since a page reads the \
+     destination ahead of the code span that the backtick opens for the reader";
 
 pub(super) const BEHIND: &str = "a fence run behind a list or quote mark, a tab or more than three spaces; a \
      Markdown document that the word tables read opens a fenced block behind at most \
@@ -76,14 +100,17 @@ struct Fence {
 }
 
 /// `shown` returns `Ok` when `text` passes the reader's visibility and delimiter checks, with the
-/// byte range of each link's destination outside a code span and a fenced block, in rising order.
-/// `text` ends its lines with line feeds.
+/// byte range of each link destination outside code spans and fenced blocks and of each fence's
+/// info string, in rising order. `text` ends its lines with line feeds.
+///
+/// A table's cell limit is the smallest cell count among the delimiter-shaped lines since the last
+/// blank line or fenced block.
 ///
 /// # Errors
 ///
 /// The error is `line {n} holds {form}`, where `n` counts the first refused line from 1 and `form`
 /// is the refusal's constant. `shown` reports the first line containing `<!--` before checking
-/// other forms.
+/// other forms. `shown` checks for a leading byte order mark next.
 pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
     if let Some(at) = text.find("<!--") {
         return Err(format!(
@@ -93,10 +120,14 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             text[..at].matches('\n').count() + 1
         ));
     }
+    if text.starts_with('\u{feff}') {
+        return Err(format!("line 1 holds {BOM}"));
+    }
     let lines: Vec<&str> = text.split('\n').collect();
     let mut fence: Option<Fence> = None;
     let mut width: Option<usize> = None;
-    let mut destinations = Vec::new();
+    let mut brackets = Brackets::default();
+    let mut veils = Vec::new();
     let mut start = 0;
     for (index, line) in lines.iter().enumerate() {
         let refused = |form: &str| format!("line {} holds {form}", index + 1);
@@ -109,28 +140,37 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             continue;
         }
         if let Some(open) = opens(line).map_err(refused)? {
+            let info = open.indent + open.length;
+            if info < line.len() {
+                veils.push(offset + info..offset + line.len());
+            }
             fence = Some(open);
             width = None;
+            brackets = Brackets::default();
             continue;
         }
+        let blank = line.trim_matches([' ', '\t']).is_empty();
+        if blank {
+            brackets = Brackets::default();
+        }
         let spans = spans(line).map_err(refused)?;
-        let linked = prose(line, &spans).map_err(refused)?;
-        destinations.extend(
+        let linked = prose(line, &spans, &mut brackets).map_err(refused)?;
+        veils.extend(
             linked
                 .into_iter()
                 .map(|found| offset + found.start..offset + found.end),
         );
-        if line.trim_matches([' ', '\t']).is_empty() {
+        if blank {
             width = None;
         } else if let Some(cells) = delimiter(line) {
-            width = Some(cells);
+            width = Some(width.map_or(cells, |open| open.min(cells)));
         }
         let header = lines.get(index + 1).and_then(|next| delimiter(next));
         if let Some(cells) = width.or(header) {
             row(line, &spans, cells).map_err(refused)?;
         }
     }
-    Ok(destinations)
+    Ok(veils)
 }
 
 fn run(bytes: &[u8], mark: u8) -> usize {
@@ -146,20 +186,22 @@ fn opens(line: &str) -> Result<Option<Fence>, &'static str> {
         .iter()
         .take_while(|byte| CONTAINER.contains(byte))
         .count();
-    let (at, mark) = match bytes.get(indent) {
-        Some(&mark @ (b'`' | b'~')) => (indent, mark),
-        _ => match bytes.get(behind) {
-            Some(&mark @ (b'`' | b'~')) => (behind, mark),
-            _ => return Ok(None),
-        },
+    let Some(&mark @ (b'`' | b'~')) = bytes.get(behind) else {
+        return Ok(None);
     };
-    let length = run(&bytes[at..], mark);
-    let info = &line[at + length..];
+    let length = run(&bytes[behind..], mark);
+    let info = &line[behind + length..];
     if length < 3 || (mark == b'`' && info.contains('`')) {
         return Ok(None);
     }
-    if at != indent || indent > 3 {
+    if behind != indent || indent > 3 {
         return Err(BEHIND);
+    }
+    if length > LONGEST {
+        return Err(LONG);
+    }
+    if info.contains(['&', '\\']) {
+        return Err(INFO);
     }
     let named = info.trim_matches([' ', '\t']).split([' ', '\t']).next();
     if named.is_some_and(|word| DIAGRAMS.iter().any(|name| word.eq_ignore_ascii_case(name))) {
@@ -208,6 +250,9 @@ fn spans(line: &str) -> Result<Vec<Range<usize>>, &'static str> {
             b'\\' => at += 2,
             b'`' => {
                 let length = run(&bytes[at..], b'`');
+                if length > LONGEST {
+                    return Err(LONG);
+                }
                 let from = found.last().map_or(0, |span| span.end);
                 let word = line[from..at]
                     .rsplit([' ', '\t'])
@@ -244,9 +289,22 @@ fn closer(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
     None
 }
 
-/// `prose` passes a line outside a fenced block and returns the byte range of each link's
-/// destination on it, the text between `](` and the closing `)`.
-fn prose(line: &str, spans: &[Range<usize>]) -> Result<Vec<Range<usize>>, &'static str> {
+/// `open` counts unmatched, unescaped `[` outside code in the paragraph. The earliest `dead` of
+/// them precede a link, so a `]` matching one of those openers acts as a literal bracket.
+#[derive(Default)]
+struct Brackets {
+    open: usize,
+    dead: usize,
+}
+
+/// For a line outside a fenced block, `prose` returns the byte range of each link's destination:
+/// the text between `](` and the closing `)`, where `]` matches a `[` in `brackets` that opens
+/// a link. Each other `](` stays prose.
+fn prose(
+    line: &str,
+    spans: &[Range<usize>],
+    brackets: &mut Brackets,
+) -> Result<Vec<Range<usize>>, &'static str> {
     let bytes = line.as_bytes();
     let lead = bytes
         .iter()
@@ -259,9 +317,15 @@ fn prose(line: &str, spans: &[Range<usize>]) -> Result<Vec<Range<usize>>, &'stat
         }
     }
     let mut destinations = Vec::new();
+    let mut spans = spans.iter().peekable();
     let mut at = 0;
     while at < bytes.len() {
-        if let Some(span) = spans.iter().find(|span| span.contains(&at)) {
+        while spans.peek().is_some_and(|span| span.end <= at) {
+            spans.next();
+        }
+        if let Some(span) = spans.peek()
+            && span.start <= at
+        {
             at = span.end;
             continue;
         }
@@ -272,10 +336,31 @@ fn prose(line: &str, spans: &[Range<usize>]) -> Result<Vec<Range<usize>>, &'stat
             (b'!', Some(b'[')) => {
                 return Err(IMAGE);
             }
-            (b']', Some(b'(')) => {
-                let close = destination(bytes, at + 2)?;
-                destinations.push(at + 2..close);
-                at = close;
+            (b'$', _) => {
+                return Err(MATH);
+            }
+            (b'[', _) if !escaped(bytes, at) => brackets.open += 1,
+            (b']', next) if brackets.open > 0 && !escaped(bytes, at) => {
+                brackets.open -= 1;
+                if brackets.open < brackets.dead {
+                    brackets.dead = brackets.open;
+                } else if next == Some(&b'(') {
+                    let close = destination(line, at + 2)?;
+                    let inside = &bytes[at + 2..close];
+                    for (form, held) in [
+                        (TICK, inside.contains(&b'`')),
+                        (HTML, inside.contains(&b'<')),
+                        (MATH, inside.contains(&b'$')),
+                        (IMAGE, inside.windows(2).any(|pair| pair == b"![")),
+                    ] {
+                        if held {
+                            return Err(form);
+                        }
+                    }
+                    destinations.push(at + 2..close);
+                    brackets.dead = brackets.open;
+                    at = close;
+                }
             }
             _ => {}
         }
@@ -284,23 +369,14 @@ fn prose(line: &str, spans: &[Range<usize>]) -> Result<Vec<Range<usize>>, &'stat
     Ok(destinations)
 }
 
-/// `destination` returns the place of the `)` that closes a link's parentheses, opened ahead of
-/// `at`, where they hold one destination up to it on the line.
-fn destination(bytes: &[u8], mut at: usize) -> Result<usize, &'static str> {
-    let mut depth = 0_usize;
-    loop {
-        match bytes.get(at) {
-            Some(b'\\') => at += 1,
-            Some(b'(') => depth += 1,
-            Some(b')') if depth == 0 => return Ok(at),
-            Some(b')') => depth -= 1,
-            Some(byte) if *byte > b' ' && *byte != 0x7f => {}
-            _ => {
-                return Err(TITLE);
-            }
-        }
-        at += 1;
+/// `destination` returns the position of the `)` matching the link's opening `(` before `at`.
+fn destination(line: &str, at: usize) -> Result<usize, &'static str> {
+    let inside = readiness::enclosed(&line[at..]);
+    let close = at + inside.len();
+    if close == line.len() || inside.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+        return Err(TITLE);
     }
+    Ok(close)
 }
 
 fn row_of(line: &str) -> &str {
@@ -314,28 +390,42 @@ fn delimiter(line: &str) -> Option<usize> {
     let row = row_of(line);
     let marks = |byte: u8| matches!(byte, b'|' | b'-' | b':' | b' ' | b'\t' | 0x0b | 0x0c);
     (row.contains('-') && (row.contains('|') || row.contains(':')) && row.bytes().all(marks))
-        .then(|| cells(row))
+        .then(|| cells(row).len())
 }
 
-/// `cells` counts the cells of `row` as a page splits it: at each `|` behind an even count of
-/// backslashes, with one `|` at the row's start and one at its end closing no cell.
-fn cells(row: &str) -> usize {
+/// A backslash makes an immediately following `|` part of the cell text. Every other `|` separates
+/// cells.
+fn separates(bytes: &[u8], at: usize) -> bool {
+    bytes[at] == b'|' && (at == 0 || bytes[at - 1] != b'\\')
+}
+
+/// `cells` returns the byte range of each cell of `row`: the row split at each `|` that
+/// [`separates`]. A separating `|` at either end of `row` bounds only the adjacent cell.
+pub(super) fn cells(row: &str) -> Vec<Range<usize>> {
     let bytes = row.as_bytes();
-    let cuts: Vec<usize> = (0..bytes.len())
-        .filter(|&at| bytes[at] == b'|' && !escaped(bytes, at))
-        .collect();
-    let leading = usize::from(cuts.first() == Some(&0));
-    let trailing = usize::from(bytes.len() > 1 && cuts.last() == Some(&(bytes.len() - 1)));
-    cuts.len() + 1 - leading - trailing
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for at in (0..bytes.len()).filter(|&at| separates(bytes, at)) {
+        if at > 0 {
+            cells.push(start..at);
+        }
+        start = at + 1;
+    }
+    if start < bytes.len() || cells.is_empty() {
+        cells.push(start..bytes.len());
+    }
+    cells
 }
 
 fn row(line: &str, spans: &[Range<usize>], width: usize) -> Result<(), &'static str> {
     let bytes = line.as_bytes();
-    let separates = |at: usize| bytes[at] == b'|' && !escaped(bytes, at);
-    if spans.iter().any(|span| span.clone().any(separates)) {
+    if spans
+        .iter()
+        .any(|span| span.clone().any(|at| separates(bytes, at)))
+    {
         return Err(SEPARATOR);
     }
-    if cells(row_of(line)) > width {
+    if cells(row_of(line)).len() > width {
         return Err(CELLS);
     }
     Ok(())

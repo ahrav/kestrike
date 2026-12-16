@@ -3,9 +3,10 @@
 //! The first cut takes the whole document text, and each later cut takes the preceding cut's result.
 //! A heading, field, header row, line or decision row that a cut names must occur exactly once, a mark
 //! that a cut uses must occur at least once, and each text result must be nonempty; otherwise the cut
-//! fails with its name and its word. A `member` cut parses a text region as JSON and rejects duplicate
-//! keys. An entries row's first cut walks the `member` path from its element; on any other JSON value
-//! region, `flat` over a list of texts is the one cut that applies.
+//! fails with its name and its word. A `member` cut parses a text region as JSON, rejects duplicate
+//! keys and refuses a region that holds a veiled character. An entries row's first cut walks the
+//! `member` path from its element; on any other JSON value region, `flat` over a list of texts is the
+//! one cut that applies.
 
 use std::fmt;
 use std::ops::Range;
@@ -14,6 +15,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
 
+use super::markdown;
 use super::texts::{joined, table_lines};
 
 /// One step of a `member` path: a key of an object, an index of a list (negative from its end), the
@@ -120,10 +122,13 @@ impl Failure {
     }
 }
 
+const MASKED: &str = "the region holds a literal's content, a link's destination or a fence's info \
+                      string, which a member cut reads as no JSON";
+
 /// A text that a row's cuts and keys read, with its mask. The mask holds the text's bytes, with a
-/// blank in place of each byte of a literal's content or of a link's destination. The place of a
-/// mark holds where the mask holds a character other than white space inside it, and at every
-/// place of a mark of white space alone.
+/// blank in place of each byte of a literal's content, of a link's destination or of a fence's
+/// info string. The place of a mark holds where the mask holds a character other than white space
+/// inside it, and at every place of a mark of white space alone.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Reading {
     text: String,
@@ -162,6 +167,15 @@ impl Reading {
 
     pub(super) fn into_text(self) -> String {
         self.text
+    }
+
+    /// `json` requires `self.text == self.mask` because parsing discards character-mask
+    /// information.
+    pub(super) fn json(&self) -> Result<Value, String> {
+        if self.text != self.mask {
+            return Err(MASKED.to_owned());
+        }
+        json::parse_unique(&self.text).map_err(|error| format!("the document is no JSON: {error}"))
     }
 
     fn holds(&self, at: usize, mark: &str) -> bool {
@@ -340,9 +354,7 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
     let text = reading.text();
     Ok(Found::Text(match each {
         Cut::Member(path) => {
-            let value = json::parse_unique(text)
-                .map_err(|error| format!("the document is no JSON: {error}"))?;
-            return to_found(walk(&value, path)?);
+            return to_found(walk(&reading.json()?, path)?);
         }
         Cut::Flat => reading.joined(),
         Cut::Written => {
@@ -355,13 +367,12 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             let step = reading.slice(step_at(reading, step)?);
             let mark = format!("- **{field}:** ");
             let begin = opening(&step, &mark)? + mark.len();
-            step.slice(begin..next_line(step.text(), begin, "- **"))
-                .joined()
+            step.slice(begin..next_line(&step, begin, "- **")).joined()
         }
         Cut::Section(heading) => {
             let start = heading_line(reading, heading)?;
             reading
-                .slice(start..next_line(text, start + heading.len(), "## "))
+                .slice(start..next_line(reading, start + heading.len(), "## "))
                 .joined()
         }
         Cut::Row(row) => {
@@ -399,11 +410,10 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             let [line] = lines[..] else {
                 return Err(format!("{} decision rows lead with it", lines.len()).into());
             };
-            let cells: Vec<&str> = text::strip_str(line)
-                .trim_matches('|')
-                .split('|')
-                .map(text::strip_str)
-                .collect();
+            let row = text::strip_str(line);
+            // `row` is a part of `text`, so the distance between their starts is its offset.
+            let start = row.as_ptr().addr() - text.as_ptr().addr();
+            let cells = markdown::cells(row);
             if cells.len() != 5 {
                 return Err(
                     format!("its row holds {} cells, and five are asked", cells.len()).into(),
@@ -412,9 +422,9 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             let found = cells
                 .get(*cell)
                 .ok_or_else(|| format!("cell {cell} lies beyond the row's five cells"))?;
-            // `found` is a part of `text`, so the distance between their starts is its offset.
-            let start = found.as_ptr().addr() - text.as_ptr().addr();
-            reading.slice(start..start + found.len())
+            let kept = text::strip_str(&row[found.clone()]);
+            let start = start + kept.as_ptr().addr() - row.as_ptr().addr();
+            reading.slice(start..start + kept.len())
         }
         Cut::After(mark) => reading.slice(found(reading.find(mark))? + mark.len()..text.len()),
         Cut::Before(mark) => reading.slice(0..found(reading.find(mark))?),
@@ -429,7 +439,7 @@ fn found(at: Option<usize>) -> Result<usize, String> {
 fn step_at(reading: &Reading, step: &str) -> Result<Range<usize>, String> {
     let mark = format!("### Step {step}: ");
     let start = opening(reading, &mark)?;
-    Ok(start..next_line(reading.text(), start + mark.len(), "#"))
+    Ok(start..next_line(reading, start + mark.len(), "#"))
 }
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
@@ -469,10 +479,16 @@ fn heading_line(reading: &Reading, heading: &str) -> Result<usize, String> {
     }
 }
 
-fn next_line(text: &str, from: usize, lead: &str) -> usize {
+/// `next_line` returns the first line start after `from` where the line begins with `lead` at a
+/// position `start` satisfying `reading.holds(start, lead)`, or `text.len()` if the search
+/// reaches the end.
+fn next_line(reading: &Reading, from: usize, lead: &str) -> usize {
+    let text = reading.text();
     text[from..]
-        .find(&format!("\n{lead}"))
-        .map_or(text.len(), |at| from + at + 1)
+        .match_indices('\n')
+        .map(|(at, _)| from + at + 1)
+        .find(|&start| text[start..].starts_with(lead) && reading.holds(start, lead))
+        .unwrap_or(text.len())
 }
 
 fn line_at(text: &str, start: usize) -> &str {

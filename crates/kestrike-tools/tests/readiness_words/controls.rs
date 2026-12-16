@@ -93,6 +93,28 @@ pub(super) fn row_on(document: &str, region: &str, keys: &str) -> String {
     format!(r#"{{"case": "c", "document": "{document}", "region": {region}{keys}}}"#)
 }
 
+pub(super) const NONE: [String; 0] = [];
+
+/// The `in` key's report for a mark whose every place in the region stands veiled.
+pub(super) const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
+                                 fence's info string";
+
+/// `keyed` writes the key `key` over the one mark `mark`, in the form that follows a row's region.
+pub(super) fn keyed(key: &str, mark: &str) -> String {
+    format!(
+        r#", "{key}": [{}]"#,
+        json::line(&Value::String(Text::from(mark)))
+    )
+}
+
+pub(super) fn within(mark: &str) -> String {
+    keyed("in", mark)
+}
+
+pub(super) fn without(mark: &str) -> String {
+    keyed("out", mark)
+}
+
 fn words(region: &str, keys: &str) -> String {
     row_on("doc.md", region, keys)
 }
