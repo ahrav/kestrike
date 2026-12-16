@@ -534,7 +534,7 @@ const CONTROL_EDIT: &[Edit] = &[Set(
     "cases/binder-mutant-release-skips-network/outcome",
     r#""ok""#,
 )];
-const FROZEN: &str = "verification/e/statements/one.md, under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds";
+const FROZEN: &str = "\"verification/e/statements/one.md\", under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds";
 const UNLINKED: &str = r#""the owner's statement""#;
 /// The credit of both properties of a ledger that holds [`SECOND`], at the tip commit.
 const CREDIT_BOTH: &[Edit] = &[
@@ -1034,7 +1034,7 @@ const CASES: &[Case] = &[
     Case { name: "a file under the base's frozen paths differs beside a credited row",
         falsifier: "PT4: a row reads credited where a frozen file differs",
         base: &[ROW_CREDITED], head: &[FROZEN_EDIT],
-        refused: &[("ledger-change", E, "verification/e/statements/one.md, under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds")], ..BASE_E },
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds")], ..BASE_E },
     Case { name: "a frozen file differs and every row reads open",
         falsifier: "PT4: a freeze that resets its rows is refused",
         base: &[ROW_CREDITED], head: &[FROZEN_EDIT, ROW_OPEN], ..BASE_E },
@@ -1115,15 +1115,15 @@ const CASES: &[Case] = &[
     Case { name: "a file enters a frozen directory in the head's commit",
         falsifier: "PT4: a row reads credited where a frozen directory gains a file",
         base: &[ROW_CREDITED], tip: &[&[Write("verification/e/statements/two.md", "new\n")]],
-        refused: &[("ledger-change", E, "verification/e/statements/two.md, under the base's frozen_paths")], ..BASE_E },
+        refused: &[("ledger-change", E, "\"verification/e/statements/two.md\", under the base's frozen_paths")], ..BASE_E },
     Case { name: "a file Git does not track stands in a frozen directory",
         falsifier: "PT4: a row reads credited where a frozen directory gains a file outside the index",
         base: &[ROW_CREDITED], head: &[&[Write("verification/e/statements/two.md", "new\n")]],
-        refused: &[("ledger-change", E, "verification/e/statements/two.md, under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
+        refused: &[("ledger-change", E, "\"verification/e/statements/two.md\", under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
     Case { name: "a frozen file changes behind a mark of the index that hides it from Git's comparison",
         falsifier: "PT4: a frozen file changes under a mark of the index and the row stays credited",
         base: &[ROW_CREDITED], assumed: &[E_FROZEN], head: &[FROZEN_EDIT],
-        refused: &[("ledger-change", E, "verification/e/statements/one.md, under the base's frozen_paths, stands in the index as unchanged")], ..BASE_E },
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, stands in the index as unchanged")], ..BASE_E },
     Case { name: "a base's entry for a file stands in the head's list as a directory of that name",
         falsifier: "PT4: a written entry of the base's list gives way to another form of its name beside a credited row",
         base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/one.md\n")]],
@@ -1151,7 +1151,7 @@ const CASES: &[Case] = &[
         falsifier: "PT4: a list that grows passes where the project file is itself frozen",
         base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n")]],
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n  - verification/e/other/\n")]],
-        refused: &[("ledger-change", E, "verification/e/project.yaml, under the base's frozen_paths, differs from the base")], ..BASE_E },
+        refused: &[("ledger-change", E, "\"verification/e/project.yaml\", under the base's frozen_paths, differs from the base")], ..BASE_E },
     Case { name: "a linked property of another status than held-bounded rises beside another edit",
         falsifier: "PT4: a base status that is no credit counts as one, and a first credit passes beside another edit",
         base: &[&[Set(F, STATUS, r#""undecided""#)]], head: &[CREDIT, &[Set(F, "hypotheses", r#"["h"]"#)]],

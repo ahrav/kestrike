@@ -67,11 +67,9 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
             openers.push(line);
         }
     }
+    let count = openers.len();
     let [first] = openers[..] else {
-        return Err(format!(
-            "it opens {KEY} on {} lines, not one",
-            openers.len()
-        ));
+        return Err(format!("it opens {KEY} on {count} lines, not one"));
     };
     let behind = first.strip_prefix(&opener);
     if !behind.is_some_and(|behind| behind.chars().all(|c| is_space(u32::from(c)))) {
@@ -84,10 +82,10 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     if let Some(line) = wrapped.first() {
         return Err(format!("its list holds a line that is no item: {line}"));
     }
-    if items.is_empty() || items.len() > MOST.0 {
-        let most = MOST.0;
+    let most = MOST.0;
+    if items.is_empty() || items.len() > most {
         return Err(format!(
-            "its list {KEY} reads empty or holds more than {most} items"
+            "its list {KEY} reads empty or holds over {most} items"
         ));
     }
     let path = |item: &Text| match item.to_str().filter(|item| plain_item(item)) {

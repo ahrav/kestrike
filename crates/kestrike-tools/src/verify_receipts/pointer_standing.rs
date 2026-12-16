@@ -9,6 +9,7 @@
 //! judged over the ledgers of one run together.
 
 use super::fault::Fault;
+use super::pointer::shown;
 use super::pointer_frozen::{frozen, pathspec};
 use super::pointer_items::{
     Items, Registered, differing, member_item, property_items, rest_items, row_items,
@@ -52,6 +53,13 @@ fn stands(kind: Kind, entry: &Object) -> bool {
         Kind::Verification => status(entry) == Some(CREDITED),
         Kind::Formal => linked(entry).is_some() && status(entry) == Some(HELD_BOUNDED),
     }
+}
+
+/// `standing` lists the ids of the entries of `doc` that stand under a credit.
+fn standing(doc: &Value, kind: Kind) -> Vec<&str> {
+    let held = entries(doc, kind.member()).into_iter();
+    let ids = held.filter(|(_, entry)| stands(kind, entry));
+    ids.map(|(id, _)| id).collect()
 }
 
 /// `released` holds where the head's entry `new` gives up the credit `old` stands under or
@@ -264,11 +272,7 @@ fn thawed(
     refusals: &mut Vec<Refusal>,
 ) -> Result<(), Fault> {
     let (tree, base) = sides;
-    let rows = entries(&ledger.doc, Kind::Verification.member()).into_iter();
-    let credited: Vec<&str> = rows
-        .filter(|(_, row)| status(row) == Some(CREDITED))
-        .map(|(id, _)| id)
-        .collect();
+    let credited = standing(&ledger.doc, Kind::Verification);
     if credited.is_empty() {
         return Ok(());
     }
@@ -281,14 +285,10 @@ fn thawed(
             )),
             None => {
                 let paths: Vec<&str> = entries.iter().map(|entry| pathspec(entry)).collect();
-                base.side.changed(&paths)?.map(|(file, how)| {
-                    let file = if file.contains(char::is_control) {
-                        format!("{file:?}")
-                    } else {
-                        file
-                    };
-                    format!("{file}, under the base's frozen_paths, {how}")
-                })
+                let named = |(file, how): (String, &str)| {
+                    format!("{}, under the base's frozen_paths, {how}", shown(&file))
+                };
+                base.side.changed(&paths)?.map(named)
             }
         },
         Err(reason) => Some(format!(
@@ -320,11 +320,7 @@ pub(super) fn judgment(
     let then = match shaped(&base.side, &ledger.path)? {
         Some((kind, then)) if kind == ledger.kind => Some(then),
         Some((kind, then)) => {
-            let standing = entries(&then, kind.member()).into_iter();
-            let standing: Vec<&str> = standing
-                .filter(|(_, old)| stands(kind, old))
-                .map(|(id, _)| id)
-                .collect();
+            let standing = standing(&then, kind);
             if !standing.is_empty() {
                 let reason = format!(
                     "the base holds a ledger of another kind here, and the head holds none of its entries that stand under a credit: {}",

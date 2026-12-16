@@ -413,7 +413,7 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
         ("frozen_paths:\n  - :/a\n", "takes a form"),
         ("frozen_paths:\n  - :(exclude)a\n", "takes a form"),
         (long.as_str(), "takes a form"),
-        (many.as_str(), "holds more than 512 items"),
+        (many.as_str(), "holds over 512 items"),
         ("frozen_paths:\n", "reads empty"),
         ("frozen_paths:\ntools:\n  - a\n", "reads empty"),
         ("tools:\n  - a\n", "on 0 lines"),

@@ -182,13 +182,10 @@ impl Side<'_> {
         };
         let asked = |command: &[&str]| -> Result<Vec<u8>, Fault> {
             let words = [&IN_TREE[..], command, &["--"], paths].concat();
-            let unread = || {
-                let word = command.first().copied().unwrap_or_default();
-                Crash::new(Text::from(format!(
-                    "git {word} cannot compare with {commit}"
-                )))
-            };
-            Ok(self.git(&words)?.ok_or_else(unread)?)
+            let word = command.first().copied().unwrap_or_default();
+            let unread = format!("git {word} cannot compare with {commit}");
+            let printed = self.git(&words)?;
+            Ok(printed.ok_or_else(|| Crash::new(Text::from(unread)))?)
         };
         let named = |entry: &[u8]| String::from_utf8_lossy(entry).into_owned();
         let first = |printed: &[u8], held: &dyn Fn(&[u8]) -> bool| {
