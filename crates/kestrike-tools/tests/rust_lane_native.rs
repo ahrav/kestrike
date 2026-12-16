@@ -907,8 +907,9 @@ fn shown(install: &Path) -> String {
 }
 
 /// `relocatable_pkg_config` writes `pkg-config` into the lane's `bin/`. It answers four queries
-/// for the install whose `lib/pkgconfig` `PKG_CONFIG_LIBDIR` names: the include root
-/// `<install>/include`, the flags that open with it and end with the value of `STUB_DPDK_FLAG`
+/// for the install whose `lib/pkgconfig` `PKG_CONFIG_LIBDIR` names: the include root, which is
+/// the value of `STUB_DPDK_ROOT` or, where that variable is unset, `<install>/include`, the
+/// flags that open with that root and end with the value of `STUB_DPDK_FLAG`
 /// where that variable is set, the static libraries of libdpdk, and as the
 /// DPDK prefix the value of `STUB_DPDK_PREFIX`, or the install's path where that variable is
 /// unset. It exits 1 on every other query.
@@ -917,10 +918,11 @@ fn relocatable_pkg_config(lane: &Lane) {
         concat!(
             "#!/usr/bin/env bash\n",
             "install=${{PKG_CONFIG_LIBDIR%/lib/pkgconfig}}\n",
+            "root=${{STUB_DPDK_ROOT-$install/include}}\n",
             "case \" $* \" in\n",
             "  *' --variable=prefix libdpdk '*) echo \"${{STUB_DPDK_PREFIX-$install}}\" ;;\n",
-            "  *' --variable=includedir libdpdk '*) echo \"$install/include\" ;;\n",
-            "  *' --cflags '*) echo \"-I$install/include {flags}${{STUB_DPDK_FLAG:+ $STUB_DPDK_FLAG}}\" ;;\n",
+            "  *' --variable=includedir libdpdk '*) echo \"$root\" ;;\n",
+            "  *' --cflags '*) echo \"-I$root {flags}${{STUB_DPDK_FLAG:+ $STUB_DPDK_FLAG}}\" ;;\n",
             "  *' --static --libs libdpdk '*) echo \"-L$install/lib -l:librte_eal.a -lm\" ;;\n",
             "  *) exit 1 ;;\nesac\n",
         ),
@@ -1199,14 +1201,19 @@ fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
 /// holds those four lines byte for byte and names its own prefix on `RTE_EAL_PMD_PATH`.
 /// Digested with the twin's prefix as the record's, the first has the twin's raw digest, so the
 /// four lines stayed as they were. The second row puts every byte that `sed` reads as syntax into
-/// both prefixes, and the script prints the digest computed here. The last row hands the script
-/// the twin through a link whose name holds a bracket expression, `br[a]cket`, as its include
-/// root and as the install's prefix, which the twin's `rte_build_config.h` then names. A shell
-/// pattern reads `[a]` as the one byte `a`, so a script that read a listed header's path as a
-/// pattern, where it cuts the name record from that path or tells whether the header holds the
-/// lead, would keep the whole path as the record or leave the header's bytes as they are. The
-/// script prints the two digests computed here, of the raw bytes and with the link's prefix
-/// replaced by the first's.
+/// both prefixes, and the script prints the digest computed here. The third row's prefixes hold a
+/// space, and the install's a tab, at which an unquoted word of the shell falls apart, and the
+/// record's is `/* `, whose lead matches the install's where one is read as a pattern for the
+/// other: the script prints the digest computed here, in which the install's lead is replaced.
+/// The last row hands the script the twin through a link whose name holds a bracket expression,
+/// `br[a]cket`, as its include root and as the install's prefix, which the twin's
+/// `rte_build_config.h` then names. A shell pattern reads `[a]` as the one byte `a`, and a link
+/// `bracket` beside the first names the dotted install, whose headers hold other bytes. A script
+/// that read a listed header's path as a pattern, where it cuts the name record from that path or
+/// tells whether the header holds the lead, would keep the whole path as the record or leave the
+/// header's bytes as they are, and one that handed such a path to a command unquoted would read
+/// the dotted install's header in its place. The script prints the two digests computed here, of
+/// the raw bytes and with the link's prefix replaced by the first's.
 #[test]
 fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
     let lane = Lane::new();
@@ -1237,8 +1244,15 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
     let swapped = digest(&lane, &krate, Some([from, to]), &twin);
     assert_eq!(swapped, summed(&twin, Some([from, to])));
     assert_ne!(swapped, digest(&lane, &krate, None, &twin));
+    let (from, to) = ("/s p\tace ", "/* ");
+    let text = format!("#define HELD \"{from}/lib\"\n");
+    written(&twin.join("include/spdk/version.h"), text);
+    let spaced = digest(&lane, &krate, Some([from, to]), &twin);
+    assert_eq!(spaced, summed(&twin, Some([from, to])));
+    assert_ne!(spaced, digest(&lane, &krate, None, &twin));
     let bracketed = lane.path("br[a]cket");
     linked(&twin, &bracketed);
+    linked(&dotted, &lane.path("bracket"));
     let named = bracketed.display().to_string();
     written(
         &twin.join("include/rte_build_config.h"),
@@ -1511,11 +1525,15 @@ fn a_fixed_path_that_moved_with_an_install_s_prefix_digests_as_the_record_and_is
 /// other, naming that value as the install's. A record's prefix is its root without the final
 /// `/include` and nothing else: the second row's root holds `/include` twice, the first's include
 /// root, `/spdk` and `/include`, and its prefix is the whole path ahead of the last, where a cut
-/// at the first would give the first's prefix and the first's digest. The rows that give none: a
+/// at the first would give the first's prefix and the first's digest. The third row's root holds
+/// `-I` inside a name, so a root cut behind the last `-I` of its token would lose its lead, and
+/// the fourth's holds a `*` in the place of a name, which stands for itself: handed on unquoted
+/// it would become the paths of the lane it matches. The rows that give none: a
 /// record's root whose last name only ends in `include` or that ends in a slash, and an install
 /// whose metadata names a directory beside its include root, its own with a slash behind it, the
-/// directory above it, its own with a space behind it, which `record` reads as `pkg-config`
-/// prints it, or none.
+/// directory above it, that directory and `/*`, which matches the install's path as a pattern
+/// and is another path by its bytes, its own with a space behind it, which `record` reads as
+/// `pkg-config` prints it, or none.
 #[test]
 fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let lane = Lane::new();
@@ -1531,15 +1549,19 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
         shown(lane.dir()),
         format!("{second} "),
     );
-    let nested = format!("{within}/include");
-    let rows: [(&str, Option<&str>, Option<&str>); 9] = [
+    let (dashed, starred) = (format!("{first}-Inc"), format!("{above}/*"));
+    let roots = [&within, &dashed, &starred].map(|prefix| format!("{prefix}/include"));
+    let rows: [(&str, Option<&str>, Option<&str>); 12] = [
         (&root, None, Some(&first)),
-        (&nested, None, Some(&within)),
+        (&roots[0], None, Some(&within)),
+        (&roots[1], None, Some(&dashed)),
+        (&roots[2], None, Some(&starred)),
         ("/elsewhere/xinclude", None, None),
         (&ended, None, None),
         (&root, Some(&aside), None),
         (&root, Some(&slashed), None),
         (&root, Some(&above), None),
+        (&root, Some(&starred), None),
         (&root, Some(&padded), None),
         (&root, Some(""), None),
     ];
@@ -1702,6 +1724,45 @@ fn a_record_line_of_several_include_roots_gives_its_first_to_record() {
         );
         refused(&step, &reason);
     }
+}
+
+/// `install.sh record` takes the install's prefix from its DPDK metadata, the value the header's
+/// line is formed from, and not from the path `record` is called with. The second install is
+/// reached through a link of the lane, and its metadata names the prefix and the include root it
+/// was built at, as a `.pc` file names them whatever path it is read through. `record` over the
+/// link takes the digest with that prefix replaced by the first's: it accepts the record that
+/// holds the first's digest and writes the install's lineage, and refuses the one that holds the
+/// second's raw digest, naming the first's as the install's. A `record` that replaced the path it
+/// was called with would find no lead of that path in a header and take the raw digest.
+#[test]
+fn record_takes_an_install_s_prefix_from_its_metadata_and_not_from_the_path_it_is_called_with() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let raw = summed(&pair.second, None);
+    assert_ne!(raw, pair.digest, "the header names no prefix");
+    let link = lane.path("linked");
+    linked(&pair.second, &link);
+    let machine = machine();
+    let first = format!("{}/include", shown(&pair.first));
+    let second = shown(&pair.second);
+    let against = |digest: &str| {
+        written(&pair.record, relocatable_head(&machine, &first, digest));
+        let mut command = record_command(&lane, &pair.krate, &link);
+        command
+            .env("STUB_DPDK_PREFIX", &second)
+            .env("STUB_DPDK_ROOT", format!("{second}/include"));
+        lane.run(command)
+    };
+    let step = against(&pair.digest);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let build = read(&pair.second.join("share/spdk-sys/build.txt"));
+    assert_eq!(read(&pair.record), format!("{}{build}", pair.head));
+    let step = against(&raw);
+    let reason = format!(
+        "records headers with digest {raw}, and this install's headers digest {};",
+        pair.digest
+    );
+    refused(&step, &reason);
 }
 
 /// The digest script takes `--prefixes` only with both prefixes ahead of an include root and

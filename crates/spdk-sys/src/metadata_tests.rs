@@ -577,7 +577,9 @@ fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
 /// printed with a space behind it stays as printed, so the words ask for the
 /// raw digest, as `record` does for that install. An include root printed
 /// with a space behind it stays as printed, so the flags, which name the root
-/// without the space, are refused, as `record` refuses them. A libdir printed
+/// without the space, are refused, as `record` refuses them. One printed
+/// behind a line feed keeps that line feed, since the final ones alone are no
+/// part of an answer. A libdir printed
 /// with a space on each side stays as printed, which is another path than the
 /// one the modules' search paths name: `modules_link_from` refuses that
 /// install by its first module and the libdir as printed. It takes the plain
@@ -587,7 +589,8 @@ fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
 /// as the shell reads them for `record`: a no-break space in the include
 /// root, and a no-break space, a form feed and a carriage return in a
 /// define, stay inside their words, the flags name that include root once,
-/// and a word on a second line is no flag. Where two queries fail, the
+/// and a word on a second line is no flag, also where the first line is
+/// empty. Where two queries fail, the
 /// failure of the earlier one in the order is returned, for each pair, and
 /// where one fails, its failure.
 #[test]
@@ -649,6 +652,8 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
         refusal.contains("name its include root -I/opt/spdk/include  0 times"),
         "{refusal}"
     );
+    let led = answers(printed("\n/opt/spdk/include\n", "/opt/spdk\n")).unwrap();
+    assert_eq!(led.includedir, "\n/opt/spdk/include");
     let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
     given[0] = Ok(b" /opt/spdk/lib \n\n".to_vec());
     let padded = answers(given).unwrap();
@@ -674,6 +679,9 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
     let words = ["-I/opt/sp\u{a0}dk/include", "-DNOTE=a\u{a0}b\u{c}c\r"];
     assert_eq!(spaced.cflags, names(&words));
     assert_eq!(include_root(&spaced.cflags, &spaced.includedir), Ok(()));
+    let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
+    given[3] = Ok(b"\n-I/opt/spdk/include\n".to_vec());
+    assert_eq!(answers(given).unwrap().cflags, names(&[]));
     for first in 0..8 {
         for second in first..8 {
             let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");

@@ -325,6 +325,7 @@ fn the_build_and_the_install_script_normalize_one_target_line_alike() {
 /// than `-Inative`, also where a later token ends in `/include` and the first does not. A prefix
 /// is its include root without the final `/include` and nothing else: a record's root and an
 /// install's that hold `/include` ahead of their last name give the whole path ahead of the last,
+/// a record's root that holds `-I` inside a name keeps every byte behind the token's first two,
 /// and an install at the root, whose prefix is empty and whose include root is `/include`, gives
 /// that empty prefix and the words that name it. Each
 /// checked-in record's include root gives the prefix it was taken at, so an install at that
@@ -333,7 +334,8 @@ fn the_build_and_the_install_script_normalize_one_target_line_alike() {
 /// that order, ahead of the include root, and are the include root alone where the rule gives no
 /// prefixes. They are formed from the text `pkg-config` printed for the prefix: its final line
 /// feeds are no part of the prefix and every other byte is, so a prefix with a space, a tab or a
-/// carriage return at either end is another path than the include root's parent, and text that
+/// carriage return at either end, or with a line feed ahead of it, is another path than the
+/// include root's parent, and text that
 /// is no UTF-8 names no prefix, also where its lossy reading would equal the include root's
 /// parent. `native/install.sh record` holds the same rule for the text it reads, which it
 /// compares as bytes, and two cases of the tools crate hold rows of it there:
@@ -364,6 +366,7 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
         b"/opt/spdk\t\n",
         b"/opt/spdk\r\n",
         b"/opt/spdk\n ",
+        b"\n/opt/spdk\n",
         b"/opt/sp\xffdk\n",
     ] {
         assert_eq!(
@@ -387,6 +390,11 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     assert_eq!(
         prefixes("/opt/spdk", install, &nested),
         Some(["/opt/spdk", "/srv/include/spdk"])
+    );
+    let dashed = line("-I/srv/dpdk-Inc/include");
+    assert_eq!(
+        prefixes("/opt/spdk", install, &dashed),
+        Some(["/opt/spdk", "/srv/dpdk-Inc"])
     );
     assert_eq!(
         prefixes("/opt/include/spdk", "/opt/include/spdk/include", &local),
