@@ -102,12 +102,7 @@ impl PrivateDir {
 pub fn private_dir(path: &Path) -> Result<PrivateDir, super::Error> {
     super::given_ancestors(path)?;
     create_dirs(path)?;
-    let directory = step::call(Step::Open, || {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
-    })?;
+    let HeldDir(directory) = HeldDir::open(path)?;
     super::mount::writable(&directory)?;
     let status = step::call(Step::Stat, || directory.metadata())?;
     if !custody_exclusive(&status) {

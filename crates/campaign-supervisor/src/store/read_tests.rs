@@ -721,6 +721,40 @@ fn a_private_directory_on_tmpfs_is_refused() {
     );
 }
 
+/// If an ancestor becomes a symlink between the ancestor check and the
+/// root's open, `private_dir` returns `ELOOP`.
+#[test]
+fn a_link_at_an_ancestor_behind_the_ancestor_check_fails_a_private_directory_s_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    let (real, other) = (case.root.join("real"), case.root.join("other"));
+    let root = real.join("inner/root");
+    for private in [&root, &other.join("root")] {
+        fs::create_dir_all(private).expect("the directory is made");
+        let owner_only = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(private, owner_only).expect("its mode is set");
+    }
+    let (opened, reached) = scripted([], || super::private_dir(&root).map(drop));
+    let opened = opened.expect("the open returns");
+    assert!(opened.is_ok(), "premise: the root opens: {opened:?}");
+    let pair = [Step::Open, Step::Open];
+    let own = reached.windows(2).position(|steps| steps == pair);
+    let own = own.expect("the root's open follows the open that ends the creation") + 1;
+    let (inner, aside, mut step) = (real.join("inner"), real.join("aside"), 0);
+    let observe = move |_| {
+        if step == own {
+            fs::rename(&inner, &aside).expect("the ancestor moves aside");
+            symlink(&other, &inner).expect("the link takes its name");
+        }
+        step += 1;
+    };
+    let refused = observed(observe, || super::private_dir(&root).map(drop));
+    assert!(
+        matches!(&refused, Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn a_list_with_a_second_link_is_refused_by_the_trim_and_the_append() {
     let case = Case::new();
