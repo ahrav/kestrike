@@ -381,6 +381,64 @@ fn each_admitted_value_of_a_word_gives_its_own_field() {
     assert_eq!(none.config().receive, 0, "no packet receive pool");
 }
 
+/// The names of the bring-up's stages and of its release stages are part
+/// of the records' format: `failed`, `held` and the `us.` keys spell them,
+/// and a step reads the end record by them. A stage that takes another
+/// name changes format 1, so each name is held here by its letters.
+#[test]
+fn the_records_spell_each_stage_by_the_name_format_one_holds() {
+    let up = bringup_tests::UP.map(|stage| format!("{stage:?}"));
+    let expected = [
+        "Arena",
+        "Environment",
+        "Registration",
+        "CallerAttach",
+        "PortAttach",
+        "Map",
+        "Verify",
+        "CallerCheck",
+        "View",
+        "HeaderPool",
+        "PayloadPool",
+        "ReceivePool",
+        "PortStart",
+        "Stations",
+        "Wire",
+        "Burst",
+    ];
+    assert_eq!(up, expected);
+    let down = [
+        ReleaseStage::PortBack,
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+        ReleaseStage::ReceivePool,
+        ReleaseStage::HeaderPool,
+        ReleaseStage::PayloadPool,
+        ReleaseStage::Undo,
+        ReleaseStage::PortClose,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ViewDrop,
+        ReleaseStage::ArenaRelease,
+    ]
+    .map(|stage| format!("{stage:?}"));
+    let expected = [
+        "PortBack",
+        "CallerStop",
+        "PortStop",
+        "ReceivePool",
+        "HeaderPool",
+        "PayloadPool",
+        "Undo",
+        "PortClose",
+        "CallerDetach",
+        "EnvironmentFinish",
+        "ViewDrop",
+        "ArenaRelease",
+    ];
+    assert_eq!(down, expected);
+}
+
 /// A `serve` that comes up and is stopped reads its first count ahead of
 /// its first stage, its second at ready with no release step run, and its
 /// third behind the release. It publishes the ready record with each

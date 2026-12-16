@@ -51,7 +51,9 @@
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
 //!   reader takes only a record the writer can have made: each key once,
 //!   each count as the writer spells it, and a verdict that agrees with the
-//!   record's own facts.
+//!   record's own facts. The names of the bring-up's stages and release
+//!   stages are part of the format: `failed`, `held` and the `us.` keys
+//!   spell them.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
 //!   first count until its end line is written, so the service manager's
 //!   stop ends the body and the one release path runs.
