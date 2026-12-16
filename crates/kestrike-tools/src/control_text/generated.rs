@@ -208,7 +208,7 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Whether the masked code `before` ends, white space aside, with an outer attribute `#[...]`.
 /// Bracket balance finds the attribute's `[`, so an attribute may span several lines.
-fn attributed(before: &str) -> bool {
+pub(super) fn attributed(before: &str) -> bool {
     let before = before.trim_end();
     let mut open = 0usize;
     for (at, byte) in before.bytes().enumerate().rev() {

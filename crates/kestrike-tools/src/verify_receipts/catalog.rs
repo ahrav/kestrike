@@ -19,7 +19,7 @@ use super::report::Refusal;
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
-use super::witnesses::rooted_in_tests;
+use super::witnesses::{Rooting, rooting};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::{Reader, Start};
@@ -203,7 +203,7 @@ pub(super) struct Catalog<'a> {
     runners: HashMap<&'static str, HashMap<String, String>>,
     texts: HashMap<Item, String>,
     tests: HashMap<Item, bool>,
-    rooted: HashMap<(String, String), bool>,
+    rooted: HashMap<(String, String), Rooting>,
     reader: Reader<'a>,
 }
 
@@ -468,39 +468,71 @@ impl<'a> Catalog<'a> {
         Ok(declared)
     }
 
-    /// `origin` returns where the sources of `place` are read from. An integration target, whose
-    /// root is `tests/<target>.rs` of its crate, is read from that root. The crate's library and
-    /// a target of the library's sources are read from the crate's first root, `lib.rs` ahead of
-    /// `main.rs`, or from each of the crate's roots where `holder` says that the place is a
-    /// holder's, as a holder's crate was read before a place had a target. `origin` reads the
-    /// crate's manifest once for each place whose target is not the crate's library, and returns
-    /// `None` for a place whose crate or target holds a lone surrogate, which names no item.
+    /// `origin` returns where the sources of `place` are read from, by [`rooting`]. A place that
+    /// another crate's list gives a test reads the one root of its target: the crate's first
+    /// root, its binary root, or `tests/<target>.rs` where the manifest builds the target
+    /// there. A target the manifest builds elsewhere or not at all is refused with the reason,
+    /// and no file of its name is read for it. A holder's place is read as it was before a place
+    /// had a target, from each root of its crate, or from `tests/<target>.rs` where its target
+    /// is no target of the library's sources. `origin` reads the crate's manifest once for each
+    /// place whose target is not the crate's library, and reads nothing for a place whose crate
+    /// or target holds a lone surrogate, which names no item.
     ///
     /// # Errors
     ///
-    /// `origin` returns the faults of [`rooted_in_tests`]: the manifest's read, and a crate or
-    /// target that names no directory entry.
-    fn origin(&mut self, place: Place<'_>, holder: bool) -> Result<Option<Origin>, Fault> {
+    /// `origin` returns the faults of [`rooting`]: the manifest's read, and a crate or target
+    /// that names no directory entry.
+    fn origin(&mut self, place: Place<'_>, holder: bool) -> Result<Read, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
-            return Ok(None);
+            return Ok(Read::Nothing);
         };
         let key = (krate.to_owned(), target.to_owned());
-        let rooted = match self.rooted.get(&key) {
-            Some(&rooted) => rooted,
+        let rooting = match self.rooted.get(&key) {
+            Some(rooting) => rooting.clone(),
             None => {
-                let rooted = rooted_in_tests(self.top, krate, target)?;
-                self.rooted.insert(key, rooted);
-                rooted
+                let rooting = rooting(self.top, krate, target)?;
+                self.rooted.insert(key, rooting.clone());
+                rooting
             }
         };
-        Ok(Some(if rooted {
-            Origin::Target(target.to_owned())
-        } else if holder {
-            Origin::Roots
-        } else {
-            Origin::Library
-        }))
+        let whole = || text!("the manifest of ", place.krate);
+        Ok(match rooting {
+            Rooting::First | Rooting::Binary if holder => Read::From(Origin::Roots),
+            Rooting::First => Read::From(Origin::Library),
+            Rooting::Binary => Read::From(Origin::Binary),
+            Rooting::Tests => Read::From(Origin::Target(target.to_owned())),
+            Rooting::Elsewhere(_) | Rooting::Unbuilt if holder => {
+                Read::From(Origin::Target(target.to_owned()))
+            }
+            Rooting::Elsewhere(path) => {
+                let rooted = text!(whole(), " roots ", place.target, " at ", Text::from(path));
+                let flat = text!("tests/", place.target, ".rs");
+                Read::Refused(text!(
+                    rooted,
+                    ", and a cited test is read from ",
+                    flat,
+                    " alone"
+                ))
+            }
+            Rooting::Unbuilt => {
+                let flat = text!(" at tests/", place.target, ".rs");
+                Read::Refused(text!(
+                    whole(),
+                    " builds no test target ",
+                    place.target,
+                    flat
+                ))
+            }
+        })
     }
+}
+
+/// What [`Catalog::origin`] finds for a place: where its sources are read from, that its names
+/// name no item, or why its target has no root to read.
+enum Read {
+    From(Origin),
+    Nothing,
+    Refused(Text),
 }
 
 /// A [`Start`] as a cached answer's key holds it.
@@ -508,6 +540,7 @@ impl<'a> Catalog<'a> {
 enum Origin {
     Roots,
     Library,
+    Binary,
     Target(String),
 }
 
@@ -516,6 +549,7 @@ impl Origin {
         match self {
             Self::Roots => Start::Roots,
             Self::Library => Start::Library,
+            Self::Binary => Start::Binary,
             Self::Target(target) => Start::Target(target),
         }
     }
@@ -636,7 +670,9 @@ type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 
 impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
-    /// places it, or `None` for a test that does and for one no rule places.
+    /// places it, or `None` for a test that does and for one no rule places. A test that
+    /// another crate's list places in a target its manifest builds elsewhere than
+    /// `tests/<target>.rs`, or does not build, is refused with that reason.
     ///
     /// # Errors
     ///
@@ -655,7 +691,15 @@ impl Catalog<'_> {
                 return Ok(Some(reason));
             }
         };
-        let origin = self.origin(place, holder)?;
+        let listed = || text!(*test, " is listed for the target ", place.target);
+        let origin = match self.origin(place, holder)? {
+            Read::From(origin) => Some(origin),
+            Read::Nothing => None,
+            Read::Refused(reason) => {
+                let listed = text!(listed(), " of crate ", place.krate);
+                return Ok(Some(text!(listed, ", and ", reason)));
+            }
+        };
         // A holder read from its crate's roots is named by the crate, as it was before a place
         // had a target.
         let whole = holder && !matches!(origin, Some(Origin::Target(_)));
@@ -681,7 +725,8 @@ impl Catalog<'_> {
     /// a job that reads Rust source it is the function of the test's own target for a test
     /// another crate lists, the function of the holder's target for a holder's test, and the one
     /// definition among all crates for a test no rule places, and `None` for a test two targets
-    /// share, for which no one function stands.
+    /// share, for which no one function stands, and for a test whose target has no root to
+    /// read, which [`Self::unresolved`] refuses.
     ///
     /// # Errors
     ///
@@ -705,10 +750,11 @@ impl Catalog<'_> {
             Resolved::Target(place) => (place, false),
             Resolved::Shared(..) => return Ok(None),
         };
-        Ok(Some(match self.origin(place, holder)? {
-            Some(origin) => self.item_text(test, place.krate, origin)?,
-            None => Text::default(),
-        }))
+        Ok(match self.origin(place, holder)? {
+            Read::From(origin) => Some(self.item_text(test, place.krate, origin)?),
+            Read::Nothing => Some(Text::default()),
+            Read::Refused(_) => None,
+        })
     }
 
     fn record(
@@ -813,7 +859,8 @@ impl Catalog<'_> {
                     holds(&self.flags(&test, word)?, written)?
                 } else {
                     let resolved = required.resolved(&test, job);
-                    // A citation that two targets share is refused above and has no text.
+                    // A citation that two targets share, or whose target has no root to read, is
+                    // refused above and has no text.
                     let Some(text) = self.resolved_text(&test, word, resolved)? else {
                         continue;
                     };

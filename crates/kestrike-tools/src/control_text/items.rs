@@ -10,7 +10,49 @@ use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::{production_text::closing, rust_text};
 
 fn prefix() -> String {
-    format!(r"\A(?:[ \t]*#\[[^\n]*\]\n)*[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:async{SPACE}+)?fn")
+    format!(r"\A[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:async{SPACE}+)?fn")
+}
+
+/// The run of outer attributes at the head of `mask`, a masked code from one line start on: the
+/// span of each, from its line's start to its closing bracket. An attribute opens with `#[`
+/// behind spaces and tabs and ends its line: either the line it opens on ends with `]`, or its
+/// brackets balance on a later line and a line feed follows the closing one. The run ends ahead
+/// of the first line that opens no such attribute, and of an attribute that never closes.
+pub(super) fn attributes(mask: &str) -> Vec<Range<usize>> {
+    let bytes = mask.as_bytes();
+    let mut run = Vec::new();
+    let mut at = 0;
+    loop {
+        let mut open = at;
+        while bytes
+            .get(open)
+            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+        {
+            open += 1;
+        }
+        if !bytes[open..].starts_with(b"#[") {
+            return run;
+        }
+        let Some(line) = mask[open..].find('\n') else {
+            return run;
+        };
+        let close = if bytes[open + line - 1] == b']' {
+            open + line - 1
+        } else {
+            let mut depth = 0_usize;
+            let closed = bytes[open..].iter().position(|byte| {
+                depth += usize::from(*byte == b'[');
+                depth -= usize::from(*byte == b']' && depth > 0);
+                *byte == b']' && depth == 0
+            });
+            match closed.map(|closed| open + closed) {
+                Some(close) if bytes.get(close + 1) == Some(&b'\n') => close,
+                _ => return run,
+            }
+        };
+        run.push(at..close + 1);
+        at = close + 2;
+    }
 }
 
 static NAMED: LazyLock<Regex> =
@@ -76,15 +118,31 @@ pub(super) fn headers(source: &str, code: &str, name: &str) -> Vec<Range<usize>>
 /// code of `source` from one line start on, and `None` where no such header starts there. `word`
 /// says that `name` holds word characters alone.
 pub(super) fn header_end(source: &str, tail: &str, name: &str, word: bool) -> Option<usize> {
-    if word {
+    header_behind(source, tail, tail, name, word)
+}
+
+/// `header_behind` gives [`header_end`]'s answer where the run of attributes is read from `mask`
+/// and the header behind the run from `tail`: both stand for `source` from one line start on,
+/// and `mask` is its masked code, so a bracket in a literal or a comment of an attribute closes
+/// nothing.
+pub(super) fn header_behind(
+    source: &str,
+    tail: &str,
+    mask: &str,
+    name: &str,
+    word: bool,
+) -> Option<usize> {
+    let run = attributes(mask).last().map_or(0, |last| last.end + 1);
+    let end = if word {
         NAMED
-            .captures(tail)
+            .captures(&tail[run..])
             .and_then(|c| c.get(1))
             .filter(|m| m.as_str() == name)
             .map(|m| m.end())
     } else {
-        literal_end(source, tail, name)
-    }
+        literal_end(&source[run..], &tail[run..], name)
+    };
+    end.map(|end| run + end)
 }
 
 pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
@@ -109,6 +167,17 @@ pub(super) fn coded_items<'a>(
     modules: &[Range<usize>],
     name: &str,
 ) -> Vec<&'a str> {
+    let spans = coded_spans(source, code, modules, name);
+    spans.into_iter().map(|span| &source[span]).collect()
+}
+
+/// The spans of [`coded_items`]' items in `source`.
+pub(super) fn coded_spans(
+    source: &str,
+    code: &str,
+    modules: &[Range<usize>],
+    name: &str,
+) -> Vec<Range<usize>> {
     let mut modules = modules.iter().peekable();
     let mut module_end = 0;
     fn_spans(source, code, name)
@@ -119,6 +188,5 @@ pub(super) fn coded_items<'a>(
             }
             r.start >= module_end
         })
-        .map(|r| &source[r])
         .collect()
 }

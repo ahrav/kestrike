@@ -14,7 +14,7 @@ use crate::text::Text;
 use super::declarations::{Declaration, Scan, declarations};
 #[cfg(doc)]
 use super::generated::spliced;
-use super::roots::{crate_roots, open_source_with, spliced_text, target_root};
+use super::roots::{crate_roots, open_source_with, placed_roots, spliced_text, target_root};
 
 /// Where a lookup starts in the packages it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,9 @@ pub enum Start<'t> {
     /// The first root of the one package named, `lib.rs` ahead of `main.rs`: the root of its
     /// library target and of each target of the library's sources.
     Library,
+    /// The binary root of the one package named, `main.rs`: the root of a target whose manifest
+    /// path is that file.
+    Binary,
     /// The root of the integration target named, `tests/<target>.rs` of the one package named.
     Target(&'t str),
 }
@@ -185,19 +188,22 @@ pub(super) fn scopes_with(
 }
 
 /// The scopes `test`'s module path reaches from one root of the one package `crate_name`. For
-/// [`Start::Library`] that is the package's first root, `lib.rs` ahead of `main.rs`, whose modules
-/// resolve under `src` and whose scopes name that root. For [`Start::Target`] it is the file
+/// [`Start::Library`] that is the package's first root, `lib.rs` ahead of `main.rs`, and for
+/// [`Start::Binary`] its `main.rs`; the root's modules resolve under `src` and its scopes name
+/// that root. For [`Start::Target`] it is the file
 /// `tests/<target>.rs`, whose modules resolve under `tests` and whose scopes name `tests` as their
 /// root; the package needs no `src` entry. [`Start::Roots`] gives the scopes of [`scopes_with`].
 /// A `top`, a `crates` directory, a package or a root that is absent, and a `crates` directory or
-/// a package that is denied, give no scope.
+/// a package that is denied, give no scope. A walk from one root follows a module declared at
+/// its scope's outer depth alone, and reads each source as a placed test's.
 ///
 /// # Errors
 ///
-/// `InvalidInput`, ahead of any read, for a [`Start::Library`] or a [`Start::Target`] beside a
+/// `InvalidInput`, ahead of any read, for a start at one root beside a
 /// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
 /// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
-/// Otherwise the errors of [`module_scopes`].
+/// `InvalidData` with the file's path for a root or a module file that holds a carriage return
+/// with no line feed behind it. Otherwise the errors of [`module_scopes`].
 pub(super) fn scopes_from(
     top: &Path,
     test: &str,
@@ -207,7 +213,7 @@ pub(super) fn scopes_from(
 ) -> Result<Vec<Scope>, PathError> {
     let target = match start {
         Start::Roots => return scopes_with(top, test, crate_name, declared),
-        Start::Library => None,
+        Start::Library | Start::Binary => None,
         Start::Target(target) => Some(target),
     };
     let named = |name: &OsStr| {
@@ -234,7 +240,9 @@ pub(super) fn scopes_from(
             ("tests", Input::Body(body, package.join("tests"), source))
         }
         None => {
-            let Some((root, body)) = crate_roots(&package)?.into_iter().next() else {
+            let binary = start == Start::Binary;
+            let mut roots = placed_roots(&package)?.into_iter();
+            let Some((root, body)) = roots.find(|(name, _)| !binary || *name == "main.rs") else {
                 return Ok(Vec::new());
             };
             let source = package.join("src");
@@ -243,7 +251,7 @@ pub(super) fn scopes_from(
     };
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
-    let texts = walk(first, &names, declared)?;
+    let texts = walked(first, &names, declared, true, &mut |_| {})?;
     let scope = |text| Scope {
         crate_name: crate_name.to_owned(),
         root,
@@ -288,17 +296,19 @@ enum Child {
 
 struct Scanned {
     scan: Scan,
-    names: HashMap<String, Rc<[Child]>>,
+    names: HashMap<(String, bool), Rc<[Child]>>,
 }
 
 /// The declarations of each name in each scope text, read once: a text's masked code and inline
-/// modules on its first lookup, and a name's declarations in it on that name's first lookup. An
-/// entry depends on the text and the name alone, so one value serves every walk of a caller.
+/// modules on its first lookup, and a name's declarations in it on that name's first lookup, for
+/// a walk that takes every declaration and for one that takes those at the outer depth. An
+/// entry depends on the text, the name and that choice alone, so one value serves every walk of
+/// a caller.
 #[derive(Default)]
 pub(crate) struct Declared(HashMap<String, Scanned>);
 
 impl Declared {
-    fn children(&mut self, body: &str, name: &str) -> Rc<[Child]> {
+    fn children(&mut self, body: &str, name: &str, outer: bool) -> Rc<[Child]> {
         if !self.0.contains_key(body) {
             let scanned = Scanned {
                 scan: Scan::new(body),
@@ -307,10 +317,11 @@ impl Declared {
             self.0.insert(body.to_owned(), scanned);
         }
         let scanned = self.0.get_mut(body).expect("the text was just inserted");
-        if let Some(children) = scanned.names.get(name) {
+        let key = (name.to_owned(), outer);
+        if let Some(children) = scanned.names.get(&key) {
             return Rc::clone(children);
         }
-        let children: Rc<[Child]> = declarations(body, &scanned.scan, name)
+        let children: Rc<[Child]> = declarations(body, &scanned.scan, name, outer)
             .into_iter()
             .map(|declaration| match declaration {
                 Declaration::Unknown => Child::Unknown,
@@ -320,7 +331,7 @@ impl Declared {
                 }
             })
             .collect();
-        scanned.names.insert(name.to_owned(), Rc::clone(&children));
+        scanned.names.insert(key, Rc::clone(&children));
         children
     }
 }
@@ -340,6 +351,19 @@ pub(super) fn walk_with(
     declared: &mut Declared,
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
+    walked(first, names, declared, false, step)
+}
+
+/// The walk of [`walk_with`]. With `placed`, the walk is of a test that a list places in one
+/// target: it follows a module declared at its scope's outer depth alone and refuses a module
+/// file with a carriage return that no line feed follows.
+fn walked(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+    placed: bool,
+    step: &mut dyn FnMut(&Path),
+) -> Result<Vec<String>, PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
     let mut pending = vec![(first, names)];
@@ -355,7 +379,7 @@ pub(super) fn walk_with(
                 let Some(file) = opened(&target)? else {
                     continue;
                 };
-                let text = spliced_text(file, &target)?;
+                let text = spliced_text(file, &target, placed)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -369,7 +393,7 @@ pub(super) fn walk_with(
                     (None, Some(file)) => (file, nested),
                     (None, None) => continue,
                 };
-                let text = spliced_text(file, &target)?;
+                let text = spliced_text(file, &target, placed)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
@@ -388,7 +412,7 @@ pub(super) fn walk_with(
             continue;
         };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
-        for decl in declared.children(&body, name).iter().rev() {
+        for decl in declared.children(&body, name, placed).iter().rev() {
             let child = match decl {
                 Child::Unknown => Input::Unknown,
                 Child::Inline(text, path) => {

@@ -18,7 +18,7 @@ use crate::classes::compiled;
 use crate::fixtures::close;
 use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
-use crate::text::newlines;
+use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
@@ -154,7 +154,13 @@ pub(super) fn open_source_with(
 ///
 /// `source_text` returns `FileTooLarge` before decoding if the read exceeds [`LIMIT`] bytes. It
 /// returns `InvalidData` if UTF-8 decoding fails.
-pub(super) fn source_text(mut file: File, path: &Path) -> Result<String, PathError> {
+pub(super) fn source_text(file: File, path: &Path) -> Result<String, PathError> {
+    decoded(file, path).map(newlines)
+}
+
+/// The bytes of `file` as [`source_text`] reads them, decoded and with the file's own line
+/// endings.
+fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     let mut bytes = Vec::new();
     let read = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
     close(file).and(read).map_err(|e| PathError::new(path, e))?;
@@ -163,55 +169,103 @@ pub(super) fn source_text(mut file: File, path: &Path) -> Result<String, PathErr
         let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
         return Err(PathError::new(path, error));
     }
-    let text = String::from_utf8(bytes).map_err(|_| {
+    String::from_utf8(bytes).map_err(|_| {
         let words = "stream did not contain valid UTF-8";
         PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
-    })?;
-    Ok(newlines(text))
+    })
+}
+
+/// The text of `file` as [`source_text`] reads it, for a source read for a placed test: a
+/// carriage return with no line feed behind it is refused, since Rust reads on through it inside
+/// a line comment and a reader that took it for a line end would read the comment's rest as code.
+///
+/// # Errors
+///
+/// The errors of [`source_text`], and `InvalidData` with the line of the first such carriage
+/// return.
+fn placed_text(file: File, path: &Path) -> Result<String, PathError> {
+    let text = decoded(file, path)?;
+    match lone_return(&text) {
+        Some(line) => {
+            let words = format!("line {line}: {LONE_RETURN}");
+            let error = io::Error::new(io::ErrorKind::InvalidData, words);
+            Err(PathError::new(path, error))
+        }
+        None => Ok(newlines(text)),
+    }
 }
 
 /// The text of the regular file at `path` with each line ending read as `\n`, and with the
 /// declarations of [`generated::spliced`] where the file includes a module list of the tools
 /// crate's build script; `None` for a path that names no regular file.
+#[cfg(test)]
 pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
+    read_with(path, false)
+}
+
+fn read_with(path: &Path, placed: bool) -> Result<Option<String>, PathError> {
     open_source(path)?
-        .map(|file| spliced_text(file, path))
+        .map(|file| spliced_text(file, path, placed))
         .transpose()
 }
 
-/// The text of `file`, the regular file opened at `path`, as [`source_text`] reads it, with the
-/// declarations of [`generated::spliced`] where the file includes a module list of the tools
-/// crate's build script.
+/// The text of `file`, the regular file opened at `path`, as [`source_text`] reads it, or for a
+/// `placed` read as [`placed_text`] reads it, with the declarations of [`generated::spliced`]
+/// where the file includes a module list of the tools crate's build script.
 ///
 /// # Errors
 ///
-/// The errors of [`source_text`] and of [`generated::spliced`].
-pub(super) fn spliced_text(file: File, path: &Path) -> Result<String, PathError> {
-    generated::spliced(source_text(file, path)?, path)
+/// The errors of [`source_text`] or of [`placed_text`], and of [`generated::spliced`].
+pub(super) fn spliced_text(file: File, path: &Path, placed: bool) -> Result<String, PathError> {
+    let text = if placed {
+        placed_text(file, path)?
+    } else {
+        source_text(file, path)?
+    };
+    generated::spliced(text, path)
 }
 
-/// The root of the integration target `target` of `package`, `tests/<target>.rs`, as
-/// [`read_source`] reads it, with the file's path; `None` where no regular file stands there.
+/// The root of the integration target `target` of `package`, `tests/<target>.rs`, read as a
+/// placed test's source with its path; `None` where no regular file stands there.
 pub(super) fn target_root(
     package: &Path,
     target: &str,
 ) -> Result<Option<(PathBuf, String)>, PathError> {
     let source = package.join("tests").join(format!("{target}.rs"));
-    Ok(read_source(&source)?.map(|text| (source, text)))
+    Ok(read_with(&source, true)?.map(|text| (source, text)))
 }
 
 pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
+    roots(package, false)
+}
+
+/// The roots of `package` as [`crate_roots`] gives them, each read as a placed test's source: a
+/// root that holds a carriage return with no line feed behind it is refused.
+pub(crate) fn placed_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
+    roots(package, true)
+}
+
+fn roots(package: &Path, placed: bool) -> Result<Vec<(&'static str, String)>, PathError> {
     let source = package.join("src");
     let mut roots = Vec::new();
     for name in ["lib.rs", "main.rs"] {
         let root = source.join(name);
-        if let Some(text) = read_source(&root)? {
+        if let Some(text) = read_with(&root, placed)? {
             roots.push((name, spliced(&text, &source, package, &root)?));
         }
     }
     Ok(roots)
 }
 
+/// `text`, the root at `root`, with each sibling include that stands in code and names a readable
+/// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all.
+///
+/// # Errors
+///
+/// `FileTooLarge` for a root that passes the limit with its includes, and `InvalidData` for an
+/// include of a readable sibling that an outer attribute stands directly before: Rust applies
+/// such an attribute to every item of the file, and the spliced text would carry it on the
+/// first alone.
 fn spliced(text: &str, source: &Path, package: &Path, root: &Path) -> Result<String, PathError> {
     let masked = code(text);
     let mut whole = String::new();
@@ -225,6 +279,12 @@ fn spliced(text: &str, source: &Path, package: &Path, root: &Path) -> Result<Str
         let Some(body) = sibling(&source.join(&found[1]), package) else {
             continue;
         };
+        if generated::attributed(&masked[..call.start()]) {
+            let words = "an outer attribute on the include of a sibling file applies to every \
+                         item of the file, which the reader cannot restate";
+            let error = io::Error::new(io::ErrorKind::InvalidData, words);
+            return Err(PathError::new(root, error));
+        }
         bytes = bytes
             .saturating_sub(call.len() as u64)
             .saturating_add(body.len() as u64);

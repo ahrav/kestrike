@@ -313,3 +313,187 @@ fn an_id_whose_last_segment_is_empty_names_no_function() {
         assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{start:?}");
     }
 }
+
+/// A read from one root refuses a source with a carriage return that no line feed follows, in
+/// the root and in a module file it reaches, with the file's path and the line: Rust reads on
+/// through such a return inside a line comment, so the `#[test]` behind it is no code. The read
+/// over a package's roots takes the return for a line end, as its recorded cases hold, and a
+/// source whose lines end in a carriage return and a line feed reads from either start.
+#[test]
+fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads() {
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+
+    use super::{Reader, Start};
+
+    let top = planted(
+        "reader-lone-return",
+        &[
+            (
+                "crates/k/src/lib.rs",
+                "// note\r#[test]\nfn hidden() {}\nmod clean;\n",
+            ),
+            ("crates/k/src/clean.rs", "#[test]\r\nfn t() {}\r\n"),
+            ("crates/k/tests/cases.rs", "mod helper;\nmod clean;\n"),
+            (
+                "crates/k/tests/helper.rs",
+                "// note\r#[test]\nfn hidden() {}\n",
+            ),
+            ("crates/k/tests/clean.rs", "#[test]\r\nfn t() {}\r\n"),
+        ],
+    );
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    assert!(reader.declares_test("hidden", k).unwrap());
+    assert!(reader.declares_test("clean::t", k).unwrap());
+    let refused = reader.declares_test_from("hidden", k, Start::Library);
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.path(), top.0.join("crates/k/src/lib.rs"));
+    assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+    let words = refused.error().to_string();
+    assert_eq!(
+        words,
+        "line 1: a carriage return with no line feed behind it"
+    );
+    let cases = Start::Target("cases");
+    assert!(reader.declares_test_from("clean::t", k, cases).unwrap());
+    let text = reader.control_text_from("clean::t", k, cases).unwrap();
+    assert_eq!(text, "#[test]\nfn t() {}");
+    let refused = reader.control_text_from("helper::hidden", k, cases);
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.path(), top.0.join("crates/k/tests/helper.rs"));
+    assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+}
+
+/// A root that holds test-shaped text below its outer depth, in two macro definitions and in a
+/// function's body, a test at its outer depth, and a module with attributes that span lines.
+const SHAPED: &str = concat!(
+    "macro_rules! hand_cases {\n    ($case:ident) => {\n        #[test]\n        fn $case() {\n",
+    "            template()\n        }\n    };\n}\n\n",
+    "macro_rules! unused {\n    () => {\n        #[test]\n        fn fixed() {\n",
+    "            in_macro()\n        }\n        mod hidden {\n            #[test]\n",
+    "            fn t() {}\n        }\n    };\n}\n\n",
+    "fn outer() {\n    #[test]\n    fn inner() {\n        in_function()\n    }\n",
+    "    mod local {\n        #[test]\n        fn t() {}\n    }\n}\n\n",
+    "#[test]\nfn real() {\n    direct()\n}\n\n",
+    "mod guides {\n    #[test]\n    #[should_panic(\n        expected = \"lacks [a] file\"\n    )]\n",
+    "    fn refuses() {\n        panic!()\n    }\n\n",
+    "    #[allow(\n        dead_code\n    )]\n    #[test]\n    fn above() {}\n\n",
+    "    #[should_panic(\n        expected = \"plain\"\n    )]\n    fn untested() {}\n}\n",
+);
+
+/// A read from one root takes a function, and follows a module, at its module's outer depth
+/// alone: a template's name, a function or a module inside a macro's definition or a function's
+/// body name no test and have no text, where the read over a package's roots finds them, as its
+/// recorded cases hold. An attribute that spans lines is read to its closing bracket: a test
+/// with one behind or ahead of `#[test]` is a test whose text starts at its first attribute and
+/// holds the attribute's words, and a function with one and no `#[test]` is no test.
+#[test]
+fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let top = planted(
+        "reader-outer-depth",
+        &[
+            ("crates/k/src/lib.rs", SHAPED),
+            ("crates/k/tests/cases.rs", SHAPED),
+        ],
+    );
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for start in [Start::Library, Start::Target("cases")] {
+        assert!(reader.declares_test_from("real", k, start).unwrap());
+        let text = reader.control_text_from("real", k, start).unwrap();
+        assert!(text.contains("direct()"), "{start:?}: {text}");
+        for id in ["$case", "fixed", "inner", "hidden::t", "local::t"] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(!declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert_eq!(text, "", "{start:?} {id}");
+        }
+        for id in ["guides::refuses", "guides::above"] {
+            assert!(reader.declares_test_from(id, k, start).unwrap(), "{id}");
+        }
+        let text = reader.control_text_from("guides::refuses", k, start);
+        let text = text.unwrap();
+        assert!(
+            text.starts_with("    #[test]\n    #[should_panic("),
+            "{text}"
+        );
+        assert!(text.contains("lacks [a] file"), "{text}");
+        let text = reader.control_text_from("guides::above", k, start).unwrap();
+        assert!(text.starts_with("    #[allow(\n"), "{text}");
+        let untested = "guides::untested";
+        assert!(!reader.declares_test_from(untested, k, start).unwrap());
+        let text = reader.control_text_from(untested, k, start).unwrap();
+        assert!(text.contains("expected = \"plain\""), "{text}");
+    }
+    for id in ["fixed", "inner", "$case"] {
+        assert!(reader.declares_test(id, k).unwrap(), "{id}");
+    }
+    assert!(reader.declares_test("guides::refuses", k).unwrap());
+}
+
+/// Rust applies an outer attribute on a root's include of a sibling file to every item of the
+/// file, and the spliced text would carry it on the first alone. The root's read is refused with
+/// the root's path, for an attribute on one line and for one that spans lines with a doc comment
+/// behind it, from each start. An inner attribute ahead of the include reads on, and so does an
+/// attributed include of a file that does not stand, which is left as written.
+#[test]
+fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+
+    use super::{Reader, Start};
+
+    let body = "#[test]\nfn first() {}\n\n#[test]\nfn second() {}\n";
+    let top = planted(
+        "reader-attributed-include",
+        &[
+            (
+                "crates/gated/src/lib.rs",
+                "#[cfg(any())]\ninclude!(\"body.rs\");\n",
+            ),
+            ("crates/gated/src/body.rs", body),
+            (
+                "crates/spanned/src/lib.rs",
+                "#[cfg(any(\n    unix,\n    windows,\n))]\n/// The body.\ninclude!(\"body.rs\");\n",
+            ),
+            ("crates/spanned/src/body.rs", body),
+            (
+                "crates/inner/src/lib.rs",
+                "#![allow(dead_code)]\n\ninclude!(\"body.rs\");\n",
+            ),
+            ("crates/inner/src/body.rs", body),
+            (
+                "crates/absent/src/lib.rs",
+                "#[cfg(any())]\ninclude!(\"body.rs\");\n#[test]\nfn own() {}\n",
+            ),
+        ],
+    );
+    let mut reader = Reader::new(&top.0);
+    for krate in ["gated", "spanned"] {
+        let root = top.0.join("crates").join(krate).join("src/lib.rs");
+        for start in [Start::Roots, Start::Library] {
+            let refused = reader.declares_test_from("second", OsStr::new(krate), start);
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.path(), root, "{krate} {start:?}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+            let words = refused.error().to_string();
+            assert!(
+                words.starts_with("an outer attribute on the include"),
+                "{words}"
+            );
+        }
+    }
+    let inner = OsStr::new("inner");
+    assert!(reader.declares_test("second", inner).unwrap());
+    assert!(
+        reader
+            .declares_test_from("second", inner, Start::Library)
+            .unwrap()
+    );
+    assert!(reader.declares_test("own", OsStr::new("absent")).unwrap());
+}

@@ -88,10 +88,15 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
             ("crates/demo-crate/src/main.rs", b"fn main() {}\n"),
             (
                 "crates/demo-crate/tests/service.rs",
-                b"mod helper;\r\n#[test]\rfn runs() {}\n",
+                b"mod helper;\r\n#[test]\r\nfn runs() {}\n",
+            ),
+            (
+                "crates/demo-crate/tests/returned.rs",
+                b"// a\r#[test]\nfn runs() {}\n",
             ),
             ("crates/rootless/Cargo.toml", b"[package]\n"),
             ("crates/rootless/src/other.rs", b""),
+            ("crates/returned/src/lib.rs", b"mod a;\n// a\rmod b;\n"),
         ],
     );
     let package = top.join("crates/demo-crate");
@@ -139,10 +144,19 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
         ("..", "service", "ValueError"),
         ("demo-crate", "absent", "FileNotFoundError"),
         ("rootless", "rootless", "IndexError"),
+        ("demo-crate", "returned", "ValueError"),
+        ("returned", "returned", "OSError"),
     ] {
         let fault = libtest_root(top, krate, target).err().unwrap();
         assert_eq!(fault.class(), class, "{krate} {target}: {fault}");
     }
+    let fault = libtest_root(top, "demo-crate", "returned").err().unwrap();
+    let words = fault.to_string();
+    let tail = "tests/returned.rs: line 1: a carriage return with no line feed behind it";
+    assert!(words.ends_with(tail), "{words}");
+    let fault = libtest_root(top, "returned", "returned").err().unwrap();
+    let words = fault.to_string();
+    assert!(words.contains("line 2: a carriage return"), "{words}");
 }
 
 #[test]

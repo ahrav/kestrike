@@ -821,12 +821,20 @@ fn the_admission_judges_each_citation_where_the_declaration_places_it() {
 
 /// The crate `k` holds the workspace job in its library. The crate `duo` requires tests of its
 /// library, among them one that only its binary declares and one both of its roots declare by a
-/// bare name, and a test of a target of the library's sources, `tree_unit`, which its manifest
-/// declares. The crate `bare` requires a test of its integration target `probe`.
+/// bare name, a test of a target of the library's sources, `tree_unit`, and tests of a target
+/// `tool` that its manifest roots at the binary's root. The crate `kit` requires tests of four
+/// integration targets, of which its manifest builds `cases` alone at `tests/cases.rs`. The crate
+/// `bare` requires a test of its integration target `probe`.
 const ROOTED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
   "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
   "duo": {"required": {"duo": {"tests": ["shelf::t", "bench::t", "bare"]},
-                       "tree_unit": {"tests": ["x::t"]}},
+                       "tree_unit": {"tests": ["x::t"]},
+                       "tool": {"tests": ["bench::u", "lone::t"]}},
+          "ignored": {}},
+  "kit": {"required": {"cases": {"tests": ["c::t", "g::t", "fixed"]},
+                       "launcher": {"tests": ["l::t"]},
+                       "nested": {"tests": ["n::t"]},
+                       "ghost": {"tests": ["q::t"]}},
           "ignored": {}},
   "bare": {"required": {"probe": {"tests": ["p::t"]}}, "ignored": {}}}}"#;
 
@@ -834,8 +842,13 @@ const ROOTED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 /// lacks and a test `bare` with a body of its own, and the library holds `solo::t`, which no list
 /// of [`ROOTED`] names. The file `tests/tree_unit.rs` is no target's
 /// root, since the manifest roots `tree_unit` in the library, and holds a decoy of the library's
-/// `x::t` with another body. The crate `bare` holds a manifest and no `src` entry.
-const ROOTED_SOURCES: [(&str, &str); 8] = [
+/// `x::t` with another body. The manifest of `kit` turns automatic discovery off, roots `cases`
+/// at `tests/cases.rs` and `nested` at `tests/nested/main.rs`, and names neither `launcher` nor
+/// `ghost`; a file stands at `tests/launcher.rs` and at `tests/nested.rs`, each with a test. The
+/// root of `cases` holds a test whose `#[test]` an attribute over three lines follows, and a
+/// test-shaped function inside a macro's definition. The crate `bare` holds a manifest and no
+/// `src` entry.
+const ROOTED_SOURCES: [(&str, &str); 13] = [
     ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
     (
         "crates/k/src/lib.rs",
@@ -843,19 +856,39 @@ const ROOTED_SOURCES: [(&str, &str); 8] = [
     ),
     (
         "crates/duo/Cargo.toml",
-        "[package]\nname = \"duo\"\n\n[[test]]\nname = \"tree_unit\"\npath = \"src/lib.rs\"\n",
+        "[package]\nname = \"duo\"\n\n[[test]]\nname = \"tree_unit\"\npath = \"src/lib.rs\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n",
     ),
     (
         "crates/duo/src/lib.rs",
-        "mod shelf {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod solo {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod x {\n    #[test]\n    fn t() {\n        assert!(tree())\n    }\n}\n\n#[test]\nfn bare() {\n    assert!(library())\n}\n",
+        "mod shelf {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod solo {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod lone {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\nmod x {\n    #[test]\n    fn t() {\n        assert!(tree())\n    }\n}\n\n#[test]\nfn bare() {\n    assert!(library())\n}\n",
     ),
     (
         "crates/duo/src/main.rs",
-        "mod bench {\n    #[test]\n    fn t() {\n        assert!(binary())\n    }\n}\n\n#[test]\nfn bare() {\n    assert!(binary())\n}\n\nfn main() {}\n",
+        "mod bench {\n    #[test]\n    fn t() {\n        assert!(binary())\n    }\n\n    #[test]\n    fn u() {\n        assert!(binary())\n    }\n}\n\n#[test]\nfn bare() {\n    assert!(binary())\n}\n\nfn main() {}\n",
     ),
     (
         "crates/duo/tests/tree_unit.rs",
         "mod x {\n    #[test]\n    fn t() {\n        assert!(decoy())\n    }\n}\n",
+    ),
+    (
+        "crates/kit/Cargo.toml",
+        "[package]\nname = \"kit\"\nautotests = false\n\n[[test]]\nname = \"cases\"\npath = \"tests/cases.rs\"\n\n[[test]]\nname = \"nested\"\npath = \"tests/nested/main.rs\"\n",
+    ),
+    (
+        "crates/kit/tests/cases.rs",
+        "mod c {\n    #[test]\n    fn t() {\n        assert!(cases())\n    }\n}\nmod g {\n    #[test]\n    #[should_panic(\n        expected = \"the index lacks a file\"\n    )]\n    fn t() {\n        panic!()\n    }\n}\n\nmacro_rules! unused {\n    () => {\n        #[test]\n        fn fixed() {\n            assert!(template())\n        }\n    };\n}\n",
+    ),
+    (
+        "crates/kit/tests/launcher.rs",
+        "mod l {\n    #[test]\n    fn t() {\n        assert!(launcher())\n    }\n}\n",
+    ),
+    (
+        "crates/kit/tests/nested.rs",
+        "mod n {\n    #[test]\n    fn t() {\n        assert!(flat())\n    }\n}\n",
+    ),
+    (
+        "crates/kit/tests/nested/main.rs",
+        "mod n {\n    #[test]\n    fn t() {\n        assert!(nested())\n    }\n}\n",
     ),
     ("crates/bare/Cargo.toml", "[package]\nname = \"bare\"\n"),
     (
@@ -879,32 +912,53 @@ fn rooted(records: &[String]) -> Vec<(String, String)> {
 /// test is read from the crate's first root alone: a test that only the binary declares is
 /// refused for the library, and a bare name both roots declare reads the library's function, so
 /// the binary's text is no violation of it and does not blank it. A target of the library's
-/// sources reads the library, and not a file of its name under `tests`. An integration target of
-/// a crate with no `src` entry is read from its own root. An id that ends at a separator names
+/// sources reads the library, and not a file of its name under `tests`, unless its manifest path
+/// is the binary's root, which it then reads alone. An integration target is read where the
+/// manifest builds it at `tests/<target>.rs`, also in a crate with no `src` entry: a target the
+/// manifest does not build, though a file of its name stands, and a target the manifest roots
+/// at another file are refused with that reason, and their controls are judged against no
+/// text. A test whose `#[test]` an attribute over several lines follows is admitted, and the
+/// attribute's words are text of its control. A test-shaped function inside a macro's
+/// definition is no test function and has no text. An id that ends at a separator names
 /// no function: listed and cited for the library, whose module of that path holds one test, it
 /// is refused as no test function, and that one test's text is no text of its control. A crate
 /// whose manifest is absent ends the judgment with the manifest's fault where its target is not
 /// its library.
 #[test]
 fn a_test_another_crate_lists_is_read_from_the_one_root_of_its_target() {
-    let tests = ["m::t", "shelf::t", "bare", "x::t", "p::t"];
+    let tests = [
+        "m::t", "shelf::t", "bare", "x::t", "p::t", "bench::u", "c::t", "g::t",
+    ];
     let controls = [
         control("shelf::t", "assert!(library())"),
         control("bare", "assert!(library())"),
         control("x::t", "assert!(tree())"),
         control("p::t", "assert!(probe())"),
+        control("bench::u", "assert!(binary())"),
+        control("c::t", "assert!(cases())"),
+        control("g::t", "the index lacks a file"),
     ];
     let admitted = rooted(&[cites("a", &tests, &controls)]);
     assert_eq!(admitted, Vec::<(String, String)>::new());
     let controls = [
         control("bare", "assert!(binary())"),
         control("x::t", "assert!(decoy())"),
+        control("g::t", "the index holds each file"),
+        control("fixed", "assert!(template())"),
     ];
-    let found = rooted(&[cites("a", &["bench::t"], &controls)]);
+    let found = rooted(&[cites("a", &["bench::t", "lone::t"], &controls)]);
     let expected = [
         (
             "nonexistent-test",
             "bench::t is no #[test] fn under its module path in the target duo of the duo sources",
+        ),
+        (
+            "nonexistent-test",
+            "lone::t is no #[test] fn under its module path in the target tool of the duo sources",
+        ),
+        (
+            "nonexistent-test",
+            "fixed is no #[test] fn under its module path in the target cases of the kit sources",
         ),
         (
             "missing-violation",
@@ -914,8 +968,32 @@ fn a_test_another_crate_lists_is_read_from_the_one_root_of_its_target() {
             "missing-violation",
             "'assert!(decoy())' is absent from the attributes and body of x::t",
         ),
+        (
+            "missing-violation",
+            "'the index holds each file' is absent from the attributes and body of g::t",
+        ),
+        (
+            "missing-violation",
+            "'assert!(template())' is absent from the attributes and body of fixed",
+        ),
     ];
     let expected = expected.map(|(code, reason)| (code.to_owned(), reason.to_owned()));
+    assert_eq!(found, expected);
+    let controls = [
+        control("l::t", "assert!(launcher())"),
+        control("n::t", "assert!(flat())"),
+        control("q::t", "x"),
+    ];
+    let found = rooted(&[cites("a", &[], &controls)]);
+    let expected = [
+        "l::t is listed for the target launcher of crate kit, and the manifest of kit builds no \
+         test target launcher at tests/launcher.rs",
+        "n::t is listed for the target nested of crate kit, and the manifest of kit roots nested \
+         at tests/nested/main.rs, and a cited test is read from tests/nested.rs alone",
+        "q::t is listed for the target ghost of crate kit, and the manifest of kit builds no test \
+         target ghost at tests/ghost.rs",
+    ];
+    let expected = expected.map(|reason| ("nonexistent-test".to_owned(), reason.to_owned()));
     assert_eq!(found, expected);
     let ended = ROOTED.replace(
         r#""bench::t", "bare"]"#,
@@ -1039,8 +1117,12 @@ const SCOPED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
     "aux": {AUX"ignored": {}}}}"#;
 
 /// The sources of [`SCOPED`]: both crates hold `dup::t`, each with a body of its own, and `aux`
-/// alone holds `gone::t`.
-const SCOPED_SOURCES: [(&str, &str); 2] = [
+/// alone holds `gone::t`. The manifest of `k` roots a target `unit` in the library's sources.
+const SCOPED_SOURCES: [(&str, &str); 3] = [
+    (
+        "crates/k/Cargo.toml",
+        "[package]\nname = \"k\"\n\n[[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n",
+    ),
     (
         "crates/k/src/lib.rs",
         "mod m {\n    #[test]\n    fn t() {}\n}\nmod dup {\n    #[test]\n    fn t() {\n        assert!(kernel())\n    }\n}\n",
@@ -1056,7 +1138,9 @@ const SCOPED_SOURCES: [(&str, &str); 2] = [
 /// holder's crate. Once the library of `aux` lists them, they leave the holder's list and the
 /// workspace record is judged in `aux`, and the lane's record is judged as before: its test with
 /// no function in the holder's crate is refused, the holder's function is the text of its
-/// control, and the function of `aux` is not.
+/// control, and the function of `aux` is not. The same holds where a second target of the
+/// holder's crate holds the lane's job and lists the two tests: the rule that gives a test to
+/// the crate that lists it serves a record of the `workspace` job alone.
 #[test]
 fn a_record_of_another_lane_is_judged_in_the_holder_s_crate_though_another_crate_lists_its_test() {
     let of = |found: &[(Value, String, String)], id: &str| -> Vec<(String, String)> {
@@ -1107,6 +1191,13 @@ fn a_record_of_another_lane_is_judged_in_the_holder_s_crate_though_another_crate
     let listed = r#""required": {"aux": {"tests": ["dup::t", "gone::t"]}}, "#;
     let taken = SCOPED.replace("HELD", r#"["m::t"]"#).replace("AUX", listed);
     let found = judged_in(&SCOPED_SOURCES, &json::parse(&taken).unwrap(), &records);
+    assert_eq!(of(&found, "r"), scoped);
+    assert_eq!(of(&found, "w"), []);
+    let holding =
+        r#""tests": ["m::t"]}, "unit": {"catalog": "miri", "tests": ["dup::t", "gone::t"]}}"#;
+    let held = taken.replace(r#""tests": ["m::t"]}}"#, holding);
+    assert_ne!(held, taken);
+    let found = judged_in(&SCOPED_SOURCES, &json::parse(&held).unwrap(), &records);
     assert_eq!(of(&found, "r"), scoped);
     assert_eq!(of(&found, "w"), []);
 }
@@ -1167,4 +1258,41 @@ fn a_test_of_a_crate_that_requires_nothing_is_the_holder_s_and_is_asked_of_its_s
         absent.to_owned(),
     )];
     assert_eq!(found, expected);
+}
+
+/// A source read for a test that another crate's list places holds a carriage return with no
+/// line feed behind it, inside a line comment ahead of `#[test]`: the judgment ends with a fault
+/// that names the file and the line, and admits nothing from it. The same source with each line
+/// ended by a carriage return and a line feed is admitted.
+#[test]
+fn a_placed_test_s_source_with_a_lone_carriage_return_ends_the_judgment() {
+    let inventory = json::parse(ROOTED).unwrap();
+    let returned = |file: &'static str, text: &'static str| -> Vec<(&str, &str)> {
+        let kept = ROOTED_SOURCES.iter().filter(|(name, _)| *name != file);
+        kept.copied().chain([(file, text)]).collect()
+    };
+    let hidden =
+        "mod p {\n    // note\r    #[test]\n    fn t() {\n        assert!(probe())\n    }\n}\n";
+    let sources = returned("crates/bare/tests/probe.rs", hidden);
+    let records = [cites(
+        "a",
+        &["p::t"],
+        &[control("p::t", "assert!(probe())")],
+    )];
+    let fault = judging(&sources, &inventory, &records).unwrap_err();
+    let words = fault.to_string();
+    assert!(words.contains("crates/bare/tests/probe.rs"), "{words}");
+    assert!(
+        words.contains("line 2: a carriage return with no line feed behind it"),
+        "{words}"
+    );
+    let ended =
+        "mod p {\r\n    #[test]\r\n    fn t() {\r\n        assert!(probe())\r\n    }\r\n}\r\n";
+    let sources = returned("crates/bare/tests/probe.rs", ended);
+    let found = judging(&sources, &inventory, &records).unwrap();
+    let found: Vec<&(Value, String, String)> = found
+        .iter()
+        .filter(|(record, ..)| *record == Value::String(Text::from("a")))
+        .collect();
+    assert!(found.is_empty(), "{found:?}");
 }

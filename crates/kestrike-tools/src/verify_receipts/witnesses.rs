@@ -18,11 +18,11 @@ use super::lane::{Arch, LaneRoot};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::{WORD, compiled, is_word};
-use crate::control_text::{crate_roots, module_scopes, spliced};
+use crate::control_text::{module_scopes, placed_roots, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
-use crate::text::{Text, newlines, text};
+use crate::text::{LONE_RETURN, Text, lone_return, newlines, text};
 
 /// `TREE_TARGET` captures the name from matching `name` and `path` lines in any manifest table.
 static TREE_TARGET: LazyLock<Regex> = LazyLock::new(|| {
@@ -56,15 +56,37 @@ fn component<'n>(name: &'n str, what: &str) -> Result<&'n str, Fault> {
 /// `source_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
 fn source_text(path: &Path) -> Result<String, Fault> {
+    decoded(path).map(newlines)
+}
+
+/// The file's text as [`source_text`] reads it, with the file's own line endings.
+fn decoded(path: &Path) -> Result<String, Fault> {
     let path = spelled(path);
-    String::from_utf8(read_committed(&path, READ_LIMIT)?)
-        .map(newlines)
-        .map_err(|error| {
-            Fault::new(
-                "UnicodeDecodeError",
-                text!(path, ": ", error.utf8_error().to_string()),
-            )
-        })
+    String::from_utf8(read_committed(&path, READ_LIMIT)?).map_err(|error| {
+        Fault::new(
+            "UnicodeDecodeError",
+            text!(path, ": ", error.utf8_error().to_string()),
+        )
+    })
+}
+
+/// The text of a target's Rust root as [`source_text`] reads it. A carriage return with no line
+/// feed behind it is refused: Rust reads on through it inside a line comment, so taking it for
+/// a line end would list the comment's rest as code. A manifest is read by [`source_text`].
+///
+/// # Errors
+///
+/// The faults of [`source_text`], and a `ValueError` fault with the path and the line of the
+/// first such carriage return.
+fn root_text(path: &Path) -> Result<String, Fault> {
+    let text = decoded(path)?;
+    match lone_return(&text) {
+        Some(line) => {
+            let place = text!(spelled(path), ": line ", line.to_string());
+            Err(Fault::new("ValueError", text!(place, ": ", LONE_RETURN)))
+        }
+        None => Ok(newlines(text)),
+    }
 }
 
 /// `tree_targets` collects names from `crates/<crate>/Cargo.toml` wherever a matching `name`
@@ -155,10 +177,91 @@ pub fn rooted_in_tests(top: &Path, krate: &str, target: &str) -> Result<bool, Fa
     Ok(!library && !tree_targets(top, krate)?.contains(target))
 }
 
+/// Where the sources of a required target that another crate's record cites are read from, by
+/// the crate's manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rooting {
+    /// The crate's first root, `lib.rs` ahead of `main.rs`: the library target, and a target of
+    /// [`tree_targets`] whose manifest path is not the crate's binary root.
+    First,
+    /// The crate's binary root: a target of [`tree_targets`] whose manifest path is `src/main.rs`.
+    Binary,
+    /// `tests/<target>.rs`: a `[[test]]` table of the target's name with that path or with none,
+    /// or no such table where the manifest leaves automatic discovery on and the file stands.
+    Tests,
+    /// A `[[test]]` table of the target's name roots it at the path held here, which is not
+    /// `tests/<target>.rs`.
+    Elsewhere(String),
+    /// The manifest builds no test target of the name: no `[[test]]` table names it, and
+    /// automatic discovery is off or no file `tests/<target>.rs` stands.
+    Unbuilt,
+}
+
+static MANIFEST_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(r#"\Aname = "([^"]*)"\z"#));
+static MANIFEST_PATH: LazyLock<Regex> = LazyLock::new(|| compiled(r#"\Apath = "([^"]*)"\z"#));
+
+/// `rooting` returns how the manifest of the crate `krate` roots `target`. It reads the tables
+/// of the manifest by their lines: a table opens at a line that starts with `[`, and holds its
+/// `name = "..."` and `path = "..."` lines and, for `[package]`, the line `autotests = false`,
+/// each written as that whole line. The library target reads no manifest. It resolves no root
+/// beyond these: a target the manifest roots at another file is told apart, not followed.
+///
+/// # Errors
+///
+/// `rooting` propagates manifest read faults and the fault of the status lookup of
+/// `tests/<target>.rs`, and returns a `ValueError` if `krate` or `target` is empty, equals `.`
+/// or `..`, or contains `/` or NUL.
+pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> {
+    let target = component(target, "target")?;
+    if target == component(krate, "crate")?.replace('-', "_") {
+        return Ok(Rooting::First);
+    }
+    let package = top.join("crates").join(krate);
+    let text = source_text(&package.join("Cargo.toml"))?;
+    let (mut automatic, mut binary, mut test) = (true, false, None);
+    let (mut table, mut name, mut path) = ("", None, None);
+    for line in text.lines().chain(["["]) {
+        if line.starts_with('[') {
+            if name == Some(target) {
+                binary |= path == Some("src/main.rs");
+                if table == "[[test]]" {
+                    test = Some(path.map(str::to_owned));
+                }
+            }
+            (table, name, path) = (line, None, None);
+        } else if let Some(found) = MANIFEST_NAME.captures(line) {
+            name = found.get(1).map(|name| name.as_str());
+        } else if let Some(found) = MANIFEST_PATH.captures(line) {
+            path = found.get(1).map(|path| path.as_str());
+        } else if table == "[package]" && line == "autotests = false" {
+            automatic = false;
+        }
+    }
+    if TREE_TARGET
+        .captures_iter(&text)
+        .any(|found| &found[1] == target)
+    {
+        return Ok(if binary {
+            Rooting::Binary
+        } else {
+            Rooting::First
+        });
+    }
+    let flat = format!("tests/{target}.rs");
+    Ok(match test {
+        Some(Some(path)) if path != flat => Rooting::Elsewhere(path),
+        Some(_) => Rooting::Tests,
+        None if automatic && ownership::is_file(&package.join(&flat))? => Rooting::Tests,
+        None => Rooting::Unbuilt,
+    })
+}
+
 /// The library target, the crate's name with `_` for each `-`, and a target of [`tree_targets`]
 /// root in the crate's first root, `lib.rs` ahead of `main.rs`, with each sibling `include!`
 /// spliced, and resolve their modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`.
+/// Each root is read as Rust source: one that holds a carriage return with no line feed behind
+/// it is refused, since Rust reads on through it inside a line comment.
 /// The root `tests/tools.rs` of a tools package holds the case declarations of [`spliced`] in
 /// the place of its include. No library root includes a module list of the tools crate's build
 /// script: a walk from the tools crate's library root reads `src/tools/mod.rs` spliced.
@@ -176,7 +279,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
     let target = component(target, "target")?;
     let library = target == krate.replace('-', "_");
     let (text, directory, source, listed) = if !rooted_in_tests(top, krate, target)? {
-        let (name, text) = crate_roots(&package)?
+        let (name, text) = placed_roots(&package)?
             .into_iter()
             .next()
             .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
@@ -191,7 +294,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
         let directory = package.join("tests");
         let source = directory.join(format!("{target}.rs"));
         let listed = format!("tests/{target}.rs");
-        let text = spliced(source_text(&source)?, &source)?;
+        let text = spliced(root_text(&source)?, &source)?;
         (text, directory, source, listed)
     };
     Ok(LibtestRoot {

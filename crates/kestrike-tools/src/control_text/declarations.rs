@@ -105,11 +105,48 @@ pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     spans
 }
 
-/// The masked code of one scope text with the spans of its closed inline modules, which every
-/// name's lookup in that text shares.
+/// The outermost delimiter groups of `code`, a text's masked code: the span between each `{`,
+/// `(` or `[` that opens at the text's outer depth and its closing delimiter, or the text's end
+/// where it never closes. The body of a function, of a macro's definition or call and of an
+/// inline module each stand inside one.
+pub(super) fn nested(code: &str) -> Vec<Range<usize>> {
+    let mut groups = Vec::new();
+    let (mut depth, mut opened) = (0_usize, 0);
+    for (at, byte) in code.bytes().enumerate() {
+        match byte {
+            b'{' | b'(' | b'[' => {
+                if depth == 0 {
+                    opened = at;
+                }
+                depth += 1;
+            }
+            b'}' | b')' | b']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    groups.push(opened + 1..at);
+                }
+            }
+            _ => (),
+        }
+    }
+    if depth > 0 {
+        groups.push(opened + 1..code.len());
+    }
+    groups
+}
+
+/// Whether `offset` stands at the outer depth of the text whose groups [`nested`] gave.
+pub(super) fn outermost(groups: &[Range<usize>], offset: usize) -> bool {
+    let at = groups.partition_point(|group| group.end <= offset);
+    groups.get(at).is_none_or(|group| offset < group.start)
+}
+
+/// The masked code of one scope text with the spans of its closed inline modules and its
+/// outermost delimiter groups, which every name's lookup in that text shares.
 pub(super) struct Scan {
     code: String,
     spans: Vec<Range<usize>>,
+    groups: Vec<Range<usize>>,
 }
 
 impl Scan {
@@ -125,13 +162,29 @@ impl Scan {
             end = s.end;
             true
         });
-        Self { code, spans }
+        let groups = nested(&code);
+        Self {
+            code,
+            spans,
+            groups,
+        }
     }
 }
 
-/// `scan` is the [`Scan`] of `source`.
-pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<Declaration<'a>> {
-    let Scan { code, spans } = scan;
+/// `scan` is the [`Scan`] of `source`. With `outer`, a declaration counts only at the text's
+/// outer depth: one inside a function's body or a macro's definition declares no module of the
+/// scope.
+pub(super) fn declarations<'a>(
+    source: &'a str,
+    scan: &Scan,
+    name: &str,
+    outer: bool,
+) -> Vec<Declaration<'a>> {
+    let Scan {
+        code,
+        spans,
+        groups,
+    } = scan;
     let enclosing = |offset| {
         spans
             .get(spans.partition_point(|s| s.end <= offset))
@@ -153,6 +206,7 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
         let attrs = c.get(1).expect("the header captures its attributes");
         if enclosing(header.start()).is_some_and(|r| r.start < header.start())
             || NEVER.is_match(attrs.as_str())
+            || outer && !outermost(groups, header.start())
         {
             continue;
         }

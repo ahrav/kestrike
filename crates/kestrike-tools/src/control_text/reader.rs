@@ -8,10 +8,11 @@ use std::rc::Rc;
 
 use crate::ownership::PathError;
 
-use super::declarations::inline_spans;
-use super::items::{coded_items, direct_items, headers};
+use super::declarations::{inline_spans, nested, outermost};
+use super::items::{attributes, coded_spans, direct_items, header_behind};
 use super::module_scopes;
 use super::walk::{Declared, Start, scopes_from};
+use crate::classes::is_word;
 use crate::rust_text;
 
 struct Prepared {
@@ -19,11 +20,16 @@ struct Prepared {
     text: String,
     code: String,
     modules: Vec<Range<usize>>,
+    groups: Option<Vec<Range<usize>>>,
 }
 
 impl Prepared {
     fn items(&self, name: &str) -> Vec<&str> {
-        coded_items(&self.text, &self.code, &self.modules, name)
+        let mut spans = coded_spans(&self.text, &self.code, &self.modules, name);
+        if let Some(groups) = &self.groups {
+            spans.retain(|span| outermost(groups, span.start));
+        }
+        spans.into_iter().map(|span| &self.text[span]).collect()
     }
 }
 
@@ -35,6 +41,7 @@ type Walk = (Option<String>, OsString, Root);
 enum Root {
     Each,
     First,
+    Main,
     Target(String),
 }
 
@@ -55,8 +62,14 @@ fn leaf(test: &str) -> Option<&str> {
 /// `::` has none, which differs from the empty path of an id that opens with `::`. An id whose
 /// last segment is empty names no function.
 ///
-/// A lookup starts at a package's `lib.rs` and `main.rs`, at the first of those two alone, or at
-/// the root of an integration target, `tests/<target>.rs` of the one package named.
+/// A lookup starts at a package's `lib.rs` and `main.rs`, at the first of those two alone, at
+/// its `main.rs`, or at the root of an integration target, `tests/<target>.rs` of the one
+/// package named. A lookup from one root is the read of a test that a list places in one
+/// target, and reads more strictly than the lookup over a package's roots, whose recorded
+/// answers stand: each segment of its id is a Rust identifier; a module it follows and the
+/// function it selects are declared at their module's outer depth, not inside a function's body
+/// or a macro's definition; and a source with a carriage return that no line feed follows is
+/// refused.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
@@ -89,6 +102,7 @@ impl<'a> Reader<'a> {
         let root = match start {
             Start::Roots => Root::Each,
             Start::Library => Root::First,
+            Start::Binary => Root::Main,
             Start::Target(target) => Root::Target(target.to_owned()),
         };
         let key = (path, crate_name.to_owned(), root);
@@ -101,11 +115,13 @@ impl<'a> Reader<'a> {
             .map(|scope| {
                 let code = rust_text::code(&scope.text);
                 let modules = inline_spans(&code);
+                let groups = (start != Start::Roots).then(|| nested(&code));
                 Prepared {
                     crate_name: scope.crate_name,
                     text: scope.text,
                     code,
                     modules,
+                    groups,
                 }
             })
             .collect();
@@ -123,14 +139,17 @@ impl<'a> Reader<'a> {
     }
 
     /// `control_text_from` gives [`control_text`]'s answer for `test` over the scopes its module
-    /// path reaches in `crate_name` from where `start` names: each root of the package, its
-    /// first root alone, or the root of one integration target.
+    /// path reaches in `crate_name` from where `start` names: each root of the package, one of
+    /// its roots alone, or the root of one integration target. From one root the answer is
+    /// empty for an id with a segment that is no Rust identifier and for a function below its
+    /// module's outer depth.
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a [`Start::Library`] or a [`Start::Target`] beside a `crate_name` that
-    /// is `*`, that holds a NUL or that is no one name of a directory entry, and for a target
-    /// that holds a NUL or is no such name; and the path and error of a failed
+    /// `InvalidInput` for a start at one root beside a `crate_name` that is `*`, that holds a
+    /// NUL or that is no one name of a directory entry, and for a target that holds a NUL or is
+    /// no such name; `InvalidData` for a source read from one root that holds a carriage return
+    /// with no line feed behind it; and the path and error of a failed
     /// [module lookup](module_scopes).
     pub fn control_text_from(
         &mut self,
@@ -139,7 +158,7 @@ impl<'a> Reader<'a> {
         start: Start<'_>,
     ) -> Result<String, PathError> {
         let scopes = self.rooted(test, crate_name, start)?;
-        let Some(name) = leaf(test) else {
+        let Some(name) = leaf(test).filter(|_| start == Start::Roots || identifiers(test)) else {
             return Ok(String::new());
         };
         let mut selected = None;
@@ -188,7 +207,7 @@ impl<'a> Reader<'a> {
         start: Start<'_>,
     ) -> Result<bool, PathError> {
         let scopes = self.rooted(test, crate_name, start)?;
-        let Some(name) = leaf(test) else {
+        let Some(name) = leaf(test).filter(|_| start == Start::Roots || identifiers(test)) else {
             return Ok(false);
         };
         Ok(scopes
@@ -198,17 +217,29 @@ impl<'a> Reader<'a> {
 }
 
 /// `is_test` returns true when `item` starts with a header that matches `name` in the original
-/// text, including comments and literals, and the leading run of attribute lines holds the line
-/// `#[test]`.
+/// text, including comments and literals, and the run of attributes at its head, each read to
+/// its closing bracket on the item's masked code, holds the attribute `#[test]` on a line of its
+/// own.
 fn is_test(item: &str, name: &str) -> bool {
-    headers(item, item, name)
-        .first()
-        .is_some_and(|header| header.start == 0)
-        && item
-            .split('\n')
-            .map(|line| line.trim_start_matches([' ', '\t']))
-            .take_while(|line| line.starts_with("#[") && line.ends_with(']'))
-            .any(|line| line == "#[test]")
+    let mask = rust_text::code(item);
+    let word = !name.is_empty() && name.chars().all(is_word);
+    let marked = |attribute: &Range<usize>| {
+        item[attribute.clone()].trim_start_matches([' ', '\t']) == "#[test]"
+    };
+    header_behind(item, item, &mask, name, word).is_some() && attributes(&mask).iter().any(marked)
+}
+
+/// Whether each segment of `test` is a Rust identifier: a letter or `_`, then letters, digits
+/// and `_`. A read from one root takes no other id, so the name of a macro's template, such as
+/// `$case`, names no function there.
+fn identifiers(test: &str) -> bool {
+    test.split("::").all(|segment| {
+        let mut letters = segment.chars();
+        letters
+            .next()
+            .is_some_and(|first| first == '_' || first.is_alphabetic())
+            && letters.all(|letter| letter == '_' || letter.is_alphanumeric())
+    })
 }
 
 /// Reads a trusted checkout whose paths stay stable during the lookup. `*` searches all packages.
