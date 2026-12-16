@@ -408,16 +408,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         }
     }
 
-    /// Ends a pending opening and leaves the active session, returning whether an opening was pending. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so no CHALLENGE or READY that answers a frame of the ended opening echoes the last sequence, and none reopens or completes it; the next [`session`](Self::session) starts a handshake of its own.
-    pub fn abandon_opening(&mut self) -> bool {
+    /// Ends a pending opening and leaves the active session; a client with no opening pending is left as it is. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so no CHALLENGE or READY that answers a frame of the ended opening echoes the last sequence, and none reopens or completes it; the next [`session`](Self::session) starts a handshake of its own.
+    pub fn abandon_opening(&mut self) {
         if self.state != SessionState::Opening {
-            return false;
+            return;
         }
         self.bootstrap = None;
         self.state = SessionState::Failed;
         // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either.
         let _unsent = self.sessions.hello(OWNER);
-        true
     }
 
     /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`.

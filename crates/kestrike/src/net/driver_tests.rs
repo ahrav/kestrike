@@ -20,7 +20,8 @@ use super::client::route::ShardRoutes;
 use super::client::{ClientError, SessionState};
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, PLANT, Plant, Refusal, Request, SessionPolicy, Submit, Taken, Terminal,
+    OperationId, Outcome, PLANT, Plant, Refusal, Request, SessionPolicy, Standing, Submit, Taken,
+    Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -117,8 +118,9 @@ struct Scene<'s, 'm> {
     lost: bool,
     /// Each distinct request field a PUT BEGIN toward the owner carried.
     begins: BTreeSet<u64>,
-    /// The time of each round whose driver turn sent a HELLO toward the owner.
+    /// The time of each round whose driver turn sent a HELLO toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once.
     hellos: Vec<u64>,
+    last_hello: u64,
     /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
     allocated: usize,
 }
@@ -138,15 +140,15 @@ fn scene_with(
     published: &[([u8; 32], usize, &[u8])],
     body: impl FnOnce(Scene<'_, '_>),
 ) {
-    scene_built(seed, key_function, published, (POLICY, 0), body);
+    scene_built(seed, key_function, published, 0, body);
 }
 
-/// [`scene_with`] whose driver opens sessions under `policy`, beside the storages of `spares` later owners, each empty and built behind the first, so each later owner serves a later tenure of the shard.
+/// [`scene_with`] beside the storages of `spares` later owners, each empty and built behind the first, so each later owner serves a later tenure of the shard.
 fn scene_built(
     seed: u64,
     key_function: KeyFunction,
     published: &[([u8; 32], usize, &[u8])],
-    (policy, spares): (SessionPolicy, usize),
+    spares: usize,
     body: impl FnOnce(Scene<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
@@ -211,7 +213,6 @@ fn scene_built(
     };
     let config = DriverConfig {
         key_function,
-        policy,
         ..config()
     };
     let keys = &entries()[..1];
@@ -239,6 +240,7 @@ fn scene_built(
         lost: false,
         begins: BTreeSet::new(),
         hellos: Vec::new(),
+        last_hello: 0,
         allocated: 0,
     };
     afresh(|| body(scene));
@@ -268,6 +270,7 @@ impl<'m> Scene<'_, 'm> {
             lost,
             begins,
             hellos,
+            last_hello,
             allocated,
             ..
         } = self;
@@ -282,21 +285,18 @@ impl<'m> Scene<'_, 'm> {
             next = driver.turn(now);
             *allocated += crate::instrument::allocations() - before;
             // Every datagram toward the owner is in flight here at least once, since the owner receives after the driver's turn.
-            let mut hello = false;
             net.borrow_mut().retain(1, |bytes| {
                 let header = Message::decode(0, 1, 0, bytes).header;
                 let kind = header.map(|header| header.kind);
-                begins.extend(
-                    header
-                        .filter(|_| kind == Some(Kind::PutBegin))
-                        .map(|header| header.request),
-                );
-                hello |= kind == Some(Kind::Hello);
+                let begin = header.filter(|_| kind == Some(Kind::PutBegin));
+                begins.extend(begin.map(|header| header.request));
+                let hello = header.filter(|header| header.kind == Kind::Hello);
+                if let Some(sent) = hello.filter(|hello| hello.sequence > *last_hello) {
+                    *last_hello = sent.sequence;
+                    hellos.push(now);
+                }
                 !*lost && !dark
             });
-            if hello && hellos.last() != Some(&now) {
-                hellos.push(now);
-            }
         };
         let mut tick = || {
             if !*silent && !dark {
@@ -667,9 +667,10 @@ const ENDINGS: [Ending; 6] = [
     Ending::Retire,
 ];
 
-/// What one row of the endings table left: its one terminal, the driver's counters at the end, and the distinct BEGIN request fields the link carried.
+/// What one row of the endings table left: its one terminal, where the session policy's record stood behind the terminal's round, the driver's counters at the end, and the distinct BEGIN request fields the link carried.
 struct Row {
     terminal: Terminal,
+    standing: Standing,
     counters: Counters,
     begins: usize,
 }
@@ -735,6 +736,7 @@ fn row(asked: Asked, ending: Ending) -> Row {
                 "a request passed its deadline with no terminal: {asked:?} under {ending:?}"
             );
         };
+        let standing = scene.driver.record().standing;
         for _ in 0..40 {
             scene.round();
             assert_eq!((scene.take(id), scene.cancel(id)), (Taken::Gone, false));
@@ -751,6 +753,7 @@ fn row(asked: Asked, ending: Ending) -> Row {
         scene.drain();
         row = Some(Row {
             terminal,
+            standing,
             counters: scene.driver.counters(),
             begins: scene.begins.len(),
         });
@@ -778,13 +781,25 @@ fn expected(asked: Asked, ending: Ending) -> (Outcome, Option<Status>) {
     }
 }
 
-/// The endings table: a get, a put and an invalidate, each under a silent owner, link loss, a replaced session, a withdrawn route, a cancel and a retire, write exactly one terminal by the first turn at or after the deadline, and the drained driver holds no entry, no engine request and no lease ([`row`]). Each terminal is the row's own: only a retired request names the endpoint, only a complete get names an object, the engine admitted every row, one BEGIN left for a put and none for another operation, and no result was dropped.
+/// The endings table: a get, a put and an invalidate, each under a silent owner, link loss, a replaced session, a withdrawn route, a cancel and a retire, write exactly one terminal by the first turn at or after the deadline, and the drained driver holds no entry, no engine request and no lease ([`row`]). Each terminal is the row's own: only a retired request names the endpoint, only a complete get names an object, the engine admitted every row, one BEGIN left for a put and none for another operation, and no result was dropped. Three rows also show what a request's ending tells the session policy. A get the withdrawn route ended is a request ended by its session under the standing generation, and the policy opens in that turn. A get the replacing READY ended was admitted under the generation before, and opens nothing. A put the withdrawn route ended `Unknown` in the poll that read the owner's reply heard a datagram since its admission, and sets no silence deadline.
 #[test]
 fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
     for ending in ENDINGS {
         for asked in ASKED {
             let row = row(asked, ending);
             let terminal = &row.terminal;
+            let shown = match (ending, asked) {
+                (Ending::WithdrawnRoute, Asked::Get) => Some(Standing::Opening {
+                    began_us: terminal.decided_us,
+                }),
+                (Ending::ReplacedSession, Asked::Get) | (Ending::WithdrawnRoute, Asked::Put) => {
+                    Some(Standing::Up { silence_us: None })
+                }
+                _ => None,
+            };
+            if let Some(shown) = shown {
+                assert_eq!(row.standing, shown, "{asked:?} under {ending:?}");
+            }
             let admitted = terminal.admitted_us.is_some_and(|admitted| {
                 terminal.attempted_us <= admitted && admitted <= terminal.decided_us
             });
@@ -1125,7 +1140,7 @@ fn a_refused_submit_changes_nothing_and_a_full_table_refuses_without_allocating(
     });
 }
 
-/// An operation waits in its entry while the engine has no room, and admission that refuses it unsent ends it `OwnerUnavailable`. Six gets of one stored key meet an engine of four request slots and an owner that serves two requests of a peer at once. The first two complete with the exact bytes; the owner refuses the next two, whose terminals keep its pressure status; and the turn that retires each of those admits one that waited, which the owner refuses alike. An operation submitted before any session is active, one whose key the key function routes to a slot the driver does not serve, and one submitted behind a withdrawn route each end `OwnerUnavailable`, never admitted, and the driver sends no datagram for them: the first turn's HELLO alone leaves.
+/// An operation waits in its entry while the engine has no room, and admission that refuses it unsent ends it `OwnerUnavailable`. Six gets of one stored key meet an engine of four request slots and an owner that serves two requests of a peer at once. The first two complete with the exact bytes; the owner refuses the next two, whose terminals keep its pressure status; and the turn that retires each of those admits one that waited, which the owner refuses alike. An operation submitted before any session is active, one whose key the key function routes to a slot the driver does not serve, and one submitted behind a withdrawn route each end `OwnerUnavailable`, never admitted, and the driver sends no datagram for them: the first turn opens the session, whose HELLO leaves in the next.
 #[test]
 fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission_refuses_it() {
     let stored = payload(30_000, 7);
@@ -1148,7 +1163,10 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
                 scene.net.borrow().carried() - carried
             };
             let hello = unavailable(&mut scene, key(1), Request::Get);
-            assert_eq!(hello, 1, "the first turn sends the session's HELLO alone");
+            assert_eq!(
+                hello, 0,
+                "the first turn opens the session and sends nothing"
+            );
             scene.open(1);
             assert_eq!(unavailable(&mut scene, key(9), Request::Get), 0, "no slot");
             let ids: Vec<_> = (0..ENTRIES)
@@ -1204,7 +1222,7 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
-/// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening a silent owner leaves to fail, and one more for each session that replaces the one before it: the one the policy opens by itself behind the failed opening's backoff, and one behind a lost session. An invalidate under the last session is acknowledged.
+/// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening whose frames the link loses and which fails, and one more for each session that replaces the one before it: the one the policy opens by itself behind the failed opening's backoff, and one behind a lost session. An invalidate under the last session is acknowledged.
 #[test]
 fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one() {
     scene(0x6E, |mut scene| {
@@ -1224,7 +1242,7 @@ fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_
             scene.round();
         }
         assert_eq!(counts(&scene), (1, 1, SessionState::Active));
-        scene.silent = true;
+        scene.lost = true;
         let now = scene.now();
         scene.driver.lose_session(now);
         // The opening fails one opening time on, and the next waits one more behind it.
@@ -1236,7 +1254,7 @@ fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_
             (1, 1, SessionState::Failed),
             "a failed opening"
         );
-        scene.silent = false;
+        scene.lost = false;
         scene.open(2);
         assert_eq!(counts(&scene), (2, 2, SessionState::Active));
         let now = scene.now();

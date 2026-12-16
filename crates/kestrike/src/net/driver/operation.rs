@@ -465,17 +465,13 @@ impl Operation {
                 Decider::Wait => first_taken(client, id),
                 Decider::Owner | Decider::Cancel => false,
             },
-            Engine::Put { id, .. } => {
-                #[cfg(test)]
-                if planted(Plant::SilenceOfGetsAlone) {
-                    return None;
-                }
-                client.put_outcome(id) == Some(UploadOutcome::Unknown)
-            }
+            Engine::Put { id, .. } => client.put_outcome(id) == Some(UploadOutcome::Unknown),
             Engine::Idle | Engine::Invalidate { .. } => false,
         };
         #[cfg(test)]
-        if planted(Plant::SilenceOff) {
+        if planted(Plant::SilenceOff)
+            || (planted(Plant::SilenceOfGetsAlone) && matches!(self.engine, Engine::Put { .. }))
+        {
             return None;
         }
         (silent && admission.received == turn.received).then_some(Signal::Silent {

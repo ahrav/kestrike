@@ -2,15 +2,18 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - PURE: [`decide`] reads the record, one signal and the passed time, and returns the next record with at most one action. It reads no clock and no engine; the driver's turn gathers the signals and carries the actions out.
+//! - PURE: [`decide`] reads the record, one signal and the passed time, and returns the next record with at most one action. It reads no clock and no engine; the driver's turn gathers the signals and carries the actions out. A test build's planted defects, read from the test's thread, are its one other input.
 //! - ONE OPENING AT A TIME: [`Action::Open`] is returned only from a record with no opening in flight, and leaves the record with one. From a record that reads down it is returned only at or after the record's next-open time.
 //! - BOUNDED: an opening in flight for twice the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` is abandoned, and the opening behind failed opening `k` waits `min(T_open × 2^k, backoff_ceiling_us)`, computed without overflow and with no jitter. An activating READY resets `k`.
-//! - An `Unrouted` refusal goes into backoff and never straight into an opening.
+//! - An `Unrouted` refusal goes into backoff and never straight into an opening. The bound covers the refusal: a get in flight that the engine ends because the route stopped admitting its session is a request ended by its session, which opens at once as any lost session does, and the refusals behind it find that opening in flight.
 //! - SILENCE is one deadline, held only while the record reads up: the floor past the admission of the oldest request that ended in silence. A datagram of the peer and a new generation clear it; a client with no such request holds none and sends no probe.
+//! - Only an activating READY brings the record up, with `k` at zero, so a record that reads up holds no failed opening. A record that left up for an opening or a backoff stays so until the next READY, also where the engine's earlier session still serves.
 //!
 //! # The heal is conditional
 //!
-//! The client serves again within `silence_floor_us + 2 × T_open` of the end of the request that showed the silence, where turns advance, the route admits the answering owner's tenure and the handshake is delivered within the opening that silence starts. An opening that spends its resends and fails starts the bound anew with the next.
+//! The client serves again within `silence_floor_us + 2 × T_open` of the end of the request that showed the silence, under four conditions: turns advance; a put or a get is admitted behind the owner's change and ends in silence, since an idle client sends no probe; the route admits the answering owner's tenure; and the handshake is delivered within the opening that silence starts, with no datagram clearing the deadline first. An opening that fails, by the engine's spent resends or by its abandonment, starts the bound anew with the next opening, which waits its backoff.
+//!
+//! The floor is also the one grace of a slow owner. An owner whose replies come later than a request's wait and the floor, while its handshakes complete, is opened again once a floor for as long as such requests end, and each READY ends the requests in flight; the floor is sized above the slowest reply of a healthy owner.
 
 use crate::net::client::ClientConfig;
 
@@ -21,9 +24,9 @@ use super::operation::{Plant, planted};
 /// The two values of the session policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionPolicy {
-    /// The most microseconds an opening waits behind a failed one. At or above the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` of the driver's client.
+    /// The most microseconds an opening waits behind a failed one. At or above the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` of the driver's client, which is above zero.
     pub backoff_ceiling_us: u64,
-    /// Microseconds from the admission of a request that ended in silence to the opening that silence starts. At or above the larger retry interval of the client's fetch and upload, so an owner that answers a resent frame is heard first.
+    /// Microseconds from the admission of a request that ended in silence to the opening that silence starts. At or above the larger retry interval of the client's fetch and upload, the least time in which a silent request has resent a frame; a floor that also holds the round trip to the owner lets the answer to that resend clear the deadline.
     pub silence_floor_us: u64,
 }
 
@@ -41,14 +44,14 @@ impl Bounds {
     ///
     /// # Errors
     ///
-    /// `BackoffCeiling` where the opening time passes `u64` or the ceiling lies below it, then `SilenceFloor` where the floor lies below the larger retry interval of fetch and upload.
+    /// `BackoffCeiling` where the opening time is zero or passes `u64`, or the ceiling lies below it, then `SilenceFloor` where the floor lies below the larger retry interval of fetch and upload. An opening time of zero would abandon every opening in the turn behind its start.
     pub(in crate::net) fn new(
         policy: SessionPolicy,
         client: &ClientConfig,
     ) -> Result<Self, DriverError> {
         let open_us = (u64::from(client.bootstrap_attempts) + 1)
             .checked_mul(client.bootstrap_retry_us)
-            .filter(|open_us| *open_us <= policy.backoff_ceiling_us)
+            .filter(|open_us| (1..=policy.backoff_ceiling_us).contains(open_us))
             .ok_or(DriverError::BackoffCeiling)?;
         if policy.silence_floor_us < client.fetch.retry_us.max(client.upload.retry_us) {
             return Err(DriverError::SilenceFloor);
@@ -84,7 +87,7 @@ impl Bounds {
 /// Where the peer's session stands for the policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::net) enum Standing {
-    /// No session serves and no opening is in flight; one may start at `next_open_us`.
+    /// The policy counts on no session and holds no opening in flight; one may start at `next_open_us`.
     Down { next_open_us: u64 },
     /// An opening is in flight since `began_us`.
     Opening { began_us: u64 },
@@ -156,8 +159,10 @@ pub(in crate::net) enum Action {
 /// - `Activated` starts the next generation: up, no silence deadline, `k` zero.
 /// - `Failed` ends the opening in flight as failed opening `k`: down until `now_us` plus the backoff of `k`, and `k` one more.
 /// - `Reopened` takes an opening the record does not hold as the one in flight, begun at `now_us`, so none starts beside it.
-/// - `Lost` opens at once from up, and `Unrouted` goes from up to down for the backoff of `k`; neither changes a record that does not read up, so each acts once a generation.
+/// - `Lost` opens at once from up, and `Unrouted` goes from up to down for the backoff of `k`, which from up is one opening time; neither changes a record that does not read up, so each acts once a generation.
 /// - `Silent` sets the silence deadline of a record that reads up to the floor past the admission, or keeps an earlier one; `Heard` clears it.
+///
+/// Every other pair leaves the record as it was. The engine's `Failed` and `Opening` are read in every turn they stand, so their signals repeat, and a repeat finds the record already down or already opening.
 pub(in crate::net) fn decide(
     bounds: &Bounds,
     record: Record,
@@ -169,8 +174,8 @@ pub(in crate::net) fn decide(
     let backed_off = Standing::Down {
         next_open_us: now_us.saturating_add(bounds.backoff_us(record.failed)),
     };
-    // The opening in flight ended without a session: the next one waits the backoff of this one's `k`.
-    let failed = Record {
+    // The record behind an opening that ended without a session: the next one waits the backoff of this one's `k`.
+    let behind = Record {
         failed: record.failed.saturating_add(1),
         standing: backed_off,
         ..record
@@ -180,7 +185,7 @@ pub(in crate::net) fn decide(
             (stand(opening), Some(Action::Open))
         }
         (Signal::Tick, Standing::Opening { began_us }) if now_us >= bounds.abandon_us(began_us) => {
-            (failed, Some(Action::Abandon))
+            (behind, Some(Action::Abandon))
         }
         (
             Signal::Tick,
@@ -189,23 +194,23 @@ pub(in crate::net) fn decide(
             },
         ) if now_us >= silence_us => (stand(opening), Some(Action::Open)),
         (Signal::Activated, _) => {
+            // The count of activations passes `u64` only behind 2^64 of them, which no client reaches.
             let activated = Record {
                 generation: record.generation + 1,
                 failed: 0,
                 standing: Standing::Up { silence_us: None },
             };
             #[cfg(test)]
-            let activated = Record {
-                failed: if planted(Plant::ExponentKept) {
-                    record.failed
-                } else {
-                    0
-                },
-                ..activated
-            };
+            if planted(Plant::ExponentKept) {
+                let kept = Record {
+                    failed: record.failed,
+                    ..activated
+                };
+                return (kept, None);
+            }
             (activated, None)
         }
-        (Signal::Failed, Standing::Opening { .. }) => (failed, None),
+        (Signal::Failed, Standing::Opening { .. }) => (behind, None),
         (Signal::Reopened, Standing::Down { .. } | Standing::Up { .. }) => (stand(opening), None),
         (Signal::Lost, Standing::Up { .. }) => (stand(opening), Some(Action::Open)),
         #[cfg(test)]
@@ -219,13 +224,23 @@ pub(in crate::net) fn decide(
             (stand(Standing::Up { silence_us }), None)
         }
         (Signal::Heard, Standing::Up { .. }) => (stand(Standing::Up { silence_us: None }), None),
-        _ => (record, None),
+        // Each signal is named, so a new one meets no silent row.
+        (
+            Signal::Tick
+            | Signal::Failed
+            | Signal::Reopened
+            | Signal::Lost
+            | Signal::Unrouted
+            | Signal::Silent { .. }
+            | Signal::Heard,
+            _,
+        ) => (record, None),
     }
 }
 
 /// Kani proofs of [`decide`], one decision over every record, signal and time.
 ///
-/// Bounds: the opening time, the ceiling and the floor are symbolic `u64`s with the ceiling at or above the opening time, as [`Bounds::new`] leaves them. The record's generation is any `u64` below the last, its count of failed openings any `u32`, and its standing any of the three with any time and any silence deadline. The signal is any of the eight with any admission time, and the passed time any `u64`. The proofs hold no loop. They cover the decision alone: the driver's gathering of the signals and the engine's handshake are the link cases' to show.
+/// Bounds: the opening time, the ceiling and the floor are symbolic `u64`s with the opening time above zero and the ceiling at or above it, as [`Bounds::new`] leaves them. The record's generation is any `u64` below the last, its count of failed openings any `u32`, and its standing any of the three with any time and any silence deadline; a record that reads up behind a failed opening is among them, though no decision gives one. The signal is any of the eight with any admission time, and the passed time any `u64`. The proofs hold no loop. They cover one decision: what a run of decisions does, the driver's gathering of the signals and the engine's handshake are the link cases' to show.
 #[cfg(kani)]
 mod verification {
     use super::{Action, Bounds, Record, Signal, Standing, decide};
@@ -236,7 +251,7 @@ mod verification {
             ceiling_us: kani::any(),
             floor_us: kani::any(),
         };
-        kani::assume(bounds.ceiling_us >= bounds.open_us);
+        kani::assume(0 < bounds.open_us && bounds.open_us <= bounds.ceiling_us);
         bounds
     }
 
@@ -255,7 +270,7 @@ mod verification {
             failed: kani::any(),
             standing,
         };
-        // The count of activations passes its type after 2^64 of them.
+        // The count of activations passes its type only behind 2^64 of them.
         kani::assume(record.generation < u64::MAX);
         record
     }
@@ -271,115 +286,197 @@ mod verification {
             6 => Signal::Silent {
                 admitted_us: kani::any(),
             },
-            _ => Signal::Heard,
+            7 => Signal::Heard,
+            _ => {
+                kani::assume(false);
+                Signal::Tick
+            }
         }
     }
 
-    /// The wait behind failed opening `failed`, by the cases of the rule: the opening time doubled `failed` times where 64 bits hold it, capped at the ceiling; else the ceiling, or zero for an opening time of zero.
+    /// `sum`, a sum of two `u64`s taken in 128 bits, stopped at the end of `u64`.
+    fn stopped(sum: u128) -> u64 {
+        if sum > u128::from(u64::MAX) {
+            u64::MAX
+        } else {
+            sum as u64
+        }
+    }
+
+    /// The wait behind failed opening `failed`, by the cases of the rule: the opening time doubled `failed` times where 64 bits hold it, capped at the ceiling; else the ceiling.
     fn backoff_us(bounds: &Bounds, failed: u32) -> u64 {
         if failed < u64::BITS && bounds.open_us <= u64::MAX >> failed {
             (bounds.open_us << failed).min(bounds.ceiling_us)
-        } else if bounds.open_us == 0 {
-            0
         } else {
             bounds.ceiling_us
         }
     }
 
-    /// One decision over every record, signal, time and exponent keeps the policy's bounds.
-    ///
-    /// - One opening at a time: `Open` is returned only from a record with no opening in flight, and leaves one begun at the passed time.
-    /// - The next-open time: from down, `Open` is returned on `Tick` exactly at or after it; from up, only on `Lost`, or on `Tick` at or after a silence deadline.
-    /// - The end at twice the opening time: `Abandon` is returned exactly on `Tick` for an opening that old.
-    /// - The backoff without overflow: an abandoned opening and one the engine failed leave the record down until the passed time plus the wait of [`backoff_us`], stopped at the end of `u64`, with the count one more, stopped at the end of `u32`; that wait lies between the opening time and the ceiling.
-    /// - `Unrouted` into backoff: it returns no action, takes a record that reads up down for that wait with the count kept, and changes no other record.
-    /// - The generation: `Activated` gives the next generation, up, with no silence deadline and a count of zero; no other signal changes the generation, and only a failed opening changes the count.
-    #[kani::proof]
-    fn one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time() {
-        let (bounds, record, signal) = (bounds(), record(), signal());
-        let now_us: u64 = kani::any();
-        let (next, action) = decide(&bounds, record, signal, now_us);
-
-        let waits = backoff_us(&bounds, record.failed);
-        assert!(bounds.open_us <= waits && waits <= bounds.ceiling_us);
+    /// The rule as a reference, stated standing by standing with every sum of times taken in 128 bits and stopped at the end of `u64`: the record and the action one decision returns for `record` on `signal` at `now_us`. Each inner match names every signal.
+    fn reference(
+        bounds: &Bounds,
+        record: Record,
+        signal: Signal,
+        now_us: u64,
+    ) -> (Record, Option<Action>) {
+        let wide = |time: u64| u128::from(time);
+        let stand = |standing| Record { standing, ..record };
+        let opening = stand(Standing::Opening { began_us: now_us });
         let backed_off = Standing::Down {
-            next_open_us: now_us.saturating_add(waits),
+            next_open_us: stopped(wide(now_us) + wide(backoff_us(bounds, record.failed))),
         };
-        let (opening, up) = match record.standing {
-            Standing::Opening { began_us } => (Some(began_us), false),
-            Standing::Up { .. } => (None, true),
-            Standing::Down { .. } => (None, false),
+        let behind = Record {
+            failed: if record.failed == u32::MAX {
+                u32::MAX
+            } else {
+                record.failed + 1
+            },
+            standing: backed_off,
+            ..record
         };
-
-        if action == Some(Action::Open) {
-            assert!(opening.is_none(), "no opening starts beside one in flight");
-            assert!(next.standing == Standing::Opening { began_us: now_us });
-            let due = match record.standing {
-                Standing::Down { next_open_us } => signal == Signal::Tick && now_us >= next_open_us,
-                Standing::Up { silence_us } => {
-                    signal == Signal::Lost
-                        || (signal == Signal::Tick && silence_us.is_some_and(|at| now_us >= at))
-                }
-                Standing::Opening { .. } => false,
-            };
-            assert!(due, "an opening starts at its time or on its trigger alone");
-        }
-        if let (Standing::Down { next_open_us }, Signal::Tick) = (record.standing, signal) {
-            assert!((action == Some(Action::Open)) == (now_us >= next_open_us));
-        }
-
-        let old = opening.is_some_and(|began_us| {
-            now_us >= began_us.saturating_add(bounds.open_us.saturating_mul(2))
-        });
-        let abandoned = action == Some(Action::Abandon);
-        assert!(abandoned == (signal == Signal::Tick && old));
-        let failed = abandoned || (signal == Signal::Failed && opening.is_some());
-        if failed {
-            let behind = Record {
-                failed: record.failed.saturating_add(1),
-                standing: backed_off,
-                ..record
-            };
-            assert!(next == behind, "a failed opening backs off by its count");
-        }
-
-        if signal == Signal::Unrouted {
-            assert!(action.is_none(), "an unrouted refusal opens nothing");
-            let stands = Record {
-                standing: if up { backed_off } else { record.standing },
-                ..record
-            };
-            assert!(next == stands);
-        }
-
         if signal == Signal::Activated {
             let activated = Record {
                 generation: record.generation + 1,
                 failed: 0,
                 standing: Standing::Up { silence_us: None },
             };
-            assert!(next == activated && action.is_none());
-        } else {
-            assert!(next.generation == record.generation);
-            assert!(failed || next.failed == record.failed);
+            return (activated, None);
         }
+        match record.standing {
+            Standing::Down { next_open_us } => match signal {
+                Signal::Tick if now_us >= next_open_us => (opening, Some(Action::Open)),
+                Signal::Reopened => (opening, None),
+                Signal::Tick
+                | Signal::Activated
+                | Signal::Failed
+                | Signal::Lost
+                | Signal::Unrouted
+                | Signal::Silent { .. }
+                | Signal::Heard => (record, None),
+            },
+            Standing::Opening { began_us } => {
+                let ends_us = stopped(wide(began_us) + 2 * wide(bounds.open_us));
+                match signal {
+                    Signal::Tick if now_us >= ends_us => (behind, Some(Action::Abandon)),
+                    Signal::Failed => (behind, None),
+                    Signal::Tick
+                    | Signal::Activated
+                    | Signal::Reopened
+                    | Signal::Lost
+                    | Signal::Unrouted
+                    | Signal::Silent { .. }
+                    | Signal::Heard => (record, None),
+                }
+            }
+            Standing::Up { silence_us } => match signal {
+                Signal::Tick => match silence_us {
+                    Some(deadline_us) if now_us >= deadline_us => (opening, Some(Action::Open)),
+                    _ => (record, None),
+                },
+                Signal::Lost => (opening, Some(Action::Open)),
+                Signal::Reopened => (opening, None),
+                Signal::Unrouted => (stand(backed_off), None),
+                Signal::Silent { admitted_us } => {
+                    let set_us = stopped(wide(admitted_us) + wide(bounds.floor_us));
+                    let kept_us = match silence_us {
+                        Some(earlier_us) if earlier_us < set_us => earlier_us,
+                        _ => set_us,
+                    };
+                    let silent = Standing::Up {
+                        silence_us: Some(kept_us),
+                    };
+                    (stand(silent), None)
+                }
+                Signal::Heard => (stand(Standing::Up { silence_us: None }), None),
+                Signal::Activated | Signal::Failed => (record, None),
+            },
+        }
+    }
 
-        kani::cover!(action == Some(Action::Open) && !up);
-        kani::cover!(action == Some(Action::Open) && signal == Signal::Lost);
-        kani::cover!(abandoned && record.failed >= u64::BITS && bounds.open_us > 0);
+    /// One decision over every record, signal, time and exponent keeps the policy's bounds, each asserted on the decision's own result, and is the reference's, record and action alike.
+    ///
+    /// - One opening at a time: `Open` is returned only from a record with no opening in flight and leaves one begun at the passed time, and an opening in flight is never begun again.
+    /// - The next-open time: from down, `Open` is returned exactly on `Tick` at or after it; from up, exactly on `Lost` and on `Tick` at or after a silence deadline.
+    /// - The end at twice the opening time: `Abandon` is returned exactly on `Tick` for an opening that old, or at the last microsecond of `u64`, where the stopped sum stands.
+    /// - The backoff without overflow: a record that goes down waits from the passed time the wait of [`backoff_us`], which lies between the opening time and the ceiling, the sum stopped at the end of `u64`; an opening that ends without a session, and nothing else, raises the count by one, stopped at the end of `u32`.
+    /// - `Unrouted` into backoff: it returns no action and starts no opening.
+    /// - The generation: `Activated` gives the next generation, up, with no silence deadline and a count of zero, and no other signal changes the generation.
+    #[kani::proof]
+    fn one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time() {
+        let (bounds, record, signal) = (bounds(), record(), signal());
+        let now_us: u64 = kani::any();
+        let (next, action) = decide(&bounds, record, signal, now_us);
+
+        let (began, up) = match record.standing {
+            Standing::Opening { began_us } => (Some(began_us), false),
+            Standing::Up { .. } => (None, true),
+            Standing::Down { .. } => (None, false),
+        };
+        let opens = action == Some(Action::Open);
+        let abandons = action == Some(Action::Abandon);
+        match next.standing {
+            Standing::Opening { began_us } => {
+                assert!(began.is_none_or(|standing_us| standing_us == began_us));
+                assert!(began.is_some() || began_us == now_us);
+            }
+            Standing::Down { .. } | Standing::Up { .. } => assert!(!opens),
+        }
+        assert!(!(opens && began.is_some()), "no opening starts beside one");
+        if let Standing::Down { next_open_us } = record.standing {
+            assert!(opens == (signal == Signal::Tick && now_us >= next_open_us));
+        }
+        if let Standing::Up { silence_us } = record.standing {
+            let due = silence_us.is_some_and(|deadline_us| now_us >= deadline_us);
+            assert!(opens == (signal == Signal::Lost || (signal == Signal::Tick && due)));
+        }
+        let old = began.is_some_and(|began_us| {
+            u128::from(now_us) >= u128::from(began_us) + 2 * u128::from(bounds.open_us)
+                || now_us == u64::MAX
+        });
+        assert!(abandons == (signal == Signal::Tick && old));
+
+        let waits = backoff_us(&bounds, record.failed);
+        assert!(bounds.open_us <= waits && waits <= bounds.ceiling_us);
+        let until = u128::from(now_us) + u128::from(waits);
+        if let Standing::Down { next_open_us } = next.standing
+            && next.standing != record.standing
+        {
+            assert!(next_open_us == stopped(until));
+        }
+        let ended = began.is_some()
+            && !matches!(next.standing, Standing::Opening { .. })
+            && signal != Signal::Activated;
+        let raised = record.failed.checked_add(1).unwrap_or(u32::MAX);
+        if signal != Signal::Activated {
+            assert!(next.failed == if ended { raised } else { record.failed });
+            assert!(next.generation == record.generation);
+        } else {
+            let activated = Record {
+                generation: record.generation + 1,
+                failed: 0,
+                standing: Standing::Up { silence_us: None },
+            };
+            assert!(next == activated && action.is_none());
+        }
+        if signal == Signal::Unrouted {
+            assert!(action.is_none(), "an unrouted refusal opens nothing");
+        }
+        assert!((next, action) == reference(&bounds, record, signal, now_us));
+
+        kani::cover!(opens && began.is_none() && !up);
+        kani::cover!(opens && up && signal == Signal::Tick);
+        kani::cover!(opens && signal == Signal::Lost);
+        kani::cover!(signal == Signal::Reopened && began.is_none() && !up);
+        kani::cover!(abandons && record.failed == u32::MAX);
         kani::cover!(
-            failed
-                && !abandoned
-                && next.standing
-                    == Standing::Down {
-                        next_open_us: u64::MAX
-                    }
+            ended && !abandons && record.failed < 64 && bounds.open_us > u64::MAX >> record.failed
         );
-        kani::cover!(signal == Signal::Unrouted && up && waits > bounds.open_us);
+        kani::cover!(ended && until > u128::from(u64::MAX));
+        kani::cover!(signal == Signal::Unrouted && up);
         kani::cover!(signal == Signal::Activated && record.failed > 0);
     }
 
-    /// The control: the planted decision reads an `Unrouted` refusal as a lost session, which sends it straight into an opening, and so differs from the rule from every record that reads up, where the rule returns no action and backs off. The two agree everywhere else.
+    /// The control: the planted decision reads an `Unrouted` refusal as a lost session, which sends it straight into an opening. It differs from the reference exactly from a record that reads up, where the reference returns no action and backs off.
     #[kani::proof]
     fn the_planted_decision_that_opens_on_an_unrouted_refusal_differs_from_the_rule() {
         let (bounds, record, signal) = (bounds(), record(), signal());
@@ -389,8 +486,8 @@ mod verification {
         } else {
             signal
         };
-        let rule = decide(&bounds, record, signal, now_us);
         let plant = decide(&bounds, record, read, now_us);
+        let rule = reference(&bounds, record, signal, now_us);
         kani::cover!(plant.1 == Some(Action::Open) && rule.1.is_none());
         let up = matches!(record.standing, Standing::Up { .. });
         assert!((plant != rule) == (signal == Signal::Unrouted && up));

@@ -8,7 +8,7 @@
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned, taken while the session generation of that call stands.
 //! - The session generation counts the activating READYs the engine accepted. The engine's state leaves `Active` only where the session policy opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so each activation shows as a turn whose poll began in another state and ended `Active`.
-//! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of [`policy::decide`], whose record it keeps for the one peer. A turn gives the policy the passed time first, so an opening or an abandonment that time alone decides leaves in that turn's poll, then what the poll showed, then what each operation's ending and each refusal showed.
+//! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of [`policy::decide`], whose record it keeps for the one peer. A turn gives the policy what its poll showed, then what each operation's ending and each refusal showed, and the passed time last, so what the poll read is weighed ahead of a deadline of the same turn.
 //!
 //! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting; `NoSession` and `Unrouted` end it [`Outcome::OwnerUnavailable`]; one still waiting at its deadline never starts.
 //!
@@ -187,11 +187,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         taken
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: gives the session policy the passed time; polls the client; gives the policy what the poll showed, a received datagram, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; and offers each waiting operation to the engine in submit order.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: polls the client; gives the session policy what the poll showed, a received datagram, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; offers each waiting operation to the engine in submit order; and gives the policy the passed time last, so a datagram or a READY the poll read is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn sends its HELLO in the next turn's poll.
     ///
-    /// Returns the earliest time a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire or an INVALIDATE waits for the transport to take it. `None` when only an arriving datagram or a submit gives the driver work.
+    /// Returns the earliest time a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire or an INVALIDATE waits for the transport to take it. `None` when only an arriving datagram or a submit gives the driver work.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
-        self.signal(Signal::Tick, now_us);
         let began = self.client.state();
         let received = self.client.poll(now_us).received;
         self.received += u64::from(received);
@@ -226,26 +225,24 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             }
         }
         self.acknowledge(now_us);
-        let Self {
-            entries,
-            waiting,
-            client,
-            limits,
-            bounds,
-            record,
-            ..
-        } = self;
         // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue.
-        waiting.retain(|&at| {
-            let Some(operation) = entries[at as usize].operation.as_mut() else {
+        self.waiting.retain(|&at| {
+            let Some(operation) = self.entries[at as usize].operation.as_mut() else {
                 return false;
             };
-            let (waits, shown) = operation.offer(client, *limits, turn);
+            let (waits, shown) = operation.offer(&mut self.client, self.limits, turn);
             if let Some(shown) = shown {
-                signal(bounds, record, client, shown, now_us);
+                signal(
+                    &self.bounds,
+                    &mut self.record,
+                    &mut self.client,
+                    shown,
+                    now_us,
+                );
             }
             waits
         });
+        self.signal(Signal::Tick, now_us);
         let wakes = self
             .operations()
             .filter_map(|operation| operation.wake_us(now_us));
@@ -350,9 +347,7 @@ fn signal<'m, D: Datagrams<'m>>(
     *record = next;
     match action {
         Some(Action::Open) => client.session(now_us),
-        Some(Action::Abandon) => {
-            client.abandon_opening();
-        }
+        Some(Action::Abandon) => client.abandon_opening(),
         None => {}
     }
 }
