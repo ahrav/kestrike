@@ -2153,6 +2153,15 @@ impl Index {
         if definition.is_none() && !included && include {
             self.error(mac.path.span(), "unsupported include");
         }
+        // A qualified or locally defined `stringify` can name a macro other
+        // than the library's.
+        if definition.is_none()
+            && path.rsplit("::").next() == Some("stringify")
+            && (self.shadowed.contains("stringify")
+                || !library_macro(mac, "stringify", &self.shadowed))
+        {
+            self.error(mac.path.span(), "a stringify path the scan cannot place");
+        }
         if mac.tokens.is_empty() {
             return;
         }
@@ -3120,6 +3129,14 @@ impl Index {
                     TokenTree::Group(group) => {
                         forwarded |= forwarded_attribute(&tokens[..index], group);
                         let stringified = stringify_group(&tokens[..index]);
+                        // A qualified or locally defined `stringify` can
+                        // name a macro other than the library's.
+                        if stringified
+                            && (self.shadowed.contains("stringify")
+                                || matches!(&tokens[..index], [.., TokenTree::Punct(first), TokenTree::Punct(second), _, _] if first.as_char() == ':' && second.as_char() == ':'))
+                        {
+                            self.error(group.span(), "a stringify path the scan cannot place");
+                        }
                         groups.push((
                             group.stream(),
                             names
@@ -3137,6 +3154,11 @@ impl Index {
                             && matches!(&tokens[index - 1], TokenTree::Punct(dollar) if dollar.as_char() == '$');
                         in_import |= imports.contains(&index);
                         after_use |= word == "use";
+                        // The scan treats each `rule_name` match after
+                        // `use` as a possible import binding.
+                        if after_use && !quoted && word != "use" && rule_name(&word) {
+                            constants.insert(word.clone());
+                        }
                         if names
                             && !metavariable
                             && (!in_import

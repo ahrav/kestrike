@@ -1128,7 +1128,16 @@ impl<'a> Solver<'a> {
             let (path, local, call) = match event {
                 Event::Call(call) if !call.shadowed => (&call.path, call.local, Some(call)),
                 Event::Reference(path, local) => (path, *local, None),
-                Event::Opaque { name, words, .. } if in_group && words.contains(&function.name) => {
+                // A possible declaration of macro input can import a
+                // function of the helper's name.
+                Event::Opaque {
+                    name,
+                    words,
+                    constants,
+                    ..
+                } if in_group
+                    && (words.contains(&function.name) || constants.contains(&function.name)) =>
+                {
                     self.error(
                         file,
                         site,

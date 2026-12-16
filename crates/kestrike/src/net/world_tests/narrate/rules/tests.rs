@@ -1464,9 +1464,7 @@ fn parsed_macro_declarations_supply_obstructions_instead_of_bindings() {
     ] {
         let source = format!("{wrapper}! {{ {payload} }}\n{sink}");
         let report = ast_fixture(&[("sink.rs", &source), ("remote.rs", remote)], false).scan();
-        assert!(report.rules.is_empty(), "{report:?}");
-        assert_eq!(report.failures.len(), 1);
-        assert!(report.failures[0].ends_with("can declare rule constant RULE_TEXT"));
+        assert_refusal_includes(&report, "can declare rule constant RULE_TEXT");
     }
     let block = format!("fn run() {{ wrap! {{ {payload} }} Failure::Violation(0, RULE_TEXT); }}");
     let report = ast_fixture(&[("sink.rs", &block), ("remote.rs", remote)], false).scan();
@@ -4491,7 +4489,7 @@ fn carried_round_inputs_fail_closed_or_read_as_rust_does() {
     }
     // A user macro of the name `stringify` holds no quotation, and the
     // library's `stringify!` writes its literal's quotation marks.
-    assert_ast_refusal(
+    assert_refusal_includes(
         &ast_scan(
             "macro_rules! stringify { ($($t:tt)*) => { \"x\" } }\npub fn run() { stringify!(Failure::Violation(0, \"hidden\")); }",
         ),
@@ -5602,4 +5600,62 @@ fn a_qualified_use_through_an_import_of_the_helper_fails_the_scan() {
         assert!(report.rules.is_empty(), "{body}: {report:?}");
         assert_failure_contains(&report, "cannot resolve helper path self::send");
     }
+}
+
+/// A `stringify` path that a local definition or a qualifier can point at
+/// another macro fails the scan, outside and inside other macros' tokens.
+#[test]
+fn a_stringify_path_the_scan_cannot_place_fails_the_scan() {
+    let local = "macro_rules! stringify { ($($t:tt)*) => { \"x\" }; }";
+    for source in [
+        format!("{local}\npub fn note() {{ let _ = ::core::stringify!(SAVED); }}"),
+        format!("{local}\npub fn note() {{ let _ = stringify!(SAVED); }}"),
+        format!("{local}\npub fn note() {{ let _ = wrap!(1, stringify!(SAVED)); }}"),
+        "pub fn note() { let _ = x::stringify!(SAVED); }".to_owned(),
+        "pub fn note() { let _ = wrap!(1, x::stringify!(SAVED)); }".to_owned(),
+    ] {
+        let report = ast_scan(&source);
+        assert_failure_contains(&report, "a stringify path the scan cannot place");
+    }
+    for source in [
+        "pub fn note() { let _ = ::core::stringify!(SAVED); }",
+        "pub fn note() { let _ = stringify!(SAVED); }",
+        "pub fn note() { let _ = wrap!(1, stringify!(SAVED)); }",
+    ] {
+        assert_ast_rules(ast_scan(source), &[]);
+    }
+}
+
+/// A `use` that opaque tokens write is a possible declaration of each
+/// rule-named word it binds, as a definition's body or an attribute's
+/// tokens.
+#[test]
+fn an_opaque_use_declares_its_rule_named_words() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    for (source, reason) in [
+        (
+            "macro_rules! declare { () => { use crate::provider::OTHER as RULE_TEXT; }; }\npub fn raise() { declare!(); Failure::Violation(0, RULE_TEXT); }",
+            "opaque declare can declare rule constant RULE_TEXT",
+        ),
+        (
+            "macro_rules! declare { () => { use crate::provider::RULE_TEXT; }; }\npub fn raise() { declare!(); Failure::Violation(0, RULE_TEXT); }",
+            "opaque declare can declare rule constant RULE_TEXT",
+        ),
+        (
+            "#[declare(use crate::provider::RULE_TEXT;)] struct Marker;\npub fn raise() { Failure::Violation(0, RULE_TEXT); }",
+            "can declare rule constant RULE_TEXT",
+        ),
+    ] {
+        let report = ast_fixture(&[("fixture.rs", source), remote], false).scan();
+        assert_refusal_includes(&report, reason);
+    }
+}
+
+/// A statement macro that imports a rule-named name can import a
+/// function of the helper's name, so a call of it fails the scan.
+#[test]
+fn a_macro_import_of_a_rule_named_helper_fails_its_call() {
+    let source = "fn SEND(rule: &'static str) { Failure::Violation(0, rule); }\nmod wire { pub fn SEND(_: &str) {} }\npub fn run() { pass! { use crate::wire::SEND; } SEND(\"decoy\"); }";
+    let report = ast_scan(source);
+    assert_failure_contains(&report, "opaque pass can call helper SEND");
 }
