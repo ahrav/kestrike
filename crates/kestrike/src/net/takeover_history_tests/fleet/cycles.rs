@@ -504,8 +504,6 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .filter(|zone| !ledger.planes.contains(zone))
             .collect(),
         Kind::DutyOutage | Kind::DutyLatency => zones.map(u64::from).collect(),
-        // A reconciler kind names one reconciler by its number from 1, zone by zone, as `Fleet::start_hosts` numbers
-        // them: with one reconciler a zone, the number is the zone's.
         Kind::ReconcilerOutage | Kind::ReconcilerLatency | Kind::ReconcilerCrash => {
             (1..=ledger.reconcilers).collect()
         }
@@ -1802,8 +1800,7 @@ pub(crate) struct Reconciled {
 }
 
 impl Reconciled {
-    /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds` of a topology of
-    /// `shape`, whose reconcilers' actors follow its members'. Each drawn round's episodes take the next script
+    /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds`. Each drawn round's episodes take the next script
     /// positions, so a drawn reconciler fault's window carries the position its round's episodes start at.
     pub(crate) fn of(
         degraded: &super::degraded::DegradedLog,
@@ -1838,7 +1835,7 @@ impl Reconciled {
 
     /// Whether the drawn reconciler fault of script position `episode` and store action `action` reached reconciler
     /// `named` alone: exactly one window holds that position, of that action and listing `named` alone; it healed;
-    /// `named`'s first tick is a tick of its zone's loops and another reconciler `shape` runs in that zone ticked
+    /// `named`'s first tick is a tick of its zone's loops and another reconciler in that zone ticked
     /// as one in the window's rounds `fired..healed` (`oracles::of_loop`); an outage stopped a request of
     /// `named` in them and none of that peer's, and the fleet took a latency charge of `named` in the rounds
     /// `fired..=healed` and none of that peer's, the heal's round holding the charge of a request sent in the last
@@ -1904,7 +1901,7 @@ impl Reconciled {
         took && !peers.is_empty() && peers.iter().all(|&peer| spared(peer))
     }
 
-    /// Whether every reconciler of the shape ticked and every drawn reconciler fault reached its named reconciler
+    /// Whether every reconciler ticked and every drawn reconciler fault reached its named reconciler
     /// alone beside a ticking peer of its zone.
     pub(crate) fn complete(self, roster: &super::roster::Roster) -> bool {
         self.ticking == roster.len() && self.reached == self.faults

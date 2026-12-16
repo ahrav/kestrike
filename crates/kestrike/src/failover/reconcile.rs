@@ -125,8 +125,7 @@
 //!   shard its receipt names on the volume record it creates, and its retry names that shard on a stored record
 //!   that lacks one and is otherwise the record it creates. Both hold under a receipt that reads issued. Under a
 //!   receipt that records its created volume the create returns that volume's record as stored and names nothing,
-//!   so a record whose create finished without a shard holds none until a flip names it. Where `Provider::admits`
-//!   refuses that record's layout, `Reconciler::create_replacement` returns the refusal in place of the record.
+//!   so a record whose create finished without a shard holds none until a flip names it.
 //!   [`Reconciler::flip`] and [`Reconciler::flip_for`] name
 //!   the shard of the shard record they read on the two volumes that read names: the spare they activate, in the
 //!   write that raises its version (ACTIVATION-FENCE), and the active volume they displace, in the write that
@@ -649,11 +648,8 @@ pub enum ReconcileError {
     /// `Layout::check_floor` rejects the layout `provision` was asked to record or the layout of an issued
     /// replacement receipt; or [`Layout::check_created`] rejects the layout of a replacement receipt to start, the
     /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
-    /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue, or the layout of the
-    /// volume record that step 2 or step 4 of [`Reconciler::create_replacement`] yields, whose volume the receipt
-    /// then records. The layout checks refuse the same layout again. [`Provider::admits`] answers by the provider's
-    /// present create spec, so after a configuration change its answer for a recorded volume can differ from the
-    /// zone loop's reading of the volume's listing row, in either direction.
+    /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue. The layout checks refuse
+    /// the same layout again.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),

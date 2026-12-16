@@ -2030,9 +2030,6 @@ fn twice_ticked(report: &super::Report) -> Option<Verdict> {
     Some(fail(TICKED_TWICE, at))
 }
 
-/// The zone of the reconciler whose store actor is `actor`, as the fleet starts the reconcilers of `shape`:
-/// `Shape::reconcilers` a zone, zone by zone from zone 1, under the actors that follow the members'. `None` for an
-/// actor of no reconciler of the shape.
 pub(crate) fn loop_zone(roster: &Roster, actor: u32) -> Option<u16> {
     roster.zone(actor)
 }
@@ -2629,9 +2626,9 @@ fn healed(log: &super::degraded::DegradedLog) -> bool {
     !(log.planes.is_empty() && log.windows.is_empty()) && planes && windows
 }
 
-/// Whether `tick` is a tick of a loop of `zone`: it names that zone under the actor of a reconciler `shape` runs
-/// in it ([`loop_zone`]). A tick that names the zone under a host's actor, under an actor past the shape's
-/// reconcilers or under another zone's reconciler is no tick of the zone's loops, whatever its plan holds.
+/// Whether `tick` is a tick of a loop of `zone`: it names that zone under the actor of a reconciler
+/// in it ([`loop_zone`]). A tick that names the zone under a host's actor
+/// or under another zone's reconciler is no tick of the zone's loops, whatever its plan holds.
 pub(crate) fn of_loop(roster: &Roster, tick: &super::degraded::Tick, zone: u16) -> bool {
     tick.zone == zone && loop_zone(roster, tick.actor) == Some(zone)
 }
