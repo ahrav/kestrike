@@ -704,14 +704,17 @@ fn seeing_configure(git: &Path) -> String {
 const SEEN: &str =
     "top.c: three\ndpdk/sub.c: two\nindex of .: as cloned\nindex of dpdk: as cloned\n";
 
-/// `install.sh build`, started by its relative path under a `CDPATH` that names a second checkout
-/// and that checkout's crate, applies the patches of the checkout it was started in. The host's
+/// `install.sh build`, started by its relative path under a `CDPATH` that names a second checkout,
+/// that checkout's crate and the directory a command stands in, applies the patches of the
+/// checkout it was started in. The host's
 /// `git apply` runs on a copy of [`apply_fixture`]'s tree: `0001-top.patch` and
 /// `0003 top again.patch` change a file the tree's repository tracks, the second only behind the
 /// first, and `0002-sub.patch` changes a file of the `dpdk` submodule. `configure` starts behind
 /// the three and finds both files changed and both indexes as cloned, and the build's record
 /// holds the `Patches` digest of those three files while the second checkout's record keeps its
-/// bytes. `git apply --index` at the tree's root refuses `0002-sub.patch`, so a build that
+/// bytes. Under `CDPATH=.` the script's `measure`, started the same way, prints the `Patches`
+/// line of those three files as its first line, so no `cd` of the script printed the directory
+/// it entered. `git apply --index` at the tree's root refuses `0002-sub.patch`, so a build that
 /// applies with `--index` fails here. With a fourth patch that does not apply, the build exits
 /// nonzero with Git's refusal, `configure` does not start, no entry stands at the prefix and the
 /// record keeps its bytes.
@@ -757,8 +760,30 @@ fn the_controlled_build_applies_the_patches_of_its_own_checkout_to_the_tree_s_fi
     written(&other_record, &head);
     let foreign = [("0001-top.patch", one_line_patch("top.c", "one", "other"))];
     patch_set(&other_crate, &foreign);
-    let cdpath = std::env::join_paths([other.clone(), other_crate.clone()])
+    // The entries name the second checkout and its crate, and the empty one the directory a
+    // command stands in.
+    let cdpath = std::env::join_paths([other.clone(), other_crate.clone(), PathBuf::new()])
         .unwrap_or_else(|error| panic!("{} cannot stand in CDPATH: {error}", other.display()));
+    let listing: String = applied
+        .iter()
+        .map(|(name, text)| format!("{}  patches/{name}\n", hexdigest(text.as_bytes())))
+        .collect();
+    let digest = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
+    // A `cd` that searched the entry `.` would enter the started checkout and print the
+    // directory: ahead of the first line `measure` prints, and into the bytes the `Patches`
+    // line digests.
+    let measured = lane.path("measured");
+    made(&measured);
+    let mut command = lane.command("bash");
+    command
+        .current_dir(lane.dir())
+        .arg(INSTALL)
+        .arg("measure")
+        .args([staged.join("lib"), staged.join("include"), measured])
+        .env("CDPATH", ".");
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.starts_with(&digest), "{}", step.stdout);
     let configure = lane.path("configure");
     written(&configure, seeing_configure(&git));
     // `clone` copies the fixture's tree and refreshes both indexes, so each index reads its
@@ -814,11 +839,6 @@ fn the_controlled_build_applies_the_patches_of_its_own_checkout_to_the_tree_s_fi
     let step = build();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert_eq!(read(&seen), SEEN, "{}", step.stderr);
-    let listing: String = applied
-        .iter()
-        .map(|(name, text)| format!("{}  patches/{name}\n", hexdigest(text.as_bytes())))
-        .collect();
-    let digest = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
     let recorded = read(&record);
     assert!(recorded.contains(&digest), "{recorded}");
     assert_eq!(
