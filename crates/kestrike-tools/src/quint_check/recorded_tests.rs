@@ -108,6 +108,116 @@ pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
     (found != id).then_some(found)
 }
 
+/// The frozen rows store a null `trace` for this many reach twins of the suffix family.
+pub(super) const SHORT_REACH_TWINS: usize = 21;
+
+fn exact_reach_twin(fields: &CaseFields) -> bool {
+    fields.family == "suffix"
+        && fields.name.ends_with("-reached")
+        && !fields.recipe.is_empty()
+        && fields.trace == Some(Integer::from(fields.recipe.len() + 1))
+}
+
+/// `departs` returns `true` for a suffix reach twin when the trace in `frozen` is null, the trace in
+/// `declared` equals the recipe's length plus one, and all other fields match. `departs` returns `false`
+/// when all fields match.
+///
+/// # Errors
+///
+/// `departs` names the case of every other pair.
+pub(super) fn departs(declared: &CaseFields, frozen: &CaseFields) -> Result<bool, String> {
+    if declared == frozen {
+        return Ok(false);
+    }
+    let untraced = CaseFields {
+        trace: None,
+        ..declared.clone()
+    };
+    if exact_reach_twin(declared) && untraced == *frozen {
+        return Ok(true);
+    }
+    Err(format!(
+        "{}: the declaration differs from its frozen row: {declared:?} and {frozen:?}",
+        declared.name
+    ))
+}
+
+/// For a listed suffix reach twin whose trace equals the recipe's length plus one, `untraced_text` returns
+/// the JSON text the frozen digest row covers, with the trace set to null.
+pub(super) fn untraced_text(listed: &Value) -> Option<String> {
+    let Value::Object(members) = listed else {
+        return None;
+    };
+    let mut declared = members.clone();
+    declared.remove("inputs");
+    declared.remove("module");
+    if declared.len() != 16 || !exact_reach_twin(&fields(&Value::Object(declared))) {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("trace", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
+#[test]
+fn a_departure_is_a_suffix_reach_twin_s_exact_trace_over_a_null_one_and_nothing_else() {
+    let mut twin = forms::declaration("suffix", "suffix-run-given-reached".into());
+    twin.recipe = vec!["seal".into(), "lose".into()];
+    twin.expected = super::Expected::Violation;
+    twin.invariant = Some("unreached".into());
+    let frozen = twin.clone();
+    twin.trace = Some(Integer::from(3u64));
+    assert_eq!(departs(&frozen, &frozen), Ok(false));
+    assert_eq!(departs(&twin, &twin), Ok(false));
+    assert_eq!(departs(&twin, &frozen), Ok(true));
+    let refused = |declared: &CaseFields, frozen: &CaseFields| {
+        let error = departs(declared, frozen).unwrap_err();
+        assert!(
+            error.starts_with(&format!("{}: the declaration differs", declared.name)),
+            "{error}"
+        );
+    };
+    refused(&frozen, &twin);
+    for change in [
+        |f: &mut CaseFields| f.trace = Some(Integer::from(2u64)),
+        |f: &mut CaseFields| f.trace = Some(Integer::from(4u64)),
+        |f: &mut CaseFields| f.family = "mint".into(),
+        |f: &mut CaseFields| f.name = "suffix-run-given".into(),
+        |f: &mut CaseFields| f.recipe.clear(),
+        |f: &mut CaseFields| f.extra = "  val other = true\n".into(),
+    ] {
+        let mut other = twin.clone();
+        change(&mut other);
+        refused(&other, &frozen);
+    }
+    let mut later = frozen.clone();
+    later.after = Some(Integer::from(1u64));
+    refused(&twin, &later);
+}
+
+#[test]
+fn the_untraced_text_of_a_listed_twin_holds_a_null_trace_and_every_other_member_in_place() {
+    let listed = |trace: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "suffix-run-given-reached", "command": "tlc", "settings": {{"BOUND": "2"}}, "invariant": "unreached", "temporal": null, "extra": "", "expected": "violation", "lasso": false, "family": "suffix", "recipe": ["seal", "lose"], "mutations": [], "step": null, "trace": {trace}, "depth": null, "after": null, "deadline": null, "inputs": {{}}, "module": null}}"#
+        ))
+        .unwrap()
+    };
+    assert_eq!(
+        untraced_text(&listed("3")),
+        Some(json::text(&listed("null")))
+    );
+    for other in ["null", "2", "4"] {
+        assert_eq!(untraced_text(&listed(other)), None, "{other}");
+    }
+    let Value::Object(mut mint) = listed("3") else {
+        panic!("a listed case is an object");
+    };
+    mint.insert("family", Value::String("mint".into()));
+    assert_eq!(untraced_text(&Value::Object(mint)), None);
+    assert_eq!(untraced_text(&Value::Null), None);
+}
+
 fn script_blobs_hold(document: &str, scripts: &[(&str, &[u8])]) -> Result<(), String> {
     script_ids_hold(
         document,

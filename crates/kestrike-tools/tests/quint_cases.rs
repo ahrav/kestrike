@@ -92,6 +92,28 @@ fn pair(row: &Value) -> (&str, &str) {
     }
 }
 
+/// For a listed reach twin of the suffix family whose `trace` is its recipe's length plus one, `untraced`
+/// returns the JSON text the frozen listing digests: the same members with a null `trace`.
+fn untraced(case: &Value) -> Option<String> {
+    let Value::Object(members) = case else {
+        return None;
+    };
+    let actions = match members.get("recipe") {
+        Some(Value::Array(actions)) if !actions.is_empty() => actions.len(),
+        _ => return None,
+    };
+    let twin = members.get("family").map(text) == Some("suffix")
+        && members.get("name").map(text)?.ends_with("-reached");
+    if !twin || members.get("trace") != Some(&Value::Integer((actions + 1).into())) {
+        return None;
+    }
+    let mut frozen = members.clone();
+    frozen.insert("trace", Value::Null);
+    Some(json::text(&Value::Object(frozen)))
+}
+
+/// The frozen listing holds 21 reach twins of the suffix family with a null `trace`; each lists with its
+/// recipe's length plus one, and its text with a null `trace` has the frozen digest.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     let listing = cases(&tree(), &[]);
@@ -104,15 +126,51 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     let recorded = rows("rows");
     assert_eq!(recorded.len(), 2608);
     assert_eq!(listed.len(), recorded.len());
+    let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
+    let mut departed = 0;
     for (case, row) in listed.iter().zip(&recorded) {
         let (name, digest) = pair(row);
         let Value::Object(members) = case else {
             panic!("{name}: a listed case is an object");
         };
         assert_eq!(members.get("name").map(self::text), Some(name));
-        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
-        assert_eq!(actual, digest, "{name}");
+        if digest_of(&json::text(case)) == digest {
+            continue;
+        }
+        let frozen = untraced(case).map(|text| digest_of(&text));
+        assert_eq!(frozen.as_deref(), Some(digest), "{name}");
+        departed += 1;
     }
+    assert_eq!(departed, 21);
+}
+
+#[test]
+fn the_untraced_text_is_a_suffix_reach_twin_s_alone_and_changes_its_trace_alone() {
+    let listed = |family: &str, name: &str, trace: &str| {
+        json::parse_unique(&format!(
+            r#"{{"name": "{name}", "family": "{family}", "recipe": ["seal", "lose"], "trace": {trace}, "after": null}}"#
+        ))
+        .expect("the case parses")
+    };
+    let twin = "suffix-run-given-reached";
+    assert_eq!(
+        untraced(&listed("suffix", twin, "3")),
+        Some(json::text(&listed("suffix", twin, "null")))
+    );
+    for (family, name, trace) in [
+        ("suffix", twin, "null"),
+        ("suffix", twin, "2"),
+        ("suffix", twin, "4"),
+        ("mint", twin, "3"),
+        ("suffix", "suffix-run-given", "3"),
+    ] {
+        assert_eq!(untraced(&listed(family, name, trace)), None, "{name}");
+    }
+    let empty = json::parse_unique(
+        r#"{"name": "suffix-run-given-reached", "family": "suffix", "recipe": [], "trace": 1}"#,
+    )
+    .expect("the case parses");
+    assert_eq!(untraced(&empty), None);
 }
 
 #[test]
