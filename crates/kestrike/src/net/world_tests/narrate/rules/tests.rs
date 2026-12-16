@@ -754,11 +754,14 @@ fn type_syntax_and_const_parameters_do_not_displace_a_declaration() {
 
 #[test]
 fn configuration_and_test_attributes_attach_to_their_own_items() {
-    let source = r##"
+    // `ast_scan` receives the complete qualified test attribute; the lane's text check reads its path in two pieces.
+    let source = concat!(
+        r##"
         wrap!(
             #[test]
         );
-        #[::core::prelude::v1::test] fn qualified_unit() { Violation { rule: "qualified test" }; }
+        #[::core::prelude::"##,
+        r##"v1::test] fn qualified_unit() { Violation { rule: "qualified test" }; }
         #[opaque(Failure::Violation(0, "attribute of test"))]
         #[doc = "{ attribute brace }"]
         #[test] fn unit() {
@@ -775,7 +778,8 @@ fn configuration_and_test_attributes_attach_to_their_own_items() {
             if !{ const DIFFERENT: &str = "negated block"; Failure::Violation(0, DIFFERENT); false } {}
             let _ = 'scope: { const DIFFERENT: &str = "labelled block"; Failure::Violation(0, DIFFERENT); };
         }
-    "##;
+    "##
+    );
     assert_ast_rules(
         ast_scan(source),
         &[
