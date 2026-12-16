@@ -2029,8 +2029,9 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     assert!(uncounted.contains("kept no counts"), "{uncounted}");
     assert!(cut(None, settled).contains("left no record"));
 
-    // A cycle that missed its event is no result, also where its last reuse ended at a hit with other bytes:
-    // the rules on the owner's record cut ahead of the rule on the reuse and of its exemption.
+    // A cycle that missed its event and whose last reuse ended at a hit with other bytes: `unreached` names the
+    // missed precondition, and `ruled` fails the cycle all the same, since a hit with other bytes stands ahead
+    // of every rule that names a cycle no result.
     let mut changed = reuse_record(2, &[]);
     (changed.acked, changed.other) = (Some(0), vec![9]);
     let unmet = [
@@ -2043,6 +2044,22 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
         assert!(
             why.as_deref().is_some_and(|why| why.contains("counts 0 ")),
             "a missed precondition and a hit with other bytes: {why:?}"
+        );
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let missed = std::collections::BTreeSet::new();
+        let read = (&ledger, (10, 3));
+        let (_, verdict) = ruled(
+            &interrupted,
+            Some(&changed),
+            read,
+            &missed,
+            (result, report),
+        );
+        assert_eq!(
+            verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone())),
+            Ok((json!(false), json!("check:1"))),
+            "a missed precondition and a hit with other bytes: the cycle fails"
         );
     }
 
@@ -2265,6 +2282,188 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
         (&json!(2), &json!(0)),
         "the report states the two counts of writes that the record names outstanding"
     );
+}
+
+/// What a cycle of the order's case reads beside its records: nothing that fails; a standing verdict that fails
+/// its rule on a hit's bytes; a standing verdict that fails another rule; an owed fill that missed.
+#[derive(Debug, Clone, Copy)]
+enum Read {
+    Clean,
+    Changed,
+    Covered,
+    Lost,
+}
+
+#[test]
+fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_failing_judgment_and_that_ahead_of_the_event_s_rules()
+ {
+    let empty = no_rows();
+    let lost = super::super::cell::ledger::Ledger {
+        lines: vec![super::super::cell::ledger::Line {
+            seq: 0,
+            op: Op::Fill,
+            key: 4,
+            version: 1,
+            session: SESSION,
+        }],
+        ..no_rows()
+    };
+    let none = std::collections::BTreeSet::new();
+    let owed = std::collections::BTreeSet::from([4]);
+    let passing = json!({"ok": true, "reason_code": "opened warm"});
+    let failing = |rule: &str| json!({"ok": false, "reason_code": rule});
+    // `extra` is added to the standing check's count of missed fills, so that it differs from the reads' count.
+    let judged = |cycle: &Interrupted, reused: Option<&Reused>, read: Read, extra: u64| {
+        let (ledger, missed, result, fills) = match read {
+            Read::Clean => (&empty, &none, passing.clone(), 0),
+            Read::Changed => (&empty, &none, failing("check:1"), 0),
+            Read::Covered => (&empty, &none, failing("check:2"), 0),
+            Read::Lost => (&lost, &owed, passing.clone(), 1),
+        };
+        let report = json!({"missed_fills": fills + extra, "result": result});
+        let standing = (result, report);
+        let (report, verdict) = ruled(cycle, reused, (ledger, (10, 3)), missed, standing);
+        assert_eq!(
+            report["no_result"].is_string(),
+            verdict.is_err(),
+            "{report}"
+        );
+        verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()))
+    };
+    let fails = |rule: &str| -> Result<(Value, Value), String> { Ok((json!(false), json!(rule))) };
+    let kept = counted_late(1, 1, false);
+    let whole = || Some(asked_record(Some(2), 1, Some(kept)));
+    let (settled, killed) = (Some((Form::Settled, 2)), Some((Form::Killed, 2)));
+    let refilled = reuse_record(3, &[]);
+    let mut changed = reuse_record(2, &[]);
+    (changed.acked, changed.other) = (Some(0), vec![9]);
+
+    // The rules on the owner's record: no record, no settle that stated the form, a record of another ask, a
+    // record with no counts, and two counts of missed fills that differ. Each cuts ahead of a judgment that
+    // reads the record, and behind a hit with other bytes, which the reuse record or the standing verdict names.
+    let uncounted = Some(asked_record(Some(2), 1, None));
+    let unrecorded = [
+        (interrupted(None, settled), 0, "left no record"),
+        (
+            interrupted(whole(), None),
+            0,
+            "no settle stated the cycle's form",
+        ),
+        (
+            interrupted(whole(), Some((Form::Settled, 3))),
+            0,
+            "answers ask Some(2)",
+        ),
+        (interrupted(uncounted, settled), 0, "kept no counts"),
+        (
+            interrupted(whole(), settled),
+            1,
+            "missed fills and its reads show",
+        ),
+    ];
+    for (cycle, extra, why) in &unrecorded {
+        for read in [Read::Clean, Read::Covered, Read::Lost] {
+            let cut = judged(cycle, Some(&refilled), read, *extra);
+            assert!(
+                cut.as_ref().is_err_and(|cut| cut.contains(why)),
+                "{why}: the record's rule cuts, also ahead of a judgment that fails ({read:?}): {cut:?}"
+            );
+        }
+        assert_eq!(
+            judged(cycle, Some(&refilled), Read::Changed, *extra),
+            fails("check:1"),
+            "{why}: a hit with other bytes that the check read fails the cycle"
+        );
+        assert_eq!(
+            judged(cycle, Some(&changed), Read::Clean, *extra),
+            fails("check:1"),
+            "{why}: a hit with other bytes that the reuse named fails the cycle"
+        );
+    }
+
+    // The rules of the event: the precondition of each form, no reuse behind the last start, a reuse behind a
+    // start that was not armed with late, and a last reuse with no refill acknowledged. Each names the cycle
+    // no result where nothing fails, and yields to each failing judgment behind a record that stands.
+    let idle = Some(asked_record(Some(2), 1, Some(counted_late(0, 0, false))));
+    let unheld = Some(asked_record(Some(2), 0, Some(kept)));
+    let mut unarmed = reuse_record(3, &[]);
+    unarmed.acked = None;
+    let unacked = reuse_record(3, &[4, 5, 6]);
+    let unmet = [
+        (
+            interrupted(idle, settled),
+            Some(&refilled),
+            "counts 0 late writes and reads",
+        ),
+        (
+            interrupted(unheld, killed),
+            Some(&refilled),
+            "counts 0 payload writes",
+        ),
+        (interrupted(whole(), settled), None, "no reuse ran"),
+        (
+            interrupted(whole(), settled),
+            Some(&unarmed),
+            "not armed with late",
+        ),
+        (
+            interrupted(whole(), killed),
+            Some(&unacked),
+            "no refill acknowledged",
+        ),
+    ];
+    for (cycle, reused, why) in &unmet {
+        let cut = judged(cycle, *reused, Read::Clean, 0);
+        assert!(
+            cut.as_ref().is_err_and(|cut| cut.contains(why)),
+            "{why}: the event's rule names the cycle no result where nothing fails: {cut:?}"
+        );
+        assert_eq!(
+            judged(cycle, *reused, Read::Lost, 0),
+            fails("check:missed-fill"),
+            "{why}: an owed fill that missed fails the cycle"
+        );
+        assert_eq!(
+            judged(cycle, *reused, Read::Covered, 0),
+            fails("check:2"),
+            "{why}: a standing verdict that fails is printed as it reads"
+        );
+        assert_eq!(
+            judged(cycle, *reused, Read::Changed, 0),
+            fails("check:1"),
+            "{why}: a hit with other bytes fails the cycle"
+        );
+    }
+    assert_eq!(
+        judged(
+            &interrupted(whole(), settled),
+            Some(&refilled),
+            Read::Clean,
+            0
+        ),
+        Ok((json!(true), json!("opened warm"))),
+        "a cycle that no rule names passes as the standing verdict reads"
+    );
+
+    // The order is the late completion's. Behind a held instant the rules of the outstanding-writes exercise
+    // stand as they did: a start whose owner left no record is no result, also where its reuse named a hit
+    // with other bytes and where the standing check read one.
+    let armed = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "instant": "payload-write-outstanding", "rounds": null, "pace_ms": null,
+    });
+    let held = Interrupted {
+        armed: Some(serde_json::from_value(armed).unwrap()),
+        ..interrupted(None, None)
+    };
+    for (reused, read) in [(&changed, Read::Clean), (&refilled, Read::Changed)] {
+        let cut = judged(&held, Some(reused), read, 0);
+        let why = "was armed with payload-write-outstanding and its owner left no record";
+        assert!(
+            cut.as_ref().is_err_and(|cut| cut.contains(why)),
+            "a cycle behind a held instant that missed it is no result ahead of every judgment: {cut:?}"
+        );
+    }
 }
 
 #[test]
@@ -2567,16 +2766,36 @@ fn waited(command: impl FnOnce(&mut Waiting<'_>, &mut Vec<u8>) -> i32) -> (i32, 
     (exit, String::from_utf8(out).unwrap())
 }
 
+/// A connection that answers every read as a miss, as an owner whose recovery lost every fill.
+struct Missing<C>(C);
+
+impl<C: Call> Call for Missing<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.0.call(request)?;
+        if request.op == Op::Get {
+            reply.replied = Replied::Miss;
+        }
+        Ok(reply)
+    }
+}
+
 /// `check` through a connection that answers the read of `miss` as a miss and hands back other bytes in each
 /// hit of `other`.
 fn check_changed(exercise: &Exercise, (miss, other): (Option<u64>, Option<u64>)) -> (i32, Value) {
+    check_through(exercise, |exercise, acts, opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(super::crash_tests::Changing { call, miss, other })
+    })
+}
+
+/// `check` through the connection `connect` makes.
+fn check_through<C: Call>(
+    exercise: &Exercise,
+    connect: impl FnOnce(&Exercise, &Acts, &Opening) -> Result<C, String>,
+) -> (i32, Value) {
     let seen = Seen {
         boot: None,
         host_time: false,
-    };
-    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-        let call = commands::remote(exercise, acts, opening)?;
-        Ok(super::crash_tests::Changing { call, miss, other })
     };
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
@@ -2663,15 +2882,18 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             let quiet = waited(|waiting, out| quieting(base, waiting, out));
             let checked = check(exercise);
             let changed = check_changed(exercise, (None, Some(key)));
-            // The same cycle with the record of its last reuse restated: no refill acknowledged and an owed
-            // fill that misses; then no refill acknowledged, then none and a hit with other bytes, then one
-            // refill.
+            // The same cycle with another last round. First a round through a connection that answers every
+            // read as a miss, and its check through the same: no refill acknowledged and every owed fill
+            // missed. Then the first round's record restated: no refill acknowledged, then none and a hit
+            // with other bytes, then one refill.
             let round: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let name = record_name("reuse", 2);
-            let mut unfilled = round.clone();
-            unfilled.acked = Some(0);
-            state::publish(dir, &name, line(&unfilled).as_bytes()).unwrap();
-            let lost = check_changed(exercise, (Some(key), None));
+            let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                commands::remote(exercise, acts, opening).map(Missing)
+            };
+            let unread = reusing(exercise, missing, &mut clock_us);
+            let none: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+            let lost = (unread, none, check_through(exercise, missing));
             let states = [(Some(0), vec![]), (Some(0), vec![key]), (Some(1), vec![])];
             let restated = states.map(|(acked, other)| {
                 let mut restated = round.clone();
@@ -2682,10 +2904,16 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             (reused, quiet, checked, changed, round, (lost, restated))
         });
     let [unfilled, other, one] = restated;
+    let (unread, none, lost) = lost;
+    assert_eq!(
+        (unread, none.exact, none.acked, none.missed.len() as u64),
+        (0, 0, Some(0), refilled(acts)),
+        "a round whose every read misses refills nothing: {none:?}"
+    );
     assert_eq!(
         (lost.0, lost.1["ok"].as_bool(), &lost.1["reason_code"]),
         (0, Some(false), &json!("check:missed-fill")),
-        "no refill acknowledged and an owed fill that misses: the cycle is judged and fails"
+        "no refill acknowledged and every owed fill missed: the cycle is judged and fails"
     );
     assert_eq!(
         (second.open, &second.stopped),

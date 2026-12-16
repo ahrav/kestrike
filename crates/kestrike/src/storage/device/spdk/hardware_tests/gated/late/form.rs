@@ -1,7 +1,8 @@
-//! The form of one cycle of the exercise, the record that states it, and the rules that name a cycle of either
-//! form no result by its owner's record. The rule on the cycle's last `reuse` stands in `crash.rs` beside the
-//! reuse record it reads, so [`unreached`] returning `None` is no whole verdict: `crash::ruled` asks that rule
-//! behind it, where no judgment of the cycle fails.
+//! The form of one cycle of the exercise, the record that states it, and the rules that read a cycle of either
+//! form by its owner's record: [`unstated`] names a record that carries no judgment, and [`unreached`] a cycle
+//! that did not reach its event. `crash::ruled` places both in the order of its rules, with the rule on the
+//! cycle's last `reuse`, which stands in `crash.rs` beside the reuse record it reads. So [`unreached`]
+//! returning `None` is no whole verdict.
 //!
 //! Invariants:
 //!
@@ -79,15 +80,10 @@ impl Settled {
     }
 }
 
-/// `unreached` names why a cycle behind start `start`, which was armed with `late`, is no result, where it is
-/// none. No `settle` stated the cycle's form, or `record` is another than the one that `settle` took, or the
-/// owner kept no counts. In the form `settled`, the record counts 0 late writes and reads together, or it shows
-/// the serving window closed since the start. In the form `killed`, the record counts 0 payload writes and 0
-/// metadata commands outstanding, whatever it counts of the command table's commands: a read or a reservation
-/// command held at the kill changes nothing a recovery reads. The counts of the form `killed` are those of the
-/// record at the settle's ask, ahead of the kill; the window reads closed where it closed at any turn since the
-/// start, since `check` reads no delay record.
-pub(crate) fn unreached(start: u64, record: &Record, settled: Option<&Settled>) -> Option<String> {
+/// `unstated` names why the owner's record of start `start`, which was armed with `late`, carries no judgment
+/// of the cycle, where it carries none: no `settle` stated the cycle's form, `record` is another than the one
+/// that `settle` took, or the owner kept no counts.
+pub(crate) fn unstated(start: u64, record: &Record, settled: Option<&Settled>) -> Option<String> {
     let Some(settled) = settled else {
         return Some(format!(
             "start {start} was armed with late and no settle stated the cycle's form"
@@ -99,9 +95,22 @@ pub(crate) fn unreached(start: u64, record: &Record, settled: Option<&Settled>) 
             record.ask, settled.ask
         ));
     }
-    let Some(late) = &record.late else {
-        return Some(format!("the owner of start {start} kept no counts"));
-    };
+    (record.late.is_none()).then(|| format!("the owner of start {start} kept no counts"))
+}
+
+/// `unreached` names why a cycle behind start `start`, which was armed with `late`, is no result, where it is
+/// none: [`unstated`]'s reason, and behind it the form's precondition. In the form `settled`, the record counts
+/// 0 late writes and reads together, or it shows
+/// the serving window closed since the start. In the form `killed`, the record counts 0 payload writes and 0
+/// metadata commands outstanding, whatever it counts of the command table's commands: a read or a reservation
+/// command held at the kill changes nothing a recovery reads. The counts of the form `killed` are those of the
+/// record at the settle's ask, ahead of the kill; the window reads closed where it closed at any turn since the
+/// start, since `check` reads no delay record.
+pub(crate) fn unreached(start: u64, record: &Record, settled: Option<&Settled>) -> Option<String> {
+    if let Some(why) = unstated(start, record, settled) {
+        return Some(why);
+    }
+    let (settled, late) = (settled?, record.late.as_ref()?);
     let held = &record.outstanding;
     match settled.settle {
         Form::Settled if (late.writes, late.reads) == (0, 0) => Some(format!(

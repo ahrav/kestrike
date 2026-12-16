@@ -5,8 +5,9 @@
 //! - [`rig`] holds the rig that starts the driver with that I/O timeout, and the adapter that hands the cache a
 //!   counting driver.
 //! - [`delay`] reads the cell's record of its delay on the volume.
-//! - [`form`] holds the form of a cycle, the record that states it and the rules that name a cycle no result by
-//!   its owner's record; the rule on the cycle's last `reuse` stands in `crash.rs` beside the reuse record.
+//! - [`form`] holds the form of a cycle, the record that states it and the rules that read a cycle by its
+//!   owner's record; the rule on the cycle's last `reuse` stands in `crash.rs` beside the reuse record, and
+//!   `crash::ruled` holds the order of them all.
 //! - [`waits`] holds the two commands that wait on the delay, which the two cases below run on a cell.
 
 mod count;
@@ -19,7 +20,7 @@ pub(crate) use count::{
     CEILING_US, Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, timeout,
 };
 pub(crate) use delay::{Delayed, instant_us};
-pub(crate) use form::{Form, Settled, unreached};
+pub(crate) use form::{Form, Settled, unreached, unstated};
 pub(crate) use rig::{Kept, Rig, boot_micros, kept};
 pub(crate) use waits::{SETTLE_RESERVE, Waiting, quieting, settling, wall_us};
 
