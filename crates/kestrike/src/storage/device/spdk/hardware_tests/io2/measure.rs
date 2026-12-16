@@ -10,9 +10,10 @@ use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
 use super::super::cell::inputs::{Inputs, USAGE, Workload};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps, Tenures,
-    Untenured, admit, approved, bind, checked, clock_us, concluded, device, finished_held,
-    generator, guarded, handed_back, handed_serial, held_to, inside, load_of, mark_written, parted,
-    queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged, timely,
+    Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
+    finished_held, generator, guarded, handed_back, handed_serial, held_to, inside, load_of,
+    mark_written, parted, queued, regular, release, retired, runnable, sealing_inputs, settled,
+    shed, staged, timely,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{Ran, gated};
@@ -337,25 +338,48 @@ pub(crate) fn class_admitted(class: &str) -> Result<(), String> {
     }
 }
 
+/// The six input paths of a run with their variables' names. The targets path is `targets`, the one its variable gives, since the checked inputs name the sealed copy in its place.
+fn given<'i>(
+    targets: Option<&'i PathBuf>,
+    inputs: &'i Inputs,
+) -> [(&'static str, Option<&'i PathBuf>); 6] {
+    [
+        ("KESTRIKE_CELL_WC_MANIFEST", Some(&inputs.wc_manifest)),
+        ("KESTRIKE_CELL_WORKLOAD", Some(&inputs.workload)),
+        ("KESTRIKE_CELL_TOOLS", Some(&inputs.tools)),
+        ("KESTRIKE_CELL_TOP", Some(&inputs.top)),
+        ("KESTRIKE_CELL_TARGETS", targets),
+        ("KESTRIKE_CELL_SHAPE", inputs.shape.as_ref()),
+    ]
+}
+
 /// The variable of the first input path that [`reserved`] holds of the run's state directory. The targets path is read from `var`, since the checked inputs name the sealed copy in its place.
 pub(super) fn reserved_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
 ) -> Option<&'static str> {
     let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
-    let given = [
-        ("KESTRIKE_CELL_WC_MANIFEST", Some(&inputs.wc_manifest)),
-        ("KESTRIKE_CELL_WORKLOAD", Some(&inputs.workload)),
-        ("KESTRIKE_CELL_TOOLS", Some(&inputs.tools)),
-        ("KESTRIKE_CELL_TOP", Some(&inputs.top)),
-        ("KESTRIKE_CELL_TARGETS", targets.as_ref()),
-        ("KESTRIKE_CELL_SHAPE", inputs.shape.as_ref()),
-    ];
     let held = |(name, path): &(&'static str, Option<&PathBuf>)| {
         path.is_some_and(|path| reserved(&inputs.state, path))
             .then_some(*name)
     };
-    given.iter().find_map(held)
+    given(targets.as_ref(), inputs).iter().find_map(held)
+}
+
+/// The variable of the first input path that the cell's own check of an input holds of the run's state directory, as a name the cell's run writes there, or that this check cannot read: a lookup that fails holds its input as taken. The cell's check compares paths, so `inputs.state` is resolved first to the name its directory stands under now: given through the owner lock's descriptor, it is the directory the lock holds, whatever the state path leads to, and a state that cannot be resolved is refused by the state's own variable. The cell makes this check ahead of the admission, of the state path as it leads then; a run makes it again of the admitted directory ahead of the retirement of an earlier run's files, so that no input at one of those names in the admitted directory is retired as an earlier run's output. The targets path is read from `var`, as [`reserved_input`] reads it.
+pub(super) fn colliding_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+) -> Option<&'static str> {
+    let Ok(state) = std::fs::canonicalize(&inputs.state) else {
+        return Some("KESTRIKE_CELL_STATE");
+    };
+    let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
+    let taken = |(name, path): &(&'static str, Option<&PathBuf>)| {
+        path.is_some_and(|path| collides(&state, path).unwrap_or(true))
+            .then_some(*name)
+    };
+    given(targets.as_ref(), inputs).iter().find_map(taken)
 }
 
 /// The device and inode numbers of the directory `lock` holds, read through the lock's own descriptor.
@@ -785,7 +809,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         state: binding::held_state(&lock).join("."),
         ..inputs.clone()
     };
-    if let Some(name) = reserved_input(var, &held_inputs) {
+    let held_name =
+        reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));
+    if let Some(name) = held_name {
         return usage(name);
     }
     let inputs = Inputs {

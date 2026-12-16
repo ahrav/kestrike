@@ -20,9 +20,9 @@ use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, Judging, Metered,
-    TARGETS_BYTES, class_admitted, gate, identity, published_as, published_capture, relayed,
-    reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture,
-    stale, standing_of, stepped, targets_read,
+    TARGETS_BYTES, class_admitted, colliding_input, gate, identity, published_as,
+    published_capture, relayed, reread, resealed, reserved, reserved_input, retired_earlier,
+    saturated, sealed, shed_capture, stale, standing_of, stepped, targets_read,
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted};
@@ -760,6 +760,63 @@ fn each_input_variable_at_the_capture_samples_name_is_refused_by_its_name() {
     given.state = super::super::cell::binding::held_state(&lock).join(".");
     let held = reserved_input(&unset, &given);
     assert_eq!(held, Some("KESTRIKE_CELL_WORKLOAD"), "the held directory");
+}
+
+/// A run holds its inputs against the admitted directory by the cell's own check of the names its run writes there, through the owner lock's descriptor. An input at the cell's samples name in the directory the lock holds is refused by its variable's name, where the state is given by the lock's descriptor and the input by the directory's name; the targets path is the variable's and not the sealed copy's; and inputs at other names of that directory are free. With the locked directory parked under another name and another directory at its own, an input at the samples name of the parked directory is refused and one at that name of the other directory is free.
+#[test]
+fn an_input_at_a_name_the_cell_s_run_writes_in_the_held_directory_is_refused() {
+    use super::super::cell::record::SAMPLES;
+    let state = Dir::new();
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let held = super::super::cell::binding::held_state(&lock).join(".");
+    let free = Inputs {
+        state: held,
+        ..inputs(state.path(), true)
+    };
+    assert_eq!(colliding_input(&unset, &free), None);
+    let at = state.path().join(SAMPLES);
+    let given = Inputs {
+        workload: at.clone(),
+        ..free.clone()
+    };
+    assert_eq!(
+        colliding_input(&unset, &given),
+        Some("KESTRIKE_CELL_WORKLOAD")
+    );
+    let targets =
+        |name: &str| (name == "KESTRIKE_CELL_TARGETS").then(|| at.clone().into_os_string());
+    assert_eq!(
+        colliding_input(&targets, &free),
+        Some("KESTRIKE_CELL_TARGETS")
+    );
+    let sealed = Inputs {
+        targets: Some(at.clone()),
+        ..free.clone()
+    };
+    assert_eq!(
+        colliding_input(&unset, &sealed),
+        None,
+        "the targets path is the variable's"
+    );
+
+    let (other, park) = (Dir::new(), Dir::new());
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), other.path(), &moved);
+    pair.swap();
+    let parked = Inputs {
+        workload: moved.join(SAMPLES),
+        ..free.clone()
+    };
+    assert_eq!(
+        colliding_input(&unset, &parked),
+        Some("KESTRIKE_CELL_WORKLOAD"),
+        "the directory the lock holds, under another name"
+    );
+    assert_eq!(
+        colliding_input(&unset, &given),
+        None,
+        "another directory at the state's name"
+    );
 }
 
 /// An admitted run removes the capture samples an earlier run left, and leaves an entry at the name that is no regular file where it stands, refusing the run by the name.
