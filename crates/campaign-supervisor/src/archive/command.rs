@@ -45,6 +45,6 @@ impl Context {
         stderr: run::Stderr,
         deadline: Option<Duration>,
     ) -> Result<run::Ran, run::Failure> {
-        run::execute(command, stderr, deadline, Some(self))
+        run::execute(command.into(), stderr, deadline, Some(self))
     }
 }
