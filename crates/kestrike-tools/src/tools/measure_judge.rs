@@ -284,12 +284,14 @@ used again. The operator verifies that DEVICE is disposable and that
 nothing else uses it until fio exits, keeps DEVICE, and --device with it, naming that device from
 fio-run's first read of its identity to the second, and keeps every directory that the resolution
 of --device, --fio, --job, --output and --receipt passes through, a directory reached through a
-symbolic link included, writable by no account other than the operator's and root's during the
+symbolic link included, and the file that --fio resolves to, writable by no account other than
+the operator's and root's during the
 run: fio-run opens --device and starts --fio by name, fio opens DEVICE, --job and --output by name,
 and fio-run makes --job, --output and the .part name, checks those names and --receipt, links the
 .part name to --receipt, removes the .part name and --receipt and syncs the directories of --output
 and --receipt by name, so another account that can rename or replace a directory on those paths
-can make one of those steps act on another file of the same name. A process running as the operator can write,
+can make one of those steps act on another file of the same name, and one that can write the file
+that --fio resolves to decides which program fio-run starts. A process running as the operator can write,
 replace or remove the job file, the output, the .part name and the receipt at any time, and
 neither their mode nor a comparison of fio-run stops it: until fio-run exits, the operator's other
 processes leave these files, their contents and their names alone. The receipt is one JSON
