@@ -6,12 +6,16 @@
 //! a FIFO, a socket, a device or a directory reads as [`Entry::Irregular`] before any open. It
 //! opens a regular file with `O_NOFOLLOW` and `O_NONBLOCK`, which refuse a link and return from a
 //! FIFO that took the name between the status and the open.
+//!
+//! The reader takes a file's length from the opened descriptor and refuses a read whose count of
+//! bytes differs from that length. The length check accepts same-length rewrites even with a
+//! single writer of the directory.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -66,16 +70,11 @@ impl Evidence {
     /// `entry` returns the tool failure `<name> is a symbolic link in the evidence directory` for a
     /// link at the name, `<name> is larger than <READ_BOUND> bytes` for a file above the bound,
     /// `<name> names no entry of the evidence directory` for a name that is empty, `.`, `..` or
-    /// holds a `/`, and [`Error::Os`] for another failed open or read. After an error, the next call
-    /// for `name` repeats validation and retries `read_entry` if `name` passes.
+    /// holds a `/`, and [`Error::Os`] for another failed open or read and for a failed close. After
+    /// an error, the next call for `name` repeats validation and retries `read_entry` if `name`
+    /// passes.
     pub fn entry(&self, name: &OsStr) -> Result<Rc<Entry>, Error> {
-        let bytes = name.as_bytes();
-        if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
-            return Err(tool_failure(format!(
-                "{} names no entry of the evidence directory",
-                Text::from_os(name)
-            )));
-        }
+        plain(name)?;
         if let Some(entry) = self.read.borrow().get(name) {
             return Ok(Rc::clone(entry));
         }
@@ -180,6 +179,45 @@ fn gone(error: &io::Error) -> bool {
 }
 
 fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
+    Ok(match read_file(directory, name, READ_BOUND)? {
+        Found::Absent => Entry::Absent,
+        Found::Irregular => Entry::Irregular,
+        Found::Bytes(bytes) => {
+            let sha256 = hexdigest(&bytes);
+            Entry::File { bytes, sha256 }
+        }
+    })
+}
+
+#[derive(Debug)]
+pub(super) enum Found {
+    Absent,
+    Irregular,
+    Bytes(Vec<u8>),
+}
+
+pub(super) fn read_file(directory: &Path, name: &OsStr, bound: u64) -> Result<Found, Error> {
+    read_file_closed(directory, name, bound, crate::fixtures::close)
+}
+
+fn plain(name: &OsStr) -> Result<(), Error> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+        return Err(tool_failure(format!(
+            "{} names no entry of the evidence directory",
+            Text::from_os(name)
+        )));
+    }
+    Ok(())
+}
+
+fn read_file_closed(
+    directory: &Path,
+    name: &OsStr,
+    bound: u64,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Found, Error> {
+    plain(name)?;
     let shown = Text::from_os(name);
     let link = || {
         tool_failure(format!(
@@ -189,9 +227,9 @@ fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
     let path = directory.join(name);
     match fs::symlink_metadata(&path) {
         Ok(found) if found.file_type().is_symlink() => return Err(link()),
-        Ok(found) if !found.is_file() => return Ok(Entry::Irregular),
+        Ok(found) if !found.is_file() => return Ok(Found::Irregular),
         Ok(_) => {}
-        Err(error) if gone(&error) => return Ok(Entry::Absent),
+        Err(error) if gone(&error) => return Ok(Found::Absent),
         Err(error) => return Err(Error::Os(error)),
     }
     let opened = OpenOptions::new()
@@ -201,26 +239,108 @@ fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
     let file = match opened {
         Ok(file) => file,
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(link()),
-        Err(error) if gone(&error) => return Ok(Entry::Absent),
+        Err(error) if gone(&error) => return Ok(Found::Absent),
         Err(error) => return Err(Error::Os(error)),
     };
-    let metadata = file.metadata().map_err(Error::Os)?;
-    if !metadata.is_file() {
-        return Ok(Entry::Irregular);
+    read_opened(file, &shown, bound, close)
+}
+
+fn read_opened(
+    file: File,
+    shown: &Text,
+    bound: u64,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Found, Error> {
+    let read = file.metadata().and_then(|status| {
+        if status.is_file() {
+            read_within(&file, status.len(), bound)
+        } else {
+            Ok(Ended::Irregular)
+        }
+    });
+    let closed = close(file);
+    match read.map_err(Error::Os)? {
+        Ended::Whole(bytes) => {
+            closed.map_err(Error::Os)?;
+            Ok(Found::Bytes(bytes))
+        }
+        Ended::Irregular => Ok(Found::Irregular),
+        Ended::Larger => Err(tool_failure(format!(
+            "{shown} is larger than {bound} bytes"
+        ))),
+        Ended::Changed => Err(tool_failure(format!("{shown} changed while it was read"))),
     }
-    let too_large = || tool_failure(format!("{shown} is larger than {READ_BOUND} bytes"));
-    if metadata.len() > READ_BOUND {
-        return Err(too_large());
+}
+
+enum Ended {
+    Whole(Vec<u8>),
+    Irregular,
+    Larger,
+    Changed,
+}
+
+/// `read_within` requests one extra byte to detect content beyond the reported `length`.
+fn read_within(reader: impl Read, length: u64, bound: u64) -> io::Result<Ended> {
+    if length > bound {
+        return Ok(Ended::Larger);
     }
+    let room = usize::try_from(length)
+        .ok()
+        .and_then(|length| length.checked_add(1))
+        .ok_or(io::ErrorKind::OutOfMemory)?;
+    let bytes = filled(reader, room)?;
+    Ok(if bytes.len() as u64 == length {
+        Ended::Whole(bytes)
+    } else {
+        Ended::Changed
+    })
+}
+
+const INTERRUPTIONS: u32 = 32;
+
+/// `Patient` ends its stream at the last of `INTERRUPTIONS` interrupted reads in a row and keeps
+/// that error in `spent`, so `read_to_end` returns and `filled` reports the error.
+struct Patient<R> {
+    inner: R,
+    interrupted: u32,
+    spent: Option<io::Error>,
+}
+
+impl<R: Read> Read for Patient<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.inner.read(buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    self.interrupted = self.interrupted.saturating_add(1);
+                    if self.interrupted >= INTERRUPTIONS {
+                        self.spent = Some(error);
+                        return Ok(0);
+                    }
+                }
+                read => {
+                    self.interrupted = 0;
+                    return read;
+                }
+            }
+        }
+    }
+}
+
+fn filled(reader: impl Read, room: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(READ_BOUND + 1)
-        .read_to_end(&mut bytes)
-        .map_err(Error::Os)?;
-    if bytes.len() as u64 > READ_BOUND {
-        return Err(too_large());
+    bytes
+        .try_reserve_exact(room)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    let mut patient = Patient {
+        inner: reader,
+        interrupted: 0,
+        spent: None,
+    };
+    patient.by_ref().take(room as u64).read_to_end(&mut bytes)?;
+    match patient.spent {
+        Some(error) => Err(error),
+        None => Ok(bytes),
     }
-    let sha256 = hexdigest(&bytes);
-    Ok(Entry::File { bytes, sha256 })
 }
 
 #[cfg(test)]
