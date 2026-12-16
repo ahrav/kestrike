@@ -4,9 +4,14 @@
 //!
 //! `judge_quint_replay_recorded.json` holds one row for each recorded start: the word, its arguments
 //! and environment, the files of a fresh directory, the exit status, both streams and every file the
-//! start made or changed. Each replay case makes the row's directory, runs `judge-quint` through
-//! Cargo's `kestrike-tools` binary and compares the exit status, streams and file changes with the
-//! recording. The replay expands fixture tokens before launch and normalizes the captured output.
+//! start made or changed. Each replay case recreates the row's directory, launches this executable
+//! to run `judge-quint` ([`judge_command`]), and compares the exit status, streams and file changes
+//! with the recording. The replay expands fixture tokens before launch and normalizes the captured
+//! output.
+//!
+//! Each start runs under the declaration its recording read, laid in a scratch directory
+//! ([`Laid`]): the roster of the names that [`REGISTRY`] held at [`COMMIT`], and the registry of
+//! the blob [`REGISTRY_BLOB`], whose SHA-256 the document's head records.
 //!
 //! [`document`] refuses a document recorded from another commit or blob and a row without one of
 //! its outputs. [`replayed`] refuses rows whose per-word counts or ordered `<word> <name>` digest
@@ -14,8 +19,9 @@
 //! prints a message and skips a `properties` row when the checkout's model digest differs from the
 //! recorded digest.
 //!
-//! Every other row is compared strictly, so a change that moves the registry's cases removes the
-//! rows that rest on them in the same change and names them with the reason.
+//! The replay strictly compares all remaining rows. Adding a runner case preserves those
+//! comparisons. Removing a recorded runner case causes every row that reaches the declaration check
+//! to fail. [`RETIRED`] lists the rows that depend on each removed case.
 //!
 //! Stream and changed-file comparisons use normalized text decoded as UTF-8 with replacement.
 //! For inline records, [`incidental`] also normalizes usage blocks, program prefixes and OS-error
@@ -31,6 +37,7 @@
 //! intentionally changes its expected result, and document why.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
@@ -42,7 +49,9 @@ use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
+use kestrike_tools::judge_quint::{
+    Declared, model_digests, model_files, roster, run_declared, with_judge,
+};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::temp_dir::make_temp_dir;
 
@@ -109,6 +118,13 @@ const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
+
+/// `REGISTRY_BLOB` identifies the Git blob for [`REGISTRY`].
+const REGISTRY_BLOB: &str = "ba357cd2905c02b64a19e141ae2648803a669b4d";
+
+const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
+
+const PANICKED: i32 = 101;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -456,6 +472,83 @@ fn checkout_digest(path: &str) -> String {
     digest
 }
 
+/// [`Declaration`] pairs the contents of [`REGISTRY_BLOB`] and their SHA-256 digest with the
+/// `tests` names of [`REGISTRY`] at [`COMMIT`], which form the roster.
+struct Declaration {
+    registry: String,
+    digest: String,
+    names: Vec<String>,
+}
+
+fn declaration() -> &'static Declaration {
+    static DECLARATION: OnceLock<Declaration> = OnceLock::new();
+    DECLARATION.get_or_init(|| {
+        let registry = git(&["cat-file", "blob", REGISTRY_BLOB]);
+        let at = git(&["show", &format!("{COMMIT}:{REGISTRY}")]);
+        let of = "the registry at the recording's commit";
+        let names = json::parse_unique(&at)
+            .map_err(|error| format!("{of} is no JSON: {error:?}"))
+            .and_then(|parsed| texts_of(member(object_of(&parsed, of)?, "tests", of)?, of))
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        Declaration {
+            digest: hexdigest(registry.as_bytes()),
+            registry,
+            names,
+        }
+    })
+}
+
+/// When `path == REGISTRY`, `judged_digest` returns the SHA-256 digest of the contents of
+/// [`REGISTRY_BLOB`].
+fn judged_digest(path: &str) -> String {
+    if path == REGISTRY {
+        declaration().digest.clone()
+    } else {
+        checkout_digest(path)
+    }
+}
+
+/// `held_registry` refuses a `registry` whose SHA-256 differs from `recorded`, naming both
+/// digests.
+fn held_registry(registry: &str, recorded: &str) -> Result<(), String> {
+    let found = hexdigest(registry.as_bytes());
+    if found == recorded {
+        Ok(())
+    } else {
+        Err(format!(
+            "the registry of the blob {REGISTRY_BLOB} digests to {found}, and the document's rows \
+             rest on the registry of SHA-256 {recorded}"
+        ))
+    }
+}
+
+struct Laid(Scratch);
+
+impl Laid {
+    fn new(registry: &str, names: &[String]) -> Self {
+        let root = scratch_root()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        let made = Self(Scratch(
+            make_temp_dir("judge-quint-replay-declared-", &root).expect("the directory is made"),
+        ));
+        let mut directory = made.path().to_owned();
+        for part in ["verification", "quint"] {
+            directory.push(part);
+            make(&directory);
+        }
+        put(&made.path().join(REGISTRY), registry);
+        let mut lines = names.join("\n");
+        lines.push('\n');
+        put(&made.path().join("roster"), &lines);
+        made
+    }
+
+    fn path(&self) -> &Path {
+        &self.0.0
+    }
+}
+
 /// The `models` member an identity record of the checkout holds, as JSON text: the digests of
 /// the tool's listing and then the digest of the judge's sources.
 fn models() -> &'static str {
@@ -489,13 +582,98 @@ fn tool_command(tool: &str, directory: Option<&Path>) -> Command {
     command
 }
 
+fn judge_command(
+    directory: Option<&Path>,
+    laid: &Path,
+    streams: &Path,
+    arguments: &[String],
+) -> Command {
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
+    command
+        .arg("--exact")
+        .arg(crate::case_id(
+            module_path!(),
+            "a_start_under_the_laid_declaration",
+        ))
+        .args(["--nocapture", "--quiet", "--test-threads=1"])
+        .current_dir(directory.unwrap_or(top()))
+        .env_clear()
+        .envs(
+            KEPT.iter()
+                .filter_map(|name| Some((name, std::env::var_os(name)?))),
+        )
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .env(format!("{START}DECLARED"), laid)
+        .env(format!("{START}STREAMS"), streams)
+        .env(format!("{START}ARGC"), arguments.len().to_string());
+    for (at, argument) in arguments.iter().enumerate() {
+        command.env(format!("{START}ARG{}", at + 1), argument);
+    }
+    command
+}
+
+#[test]
+fn a_start_under_the_laid_declaration() {
+    let Some(laid) = std::env::var_os(format!("{START}DECLARED")) else {
+        return;
+    };
+    let laid = PathBuf::from(laid);
+    let variable = |name: &str| {
+        std::env::var_os(format!("{START}{name}"))
+            .unwrap_or_else(|| panic!("the start names its {name}"))
+    };
+    let streams = PathBuf::from(variable("STREAMS"));
+    let count: usize = variable("ARGC")
+        .to_str()
+        .and_then(|count| count.parse().ok())
+        .expect("a count of arguments");
+    let arguments: Vec<OsString> = (1..=count)
+        .map(|at| variable(&format!("ARG{at}")))
+        .collect();
+    let names: BTreeSet<String> = fs::read_to_string(laid.join("roster"))
+        .expect("the laid roster reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let environ: Environ = std::env::vars_os()
+        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(START.as_bytes()))
+        .collect();
+    let listed = |top: &Path| {
+        roster(top).map(|cases| {
+            cases
+                .into_iter()
+                .filter(|case| names.contains(&case.fields().name))
+                .collect()
+        })
+    };
+    let open = |name: &str| {
+        OpenOptions::new()
+            .write(true)
+            .open(streams.join(name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    let (mut out, mut err) = (open("stdout"), open("stderr"));
+    let code = run_declared(
+        top(),
+        &arguments,
+        &environ,
+        Declared::new(&listed, &laid),
+        &mut out,
+        &mut err,
+    );
+    std::process::exit(i32::from(code));
+}
+
 #[test]
 fn each_replay_command_discards_its_child_coverage_profile() {
-    for (tool, directory) in [
-        ("quint-check", None),
-        ("judge-quint", Some(Path::new("row"))),
+    let (directory, laid) = (Path::new("row"), Path::new("laid"));
+    for (tool, command) in [
+        ("quint-check", tool_command("quint-check", None)),
+        (
+            "judge-quint",
+            judge_command(Some(directory), laid, directory, &[]),
+        ),
     ] {
-        let command = tool_command(tool, directory);
         let profile = command
             .get_envs()
             .find(|(name, _)| *name == "LLVM_PROFILE_FILE")
@@ -617,7 +795,7 @@ fn expanded(text: &str, scratch: &Path, fixture: &Fixture) -> String {
         text = text.replace("\"<models>\"", models());
     }
     if text.contains("<registry-sha256>") {
-        text = text.replace("<registry-sha256>", &checkout_digest(REGISTRY));
+        text = text.replace("<registry-sha256>", &judged_digest(REGISTRY));
     }
     for shard in 0..2 {
         let token = format!("<case-arguments:{shard}>");
@@ -961,9 +1139,7 @@ fn members(text: &str) -> Vec<(usize, usize, &str, &str)> {
 fn collapsed(text: &str) -> String {
     let found: Vec<_> = members(text)
         .into_iter()
-        .filter(|(_, _, name, digest)| {
-            tracked().contains(*name) && checkout_digest(name) == *digest
-        })
+        .filter(|(_, _, name, digest)| tracked().contains(*name) && judged_digest(name) == *digest)
         .collect();
     let bound: BTreeSet<&str> = found.iter().map(|(_, _, name, _)| *name).collect();
     let (mut out, mut at, mut end) = (String::new(), 0, 0);
@@ -1049,7 +1225,7 @@ impl Drop for Scratch {
 }
 
 /// Runs `judge-quint` with the row's files, arguments and environment.
-fn started(row: &Row, document: &Document) -> Given {
+fn started(row: &Row, document: &Document, laid: &Laid) -> Given {
     let fixture = &document.fixture;
     let root = scratch_root()
         .canonicalize()
@@ -1057,17 +1233,35 @@ fn started(row: &Row, document: &Document) -> Given {
     let made =
         Scratch(make_temp_dir("judge-quint-replay-", &root).expect("the row's directory is made"));
     let scratch = made.0.as_path();
+    let streams = Scratch(
+        make_temp_dir("judge-quint-replay-streams-", &root)
+            .expect("the streams' directory is made"),
+    );
+    for name in ["stdout", "stderr"] {
+        put(&streams.0.join(name), "");
+    }
     materialized(scratch, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
-    let mut command = tool_command("judge-quint", (!row.at_top).then_some(scratch));
-    for argument in &row.arguments {
-        command.arg(argument.replace("<scratch>", scratch.to_str().expect("a UTF-8 path")));
-    }
+    let arguments: Vec<String> = row
+        .arguments
+        .iter()
+        .map(|argument| argument.replace("<scratch>", scratch.to_str().expect("a UTF-8 path")))
+        .collect();
+    let mut command = judge_command(
+        (!row.at_top).then_some(scratch),
+        laid.path(),
+        &streams.0,
+        &arguments,
+    );
     for name in RUN_VARIABLES {
         command.env_remove(name);
     }
     command.envs(row.environment.iter().map(|(name, value)| (name, value)));
     let ended = bounded(command, WITHIN);
+    let stream = |name: &str| {
+        fs::read(streams.0.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    let (stdout, stderr) = (stream("stdout"), stream("stderr"));
     let after = snapshot(scratch);
     let mut digests: Vec<(String, String)> = Vec::new();
     let mut named = |digest: String, token: String| {
@@ -1105,10 +1299,16 @@ fn started(row: &Row, document: &Document) -> Given {
             .filter(|path| !after.contains_key(*path))
             .map(|path| format!("{path} is removed")),
     );
+    if ended.status.code() == Some(PANICKED) {
+        other.push(format!(
+            "the start panicked: {}",
+            String::from_utf8_lossy(&ended.stderr)
+        ));
+    }
     Given {
         status: ended.status.code(),
-        stdout: text(&ended.stdout),
-        stderr: text(&ended.stderr),
+        stdout: text(&stdout),
+        stderr: text(&stderr),
         written,
         other,
     }
@@ -1289,6 +1489,28 @@ fn replayed(
     word: &str,
     chosen: &dyn Fn(&Row) -> bool,
 ) -> Result<Replayed, String> {
+    let rows = chosen_rows(document, word, chosen)?;
+    let declared = declaration();
+    held_registry(&declared.registry, &document.registry)?;
+    let laid = Laid::new(&declared.registry, &declared.names);
+    Ok(started_rows(document, &rows, &laid))
+}
+
+fn replayed_under(
+    document: &Document,
+    word: &str,
+    chosen: &dyn Fn(&Row) -> bool,
+    laid: &Laid,
+) -> Result<Replayed, String> {
+    let rows = chosen_rows(document, word, chosen)?;
+    Ok(started_rows(document, &rows, laid))
+}
+
+fn chosen_rows<'a>(
+    document: &'a Document,
+    word: &str,
+    chosen: &dyn Fn(&Row) -> bool,
+) -> Result<Vec<&'a Row>, String> {
     held(&document.rows)?;
     let mut rows = Vec::new();
     for row in document
@@ -1309,6 +1531,10 @@ fn replayed(
     if rows.is_empty() {
         return Err(format!("no row of {word} ran"));
     }
+    Ok(rows)
+}
+
+fn started_rows(document: &Document, rows: &[&Row], laid: &Laid) -> Replayed {
     let next = AtomicUsize::new(0);
     let work = || {
         let mut found = Vec::new();
@@ -1317,7 +1543,7 @@ fn replayed(
             let Some(row) = rows.get(at) else {
                 return found;
             };
-            found.push((at, differences(row, &started(row, document))));
+            found.push((at, differences(row, &started(row, document, laid))));
         }
     };
     let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
@@ -1331,10 +1557,10 @@ fn replayed(
     });
     found.sort_by_key(|&(at, _)| at);
     let differences = found.into_iter().flat_map(|(_, found)| found).collect();
-    Ok(Replayed {
+    Replayed {
         executed: rows.len(),
         differences,
-    })
+    }
 }
 
 /// `settled` replays every row of `word` and fails with each difference. The failure also says
@@ -1344,14 +1570,9 @@ fn settled(word: &str) {
     let document = recorded();
     let replayed =
         replayed(&document, word, &|_| true).unwrap_or_else(|refusal| panic!("{refusal}"));
-    let moved = if checkout_digest(REGISTRY) == document.registry {
-        ""
-    } else {
-        "\nthe checkout's verification/quint/expected.json differs from the recorded registry"
-    };
     assert!(
         replayed.differences.is_empty(),
-        "{} differences over {} rows of {word}:\n{}{moved}",
+        "{} differences over {} rows of {word}:\n{}",
         replayed.differences.len(),
         replayed.executed,
         replayed.differences.join("\n")
@@ -1596,6 +1817,85 @@ fn a_row_with_an_altered_verdict_fails_the_replay() {
                 altered.differences[0].contains("status: the script exited 0, the tool Some(1)"),
                 "{:?}",
                 altered.differences
+            );
+        },
+    );
+}
+
+#[test]
+fn a_laid_registry_of_another_digest_is_refused_ahead_of_any_start() {
+    let mut document = recorded();
+    let declared = declaration();
+    assert_eq!(
+        held_registry(&declared.registry, &document.registry),
+        Ok(())
+    );
+    let mut changed = declared.registry.clone().into_bytes();
+    changed[0] = b' ';
+    let changed = String::from_utf8(changed).expect("the changed registry is UTF-8");
+    let found = hexdigest(changed.as_bytes());
+    let refusal = held_registry(&changed, &document.registry).expect_err("another blob");
+    assert!(
+        refusal.contains(&found) && refusal.contains(&document.registry),
+        "{refusal}"
+    );
+    let recorded = std::mem::replace(&mut document.registry, found.clone());
+    let refusal = replayed(&document, "shard", &|_| true).expect_err("another registry");
+    assert!(
+        refusal.contains(&declared.digest) && refusal.contains(&found),
+        "{refusal}"
+    );
+    assert_eq!(recorded, declared.digest);
+}
+
+#[test]
+fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
+    apart(
+        stringify!(a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it),
+        || {
+            let document = recorded();
+            let only = |row: &Row| row.name == "a_missing_case_is_a_tool_failure";
+            let declared = declaration();
+            let first = declared.names[0].as_str();
+            let laid = Laid::new(&declared.registry, &declared.names);
+            let held = replayed_under(&document, "judge", &only, &laid).expect("the row runs");
+            assert_eq!((held.executed, held.differences), (1, Vec::new()));
+            let fewer = Laid::new(&declared.registry, &declared.names[1..]);
+            let lacking = replayed_under(&document, "judge", &only, &fewer).expect("the row runs");
+            let sentence =
+                format!("the declaration names ['{first}'] the runner lacks and omits []");
+            assert!(
+                lacking
+                    .differences
+                    .iter()
+                    .any(|found| found.contains(&sentence)),
+                "{:?}",
+                lacking.differences
+            );
+            let Ok(Value::Object(mut registry)) = json::parse_unique(&declared.registry) else {
+                panic!("the laid registry is a JSON object");
+            };
+            if let Some(Value::Array(tests)) = registry.get_mut("tests") {
+                tests.retain(
+                    |name| !matches!(name, Value::String(name) if name.to_str() == Some(first)),
+                );
+            }
+            if let Some(Value::Object(cases)) = registry.get_mut("cases") {
+                cases.remove(first);
+            }
+            let text = json::line(&Value::Object(registry));
+            let narrower = Laid::new(&text, &declared.names);
+            let omitted =
+                replayed_under(&document, "judge", &only, &narrower).expect("the row runs");
+            let sentence =
+                format!("the declaration names [] the runner lacks and omits ['{first}']");
+            assert!(
+                omitted
+                    .differences
+                    .iter()
+                    .any(|found| found.contains(&sentence)),
+                "{:?}",
+                omitted.differences
             );
         },
     );

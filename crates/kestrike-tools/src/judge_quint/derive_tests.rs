@@ -504,6 +504,7 @@ fn replay(row: &Object) {
     let derived = derive(
         &view,
         &top,
+        &top,
         &evidence,
         revision.as_ref(),
         pinned,
@@ -538,6 +539,7 @@ fn replay(row: &Object) {
     );
     let pinned = pins(
         &view,
+        &top,
         &top,
         &evidence,
         revision.as_ref(),

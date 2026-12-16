@@ -135,13 +135,35 @@ fn usage(help: &str) -> &str {
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let environ: Environ = std::env::vars_os().collect();
-    command(
+    run_declared(
         top,
         args,
         &environ,
+        Declared::new(&roster, top),
         &mut Unbuffered(stdout.as_fd()),
         &mut Unbuffered(stderr.as_fd()),
     )
+}
+
+/// A judgment checks evidence against the declarations in `Declared`: `roster` gives the runner's
+/// cases for the checkout at a top, and `registry` is the base directory of [`REGISTRY`].
+#[derive(Clone, Copy)]
+pub struct Declared<'a> {
+    roster: &'a dyn Fn(&Path) -> Result<Vec<Case>, Error>,
+    registry: &'a Path,
+}
+
+impl<'a> Declared<'a> {
+    pub const fn new(
+        roster: &'a dyn Fn(&Path) -> Result<Vec<Case>, Error>,
+        registry: &'a Path,
+    ) -> Self {
+        Self { roster, registry }
+    }
+
+    fn cases(&self, top: &Path) -> Result<Vec<Case>, Error> {
+        (self.roster)(top)
+    }
 }
 
 enum Done {
@@ -158,10 +180,13 @@ enum Done {
     },
 }
 
-pub(crate) fn command(
+/// `run_declared` executes [`run`]'s commands with caller-supplied environment, declarations, and
+/// output streams.
+pub fn run_declared(
     top: &Path,
     args: &[OsString],
     environ: &Environ,
+    declared: Declared<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -184,25 +209,44 @@ pub(crate) fn command(
     let done = match word.as_bytes() {
         b"host-run" => host_run(),
         b"artifact" => artifact(index(), environ),
-        b"shard" => shard(top, index()),
+        b"shard" => shard(top, declared, index()),
         b"trees" => trees(
-            top,
+            declared.registry,
             Path::new(given("--node")),
             Path::new(given("--modules")),
         )
         .map(|()| Done::Quiet),
         b"identity" => recorded(
             top,
+            declared.registry,
             &values,
             values.get("--shard").map(|_| index()),
             environ,
         ),
-        b"pins" => pinned(top, given("--evidence"), values.get("--revision"), environ),
-        b"judge" => judged(top, given("--evidence"), values.get("--revision"), environ),
-        b"derive" => derived(top, given("--evidence"), values.get("--revision"), environ),
+        b"pins" => pinned(
+            top,
+            declared,
+            given("--evidence"),
+            values.get("--revision"),
+            environ,
+        ),
+        b"judge" => judged(
+            top,
+            declared,
+            given("--evidence"),
+            values.get("--revision"),
+            environ,
+        ),
+        b"derive" => derived(
+            top,
+            declared,
+            given("--evidence"),
+            values.get("--revision"),
+            environ,
+        ),
         b"model-files" => model_files(top, environ),
-        b"blocked-cases" => blocked(top),
-        b"outcomes" => outcomes(top),
+        b"blocked-cases" => blocked(declared.registry),
+        b"outcomes" => outcomes(top, declared),
         b"properties" => properties(top, &model),
         b"sources" => sources(top, given("--revision"), environ).map(|()| Done::Quiet),
         _ => unreachable!("parse admits the thirteen words of WORDS alone"),
@@ -330,9 +374,9 @@ fn artifact(index: usize, environ: &Environ) -> Result<Done, Error> {
     Ok(Done::Printed(line_of(shard_name(index, &run))))
 }
 
-fn shard(top: &Path, index: usize) -> Result<Done, Error> {
-    let (registry, _) = read_json(top, Path::new(REGISTRY))?;
-    let cases = roster(top)?;
+fn shard(top: &Path, declared: Declared<'_>, index: usize) -> Result<Done, Error> {
+    let (registry, _) = read_json(declared.registry, Path::new(REGISTRY))?;
+    let cases = declared.cases(top)?;
     let declared = declared_cases(&registry, &cases, Pinned::Checked)?;
     let names: Vec<&str> = shard_cases(&declared, index as u64)?
         .into_iter()
@@ -343,6 +387,7 @@ fn shard(top: &Path, index: usize) -> Result<Done, Error> {
 
 fn recorded(
     top: &Path,
+    registry: &Path,
     values: &crate::args::Values,
     index: Option<usize>,
     environ: &Environ,
@@ -369,7 +414,7 @@ fn recorded(
     let models = super::models::model_files(top, environ)
         .and_then(|files| model_digests(top, &files).digests());
     let listing = models.as_ref().map_err(super::models::rebuilt);
-    identity(top, &paths, shard.as_ref(), listing, environ).map(|()| Done::Quiet)
+    identity(registry, &paths, shard.as_ref(), listing, environ).map(|()| Done::Quiet)
 }
 
 fn revision(top: &Path, given: Option<&OsStr>, environ: &Environ) -> Result<Option<Text>, Error> {
@@ -479,13 +524,14 @@ impl RunnerView for Unloaded<'_> {
 
 fn pinned(
     top: &Path,
+    declared: Declared<'_>,
     evidence: &OsStr,
     given: Option<&OsStr>,
     environ: &Environ,
 ) -> Result<Done, Error> {
     let revision = revision(top, given, environ)?;
     let view = loaded(top, NativeView::load(top))?;
-    let listed = view.cases().map_err(|error| unloaded(top, error));
+    let listed = declared.cases(top).map_err(|error| unloaded(top, error));
     let runner = match &listed {
         Ok(cases) => Runner::new(cases, view.runner_constants()),
         Err(refusal) => Runner::unlisted(refusal, view.runner_constants()),
@@ -493,6 +539,7 @@ fn pinned(
     let found = pins(
         &view,
         top,
+        declared.registry,
         Path::new(evidence),
         revision.as_ref(),
         runner,
@@ -512,6 +559,7 @@ fn pinned(
 fn judged_by(
     view: &impl RunnerView,
     top: &Path,
+    registry: &Path,
     evidence: &OsStr,
     revision: Option<&Text>,
     runner: Runner<'_>,
@@ -520,6 +568,7 @@ fn judged_by(
     derive(
         view,
         top,
+        registry,
         Path::new(evidence),
         revision,
         Pinned::Checked,
@@ -532,18 +581,20 @@ fn judged_by(
 
 fn report_of(
     top: &Path,
+    declared: Declared<'_>,
     evidence: &OsStr,
     revision: Option<&Text>,
     environ: &Environ,
 ) -> Result<(Object, Object), Error> {
+    let registry = declared.registry;
     let pair = match NativeView::load(top) {
         Ok(view) => {
-            let listed = view.cases().map_err(|error| unloaded(top, error));
+            let listed = declared.cases(top).map_err(|error| unloaded(top, error));
             let runner = match &listed {
                 Ok(cases) => Runner::new(cases, view.runner_constants()),
                 Err(refusal) => Runner::unlisted(refusal, view.runner_constants()),
             };
-            judged_by(&view, top, evidence, revision, runner, environ)?
+            judged_by(&view, top, registry, evidence, revision, runner, environ)?
         }
         Err(error) => {
             let refusal = unloaded(top, error);
@@ -551,6 +602,7 @@ fn report_of(
             judged_by(
                 &Unloaded(&refusal),
                 top,
+                registry,
                 evidence,
                 revision,
                 runner,
@@ -572,12 +624,13 @@ fn indented(value: &Object) -> String {
 
 fn judged(
     top: &Path,
+    declared: Declared<'_>,
     evidence: &OsStr,
     given: Option<&OsStr>,
     environ: &Environ,
 ) -> Result<Done, Error> {
     let revision = revision(top, given, environ)?;
-    let (report, mut receipt) = report_of(top, evidence, revision.as_ref(), environ)?;
+    let (report, mut receipt) = report_of(top, declared, evidence, revision.as_ref(), environ)?;
     let evidence = Path::new(evidence);
     if let Some(Value::Object(shards)) = report.get("shards") {
         write_output(&evidence.join("quint-shards.json"), &shard_manifest(shards))?;
@@ -624,12 +677,13 @@ fn judged(
 
 fn derived(
     top: &Path,
+    declared: Declared<'_>,
     evidence: &OsStr,
     given: Option<&OsStr>,
     environ: &Environ,
 ) -> Result<Done, Error> {
     let revision = given.filter(|given| !given.is_empty()).map(Text::from_os);
-    let (report, receipt) = report_of(top, evidence, revision.as_ref(), environ)?;
+    let (report, receipt) = report_of(top, declared, evidence, revision.as_ref(), environ)?;
     let mut pair = Object::new();
     pair.insert("receipt", Value::Object(receipt));
     pair.insert("report", Value::Object(report));
@@ -655,8 +709,8 @@ fn model_files(top: &Path, environ: &Environ) -> Result<Done, Error> {
     Ok(Done::Printed(line_of(lines.join("\n"))))
 }
 
-fn blocked(top: &Path) -> Result<Done, Error> {
-    let (registry, digest) = read_json(top, Path::new(REGISTRY))?;
+fn blocked(registry: &Path) -> Result<Done, Error> {
+    let (registry, digest) = read_json(registry, Path::new(REGISTRY))?;
     let mut document = Object::new();
     document.insert("blocked", Value::Object(blocked_cases(&registry)?));
     document.insert("sha256", Value::String(digest.into()));
@@ -665,9 +719,9 @@ fn blocked(top: &Path) -> Result<Done, Error> {
     )))))
 }
 
-fn outcomes(top: &Path) -> Result<Done, Error> {
+fn outcomes(top: &Path, declared: Declared<'_>) -> Result<Done, Error> {
     let mut document = Object::new();
-    let cases = loaded(top, roster(top))?;
+    let cases = loaded(top, declared.cases(top))?;
     runner_cases(&cases)?;
     for case in &cases {
         let fields = case.fields();

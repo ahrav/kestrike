@@ -160,9 +160,11 @@ fn variable(environ: &Environ, name: &str) -> Option<Text> {
     environ::get(environ, name).map(|value| Text::from_os(value))
 }
 
-/// `Bound` computes the listing of the bound files at most once per [`derive`] call.
+/// `Bound` computes the listing of the bound files at most once per [`derive`] call. `registry` is
+/// the base directory of [`REGISTRY`].
 struct Bound<'a> {
     top: &'a Path,
+    registry: &'a Path,
     environ: &'a Environ,
     listed: Option<Result<Listing, Error>>,
 }
@@ -211,7 +213,7 @@ fn first_turn(
         registry: None,
     };
     let result = (|| -> Result<Object, Error> {
-        let (registry, digest) = read_json(bound.top, Path::new(REGISTRY))?;
+        let (registry, digest) = read_json(bound.registry, Path::new(REGISTRY))?;
         let registry = &judged.registry.insert((registry, digest));
         let shards = evidence.join("shards");
         if is_dir(&shards).map_err(|error| Error::Os(error.into_error()))? {
@@ -319,7 +321,7 @@ fn second_turn(
         }
     }
     taken.inputs = named;
-    let top = bound.top;
+    let (top, registry) = (bound.top, bound.registry);
     let listing = bound.listing()?;
     for record in RECORDS {
         let below = Path::new(record);
@@ -330,10 +332,12 @@ fn second_turn(
                 .insert(record, Value::String(Text::from(digest)));
         }
     }
-    if regular(&top.join(REGISTRY))? {
+    if regular(&registry.join(REGISTRY))? {
         let digest = match &judged.registry {
             Some((_, digest)) => digest.clone(),
-            None => read_below(top, Path::new(REGISTRY))?.digest().to_owned(),
+            None => read_below(registry, Path::new(REGISTRY))?
+                .digest()
+                .to_owned(),
         };
         taken
             .inputs
@@ -418,7 +422,7 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 }
 
 /// `derive` judges the evidence directory `evidence` of the checkout at `top` and returns the report
-/// and the receipt. `run` is a run the caller made for a join, or `None` for the run that
+/// and the receipt. `derive` reads [`REGISTRY`] under `registry`. `run` is a run the caller made for a join, or `None` for the run that
 /// [`shard_run`] reads from `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN` of
 /// `environ`; the receipt's `ci` takes `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `GITHUB_JOB` from
 /// `environ`, or three nulls beside `host` where the run is a host run. `environ` is also the
@@ -439,6 +443,7 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 pub fn derive(
     view: &impl RunnerView,
     top: &Path,
+    registry: &Path,
     evidence: &Path,
     revision: Option<&Text>,
     pinned: Pinned,
@@ -449,6 +454,7 @@ pub fn derive(
 ) -> Result<(Value, Value), Error> {
     let mut bound = Bound {
         top,
+        registry,
         environ,
         listed: None,
     };
@@ -588,9 +594,11 @@ pub fn derive(
 /// `pins` calls [`derive`] with the registry's `cases` map unchecked and returns its errors. A
 /// report code other than 0 gives [`Error::Refusal`] with that code and reason, and a case the
 /// runner lacks or a passing TLC case's bounds without `distinct` give [`Error::Key`].
+#[allow(clippy::too_many_arguments)]
 pub fn pins(
     view: &impl RunnerView,
     top: &Path,
+    registry: &Path,
     evidence: &Path,
     revision: Option<&Text>,
     runner: Runner<'_>,
@@ -600,6 +608,7 @@ pub fn pins(
     let (report, _) = derive(
         view,
         top,
+        registry,
         evidence,
         revision,
         Pinned::Unchecked,
