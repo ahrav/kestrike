@@ -3836,9 +3836,19 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         );
     }
     let workflow = ".github/workflows/agent-checks.yml";
+    let row = |named: &str| {
+        let found = rows.iter().find(|(path, _)| path == named);
+        &found.expect("a path read twice has a row").1
+    };
     let text = bytes_at(workflow);
-    let launcher = String::from_utf8(bytes_at("scripts/tool.sh"))
-        .unwrap_or_else(|error| panic!("scripts/tool.sh: {error}"));
+    let launcher = bytes_at("scripts/tool.sh");
+    assert_eq!(
+        hexdigest(&launcher),
+        *row("scripts/tool.sh"),
+        "scripts/tool.sh: this read's bytes are the ones the inventory hashed"
+    );
+    let launcher =
+        String::from_utf8(launcher).unwrap_or_else(|error| panic!("scripts/tool.sh: {error}"));
     let named: BTreeSet<&str> = launcher
         .split(".github/workflows/")
         .skip(1)
@@ -3860,35 +3870,31 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         }
     }
     let line = pin_line_of(&text).expect("the checkout's pin holds `!` to `~` alone");
-    let row = |named: &str| {
-        let found = rows.iter().find(|(path, _)| path == named);
-        &found.expect("a projection has a row").1
-    };
+    let pinned = hashed(&format!("../../{workflow}"), &text);
     assert_eq!(
-        hexdigest(&line),
+        pinned,
         *row(workflow),
         "{workflow}: this read's pin line is the one the inventory hashed"
     );
     println!(
-        "projection {}  {workflow}: the line \"{}\"",
-        hexdigest(&line),
+        "projection {pinned}  {workflow}: the line \"{}\"",
         displayed(&line)
     );
     let lock = bytes_at("Cargo.lock");
-    let (closure, packages) = closure_of(&lock);
+    let closed = hashed("../../Cargo.lock", &lock);
     assert_eq!(
-        hexdigest(&closure),
+        closed,
         *row("Cargo.lock"),
         "Cargo.lock: this read's closure is the one the inventory hashed"
     );
+    let (_, packages) = closure_of(&lock);
     let entries = entries_of(&lock);
     assert!(
         packages.len() < entries,
         "the closure leaves out each entry the tools package does not reach"
     );
     println!(
-        "projection {}  Cargo.lock: the closure of kestrike-tools, {} of {entries} entries",
-        hexdigest(&closure),
+        "projection {closed}  Cargo.lock: the closure of kestrike-tools, {} of {entries} entries",
         packages.len()
     );
     for (name, version) in &packages {
