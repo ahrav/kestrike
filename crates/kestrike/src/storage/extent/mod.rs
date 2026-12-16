@@ -56,8 +56,6 @@ mod unfunded_reserve_tests;
 #[cfg(test)]
 mod work_limit_tests;
 
-#[cfg(test)]
-pub(crate) use allocator::CURSOR;
 pub(crate) use allocator::{
     ExtentAllocator, ExtentRefusal, ExtentRoot, empty_placeable, index_capacity, index_table_nodes,
     space_words, work_bound,

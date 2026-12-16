@@ -200,7 +200,7 @@ impl Run<'_> {
         assert!(ended.is_empty());
     }
 
-    fn print(&mut self, name: &str, payload: u64, total: u64) {
+    fn print(&mut self, name: &str, payload: u64, total: u64) -> Reading {
         let window = std::mem::take(&mut self.window);
         let ledger: PoolLedger = (self.storage.pool_report())
             .and_then(|report| report.ledger)
@@ -275,7 +275,34 @@ impl Run<'_> {
             window.maintain_ns as f64 / 1e3 / window.fills.max(1) as f64,
             window.maintain_refused,
         );
+        Reading {
+            held_share: (share(ledger.raw.resident) + share(ledger.raw.waste)) / 100.0,
+            evicted_per_fill: per(window.evicted, window.fills),
+            adjacent_share: per(window.adjacent, window.writes),
+            most_tries: window.most_tries,
+        }
     }
+}
+
+/// One window's reading: the share of the payload that held extents take, the victims per fill, the share of writes that start at the previous write's end, and the most refusals one fill took.
+struct Reading {
+    held_share: f64,
+    evicted_per_fill: f64,
+    adjacent_share: f64,
+    most_tries: u32,
+}
+
+struct Settings {
+    mib: u64,
+    payloads: f64,
+    spread: f64,
+    exponent: f64,
+    wide: bool,
+    waits: u32,
+    settle: u32,
+    trace: String,
+    seed: u64,
+    set: String,
 }
 
 /// The header bytes of a record of one extent, as the workload's fourth class shows: 8,076 body bytes fill two units.
@@ -316,17 +343,60 @@ fn outside_probe_runs_a_full_pool() {
     if !asked() {
         return;
     }
-    let mib: u64 = setting("OUTSIDE_FULL_MIB", 256);
-    let payloads: f64 = setting("OUTSIDE_FULL_PAYLOADS", 6.0);
-    let spread: f64 = setting("OUTSIDE_FULL_UNIVERSE", 2.0);
-    let exponent: f64 = setting("OUTSIDE_FULL_ZIPF", 0.0);
-    let wide: bool = setting("OUTSIDE_FULL_WIDE", true);
-    let waits: u32 = setting("OUTSIDE_FULL_WAITS", 64);
-    let settle: u32 = setting("OUTSIDE_FULL_SETTLE", 0);
-    let trace: String = setting("OUTSIDE_FULL_TRACE", String::new());
-    let ring: bool = setting("OUTSIDE_FULL_RING", false);
-    let seed: u64 = setting("OUTSIDE_FULL_SEED", SEED);
-    let set: String = setting("OUTSIDE_FULL_CLASSES", "four".to_owned());
+    full_pool(Settings {
+        mib: setting("OUTSIDE_FULL_MIB", 256),
+        payloads: setting("OUTSIDE_FULL_PAYLOADS", 6.0),
+        spread: setting("OUTSIDE_FULL_UNIVERSE", 2.0),
+        exponent: setting("OUTSIDE_FULL_ZIPF", 0.0),
+        wide: setting("OUTSIDE_FULL_WIDE", true),
+        waits: setting("OUTSIDE_FULL_WAITS", 64),
+        settle: setting("OUTSIDE_FULL_SETTLE", 0),
+        trace: setting("OUTSIDE_FULL_TRACE", String::new()),
+        seed: setting("OUTSIDE_FULL_SEED", SEED),
+        set: setting("OUTSIDE_FULL_CLASSES", "four".to_owned()),
+    });
+}
+
+/// On a pool of 256 MiB with the workload's four classes and uniform keys over twice the objects the pool holds, the first window's writes each start at the previous write's end. After four payloads of published bytes, held extents take at least 98% of the payload, each fill evicts one victim on average, fewer than one write in twenty starts at the previous write's end, and each fill is acknowledged within sixteen refusals.
+#[test]
+fn outside_probe_a_full_pool_holds_its_units_and_scatters_its_writes() {
+    let readings = full_pool(Settings {
+        mib: 256,
+        payloads: 4.0,
+        spread: 2.0,
+        exponent: 0.0,
+        wide: true,
+        waits: 64,
+        settle: 0,
+        trace: String::new(),
+        seed: SEED,
+        set: "four".to_owned(),
+    });
+    let (first, last) = (&readings[0], &readings[readings.len() - 1]);
+    assert!(first.adjacent_share > 0.99, "{}", first.adjacent_share);
+    assert!(last.held_share >= 0.98, "{}", last.held_share);
+    assert!(
+        (0.9..=1.1).contains(&last.evicted_per_fill),
+        "{}",
+        last.evicted_per_fill
+    );
+    assert!(last.adjacent_share < 0.05, "{}", last.adjacent_share);
+    assert!(readings.iter().all(|reading| reading.most_tries <= 16));
+}
+
+fn full_pool(settings: Settings) -> Vec<Reading> {
+    let Settings {
+        mib,
+        payloads,
+        spread,
+        exponent,
+        wide,
+        waits,
+        settle,
+        trace,
+        seed,
+        set,
+    } = settings;
     let classes = class_set(&set);
     let groups = if set == "four" { 4 } else { classes.len() };
     let record = wide.then_some(
@@ -350,12 +420,10 @@ fn outside_probe_runs_a_full_pool() {
     let universe = ((fit as f64 * spread) as u64).next_multiple_of(classes.len() as u64);
     let law = (exponent > 0.0).then_some(exponent);
     let name = format!(
-        "mib={mib} law={} universe={universe} shape={} fit={} classes={set} seed={seed}",
+        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed}",
         law.map_or("uniform".to_owned(), |exponent| format!("zipf{exponent}")),
         if wide { "buf256k" } else { "cell" },
-        if ring { "cursor" } else { "best" },
     );
-    crate::storage::extent::CURSOR.with(|cursor| cursor.set(ring.then_some(0)));
     println!(
         "FULL {name} payload_bytes={payload} payload_units={} slots={} mean_fit_objects={fit}",
         payload / IO_UNIT as u64,
@@ -389,6 +457,7 @@ fn outside_probe_runs_a_full_pool() {
     let (mut total, mut id) = (0u64, 0u64);
     let step = payload / 2;
     let mut due = step;
+    let mut readings = Vec::new();
     let began = Instant::now();
     while (total as f64) < payloads * payload as f64 {
         let key = keys.next();
@@ -449,7 +518,7 @@ fn outside_probe_runs_a_full_pool() {
         total = run.written;
         if total >= due {
             due += step;
-            run.print(&name, payload, total);
+            readings.push(run.print(&name, payload, total));
         }
     }
     println!(
@@ -458,5 +527,5 @@ fn outside_probe_runs_a_full_pool() {
         run.reasons
     );
     HEADROOM.with(|headroom| headroom.set(None));
-    crate::storage::extent::CURSOR.with(|cursor| cursor.set(None));
+    readings
 }
