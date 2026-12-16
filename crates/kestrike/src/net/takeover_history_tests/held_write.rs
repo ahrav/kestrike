@@ -1059,3 +1059,6 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
         );
     }
 }
+
+#[cfg(test)]
+mod late_landing;
