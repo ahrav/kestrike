@@ -4,11 +4,21 @@
 //! `shadows` reads the texts above a sealed file, the crate root first. It returns the name and
 //! source location of each potential shadow.
 //!
-//! Each text has an `edge`, three tokens at its top level that lead down to the sealed file.
-//! `shadows` rejects a text whose top level lacks its `edge`. For a text with `bare` set, `shadows`
-//! rejects an outer attribute on any `edge`. For a text with `whole` unset, `shadows` reads the
-//! top-level definitions ahead of the last `edge`. For a text with `whole` set, `shadows` reads
-//! the top-level definitions of the whole text.
+//! Each text has an `edge`, the run of tokens at its top level that leads down to the sealed file.
+//! `shadows` compares an `edge` token by token and a group by the tokens inside it. It treats
+//! groups as equal when they differ only in inter-token spacing or non-doc comments. `shadows`
+//! rejects a text whose top level lacks its `edge`.
+//!
+//! `shadows` checks the item boundary because an `edge` can also match a token sequence inside
+//! another item. Walking back from the `edge` over the top-level tokens, `shadows` stops at a `;`,
+//! a brace group or an inner attribute, steps over `pub`, a parenthesis group and a doc comment,
+//! rejects an outer attribute and rejects every other token. An outer attribute can leave its item
+//! inactive or load another file. An `edge` whose item carries an attribute holds the attribute's
+//! tokens.
+//!
+//! For a text with `whole` unset, `shadows` reads the top-level definitions ahead of the last
+//! `edge`. For a text with `whole` set, `shadows` reads the top-level definitions of the whole
+//! text.
 //!
 //! `macro_use` rejects input containing the identifier `macro_use` or `macro_escape` at any nesting
 //! depth. `macro_escape` is an alias for `macro_use` on modules. On a module,
@@ -20,14 +30,13 @@
 
 use kestrike_tools::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
-/// `path` names the text in a refusal. `edge` holds the spelling of three tokens, where a group's
-/// spelling is its whole text.
+/// `path` names the text in a refusal. `edge` holds the spelling of each token of the run, where a
+/// group's spelling is its whole text.
 pub(crate) struct Above<'a> {
     pub(crate) path: &'a str,
     pub(crate) text: &'a str,
-    pub(crate) edge: [&'a str; 3],
+    pub(crate) edge: Vec<String>,
     pub(crate) whole: bool,
-    pub(crate) bare: bool,
 }
 
 /// `path` and `line` locate the `macro_rules!` definition.
@@ -51,37 +60,77 @@ pub(crate) fn spelled<'t>(text: &'t str, entry: &Entry) -> &'t str {
     }
 }
 
+/// `inside` returns the token at `at` and the tokens inside it.
+fn inside(entries: &[Entry], at: usize) -> &[Entry] {
+    let end = entries[at].range().end;
+    &entries[at..entries.partition_point(|entry| entry.range().start < end)]
+}
+
+/// `run` yields, for each token of `entries`, the place of the group that holds it and the token's
+/// spelling. Places count from 1 at `first`, the table index of the first token of `entries`, and
+/// 0 marks a token that no group of `entries` holds. A group's spelling is its open bracket. Two
+/// runs are equal when their tokens and their nesting are equal.
+fn run<'t>(
+    text: &'t str,
+    entries: &[Entry],
+    first: usize,
+) -> impl Iterator<Item = (usize, &'t str)> {
+    entries.iter().map(move |entry| {
+        let holder = entry.group().and_then(|group| group.checked_sub(first));
+        let spelling = match entry.kind() {
+            Kind::Group { open, .. } => &text[*open..*open + 1],
+            Kind::Ident { .. } | Kind::Punct => spelled(text, entry),
+            _ => &text[entry.range()],
+        };
+        (holder.map_or(0, |holder| holder + 1), spelling)
+    })
+}
+
+fn top_level(entries: &[Entry]) -> Vec<usize> {
+    let top = |at: &usize| entries[*at].group().is_none();
+    (0..entries.len()).filter(top).collect()
+}
+
 pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String> {
     let mut found = Vec::new();
-    for &Above {
+    for Above {
         path,
         text,
         edge,
         whole,
-        bare,
     } in above
     {
+        let (path, text) = (*path, *text);
         let tokens = lexed(text).map_err(|refusal| format!("{path}: {refusal}"))?;
         let entries = tokens.entries();
-        let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
-        let shown = |index: usize| match entries.get(index) {
-            Some(entry) if matches!(entry.kind(), Kind::Group { .. }) => &text[entry.range()],
-            _ => word(index),
-        };
-        let top = |index: usize| entries[index].group().is_none();
-        let leads = |at: &usize| top(*at) && [0, 1, 2].map(|by| shown(at + by)) == edge;
-        let edges: Vec<usize> = (0..entries.len()).filter(leads).collect();
         let named = edge.join(" ");
-        let last = *edges
+        let mut wanted = Vec::new();
+        for token in edge {
+            let lexed = lexed(token).map_err(|refusal| format!("{path}: {named}: {refusal}"))?;
+            wanted.push(run(token, lexed.entries(), 0).collect::<Vec<_>>());
+        }
+        let tops = top_level(entries);
+        let leads = |place: &usize| {
+            let found = wanted.iter().enumerate().all(|(by, wanted)| {
+                tops.get(place + by).is_some_and(|at| {
+                    run(text, inside(entries, *at), *at).eq(wanted.iter().copied())
+                })
+            });
+            found && !wanted.is_empty()
+        };
+        let places: Vec<usize> = (0..tops.len()).filter(leads).collect();
+        let last = places
             .last()
+            .map(|place| tops[*place])
             .ok_or_else(|| format!("{path}: the top level holds no {named}"))?;
-        for at in edges.iter().filter(|_| bare) {
-            for before in (0..*at).rev().filter(|before| top(*before)) {
-                let entry = &entries[before];
+        let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
+        for place in &places {
+            for before in (0..*place).rev() {
+                let entry = &entries[tops[before]];
                 let (line, token) = (entry.line(), &text[entry.range()]);
                 match entry.kind() {
                     Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
-                        let mark = before.checked_sub(1).filter(|mark| top(*mark));
+                        let mark = before.checked_sub(1).map(|mark| tops[mark]);
                         if mark.map_or("", word) != "#" {
                             break;
                         }
@@ -100,7 +149,7 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             }
         }
         for (at, entry) in entries.iter().enumerate() {
-            let counted = top(at) && (whole || at < last);
+            let counted = entry.group().is_none() && (*whole || at < last);
             if counted && word(at) == "macro_rules" && word(at + 1) == "!" {
                 let (name, line) = (word(at + 2), entry.line());
                 found.push(Shadow { name, path, line });
