@@ -1560,12 +1560,15 @@ fn a_record_root_that_ends_in_another_case_of_include_gives_no_prefix_under_noca
     refused(&step, &reason);
 }
 
-/// `install.sh record` splits the install's flags at spaces and tabs, so a flag that holds
-/// another white space character stays one word, as it does for the build's `metadata::answers`.
-/// The stand-in `pkg-config` prints a define whose value holds a no-break space behind the
-/// pair's flags. `record` accepts the second install against a record whose line holds that
-/// define as one word, and refuses a record whose line holds a space in the no-break space's
-/// place, two words, by the line it read: the install's flags with the define whole.
+/// `install.sh record` reads the install's flags as the words of the first line `pkg-config`
+/// prints, split at spaces and tabs, so a flag that holds another white space character stays
+/// one word and a word on a second line is no flag, as for the build's `metadata::answers`. The
+/// stand-in `pkg-config` prints a define whose value holds a no-break space behind the pair's
+/// flags, and a further define on a second line. `record` accepts the second install against a
+/// record whose line holds the first define as one word and nothing of the second. It refuses a
+/// record whose line holds a space in the no-break space's place, two words, and one whose line
+/// holds the second define as well, each by the line it read: the install's flags with the
+/// first define whole and without the second.
 #[test]
 fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
     let lane = Lane::new();
@@ -1573,6 +1576,7 @@ fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
     let machine = machine();
     let (first, second) = (shown(&pair.first), shown(&pair.second));
     let whole = "-DNOTE=a\u{a0}b";
+    let later = "-DLATER=1";
     let with = |root: &str, flag: &str| {
         format!(
             "Target: {machine}-unknown-linux-gnu. Flags: -I{root}/include {RELOCATABLE_FLAGS} {flag} -Inative"
@@ -1586,16 +1590,16 @@ fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
         );
         written(&pair.record, head);
         let mut command = record_command(&lane, &pair.krate, &pair.second);
-        command.env("STUB_DPDK_FLAG", whole);
+        command.env("STUB_DPDK_FLAG", format!("{whole}\n{later}"));
         lane.run(command)
     };
     let step = against(whole);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let step = against("-DNOTE=a b");
-    refused(
-        &step,
-        &format!("not this install's `{}`", with(&second, whole)),
-    );
+    let reason = format!("not this install's `{}`", with(&second, whole));
+    for flags in ["-DNOTE=a b".to_owned(), format!("{whole} {later}")] {
+        let step = against(&flags);
+        refused(&step, &reason);
+    }
 }
 
 /// `install.sh record` reads a record's include root from the first `-I` token of its line other

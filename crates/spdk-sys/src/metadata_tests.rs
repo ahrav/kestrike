@@ -577,11 +577,12 @@ fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
 /// with a space behind it stays as printed, so the flags, which name the root
 /// without the space, are refused, as `record` refuses them. A libdir printed
 /// with a space on each side stays as printed, which is another path than the
-/// one the modules' search paths name. The flags are split at space, tab and
-/// line feed and at no other white space, as the shell splits them for
-/// `record`: a no-break space in the include root, and a no-break space and
-/// a form feed between the parts of a define, stay inside their words, and
-/// the flags name that include root once. Where two queries fail, the
+/// one the modules' search paths name. The flags are the words of the
+/// answer's first line, split at space and tab and at no other white space,
+/// as the shell reads them for `record`: a no-break space in the include
+/// root, and a no-break space, a form feed and a carriage return in a
+/// define, stay inside their words, the flags name that include root once,
+/// and a word on a second line is no flag. Where two queries fail, the
 /// failure of the earlier one in the order is returned, for each pair, and
 /// where one fails, its failure.
 #[test]
@@ -647,14 +648,10 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
     given[0] = Ok(b" /opt/spdk/lib \n\n".to_vec());
     assert_eq!(answers(given).unwrap().libdir, " /opt/spdk/lib ");
     let mut given = printed("/opt/sp\u{a0}dk/include\n", "/opt/sp\u{a0}dk\n");
-    let spaced = "-I/opt/sp\u{a0}dk/include \t-DNOTE=a\u{a0}b\u{c}c\n-mcpu=neoverse-v2\n";
+    let spaced = "-I/opt/sp\u{a0}dk/include \t-DNOTE=a\u{a0}b\u{c}c\r\n-mcpu=neoverse-v2\n";
     given[3] = Ok(spaced.as_bytes().to_vec());
     let spaced = answers(given).unwrap();
-    let words = [
-        "-I/opt/sp\u{a0}dk/include",
-        "-DNOTE=a\u{a0}b\u{c}c",
-        "-mcpu=neoverse-v2",
-    ];
+    let words = ["-I/opt/sp\u{a0}dk/include", "-DNOTE=a\u{a0}b\u{c}c\r"];
     assert_eq!(spaced.cflags, names(&words));
     assert_eq!(include_root(&spaced.cflags, &spaced.includedir), Ok(()));
     for first in 0..8 {

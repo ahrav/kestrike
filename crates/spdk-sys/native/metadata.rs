@@ -72,12 +72,12 @@ pub struct Answers {
 /// the prefix as bytes. The libdir is one path as well and is kept as the
 /// include root is: printed with a space around it, it names another
 /// directory than the modules' search paths do, and the build's comparison
-/// of the two refuses the install. The flags are read by their words, split
-/// at space, tab and line feed, the separators of the shell in which
-/// `native/install.sh record` splits them, so a flag that holds any other
-/// white space, a no-break space among it, stays one word for both;
-/// `record` takes the words of the answer's first line, and `pkg-config`
-/// prints the flags on one. A list of libraries or of search paths is kept
+/// of the two refuses the install. The flags are read by their words as
+/// `native/install.sh record` reads them in its shell: the words of the
+/// answer's first line, split at space and tab. A flag that holds any other
+/// white space, a no-break space among it, so stays one word for both, and a
+/// word on a later line is a flag for neither; `pkg-config` prints the flags
+/// on one line. A list of libraries or of search paths is kept
 /// without the white space around it. Every answer but the
 /// prefix names paths the build goes on to read, so it is taken as the text
 /// it is and refused where it is no UTF-8: a decoding that replaced a byte
@@ -113,7 +113,10 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
     let includedir = path(1, includedir?)?;
     let prefix = prefix?;
     let cflags = text(3, cflags?)?
-        .split([' ', '\t', '\n'])
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .split([' ', '\t'])
         .filter(|word| !word.is_empty())
         .map(ToString::to_string)
         .collect();
