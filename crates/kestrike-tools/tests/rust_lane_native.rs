@@ -1272,17 +1272,18 @@ fn record_stops_at_the_scratch_step_of_its_measure_that_fails() {
     );
 }
 
-/// The stand-in `make install` of the default-ACL case writes two modes to the lane's
-/// `stage-modes`: the one of its `DESTDIR` and the one of the stage's PREFIX, both directories
-/// `build` made. It copies the entries of the lane's `staged` directory into the stage's PREFIX,
-/// whose own mode it leaves as `build` made it, and then runs the lane's `staging` file, where the
-/// case wrote one, with `into` naming the stage's PREFIX.
+/// The stand-in `make install` of the default-ACL case and of the held-identity case writes two
+/// modes to the lane's `stage-modes`: the one of its `DESTDIR` and the one of the stage's PREFIX,
+/// both directories `build` made. It copies the entries of the lane's `staged` directory into the
+/// stage's PREFIX, whose own mode it leaves as `build` made it, and then runs the lane's `staging`
+/// file, where the case wrote one, with `stage` naming `DESTDIR` and `into` the stage's PREFIX.
 const NOTING_MAKE: &str = concat!(
     "#!/usr/bin/env bash\n",
     "[ \"$1\" = install ] || exit 0\n",
     "lane=$(dirname \"$0\")/..\n",
-    "into=${2#DESTDIR=}$(cat configured)\n",
-    "stat -c %a \"${2#DESTDIR=}\" \"$into\" > \"$lane/stage-modes\" || exit\n",
+    "stage=${2#DESTDIR=}\n",
+    "into=$stage$(cat configured)\n",
+    "stat -c %a \"$stage\" \"$into\" > \"$lane/stage-modes\" || exit\n",
     "cp -a \"$lane/staged\"/* \"$into\"/ || exit\n",
     "[ ! -f \"$lane/staging\" ] || . \"$lane/staging\"\n",
 );
@@ -1429,6 +1430,73 @@ fn the_controlled_build_passes_under_a_tmpdir_whose_default_acl_gives_its_group_
             "{row}: TMPDIR holds the refused build's tree"
         );
     }
+}
+
+/// `build` hands `record` the device and inode of the directory it installed into, which it
+/// notes in the file `held` of its scratch tree, and `record` runs its two identity comparisons
+/// for a nonempty note alone. The stand-in `make install` puts a link to `/dev/null` at that
+/// name, so the note's write passes and its read gives no line. `build` exits 1 at that read with
+/// the install made and the record as it stood. Without the link the same build exits 0 and
+/// writes the record's lineage.
+#[test]
+fn the_controlled_build_stops_ahead_of_record_where_its_held_identity_reads_empty() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    build_stand_ins(&lane, CONFIGURE, NOTING_MAKE);
+    let krate = scratch_crate(&lane);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let head = record_head(&machine, HEADER_DIGEST);
+    written(&record, &head);
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
+    if !in_list(&install) || !in_list(&resolved) {
+        eprintln!("skipped: the lane's directory holds a byte outside the tool's list");
+        return;
+    }
+    let used = if plain(&install) { &install } else { &resolved };
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    let build = || {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/install.sh"))
+            .arg("build")
+            .arg(&install)
+            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
+            .env("TMPDIR", &scratch);
+        lane.run(command)
+    };
+    let staging = lane.path("staging");
+    written(&staging, "ln -s /dev/null \"${stage%/stage}/held\"\n");
+    let step = build();
+    refused(
+        &step,
+        "install.sh: the build's note of the directory it installed into cannot be read whole",
+    );
+    assert!(
+        install.join("share/spdk-sys/build.txt").is_file(),
+        "the build stopped ahead of its install: {}",
+        step.stderr
+    );
+    assert_eq!(read(&record), head, "the refused build wrote the record");
+    let none: Vec<OsString> = Vec::new();
+    assert_eq!(
+        entries(&scratch),
+        none,
+        "TMPDIR holds the refused build's tree"
+    );
+    removed(&install);
+    fs::remove_file(&staging).unwrap_or_else(|error| panic!("{}: {error}", staging.display()));
+    let step = build();
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let recorded = read(&record);
+    assert!(recorded.contains("\nSource: SPDK "), "{recorded}");
 }
 
 /// The ten archives hold distinct bytes, so a digest paired with the wrong name fails the case.

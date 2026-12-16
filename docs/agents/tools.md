@@ -3159,7 +3159,13 @@ and, for a made last name that another entry replaced,
 A link of PREFIX that changes during the build therefore moves no file of the install: the copy
 and the two files go to the directory the word judged or nowhere. `record`, the last step, reads
 the install by PREFIX as `pkg-config` names it. Where `build` calls it, `record` gets the numbers
-of the directory `build` installed into and the `build.txt` of the build's scratch tree: it
+of the directory `build` installed into and the `build.txt` of the build's scratch tree. `build`
+notes those numbers in the file `held` of its scratch tree and reads them back with Bash's
+`read`, which fails on a file it cannot read, on an empty one and on a line cut short of its line
+feed: it stops with
+`install.sh: the build's note of the directory it installed into cannot be read whole`, and with
+a line that shows the text where the note holds another form than `DEVICE INODE`, so `record`
+under `build` always gets the numbers and runs both comparisons. `record`
 requires that PREFIX names that directory ahead of its first read and again ahead of its write,
 and at the same two places that the install's `build.txt` holds the bytes this build wrote, and
 stops with

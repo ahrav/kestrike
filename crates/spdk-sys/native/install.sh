@@ -330,7 +330,7 @@ record() (
 
 build() (
   local spelled=$1 answer resolved of judged prefix part tree stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared
+  local applied entry new compiler shared held
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -454,7 +454,13 @@ build() (
     mv -T -- "$new" share/spdk-sys/build.txt
     printf '%s\n' "$here" > "$tree/held"
   )
-  record "$prefix" "$(< "$tree/held")" "$tree/build.txt"
+  # `record` runs its two identity comparisons for a nonempty `held`. `read` fails on a file that cannot be
+  # read, that is empty or that ends short of its line feed, and the form is the one `identity` prints.
+  IFS= read -r held < "$tree/held" \
+    || die "the build's note of the directory it installed into cannot be read whole"
+  [[ $held =~ ^[0123456789]+\ [0123456789]+$ ]] \
+    || die "the build's note of the directory it installed into holds \`$held\`, which is no device and inode"
+  record "$prefix" "$held" "$tree/build.txt"
 )
 
 case "${1:-}" in
