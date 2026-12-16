@@ -4587,11 +4587,46 @@ struct Succeeded {
     /// The answers to the GETs of the seeded cycles' keys, 1 to 12 in order, as far as the tenure got.
     served: Vec<(u8, crate::net::Outcome, Vec<u8>)>,
     exit: Exit,
-    /// The checkpoint the record named once the successor was live.
+    /// The checkpoint named by the shard record read that the standby's restart accepted, which its warm load reads
+    /// from; `None` when the owner keeps no such read or its record names no checkpoint.
     checkpoint: Option<crate::failover::records::NamedCheckpoint>,
+    /// The simulated device's capture from the successor's restart to `Live`, read at the stage's entry: the layout
+    /// the warm load read under, whether the capture overflowed, and the prefix units of the layout's checkpoint
+    /// slots that its read commands touch, each once, ascending; `None` for an attach that began no warm read.
+    slot_reads: Option<(crate::failover::records::Layout, bool, Vec<u64>)>,
     /// The successor's recovery report, whose warm part counts the load's failed and unread slot units and the
     /// entries it installed and omitted.
     recovery: crate::storage::RecoveryReport,
+}
+
+/// The prefix units of `layout`'s checkpoint slots that the read commands captured in `capture` touch, each once,
+/// ascending.
+fn slot_units_read(
+    capture: &crate::storage::device::sim::Capture,
+    layout: &crate::failover::records::Layout,
+) -> Vec<u64> {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::device::Operation;
+    use crate::storage::device::sim::Captured;
+    let unit = crate::storage::IO_UNIT as u64;
+    let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
+    let area = FIRST_SLOT_UNIT..FIRST_SLOT_UNIT + slots;
+    let read = |event: &Captured| match *event {
+        Captured::Submitted {
+            operation: Operation::Read,
+            device,
+            ..
+        } => Some(device.start() / unit..device.end().div_ceil(unit)),
+        _ => None,
+    };
+    let mut units: Vec<u64> = (capture.events.iter())
+        .filter_map(read)
+        .flatten()
+        .filter(|unit| area.contains(unit))
+        .collect();
+    units.sort_unstable();
+    units.dedup();
+    units
 }
 
 /// The successor of the held-INVALIDATE history: the standby's restart and warm load over the volume and the
@@ -4609,7 +4644,12 @@ fn succeeded(left: &HeldAtStop, excluding: bool) -> Succeeded {
     let keys: Vec<u8> = KEYS.collect();
     let tenure = |mut stage: crate::host::serve::loop_tests::Stage<'_>| {
         let recovery = stage.owner.as_ref().map(|owner| owner.recovery_report());
-        let checkpoint = record_of(&stage.store).checkpoint;
+        let accepted = (stage.owner.as_mut()).and_then(crate::host::serve::named_read);
+        let checkpoint = accepted.and_then(|read| read.value().checkpoint);
+        let capture = stage.rounds.control.capture();
+        let layout = (stage.owner.as_ref()).and_then(|owner| owner.warm_layout());
+        let slot_reads =
+            layout.map(|layout| (layout, capture.overflow, slot_units_read(&capture, &layout)));
         let policy = Some(super::capture_tests::policy_every(NEVER));
         let mut duties = step_duties_for(&stage, policy, identity.host);
         let mut gets = GetRun::new(&keys);
@@ -4625,6 +4665,7 @@ fn succeeded(left: &HeldAtStop, excluding: bool) -> Succeeded {
             served: gets.done,
             exit: served.exit,
             checkpoint,
+            slot_reads,
             recovery: recovery.expect("a live successor"),
         }
     };
@@ -4730,8 +4771,8 @@ fn held_invalidate_cell(
     )?;
     let warm = after.recovery.warm;
     premise(
-        "the successor stopped at its script's end under a record that names that checkpoint, its load with no \
-         failed and no unread unit",
+        "the successor stopped at its script's end, its restart accepted a record that names that checkpoint, and \
+         its load reports no failed and no unread unit",
         (
             after.exit,
             after.checkpoint,
@@ -4739,6 +4780,22 @@ fn held_invalidate_cell(
             warm.unread_units,
         ),
         (Exit::Stopped, left.record.checkpoint, 0, 0),
+    )?;
+    // An attach that began no warm read leaves the reading `None`, which differs from the wanted `Some`, so the
+    // premise fails.
+    let layout = (after.slot_reads.as_ref()).map(|(layout, ..)| layout);
+    let named_units: Vec<u64> = (layout.zip(left.record.checkpoint))
+        .map(|(layout, named)| {
+            let units = 0..named.units;
+            (units.filter_map(|unit| layout.prefix_unit(named.slot, unit))).collect()
+        })
+        .unwrap_or_default();
+    let read = (after.slot_reads.as_ref()).map(|(_, overflow, units)| (*overflow, units.clone()));
+    premise(
+        "the device's capture from the successor's restart to Live did not overflow, and its reads of the checkpoint \
+         slots touch the units of the checkpoint the outgoing record names and no other",
+        read,
+        Some((false, named_units)),
     )?;
     // With the replay's exclusion off the fenced coverage is the one excluder left, in the committed arm alone;
     // under production's replay the count is free, so the cell passes whichever excluder leaves the invalidated
