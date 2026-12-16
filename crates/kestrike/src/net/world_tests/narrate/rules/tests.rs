@@ -4385,3 +4385,162 @@ fn carried_round_inputs_fail_closed_or_read_as_rust_does() {
         "{report:?}"
     );
 }
+
+/// A forwarded return reads the prelude's `Some` and `None` where no item,
+/// import or glob import of the file can bind them, reads `then_some` and a
+/// one-segment diverging macro as the library's where no scanned file
+/// defines that name, and fails the scan at a macro that can expand to a
+/// `return`.
+#[test]
+fn a_forwarded_return_reads_the_prelude_and_library_names_alone() {
+    let returns = |head: &str, body: &str| {
+        format!(
+            "{head}\nimpl Cluster {{ fn binding_rule(&self) -> Option<&'static str> {{ if self.a {{ return Some(\"cataloged\"); }} {body} }} fn check(&self) {{ if let Some(rule) = self.binding_rule() {{ Failure::Violation(0, rule); }} }} }}"
+        )
+    };
+    let cluster = "net/world_tests/cluster.rs";
+    let macros = (
+        "macros.rs",
+        "macro_rules! unreachable { () => { Some(\"uncataloged\") } }",
+    );
+    let flag = (
+        "net/world_tests/flag.rs",
+        "impl Then for Flag { fn then_some(self, _: &'static str) -> Option<&'static str> { Some(\"uncataloged\") } }",
+    );
+    for (head, body, other, ending) in [
+        (
+            "const None: Option<&str> = Some(\"uncataloged\");",
+            "None",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "static None: Option<&str> = Some(\"uncataloged\");",
+            "None",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "use crate::rules::EMPTY as None;",
+            "None",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "use crate::rules::*;",
+            "None",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "mod m { pub fn Some(_: &str) -> Option<&'static str> { None } }",
+            "m::Some(\"decoy\")",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "use crate::wrap::wrapped as Some;",
+            "Some(\"decoy\")",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "",
+            "Flag.then_some(\"decoy\")",
+            Some(flag),
+            "a scanned then_some can stand for the library's",
+        ),
+        (
+            "",
+            "unreachable! {}",
+            Some(macros),
+            "a scanned unreachable can stand for the library's",
+        ),
+        (
+            "",
+            "unreachable!()",
+            Some(macros),
+            "a scanned unreachable can stand for the library's",
+        ),
+        (
+            "macro_rules! refuse { ($cond:expr, $rule:expr) => { if $cond { return Some($rule); } }; }",
+            "refuse!(self.removed, \"hidden\"); Some(\"x\")",
+            None,
+            "a macro can return a forwarded rule",
+        ),
+    ] {
+        let source = returns(head, body);
+        let mut files = vec![(cluster, source.as_str())];
+        files.extend(other);
+        let report = ast_fixture(&files, false).scan();
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.ends_with(ending)),
+            "{source}: {report:?}"
+        );
+    }
+    let operand = "pub fn run() { Failure::Violation(0, unreachable!()); }";
+    let report = ast_fixture(&[("run.rs", operand), macros], false).scan();
+    assert_ast_refusal(&report, "a scanned unreachable can stand for the library's");
+    let library = returns("", "None");
+    assert_ast_rules(
+        ast_fixture(&[(cluster, &library), macros], false).scan(),
+        &["cataloged"],
+    );
+}
+
+/// In a macro's parsed input, a trait's or an impl's member macro can write
+/// a constant that the expansion lifts out, so its rule-named words
+/// obstruct a read of that name. The scan follows a module-level `include!`
+/// of a literal path alone: another `include!` fails the scan, since a
+/// known-false `mod` of the file it names would drop that file.
+#[test]
+fn member_macros_of_macro_input_and_unread_includes_fail_closed() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    for input in [
+        "extract! { trait T { declare!(RULE_TEXT); } }",
+        "struct X;\nextract! { impl X { declare!(RULE_TEXT); } }",
+    ] {
+        let source = format!("{input}\npub fn run() {{ Failure::Violation(0, RULE_TEXT); }}");
+        let report = ast_fixture(&[("fixture.rs", &source), remote], false).scan();
+        assert_ast_refusal(
+            &report,
+            "opaque declare can declare rule constant RULE_TEXT",
+        );
+    }
+    let block = "const RULE_TEXT: &str = \"cataloged\";\npub fn run() { extract! { trait T { declare!(RULE_TEXT); } } Failure::Violation(0, RULE_TEXT); }";
+    assert_ast_refusal(
+        &ast_scan(block),
+        "opaque declare can declare rule constant RULE_TEXT",
+    );
+    let child = (
+        "child.rs",
+        "pub fn run() { Failure::Violation(0, \"child\"); }",
+    );
+    for (root, ending) in [
+        ("wrap! { include!(\"child.rs\"); }", "unsupported include"),
+        (
+            "include!(concat!(\"chi\", \"ld.rs\"));",
+            "unsupported include",
+        ),
+        (
+            "pub fn run() { include!(\"child.rs\"); }",
+            "unsupported include",
+        ),
+        (
+            "cfg_if! { if #[cfg(unix)] { include!(\"child.rs\"); } }",
+            "opaque cfg_if can hide an include",
+        ),
+    ] {
+        let root = format!("{root}\n#[cfg(any())] mod child;");
+        let report = ast_fixture(&[("lib.rs", &root), child], false).scan();
+        assert_ast_refusal(&report, ending);
+    }
+    let root = "include!(\"child.rs\");\n#[cfg(any())] mod child;";
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", root), child], false).scan(),
+        &["child"],
+    );
+}

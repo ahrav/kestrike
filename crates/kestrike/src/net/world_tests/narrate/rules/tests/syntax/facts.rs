@@ -155,6 +155,12 @@ pub(super) enum Event {
         wide: bool,
     },
     Error(String),
+    /// The scan reads the name as the library's macro, or as the library's
+    /// method where `method` holds.
+    Library {
+        name: String,
+        method: bool,
+    },
 }
 
 #[derive(Default)]
@@ -179,4 +185,7 @@ pub(super) struct File {
     /// pathless declaration of such a label leaves its file a possible live
     /// route.
     pub(super) possible_modules: BTreeSet<String>,
+    /// The scan treats matching library macro names as potentially
+    /// shadowed.
+    pub(super) macros: BTreeSet<String>,
 }

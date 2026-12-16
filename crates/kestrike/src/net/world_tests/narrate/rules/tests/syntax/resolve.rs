@@ -448,6 +448,25 @@ impl<'a> Solver<'a> {
             match event {
                 Event::Sink(value) => self.resolve(file, site, value),
                 Event::Error(error) => self.error(file, site, error),
+                Event::Library { name, method } => {
+                    let defined = self.corpus.files.iter().any(|source| {
+                        if *method {
+                            source
+                                .functions
+                                .iter()
+                                .any(|function| function.name == *name)
+                        } else {
+                            source.macros.contains(name)
+                        }
+                    });
+                    if defined {
+                        self.error(
+                            file,
+                            site,
+                            &format!("a scanned {name} can stand for the library's"),
+                        );
+                    }
+                }
                 Event::Opaque {
                     name, sink, module, ..
                 } => {

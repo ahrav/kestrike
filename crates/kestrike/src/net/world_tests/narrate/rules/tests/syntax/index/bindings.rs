@@ -261,7 +261,7 @@ impl Index {
             }
             Expr::Block(expr) => self.block_operand(&expr.block, indices),
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => Value::Diverges,
-            Expr::Macro(expr) if diverging_macro(&expr.mac, &self.shadowed) => Value::Diverges,
+            Expr::Macro(expr) if self.diverges(&expr.mac) => Value::Diverges,
             Expr::Tuple(tuple) if !indices.is_empty() => {
                 let (index, width) = indices[0];
                 let elems = self.active_args(&tuple.elems);

@@ -86,37 +86,69 @@ fn diverging_macro(mac: &syn::Macro, shadowed: &BTreeSet<String>) -> bool {
     library_macro(mac, "panic", shadowed) || library_macro(mac, "unreachable", shadowed)
 }
 
-/// The names of the library macros that a file's own macro definitions and
-/// imports can shadow.
+/// The names a file's own items and imports bind, which can shadow a
+/// library macro, a library type or a prelude value.
 #[derive(Default)]
-struct Spellings(BTreeSet<String>);
+struct Spellings {
+    shadowed: BTreeSet<String>,
+    macros: BTreeSet<String>,
+    /// A glob import stands as `*`, since it can bind any name over the
+    /// prelude's.
+    values: BTreeSet<String>,
+}
 
 impl<'ast> Visit<'ast> for Spellings {
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
         if let Some(ident) = &item.ident {
-            self.0.insert(name(ident));
+            self.shadowed.insert(name(ident));
+            self.macros.insert(name(ident));
         }
         visit::visit_item_macro(self, item);
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
-        self.0.insert(name(&item.ident));
+        self.shadowed.insert(name(&item.ident));
     }
 
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
-        self.0.insert(name(&item.ident));
+        self.shadowed.insert(name(&item.ident));
     }
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
-        self.0.insert(name(&item.ident));
+        self.shadowed.insert(name(&item.ident));
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.values.insert(name(&item.ident));
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.values.insert(name(&item.ident));
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_foreign_item_static(&mut self, item: &'ast syn::ForeignItemStatic) {
+        self.values.insert(name(&item.ident));
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.values.insert(name(&item.sig.ident));
+        visit::visit_item_fn(self, item);
     }
 
     fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
-        self.0.insert(name(&leaf.ident));
+        self.shadowed.insert(name(&leaf.ident));
+        self.values.insert(name(&leaf.ident));
     }
 
     fn visit_use_rename(&mut self, alias: &'ast syn::UseRename) {
-        self.0.insert(name(&alias.rename));
+        self.shadowed.insert(name(&alias.rename));
+        self.values.insert(name(&alias.rename));
+    }
+
+    fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
+        self.values.insert("*".to_owned());
     }
 }
 
@@ -237,6 +269,7 @@ struct Index {
     conditional_import: bool,
     /// The macro names the file defines or imports.
     shadowed: BTreeSet<String>,
+    values: BTreeSet<String>,
     is_failure_impl: bool,
     /// Whether the nearest impl, trait or inline module that encloses the
     /// visited node is a trait or a trait impl. The scan treats the methods
@@ -265,6 +298,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             modules: Vec::new(),
             includes: Vec::new(),
             possible_modules: BTreeSet::new(),
+            macros: BTreeSet::new(),
         },
         owner: 0,
         function: None,
@@ -277,6 +311,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         history_ending: false,
         conditional_import: false,
         shadowed: BTreeSet::new(),
+        values: BTreeSet::new(),
         is_failure_impl: false,
         is_trait_impl: false,
         impl_owner: None,
@@ -293,7 +328,9 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         Ok(file) if index.active(&file.attrs) => {
             let mut spellings = Spellings::default();
             spellings.visit_file(&file);
-            index.shadowed = spellings.0;
+            index.shadowed = spellings.shadowed;
+            index.values = spellings.values;
+            index.file.macros = spellings.macros;
             index.visit_file(&file)
         }
         Ok(_) => {}
@@ -1240,7 +1277,7 @@ impl<'ast> Visit<'ast> for Index {
                 }
                 self.macro_names.pop();
             }
-            _ => self.macro_tokens(&item.mac, false, None),
+            _ => self.macro_tokens(&item.mac, !self.macro_names.is_empty(), None, false),
         }
     }
 
@@ -1248,7 +1285,14 @@ impl<'ast> Visit<'ast> for Index {
         for attr in &item.attrs {
             self.visit_attribute(attr);
         }
-        self.macro_tokens(&item.mac, true, None);
+        self.macro_tokens(&item.mac, true, None, false);
+    }
+
+    fn visit_trait_item_macro(&mut self, item: &'ast syn::TraitItemMacro) {
+        for attr in &item.attrs {
+            self.visit_attribute(attr);
+        }
+        self.macro_tokens(&item.mac, !self.macro_names.is_empty(), None, false);
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
@@ -1527,7 +1571,8 @@ impl<'ast> Visit<'ast> for Index {
             for attr in &node.attrs {
                 self.visit_attribute(attr);
             }
-            self.macro_tokens(&node.mac, true, None);
+            self.macro_return(&node.mac);
+            self.macro_tokens(&node.mac, true, None, false);
         }
     }
 
@@ -1586,6 +1631,7 @@ impl<'ast> Visit<'ast> for Index {
         if let Some(ident) = &item.ident {
             self.visit_ident(ident);
         }
+        let mut included = false;
         if self.macro_names.is_empty()
             && self.scopes.is_empty()
             && let Some(path) = included_path(&item.mac, &self.shadowed)
@@ -1598,16 +1644,23 @@ impl<'ast> Visit<'ast> for Index {
                 && let Some(path) = path.to_str()
             {
                 self.file.includes.push(path.to_owned());
+                included = true;
             }
         }
-        self.macro_tokens(&item.mac, item.ident.is_none(), item.ident.as_ref());
+        self.macro_tokens(
+            &item.mac,
+            item.ident.is_none(),
+            item.ident.as_ref(),
+            included,
+        );
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        self.macro_tokens(mac, false, None);
+        self.macro_tokens(mac, false, None, false);
     }
 
     fn visit_expr_macro(&mut self, node: &'ast syn::ExprMacro) {
+        self.macro_return(&node.mac);
         let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
         visit::visit_expr_macro(self, node);
         self.is_trait_impl = trait_items;
@@ -1621,8 +1674,28 @@ impl<'ast> Visit<'ast> for Index {
 }
 
 impl Index {
-    fn macro_tokens(&mut self, mac: &syn::Macro, item: bool, definition: Option<&Ident>) {
+    /// While tracking function returns, the scan treats a macro that can
+    /// return as a possible source of a forwarded rule.
+    fn macro_return(&mut self, mac: &syn::Macro) {
+        if self.observing_return && !self.diverges(mac) {
+            self.record_return(
+                mac.path.span(),
+                Value::Unknown("a macro can return a forwarded rule"),
+            );
+        }
+    }
+
+    fn macro_tokens(
+        &mut self,
+        mac: &syn::Macro,
+        item: bool,
+        definition: Option<&Ident>,
+        included: bool,
+    ) {
         let path = definition.map_or_else(|| path_names(&mac.path).join("::"), name);
+        if definition.is_none() && !included && library_macro(mac, "include", &self.shadowed) {
+            self.error(mac.path.span(), "unsupported include");
+        }
         if mac.tokens.is_empty() {
             return;
         }
@@ -2234,18 +2307,25 @@ impl Index {
                 }
                 return;
             }
-            Expr::Call(call) if matches!(peel(&call.func), Expr::Path(path) if path.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Some")) => {
+            Expr::Call(call) if matches!(peel(&call.func), Expr::Path(path) if self.option_variant(path, "Some")) => {
                 self.active_args(&call.args)
             }
             Expr::MethodCall(call) if call.method.unraw() == "then_some" => {
+                self.push(
+                    call.method.span(),
+                    Event::Library {
+                        name: "then_some".to_owned(),
+                        method: true,
+                    },
+                );
                 self.active_args(&call.args)
             }
-            Expr::Path(path) if self.empty_option(path) => {
+            Expr::Path(path) if self.option_variant(path, "None") => {
                 return self.visit_expr(expr);
             }
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => return self.visit_expr(expr),
-            Expr::Macro(node) if diverging_macro(&node.mac, &self.shadowed) => {
-                return self.visit_expr(expr);
+            Expr::Macro(node) if self.diverges(&node.mac) => {
+                return self.visit_unobserved(expr);
             }
             _ => Slots {
                 values: Vec::new(),
@@ -2261,26 +2341,67 @@ impl Index {
             self.value(args.values[0], &[])
         };
         self.record_return(expr.span(), value);
-        self.visit_expr(expr);
+        if matches!(expr, Expr::Macro(_)) {
+            self.visit_unobserved(expr);
+        } else {
+            self.visit_expr(expr);
+        }
     }
 
-    fn empty_option(&self, path: &syn::ExprPath) -> bool {
+    /// Visits a tail macro whose possible return the caller has read.
+    fn visit_unobserved(&mut self, expr: &Expr) {
+        let observing = std::mem::replace(&mut self.observing_return, false);
+        self.visit_expr(expr);
+        self.observing_return = observing;
+    }
+
+    /// Whether a macro diverges as the library's `panic!` or `unreachable!`.
+    /// `diverges` records an `Event::Library` for a one-segment path, since
+    /// a macro of that name in another scanned file can shadow it.
+    pub(super) fn diverges(&mut self, mac: &syn::Macro) -> bool {
+        let diverges = diverging_macro(mac, &self.shadowed);
+        if diverges && let Some(ident) = mac.path.get_ident() {
+            self.push(
+                mac.path.span(),
+                Event::Library {
+                    name: name(ident),
+                    method: false,
+                },
+            );
+        }
+        diverges
+    }
+
+    /// `option_variant` treats the prelude as the one candidate of a
+    /// one-segment variant name; a binding, item or import of the name, or
+    /// any glob import, can bind it in the prelude's place.
+    fn option_variant(&self, path: &syn::ExprPath, variant: &str) -> bool {
         if path.qself.is_some() {
             return false;
         }
         let parts = path_names(&path.path);
-        match parts
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            ["None"] => path.path.leading_colon.is_none() && self.lookup("None").is_none(),
-            // A file's own `Option` can hold an associated `None`.
-            ["Option", "None"] | ["option", "Option", "None"] => !self.shadowed.contains("Option"),
-            ["std" | "core", "option", "Option", "None"] => true,
-            _ => false,
-        }
+        let Some((last, prefix)) = parts.split_last() else {
+            return false;
+        };
+        let glob = self.values.contains("*");
+        last == variant
+            && match prefix
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [] => {
+                    path.path.leading_colon.is_none()
+                        && self.lookup(variant).is_none()
+                        && !self.values.contains(variant)
+                        && !glob
+                }
+                // A file's own `Option` can hold an associated `None`.
+                ["Option"] | ["option", "Option"] => !self.shadowed.contains("Option") && !glob,
+                ["std" | "core", "option", "Option"] => true,
+                _ => false,
+            }
     }
 
     fn record_return(&mut self, span: Span, value: Value) {
@@ -2433,6 +2554,14 @@ impl Index {
                         }
                         let owner = self.is_failure_impl && word == "Self";
                         sink |= opaque_sink(&word, &tokens[..index], tail, self.is_failure_impl);
+                        if word == "include"
+                            && matches!(tail.first(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+                        {
+                            self.error(
+                                ident.span(),
+                                format!("opaque {origin} can hide an include"),
+                            );
+                        }
                         if owner {
                             words.insert("Failure".to_owned());
                         }
@@ -2493,6 +2622,9 @@ impl Index {
         // A forwarded attribute can carry a `path` to any `mod` the tokens
         // write.
         module |= (forwarded || words.contains("path")) && words.contains("mod");
+        if words.contains("macro_rules") {
+            self.file.macros.extend(words.iter().cloned());
+        }
         if words.contains("mod") {
             let inline = self.inline_name();
             self.file
