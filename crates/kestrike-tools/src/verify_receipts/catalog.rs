@@ -32,7 +32,7 @@ use crate::{python, tla_check};
 pub(super) const ENVELOPED: [&str; 2] = ["asan", "qemu"];
 
 /// `MIRI_SELECTIONS` pairs each lane with its scoped Miri inventory selection.
-const MIRI_SELECTIONS: [(&str, &str); 2] = [("miri", "miri"), ("sweep", "miri_sweep")];
+pub(super) const MIRI_SELECTIONS: [(&str, &str); 2] = [("miri", "miri"), ("sweep", "miri_sweep")];
 
 /// The text a workflow line holds where its step credits the lane through this tool.
 const CREDIT_STEP: &str = "verify-receipts credit";
@@ -423,7 +423,7 @@ impl<'a> Catalog<'a> {
 
     /// `item_text` returns the attributes, signature and body of the one `fn` that `test`'s
     /// module path reaches in `krate`, `*` for any crate, from where `origin` names: each root
-    /// of the crate, its first root, or the root of one integration target. An unmatched name
+    /// of the crate, its first root, its binary root, or the root of one integration target. An unmatched name
     /// yields an empty string, and so does a name that holds a lone surrogate. Each answer is
     /// read once.
     fn item_text(&mut self, test: &Text, krate: &Text, origin: Origin) -> Result<Text, Fault> {
@@ -655,16 +655,26 @@ impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
     /// places it, or `None` for a test that does and for one no rule places. A test that
     /// another crate's list places in a target its manifest builds elsewhere than
-    /// `tests/<target>.rs`, or does not build, is refused with that reason.
+    /// `tests/<target>.rs`, or does not build, is refused with that reason. A test of a lane
+    /// that runs one crate's library is asked of each root of its holder's crate.
     ///
     /// # Errors
     ///
     /// `unresolved` propagates the faults of a source read and the faults of [`Self::origin`]
     /// for the place of a test: for a target that is not its crate's library, among them a
-    /// crate without a manifest.
+    /// crate without a manifest. A read of a tools package's `src/tools/mod.rs` or
+    /// `tests/tools.rs` also returns the faults of the splice of the build script's module
+    /// lists, each with the path it implicates: the listed directory for a listing that fails,
+    /// the entry for one the build script refuses or whose status lookup fails, and the
+    /// including file where an outer attribute stands on its include.
     fn unresolved(&mut self, test: &Text, resolved: Resolved<'_>) -> Result<Option<Text>, Fault> {
+        let head = || text!(*test, " is no #[test] fn under its module path in the ");
         let (place, holder) = match resolved {
             Resolved::Unplaced => return Ok(None),
+            Resolved::Roots(place) => {
+                let declared = self.declares_test(test, place.krate, Origin::Roots)?;
+                return Ok((!declared).then(|| text!(head(), *place.krate, " sources")));
+            }
             Resolved::Holder(place) => (place, true),
             Resolved::Target(place) => (place, false),
             Resolved::Shared(first, second) => {
@@ -683,20 +693,19 @@ impl Catalog<'_> {
                 return Ok(Some(text!(listed, ", and ", reason)));
             }
         };
-        // A holder read from its crate's roots is named by the crate, as it was before a place
-        // had a target.
+        // A holder read from its crate's roots is named by the crate, and a target read from
+        // its own root by the target and the crate.
         let whole = holder && !matches!(origin, Some(Origin::Target(_)));
         let declared = match origin {
             Some(origin) => self.declares_test(test, place.krate, origin)?,
             None => false,
         };
         Ok((!declared).then(|| {
-            let head = text!(*test, " is no #[test] fn under its module path in the ");
             if whole {
-                text!(head, *place.krate, " sources")
+                text!(head(), *place.krate, " sources")
             } else {
                 let target = text!("target ", place.target, " of the ", place.krate);
-                text!(head, target, " sources")
+                text!(head(), target, " sources")
             }
         }))
     }
@@ -706,7 +715,10 @@ impl Catalog<'_> {
     /// test is placed and also where two targets share it, as [`Self::control_text`] gives it; a
     /// `quint` control and a tag comparison control are judged before a placement is asked. For
     /// a job that reads Rust source it is the function of the test's own target for a test
-    /// another crate lists, the function of the holder's target for a holder's test, and the one
+    /// another crate lists, the function a holder resolves for a holder's test (from each root
+    /// of its crate for a holder of the library or of a target of the library's sources and for
+    /// every holder of a lane that runs one crate's library, from `tests/<target>.rs` for a
+    /// holder of an integration target), and the one
     /// definition among all crates for a test no rule places, and `None` for a test two targets
     /// share, for which no one function stands, and for a test whose target has no root to
     /// read, which [`Self::unresolved`] refuses.
@@ -728,6 +740,9 @@ impl Catalog<'_> {
                 return self
                     .item_text(test, &Text::from("*"), Origin::Roots)
                     .map(Some);
+            }
+            Resolved::Roots(place) => {
+                return self.item_text(test, place.krate, Origin::Roots).map(Some);
             }
             Resolved::Holder(place) => (place, true),
             Resolved::Target(place) => (place, false),

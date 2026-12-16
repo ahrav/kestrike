@@ -1037,7 +1037,8 @@ fn a_test_another_crate_lists_is_read_from_the_one_root_of_its_target() {
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
 /// test is a test of the library of `duo` with the control's text, no other list names it, and a
 /// lookup in every crate would admit it. An entry of that name that requires nothing places
-/// nothing and is passed over.
+/// nothing and is passed over, whether it holds no `required` member or a map that names no
+/// target. A `required` member that is no map is the fault it is for any crate.
 #[test]
 fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
     let starred = ROOTED.replace(
@@ -1054,18 +1055,28 @@ fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
     let fault = judging(&ROOTED_SOURCES, &inventory, &records).unwrap_err();
     assert_eq!(fault.class(), "ValueError", "{fault}");
     assert!(fault.to_string().contains("'*'"), "{fault}");
-    let unrequired = ROOTED.replace(
-        r#""bare": {"required": {"probe": {"tests": ["p::t"]}}, "ignored": {}}"#,
+    let bare = r#""bare": {"required": {"probe": {"tests": ["p::t"]}}, "ignored": {}}"#;
+    for starred in [
         r#""*": {"ignored": {}}"#,
-    );
-    assert_ne!(unrequired, ROOTED);
-    let inventory = json::parse(&unrequired).unwrap();
-    let found = judged_in(&ROOTED_SOURCES, &inventory, &[cites("a", &["m::t"], &[])]);
-    let found: Vec<&(Value, String, String)> = found
-        .iter()
-        .filter(|(record, ..)| *record == Value::String(Text::from("a")))
-        .collect();
-    assert!(found.is_empty(), "{found:?}");
+        r#""*": {"required": {}, "ignored": {}}"#,
+    ] {
+        let unrequired = ROOTED.replace(bare, starred);
+        assert_ne!(unrequired, ROOTED);
+        let inventory = json::parse(&unrequired).unwrap();
+        let found = judged_in(&ROOTED_SOURCES, &inventory, &[cites("a", &["m::t"], &[])]);
+        let found: Vec<&(Value, String, String)> = found
+            .iter()
+            .filter(|(record, ..)| *record == Value::String(Text::from("a")))
+            .collect();
+        assert!(found.is_empty(), "{starred}: {found:?}");
+    }
+    for krate in ["*", "bare"] {
+        let unread = ROOTED.replace(bare, &format!(r#""{krate}": {{"required": null}}"#));
+        assert_ne!(unread, ROOTED);
+        let inventory = json::parse(&unread).unwrap();
+        let fault = judging(&ROOTED_SOURCES, &inventory, &[cites("a", &["m::t"], &[])]);
+        assert_eq!(fault.unwrap_err().class(), "AttributeError", "{krate}");
+    }
 }
 
 /// A `tlc` control is judged against the declared outcome of its runner's case, whether another
@@ -1075,12 +1086,24 @@ fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
 /// the same place. A test two targets share has no text for such a job.
 #[test]
 fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_placed() {
-    let case = crate::tla_check::cases().into_iter().next().unwrap();
+    // The planted function carries the case's name, so the case is one whose name is a Rust
+    // identifier: a placed read takes no other name.
+    let named = |name: &str| {
+        let mut letters = name.chars();
+        letters
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase())
+            && letters.all(|letter| letter.is_ascii_alphanumeric() || letter == '_')
+    };
+    let mut cases = crate::tla_check::cases().into_iter();
+    let case = cases.find(|case| named(&case.name)).unwrap();
     let function = format!("#[test]\nfn {}() {{\n    planted()\n}}\n", case.name);
     let top = Scratch::new("catalog-tlc-placed");
     let source = top.0.join("crates/aux/src");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("lib.rs"), function).unwrap();
+    let manifest = "[package]\nname = \"aux\"\n";
+    fs::write(top.0.join("crates/aux/Cargo.toml"), manifest).unwrap();
     let quint = listing(&top, "[]");
     let inventory = json::parse(INVENTORY).unwrap();
     let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
@@ -1093,6 +1116,7 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
     let placements = [
         Resolved::Target(place),
         Resolved::Holder(place),
+        Resolved::Roots(place),
         Resolved::Shared(place, place),
         Resolved::Unplaced,
     ];
@@ -1106,6 +1130,35 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
     let text = text.unwrap().unwrap();
     assert!(text.to_str().unwrap().contains("planted()"), "{text}");
     assert!(!case.expected.contains("planted()"));
+    // The record judgment makes the same comparison: a `tlc` record whose control states the
+    // case's outcome draws no refusal of its violation, and one that states the text of the
+    // planted function of the case's name is refused.
+    let declared = top.0.join("verification/tlc");
+    fs::create_dir_all(&declared).unwrap();
+    let profiles = format!(r#"{{"profiles": {{"p": ["{}"]}}}}"#, case.name);
+    fs::write(declared.join("expected.json"), profiles).unwrap();
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let refused = |violation: &str| -> Vec<String> {
+        let violation = json::line(&Value::String(Text::from(violation)));
+        let control = format!(r#"[{{"test": "{}", "violation": {violation}}}]"#, case.name);
+        let tests = format!(r#"["{}"]"#, case.name);
+        let cited = record("t", "tlc", &tests, &control, "r");
+        let cited = cited.replace(r#""job": "tlc""#, r#""job": "tlc", "module": "p""#);
+        let catalog = format!(r#"{{"baseline": "b1", "records": [{cited}]}}"#);
+        let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+        let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
+        let violations = refusals.unwrap().into_iter();
+        violations
+            .filter(|refusal| refusal.code == "missing-violation")
+            .map(|refusal| refusal.reason.to_string())
+            .collect()
+    };
+    assert_eq!(refused(&case.expected), Vec::<String>::new());
+    let absent = format!(
+        "'planted()' is absent from the attributes and body of {}",
+        case.name
+    );
+    assert_eq!(refused("planted()"), [absent]);
 }
 
 /// An inventory whose `miri` selection names two tests and whose crate `k` holds the workspace
@@ -1201,6 +1254,161 @@ fn a_record_of_another_lane_is_judged_in_the_holder_s_crate_though_another_crate
     let found = judged_in(&SCOPED_SOURCES, &json::parse(&held).unwrap(), &records);
     assert_eq!(of(&found, "r"), scoped);
     assert_eq!(of(&found, "w"), []);
+}
+
+/// The sources of the cases that judge a declared inventory with two holders in the crate
+/// `kernel`: its library, its integration target `unit` and the target `cases` of `tools` each
+/// hold `dup::t` with a body of its own, the library of `tools` holds none, and the library of
+/// `extra` holds a fourth.
+const LANE_SOURCES: [(&str, &str); 7] = [
+    ("crates/kernel/Cargo.toml", "[package]\nname = \"kernel\"\n"),
+    (
+        "crates/kernel/src/lib.rs",
+        "mod dup {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\n",
+    ),
+    (
+        "crates/kernel/tests/unit.rs",
+        "mod dup {\n    #[test]\n    fn t() {\n        assert!(integration())\n    }\n}\n",
+    ),
+    ("crates/tools/Cargo.toml", "[package]\nname = \"tools\"\n"),
+    ("crates/tools/src/lib.rs", ""),
+    (
+        "crates/tools/tests/cases.rs",
+        "mod dup {\n    #[test]\n    fn t() {\n        assert!(foreign())\n    }\n}\n",
+    ),
+    (
+        "crates/extra/src/lib.rs",
+        "mod dup {\n    #[test]\n    fn t() {\n        assert!(extra())\n    }\n}\n",
+    ),
+];
+
+/// The refusals of the record `id` among `found`: each one's code and reason.
+fn of_record(found: &[(Value, String, String)], id: &str) -> Vec<(String, String)> {
+    let id = Value::String(Text::from(id));
+    let own = found.iter().filter(|(record, ..)| *record == id);
+    own.map(|(_, code, reason)| (code.clone(), reason.clone()))
+        .collect()
+}
+
+/// The lanes `miri` and `sweep` run the library of the crate `kernel`. Their records cite a
+/// test that a `workspace` record and a record of the job `other` cite too, and the crate holds
+/// the `workspace` job in its library and the job `other` in an integration target, in either
+/// order. Each lane's control is judged against the library's function in every declaration:
+/// while no other crate lists the test; once the target `cases` of `tools` lists it, which
+/// takes it from the `workspace` holder and gives it to the integration holder where that one
+/// stands behind; and where `cases` holds a job of its own and so answers for the test as the
+/// last holder of the inventory. The integration target's body and the body of `cases` are no
+/// text of the lane's control. The record of `other` is judged where it was while no other
+/// crate listed the test, in each of those declarations: against the library's function where
+/// the `workspace` holder stands ahead, and against its own target's function where its holder
+/// does. A test the `workspace` holder's target ignores was never the
+/// holder's: a lane's record that cites it is placed by no rule with and without the other
+/// crate's list, so its control finds two functions among all crates and no text.
+#[test]
+fn a_record_of_a_lane_that_runs_one_library_is_read_from_its_crate_s_roots() {
+    use crate::selector::other_crate_tests::{KERNEL, TOOLS, UNIT, inventory, loaded, unit_first};
+    let controls = ["library", "integration", "foreign"]
+        .map(|body| control("dup::t", &format!("assert!({body}())")))
+        .join(", ");
+    let lane = |id: &str, job: &str| record(id, job, "[]", &format!("[{controls}]"), "r");
+    let records = [
+        cites("w", &["dup::t"], &[]),
+        record("o", "other", "[]", &format!("[{controls}]"), "r"),
+        lane("r", "miri"),
+        lane("s", "sweep"),
+    ];
+    let absent = |body: &str| {
+        let reason =
+            format!("'assert!({body}())' is absent from the attributes and body of dup::t");
+        ("missing-violation".to_owned(), reason)
+    };
+    let judged = |job: &str, bodies: &[&str]| {
+        let unknown = format!("job '{job}' is not a workflow job");
+        let mut expected = vec![("missing-job".to_owned(), unknown)];
+        expected.extend(bodies.iter().map(|body| absent(body)));
+        expected
+    };
+    let selected = |inventory: String| {
+        let miri = inventory.replace(r#"["k::one"]"#, r#"["k::one", "dup::t"]"#);
+        let sweep = miri.replace(r#"["k::sweep"]"#, r#"["k::sweep", "dup::t"]"#);
+        assert_ne!(sweep, miri);
+        assert_ne!(miri, inventory);
+        sweep
+    };
+    let unit = UNIT.replace(r#"["u::listed"]"#, r#"["u::listed"], "catalog": "other""#);
+    let listing = TOOLS.replace(r#"["words::holds"]"#, r#"["words::holds", "dup::t"]"#);
+    let holding = listing.replace(r#""dup::t"]"#, r#""dup::t"], "catalog": "third""#);
+    assert_ne!(holding, listing);
+    for tools in [TOOLS, &listing, &holding] {
+        let orders = [
+            (inventory(KERNEL, &unit, tools), ["integration", "foreign"]),
+            (unit_first(KERNEL, &unit, tools), ["library", "foreign"]),
+        ];
+        for (planted, other) in orders {
+            let declared = loaded(&selected(planted), &[], &records).expect(tools);
+            let found = judged_in(&LANE_SOURCES, &declared, &records);
+            for (id, job) in [("r", "miri"), ("s", "sweep")] {
+                let expected = judged(job, &["integration", "foreign"]);
+                assert_eq!(of_record(&found, id), expected, "{tools}");
+            }
+            assert_eq!(of_record(&found, "o"), judged("other", &other), "{tools}");
+            assert_eq!(of_record(&found, "w"), [], "{tools}");
+        }
+    }
+    let records = [records[0].clone(), records[2].clone()];
+    for tools in [TOOLS, &listing] {
+        let planted = selected(inventory(KERNEL, UNIT, tools));
+        let declared = loaded(&planted, &[("kernel", "dup::t")], &records).expect(tools);
+        let found = judged_in(&LANE_SOURCES, &declared, &records);
+        let expected = judged("miri", &["library", "integration", "foreign"]);
+        assert_eq!(of_record(&found, "r"), expected, "{tools}");
+    }
+}
+
+/// A record whose job's own holder does not list its test is judged by the last holder of that
+/// holder's crate that does, and not by a later holder of another crate. The crate `kernel`
+/// holds the `workspace` job in its library and the job `other` in its integration target, and
+/// the target `cases` of `tools` holds a third job; a record of each job cites one test, which
+/// the declaration gives to the library and to `cases`. The record of `other` is judged against
+/// the library's function, and the body of `cases` is no text of its control.
+#[test]
+fn a_record_whose_own_holder_lacks_its_test_is_judged_by_a_holder_of_that_crate() {
+    use crate::selector::other_crate_tests::{
+        KERNEL, TOOLS, UNIT, inventory, loaded, tests as listed,
+    };
+    let controls = ["library", "foreign"]
+        .map(|body| control("dup::t", &format!("assert!({body}())")))
+        .join(", ");
+    let records = [
+        cites("w", &["dup::t"], &[]),
+        record("o", "other", "[]", &format!("[{controls}]"), "r"),
+        record("t", "third", r#"["dup::t"]"#, "[]", "r"),
+    ];
+    let unit = UNIT.replace(r#"["u::listed"]"#, r#"["u::listed"], "catalog": "other""#);
+    let holding = TOOLS.replace(
+        r#""tests": ["words::holds"]"#,
+        r#""tests": ["words::holds"], "catalog": "third""#,
+    );
+    let declared = loaded(&inventory(KERNEL, &unit, &holding), &[], &records).unwrap();
+    assert_eq!(
+        listed(&declared, "kernel", "kernel"),
+        ["k::control", "dup::t"]
+    );
+    assert_eq!(listed(&declared, "kernel", "unit"), ["u::listed"]);
+    assert_eq!(
+        listed(&declared, "tools", "cases"),
+        ["words::holds", "dup::t"]
+    );
+    let found = judged_in(&LANE_SOURCES, &declared, &records);
+    let expected = [
+        ("missing-job", "job 'other' is not a workflow job"),
+        (
+            "missing-violation",
+            "'assert!(foreign())' is absent from the attributes and body of dup::t",
+        ),
+    ];
+    let expected = expected.map(|(code, reason)| (code.to_owned(), reason.to_owned()));
+    assert_eq!(of_record(&found, "o"), expected);
 }
 
 /// The declaration takes no test from a record the shape rule fails, so such a record of a

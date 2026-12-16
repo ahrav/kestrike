@@ -1,18 +1,23 @@
 //! The place of a cited test: the crate and target whose sources resolve it. The declared
 //! inventory lists tests for the required targets of its ordinary crates. A target with a
 //! `catalog` member, a holder, lists its committed tests and behind them the tests the
-//! declaration adds: the ones its job's records cite and no other target lists. The declaration
+//! declaration adds: the ones its job's records cite and no other target of its crate lists,
+//! less the ones its target ignores. The declaration
 //! refuses a holder whose committed list holds a test its own job cites, so a holder's test
 //! that its job cites is an added one. [`Required`] reads the lists once for an admission and
 //! tells the two kinds apart by the catalog, and [`Required::resolved`] places one cited test of
 //! one job. A test that a record of the `workspace` job cites and that the committed list of a
 //! target of another crate than that job's holder holds belongs to that target alone: two
 //! committed lists that hold it leave it with no place, so no rule picks between them. A record
-//! of every other job is judged where it was before the rule: in the target of a holder that
-//! lists the test, or of the `workspace` holder where such a list took the test from it.
+//! of every other job is answered by the holders that listed its test in the declaration that
+//! no list of another crate changes: the lists as they stand with each such test back in the
+//! `workspace` holder's. A record of
+//! a lane that runs one crate's library, `miri` or `sweep`, is read from the roots of its
+//! holder's crate, whatever target the holder is.
 
 use std::collections::{HashMap, HashSet};
 
+use super::catalog::MIRI_SELECTIONS;
 use super::fault::Fault;
 use super::shapes::check_shape;
 use super::values::{key, member, members};
@@ -39,13 +44,20 @@ impl Place<'_> {
 pub(super) enum Resolved<'a> {
     /// No holder and no committed list places the test in a crate's sources. No test function
     /// is asked of it, and the text of a control whose job reads Rust source is searched in
-    /// every crate. The controls of the other jobs read no source wherever their test is
-    /// placed: a `tlc` or `quint` control is judged against its runner's outcome and a tag
-    /// comparison control against its site's flags.
+    /// every crate. A `tlc` or `quint` control is compared with its runner's outcome and a tag
+    /// comparison control with its site's flags wherever its test is placed; a placed test of
+    /// any job is still asked for its test function in the sources of its place.
     Unplaced,
-    /// A holder, named here, lists the test, or its job cites the test and the committed list of
-    /// a target of another crate took it: the holder's target resolves it.
+    /// A holder, named here, answers for the test: it lists the test, or it is the `workspace`
+    /// holder and the committed list of a target of another crate took the test from it. A
+    /// holder whose target is its crate's library or a target of the library's sources resolves
+    /// the test from each root of its crate, and a holder of an integration target from
+    /// `tests/<target>.rs`.
     Holder(Place<'a>),
+    /// A holder, named here, answers for the test to a record of a lane that runs one crate's
+    /// library, `miri` or `sweep`: each root of the holder's crate resolves the test, whatever
+    /// target the holder is, since the lane runs no integration target.
+    Roots(Place<'a>),
     /// One committed list holds the test, of a target of another crate than the job's holder.
     Target(Place<'a>),
     /// Two committed lists hold the test, the first of them of a target of another crate than
@@ -60,12 +72,43 @@ pub(super) struct Required<'a> {
     /// Each test a committed list holds, with the targets that list it, in the inventory's
     /// order.
     listed: HashMap<Text, Vec<Place<'a>>>,
-    /// Each test a holder lists, committed or added, or that a holder's job cites and the
-    /// committed list of a target of another crate holds, with those holders in the inventory's
-    /// order.
+    /// Each test a holder answers for to a record of another job than [`WORKSPACE`], with those
+    /// holders in the inventory's order: the tests of the holder's declared list, with each
+    /// test that a list of another crate took from the `workspace` holder back in that
+    /// holder's list and out of the list of a holder behind it that gained the test.
     held: HashMap<Text, Vec<Place<'a>>>,
     /// Each catalog job a holder names, with that holder.
     homes: HashMap<&'a Text, Place<'a>>,
+    /// The crate whose library the lanes `miri` and `sweep` run, where the inventory's `miri`
+    /// entry names one.
+    lane: Option<&'a Text>,
+}
+
+/// A holder as [`Required::read`] finds it: its place, the tests its declared list holds, the
+/// tests the records of its own job cite, whether that job is [`WORKSPACE`], and the tests its
+/// target ignores.
+struct Holder<'a, 'c> {
+    place: Place<'a>,
+    names: Vec<Text>,
+    cited: Option<&'c HashSet<Text>>,
+    ruled: bool,
+    ignored: HashSet<&'a Text>,
+}
+
+/// The strings the crate's `ignored` map lists for `target`, and none where the map or the list
+/// has another shape: the inventory's own check judges those shapes.
+fn ignored<'a>(declaration: &'a Object, target: &Text) -> HashSet<&'a Text> {
+    let Some(Value::Object(ignored)) = declaration.get("ignored") else {
+        return HashSet::new();
+    };
+    let Some(Value::Array(names)) = ignored.get_text(target) else {
+        return HashSet::new();
+    };
+    let strings = names.iter().filter_map(|name| match name {
+        Value::String(name) => Some(name),
+        _ => None,
+    });
+    strings.collect()
 }
 
 /// The tests each job's records of `catalog` cite, as the declaration reads them: a record the
@@ -126,18 +169,24 @@ impl<'a> Required<'a> {
     /// `read` reads the `required` map of each crate under the inventory's `ordinary`. A
     /// holder's test that a record of its own job in `catalog` cites is one the declaration
     /// added, and every other test of a list is a committed one; `fuzz` names the lanes the
-    /// shape rule takes, and a record that rule fails cites nothing. A test that the holder of
-    /// the job [`WORKSPACE`] does not list, that its job cites and that the committed list of a
-    /// target of another crate holds is one that list took from the holder: the holder still
-    /// answers for it to a record of another job.
+    /// shape rule takes, and a record that rule fails cites nothing.
+    ///
+    /// A record of another job than [`WORKSPACE`] is answered by the holders of a declaration
+    /// that no list of another crate changes. There the `workspace` holder also lists each
+    /// test its job cites that the committed list of a target of another crate holds, unless
+    /// its own target ignores the test or a list of its own crate holds it first: a committed
+    /// list of another target, or the list of a holder ahead of it. A holder of its crate
+    /// behind it lists none of those tests that its own job cites: it gains such a test only
+    /// where the `workspace` holder loses it.
     ///
     /// # Errors
     ///
     /// `read` returns a `TypeError` fault for an inventory that is no object and a `KeyError`
     /// fault for one without `ordinary`, an `AttributeError` fault for an `ordinary`, a crate, a
     /// `required` map or a target's witnesses that are no object, the faults of [`holder`], and
-    /// a `ValueError` fault for a crate named `*` that holds a `required` map: the source
-    /// reader takes that name for every crate, and a place names one.
+    /// a `ValueError` fault for a crate named `*` whose `required` map names a target: the
+    /// source reader takes that name for every crate, and a place names one. A `required` map
+    /// of that crate that names no target places nothing and is passed over.
     pub(super) fn read(
         inventory: &'a Value,
         catalog: &Value,
@@ -145,17 +194,19 @@ impl<'a> Required<'a> {
     ) -> Result<Self, Fault> {
         let cited = cited(catalog, fuzz);
         let mut lists = Self::default();
-        let mut holders = Vec::new();
+        let mut holders: Vec<Holder> = Vec::new();
         for (krate, declaration) in members(member(inventory, "ordinary")?)?.iter() {
-            let Some(required) = members(declaration)?.get("required") else {
+            let declaration = members(declaration)?;
+            let Some(required) = declaration.get("required") else {
                 continue;
             };
-            if *krate == "*" {
+            let required = members(required)?;
+            if *krate == "*" && !required.is_empty() {
                 let reason = "the ordinary crate '*' requires tests, and a required target's \
                               crate is one named directory";
                 return Err(Fault::new("ValueError", reason));
             }
-            for (target, witnesses) in members(required)?.iter() {
+            for (target, witnesses) in required.iter() {
                 let witnesses = members(witnesses)?;
                 let place = Place { krate, target };
                 let Some(job) = witnesses.get("catalog") else {
@@ -177,25 +228,75 @@ impl<'a> Required<'a> {
                         lists.listed.entry(name.clone()).or_default().push(place);
                     }
                 }
-                holders.push((place, names, cited.filter(|_| ruled)));
+                let ignored = if ruled {
+                    ignored(declaration, target)
+                } else {
+                    HashSet::new()
+                };
+                holders.push(Holder {
+                    place,
+                    names,
+                    cited,
+                    ruled,
+                    ignored,
+                });
             }
         }
-        for (place, names, cited) in holders {
-            let elsewhere = |test: &&Text| {
-                let listed = lists.listed.get(*test);
-                listed.is_some_and(|listed| listed.iter().any(|other| other.krate != place.krate))
+        if let Value::Object(inventory) = inventory
+            && let Some(Value::Object(miri)) = inventory.get("miri")
+            && let Some(Value::String(krate)) = miri.get("crate")
+        {
+            lists.lane = Some(krate);
+        }
+        let taken = lists.taken(&holders);
+        for (at, holder) in holders.iter().enumerate() {
+            let krate = holder.place.krate;
+            // A test this holder's job cites and that a `workspace` holder ahead of it in its
+            // crate lost to another crate's list is one it gained by that loss alone.
+            let gained = |name: &Text| {
+                holder.cited.is_some_and(|cited| cited.contains(name))
+                    && taken[..at]
+                        .iter()
+                        .zip(&holders)
+                        .any(|(taken, ahead)| ahead.place.krate == krate && taken.contains(&name))
             };
-            let taken: Vec<&Text> = cited
-                .into_iter()
-                .flatten()
-                .filter(elsewhere)
-                .filter(|test| !names.contains(test))
-                .collect();
-            for name in names.iter().chain(taken) {
-                lists.held.entry(name.clone()).or_default().push(place);
+            let kept = holder.names.iter().filter(|name| !gained(name));
+            for name in kept.chain(taken[at].iter().copied()) {
+                lists
+                    .held
+                    .entry(name.clone())
+                    .or_default()
+                    .push(holder.place);
             }
         }
         Ok(lists)
+    }
+
+    /// The tests each holder of `holders` lost to the committed list of a target of another
+    /// crate: none for a holder of another job than [`WORKSPACE`], and for the `workspace`
+    /// holder each test its job cites that such a list holds and that the declaration gives it
+    /// where no such list does: one its own list lacks, its target does not ignore and no list
+    /// of its own crate holds first, neither a committed list of another target nor the list of
+    /// a holder ahead of it.
+    fn taken<'h>(&self, holders: &'h [Holder<'a, '_>]) -> Vec<HashSet<&'h Text>> {
+        let mut taken = Vec::with_capacity(holders.len());
+        for (at, holder) in holders.iter().enumerate() {
+            let krate = holder.place.krate;
+            let lost = |test: &&Text| {
+                let listed = self.listed.get(*test).map_or(&[][..], Vec::as_slice);
+                let ahead = &holders[..at];
+                listed.iter().any(|other| other.krate != krate)
+                    && !listed.iter().any(|other| other.krate == krate)
+                    && !holder.names.contains(*test)
+                    && !holder.ignored.contains(test)
+                    && !ahead
+                        .iter()
+                        .any(|ahead| ahead.place.krate == krate && ahead.names.contains(*test))
+            };
+            let cited = holder.cited.filter(|_| holder.ruled);
+            taken.push(cited.into_iter().flatten().filter(lost).collect());
+        }
+        taken
     }
 
     /// `resolved` places `test` for a record of `job`. For the job [`WORKSPACE`], where the
@@ -203,7 +304,9 @@ impl<'a> Required<'a> {
     /// test belongs to that target if no second committed list holds it, and to no target if
     /// one does. Every other test, and each test of a record of another job, is placed by a
     /// holder that answers for it: the job's own holder, else the last such holder of that
-    /// holder's crate, else the last such holder of the inventory; or by no rule.
+    /// holder's crate, else for the lanes `miri` and `sweep` the last such holder of the crate
+    /// those lanes run, else the last such holder of the inventory; or by no rule. A record of
+    /// `miri` or `sweep` reads the roots of that holder's crate.
     pub(super) fn resolved(&self, test: &Text, job: &Text) -> Resolved<'a> {
         let listed = self.listed.get(test).map_or(&[][..], Vec::as_slice);
         let home = self.homes.get(job);
@@ -212,12 +315,18 @@ impl<'a> Required<'a> {
             ruled.and_then(|home| listed.iter().position(|place| place.krate != home.krate));
         let Some(abroad) = abroad else {
             let holders = self.held.get(test).map_or(&[][..], Vec::as_slice);
+            let last_of = |krate: &Text| holders.iter().rfind(|place| place.krate == krate);
             let own = home.and_then(|home| {
                 let exact = holders.iter().find(|place| *place == home);
-                exact.or_else(|| holders.iter().rfind(|place| place.krate == home.krate))
+                exact.or_else(|| last_of(home.krate))
             });
-            let holder = own.or(holders.last());
-            return holder.map_or(Resolved::Unplaced, |place| Resolved::Holder(*place));
+            let scoped = MIRI_SELECTIONS.iter().any(|(lane, _)| *job == *lane);
+            let run = self.lane.filter(|_| scoped).and_then(last_of);
+            return match own.or(run).or(holders.last()) {
+                None => Resolved::Unplaced,
+                Some(place) if scoped => Resolved::Roots(*place),
+                Some(place) => Resolved::Holder(*place),
+            };
         };
         match (0..listed.len()).find(|&at| at != abroad) {
             None => Resolved::Target(listed[abroad]),
