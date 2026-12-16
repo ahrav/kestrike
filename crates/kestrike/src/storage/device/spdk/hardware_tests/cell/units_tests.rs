@@ -124,7 +124,7 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         1,
         &start_record(&base, 1, "boot", (5, None, None), true),
@@ -132,7 +132,7 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     assert_eq!(stop_exit(dir, &base, true), Ok(1));
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Cold)),
@@ -140,21 +140,31 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
     for ended_now in [true, false, false] {
         assert_eq!(stop_exit(dir, &base, ended_now), Ok(1), "a killed owner");
     }
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Failed));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Failed),
+    );
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
     assert_eq!(stop_exit(dir, &base, true), Ok(1));
-    publish(dir, "end", 1, &pending_end_record(&base, 1));
+    publish(&scratch.anchored(), "end", 1, &pending_end_record(&base, 1));
     assert_eq!(
         stop_exit(dir, &base, false),
         Ok(1),
         "a pending clean record"
     );
     assert_eq!(stop_exit(dir, &base, true), Ok(1), "a pending clean record");
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Clean),
+    );
     assert_eq!(stop_exit(dir, &base, true), Ok(0));
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         2,
         &start_record(&base, 2, "boot", (9, None, None), true),
@@ -165,14 +175,24 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         "the last start left no end record"
     );
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         2,
         &open_record(&base, 2, &record(Opened::Refused)),
     );
-    publish(dir, "end", 2, &end_record(&base, 2, Ended::Failed));
+    publish(
+        &scratch.anchored(),
+        "end",
+        2,
+        &end_record(&base, 2, Ended::Failed),
+    );
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
-    publish(dir, "end", 2, &end_record(&base, 3, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        2,
+        &end_record(&base, 3, Ended::Clean),
+    );
     assert!(
         stop_exit(dir, &base, false).is_err(),
         "an end record of another ordinal"
@@ -181,18 +201,18 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let start = start_record(&base, 1, "boot", (5, None, None), true);
-    publish(dir, "start", 1, &start);
-    publish(dir, "tenure", 1, &tenure_record(&base, 1));
+    publish(&scratch.anchored(), "start", 1, &start);
+    publish(&scratch.anchored(), "tenure", 1, &tenure_record(&base, 1));
     for (text, exit) in [
         (end_record(&base, 1, Ended::Failed), Ok(0)),
         (pending_end_record(&base, 1), Err(())),
     ] {
-        publish(dir, "end", 1, &text);
+        publish(&scratch.anchored(), "end", 1, &text);
         let read = stop_exit(dir, &base, false).map_err(drop);
         assert_eq!(read, exit, "no open record: {text}");
     }
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Refused)),
@@ -201,7 +221,7 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         (end_record(&base, 1, Ended::Failed), Ok(1)),
         (pending_end_record(&base, 1), Err(())),
     ] {
-        publish(dir, "end", 1, &text);
+        publish(&scratch.anchored(), "end", 1, &text);
         let read = stop_exit(dir, &base, false).map_err(drop);
         assert_eq!(read, exit, "a refused open: {text}");
     }
@@ -212,14 +232,24 @@ fn a_clean_end_record_beside_a_refused_open_is_no_clean_stop() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = start_record(&base, 1, "boot", (5, None, None), true);
-    publish(dir, "start", 1, &start);
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(&scratch.anchored(), "start", 1, &start);
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Clean),
+    );
     for (open, exit) in [
         (Opened::Warm, Some(0)),
         (Opened::Cold, Some(0)),
         (Opened::Refused, None),
     ] {
-        publish(dir, "open", 1, &open_record(&base, 1, &record(open)));
+        publish(
+            &scratch.anchored(),
+            "open",
+            1,
+            &open_record(&base, 1, &record(open)),
+        );
         assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{open:?}");
         assert_eq!(stop_exit(dir, &base, true).ok(), exit, "{open:?}");
     }
@@ -231,17 +261,17 @@ fn the_refusals_of_a_clean_end_record_and_of_an_open_record_name_them() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     for ordinal in [1, 2] {
         let start = start_record(&base, ordinal, "boot", (5, None, None), true);
-        publish(dir, "start", ordinal, &start);
+        publish(&scratch.anchored(), "start", ordinal, &start);
     }
     for end in [
         end_record(&base, 2, Ended::Clean),
         pending_end_record(&base, 2),
     ] {
-        publish(dir, "end", 2, &end);
+        publish(&scratch.anchored(), "end", 2, &end);
         let alone = "a clean end record, cell-end.2, stands with no open record cell-open.2";
         assert_eq!(stop_exit(dir, &base, false), Err(alone.to_owned()), "{end}");
         let refused = open_record(&base, 2, &record(Opened::Refused));
-        publish(dir, "open", 2, &refused);
+        publish(&scratch.anchored(), "open", 2, &refused);
         let beside = "a clean end record, cell-end.2, stands beside a refused open, cell-open.2";
         assert_eq!(
             stop_exit(dir, &base, false),
@@ -250,7 +280,7 @@ fn the_refusals_of_a_clean_end_record_and_of_an_open_record_name_them() {
         );
         std::fs::remove_file(dir.join(record_name("open", 2))).unwrap();
     }
-    publish(dir, "open", 2, &tenure_record(&base, 2));
+    publish(&scratch.anchored(), "open", 2, &tenure_record(&base, 2));
     let unparsed = "cell-open.2's fields do not parse".to_owned();
     assert_eq!(opening(dir, 2, &base).map(drop), Err(unparsed));
 }
@@ -260,14 +290,19 @@ fn stop_refuses_a_tenure_record_whose_text_is_not_its_ordinal() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = start_record(&base, 1, "boot", (5, None, None), true);
-    publish(dir, "start", 1, &start);
+    publish(&scratch.anchored(), "start", 1, &start);
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Clean),
+    );
     let rows = [
         (tenure_record(&base, 1), Some(0)),
         (tenure_record(&base, 2), None),
@@ -275,7 +310,7 @@ fn stop_refuses_a_tenure_record_whose_text_is_not_its_ordinal() {
         ("1\n".to_owned(), None),
     ];
     for (text, exit) in rows {
-        publish(dir, "tenure", 1, &text);
+        publish(&scratch.anchored(), "tenure", 1, &text);
         assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{text:?}");
     }
 }
@@ -457,32 +492,42 @@ fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         1,
         &start_record(&base, 1, "boot", (5, None, None), true),
     );
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Refused)),
     );
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Failed));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Failed),
+    );
     assert_eq!(stop_exit(dir, &base, false), Ok(1), "a refused open");
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         2,
         &start_record(&base, 2, "boot", (9, None, None), true),
     );
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         2,
         &open_record(&base, 2, &record(Opened::Cold)),
     );
-    publish(dir, "end", 2, &end_record(&base, 2, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        2,
+        &end_record(&base, 2, Ended::Clean),
+    );
     assert_eq!(stop_exit(dir, &base, false), Ok(0), "a clean later start");
     assert_eq!(stop_exit(dir, &base, true), Ok(0));
 }
@@ -496,13 +541,13 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         ..base.clone()
     };
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         1,
         &start_record(&base, 1, "boot", (5, None, None), true),
     );
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&other, 1, &record(Opened::Cold)),
@@ -513,18 +558,23 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
     );
     assert_eq!(stop_exit(dir, &base, true), Ok(1), "a unit ended now");
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         2,
         &start_record(&base, 2, "boot", (9, None, None), true),
     );
-    publish(dir, "end", 2, &end_record(&base, 2, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        2,
+        &end_record(&base, 2, Ended::Clean),
+    );
     assert!(
         stop_exit(dir, &base, false).is_err(),
         "a clean end with no open"
     );
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         2,
         &open_record(&base, 2, &record(Opened::Cold)),
@@ -541,40 +591,55 @@ fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
         ..base.clone()
     };
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         1,
         &start_record(&other, 1, "boot", (5, None, None), true),
     );
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Cold)),
     );
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Clean),
+    );
     let foreign = stop_exit(dir, &base, false).unwrap_err();
     assert!(foreign.contains("another"), "{foreign}");
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         1,
         &start_record(&base, 1, "boot", (5, None, None), true),
     );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
-    publish(dir, "end", 1, &end_record(&other, 1, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&other, 1, Ended::Clean),
+    );
     let foreign = stop_exit(dir, &base, false).unwrap_err();
     assert!(
         foreign.contains("end"),
         "a clean end of another run: {foreign}"
     );
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Clean),
+    );
     for kind in ["open", "end"] {
         let line = match kind {
             "open" => open_record(&base, 2, &record(Opened::Cold)),
             _ => end_record(&base, 2, Ended::Clean),
         };
-        publish(dir, kind, 2, &line);
+        publish(&scratch.anchored(), kind, 2, &line);
         let orphan = stop_exit(dir, &base, false).unwrap_err();
         assert!(
             orphan.contains(&format!("cell-{kind}.2 stands above")),
@@ -593,7 +658,7 @@ fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let last = u64::MAX;
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         last,
         &start_record(&base, last, "boot", (5, None, None), true),
@@ -620,7 +685,7 @@ fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_
         std::fs::remove_dir(dir.join(name)).unwrap();
     }
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         3,
         &open_record(&base, 3, &record(Opened::Cold)),
@@ -721,8 +786,13 @@ fn a_start_s_wait_admits_the_ready_and_open_records_of_its_own_launch_alone() {
         let own = launched("a", &plain);
         let of = |id: Option<&str>| id.map_or(plain.clone(), |id| launched(id, &plain));
         let opened = open_record(&of(open_of), 1, &record(Opened::Cold));
-        publish(dir, "open", 1, &opened);
-        publish(dir, "ready", 1, &ready_record(&of(ready_of), 1, SNAPSHOT));
+        publish(&scratch.anchored(), "open", 1, &opened);
+        publish(
+            &scratch.anchored(),
+            "ready",
+            1,
+            &ready_record(&of(ready_of), 1, SNAPSHOT),
+        );
         let stated = |id: Option<&str>| id.map(|id| format!("\"launch\":\"{}\"", id.repeat(32)));
         let holds = |line: &str, id: Option<&str>| match stated(id) {
             Some(member) => line.contains(&member),
@@ -763,7 +833,7 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 3));
     assert!(waited.unwrap_err().contains("limit"));
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
@@ -819,7 +889,7 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
             "a pending mark of false",
         ),
     ] {
-        publish(dir, "ready", 1, &text);
+        publish(&scratch.anchored(), "ready", 1, &text);
         for units in [&mut units, &mut *ended_unit] {
             let refused = awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), 9)).unwrap_err();
             assert!(refused.contains("cell-ready.1"), "{what}: {refused}");
@@ -833,7 +903,12 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let refused = awaited((dir, &base, 1), SNAPSHOT, &mut Unasked, (&mut unread, 9)).unwrap_err();
     assert!(refused.contains("cell-ready.1"), "a directory: {refused}");
     std::fs::remove_dir(&ready).unwrap();
-    publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
+    publish(
+        &scratch.anchored(),
+        "ready",
+        1,
+        &ready_record(&base, 1, &digest),
+    );
     for units in [&mut units, ended_unit] {
         let waited = awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), u64::MAX));
         assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
@@ -871,16 +946,21 @@ fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
     let mut once = ListedOnce(live());
     assert_eq!(wait(&mut once, 9), (late.clone(), 1), "a live unit");
     let refused = open_record(&base, 1, &record(Opened::Refused));
-    publish(dir, "open", 1, &refused);
+    publish(&scratch.anchored(), "open", 1, &refused);
     let ended = wait(&mut Fake::default(), u64::MAX);
     assert_eq!(ended, (late.clone(), 1), "a refused open at the unit's end");
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    publish(dir, "ready", 1, &ready_record(&base, 1, SNAPSHOT));
+    publish(
+        &scratch.anchored(),
+        "ready",
+        1,
+        &ready_record(&base, 1, SNAPSHOT),
+    );
     for mut units in [live(), Fake::default()] {
         let waited = wait(&mut units, u64::MAX);
         assert_eq!(waited, (late.clone(), 1), "a confirmed record");
@@ -1015,7 +1095,7 @@ fn awaited_keeps_a_refusal_published_as_the_unit_ended() {
     let line = open_record(&base, 1, &record(Opened::Refused));
     let mut units = Fake {
         live: vec![unit_name(&base, 1)],
-        published: Some((dir.to_owned(), vec![("open", line.clone())])),
+        published: Some((scratch.anchored(), vec![("open", line.clone())])),
         ..Fake::default()
     };
     let waited = awaited(
@@ -1038,14 +1118,24 @@ fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snaps
     };
     let wait = |units: &mut Fake| awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), 3));
     let other = "cd".repeat(32);
-    publish(dir, "ready", 1, &ready_record(&base, 1, &other));
+    publish(
+        &scratch.anchored(),
+        "ready",
+        1,
+        &ready_record(&base, 1, &other),
+    );
     let loaded = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
     assert!(
         !dir.join(record_name("open", 1)).try_exists().unwrap(),
         "the mismatch rows publish their own open records"
     );
     for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
-        publish(dir, "open", 1, &open_record(&base, 1, &record(open)));
+        publish(
+            &scratch.anchored(),
+            "open",
+            1,
+            &open_record(&base, 1, &record(open)),
+        );
         for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
             let waited = wait(&mut units);
             assert_eq!(waited, Err(loaded.to_owned()), "{open:?}: {unit}");
@@ -1062,8 +1152,13 @@ fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snaps
         );
     }
     let warm = open_record(&base, 1, &record(Opened::Warm));
-    publish(dir, "open", 1, &warm);
-    publish(dir, "ready", 1, &ready_record(&base, 1, SNAPSHOT));
+    publish(&scratch.anchored(), "open", 1, &warm);
+    publish(
+        &scratch.anchored(),
+        "ready",
+        1,
+        &ready_record(&base, 1, SNAPSHOT),
+    );
     for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
         let waited = wait(&mut units);
         assert_eq!(
@@ -1082,14 +1177,19 @@ fn a_pending_ready_record_of_start_s_digest_or_another_leaves_the_wait_going() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
     let late = Err("the open record did not stand inside the limit".to_owned());
     for digest in [SNAPSHOT.to_owned(), "cd".repeat(32)] {
-        publish(dir, "ready", 1, &pending_ready_record(&base, 1, &digest));
+        publish(
+            &scratch.anchored(),
+            "ready",
+            1,
+            &pending_ready_record(&base, 1, &digest),
+        );
         let mut units = Fake {
             live: vec![unit_name(&base, 1)],
             ..Fake::default()
@@ -1143,7 +1243,12 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
     ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        publish(dir, "ready", 1, &pending_ready_record(&base, 1, SNAPSHOT));
+        publish(
+            &scratch.anchored(),
+            "ready",
+            1,
+            &pending_ready_record(&base, 1, SNAPSHOT),
+        );
         let ready = match digest {
             Some((digest, true)) => ready_record(&base, 1, digest),
             Some((digest, false)) => pending_ready_record(&base, 1, digest),
@@ -1156,7 +1261,7 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
         }
         let mut units = ListedOnce(Fake {
             live: vec![unit_name(&base, 1)],
-            published: Some((dir.to_owned(), records)),
+            published: Some((scratch.anchored(), records)),
             ..Fake::default()
         });
         let (time, expected_reads) = if expected.is_ok() { (8, 1) } else { (9, 0) };
@@ -1194,14 +1299,19 @@ fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
         for reading in [Some(8), Some(9), Some(10), Some(u64::MAX), None] {
             let scratch = Scratch::new();
             let (dir, base) = (scratch.path(), base(scratch.path()));
-            publish(dir, "ready", 1, &pending_ready_record(&base, 1, SNAPSHOT));
+            publish(
+                &scratch.anchored(),
+                "ready",
+                1,
+                &pending_ready_record(&base, 1, SNAPSHOT),
+            );
             let line = open_record(&base, 1, &record(open));
             let confirmed = ready_record(&base, 1, SNAPSHOT);
             let records = vec![("open", line.clone()), ("ready", confirmed)];
             let recorded = Rc::new(RefCell::new(Vec::new()));
             let mut units = ListedOnce(Fake {
                 live: vec![unit_name(&base, 1)],
-                published: Some((dir.to_owned(), records)),
+                published: Some((scratch.anchored(), records)),
                 recorded: Rc::clone(&recorded),
                 ..Fake::default()
             });
@@ -1213,8 +1323,8 @@ fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
                     ["open", "ready"],
                     "{open:?}: the census publishes both records before the clock read"
                 );
-                publish(dir, "ready", 1, "{\n");
-                publish(dir, "open", 1, "{\n");
+                publish(&scratch.anchored(), "ready", 1, "{\n");
+                publish(&scratch.anchored(), "open", 1, "{\n");
                 reading
             };
             let waited = awaited_by(
@@ -1253,7 +1363,7 @@ fn a_unit_gone_at_the_stop_request_is_no_unit_ended_now() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         1,
         &start_record(&base, 1, "boot", (5, None, None), true),
@@ -1569,7 +1679,7 @@ fn stop_exit_answers_from_the_open_records_it_read() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = start_record(&base, 1, "boot", (5, None, None), true);
-    publish(dir, "start", 1, &start);
+    publish(&scratch.held_at(dir), "start", 1, &start);
     let open = open_record(&base, 1, &record(Opened::Cold));
     let (pending, clean) = (
         pending_end_record(&base, 1),
@@ -1584,9 +1694,9 @@ fn stop_exit_answers_from_the_open_records_it_read() {
         (vec![("ready", &ready), ("end", &clean)], 0),
     ] {
         for remove in [false, true] {
-            publish(dir, "open", 1, &open);
+            publish(&scratch.held_at(dir), "open", 1, &open);
             for (kind, text) in &records {
-                publish(dir, kind, 1, text);
+                publish(&scratch.held_at(dir), kind, 1, text);
             }
             let mut reads = 0;
             let mut once = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
@@ -1610,14 +1720,14 @@ fn stop_exit_answers_from_the_open_records_it_read() {
     }
 
     publish(
-        dir,
+        &scratch.held_at(dir),
         "start",
         2,
         &start_record(&base, 2, "boot", (5, None, None), true),
     );
     for ordinal in [1, 2] {
         let open = open_record(&base, ordinal, &record(Opened::Cold));
-        publish(dir, "open", ordinal, &open);
+        publish(&scratch.held_at(dir), "open", ordinal, &open);
     }
     let mut reads = 0;
     let mut scripted = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
@@ -1640,9 +1750,9 @@ fn stop_exit_answers_from_the_open_records_it_read() {
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
         for ordinal in 1..=listed {
             let start = start_record(&base, ordinal, "boot", (5, None, None), true);
-            publish(dir, "start", ordinal, &start);
+            publish(&scratch.held_at(dir), "start", ordinal, &start);
             let open = open_record(&base, ordinal, &record(Opened::Cold));
-            publish(dir, "open", ordinal, &open);
+            publish(&scratch.held_at(dir), "open", ordinal, &open);
         }
         let (mut reads, mut gone) = (0, 0);
         let mut last_gone = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
@@ -1666,11 +1776,16 @@ fn stop_exit_answers_from_the_open_records_it_read() {
     let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
     for ordinal in [1, 2] {
         let start = start_record(&base, ordinal, "boot", (5, None, None), true);
-        publish(dir, "start", ordinal, &start);
+        publish(&scratch.held_at(dir), "start", ordinal, &start);
         let open = open_record(&base, ordinal, &record(Opened::Cold));
-        publish(dir, "open", ordinal, &open);
+        publish(&scratch.held_at(dir), "open", ordinal, &open);
     }
-    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
+    publish(
+        &scratch.held_at(dir),
+        "ready",
+        1,
+        &ready_record(&base, 1, &"ab".repeat(32)),
+    );
     let mut reads = 0;
     let mut between = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
         reads += 1;
@@ -1697,10 +1812,10 @@ fn stop_exit_answers_from_the_open_records_it_read() {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
         let start = start_record(&base, 1, "boot", (5, None, None), true);
-        publish(dir, "start", 1, &start);
-        publish(dir, "tenure", 1, &tenure_record(&base, 1));
+        publish(&scratch.held_at(dir), "start", 1, &start);
+        publish(&scratch.held_at(dir), "tenure", 1, &tenure_record(&base, 1));
         publish(
-            dir,
+            &scratch.held_at(dir),
             "open",
             1,
             &open_record(&base, 1, &record(Opened::Cold)),
@@ -1727,7 +1842,7 @@ fn stop_exit_answers_from_the_open_records_it_read() {
             let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
             for ordinal in [1, 2] {
                 let start = start_record(&base, ordinal, "boot", (5, None, None), true);
-                publish(dir, "start", ordinal, &start);
+                publish(&scratch.held_at(dir), "start", ordinal, &start);
             }
             let open = open_record(&base, valid, &record(Opened::Cold));
             let mut opens = [(valid, open.as_str()), (torn, "{\n")];
@@ -1735,13 +1850,13 @@ fn stop_exit_answers_from_the_open_records_it_read() {
                 opens.reverse();
             }
             for (ordinal, text) in opens {
-                publish(dir, "open", ordinal, text);
+                publish(&scratch.held_at(dir), "open", ordinal, text);
             }
             let what = format!("cell-open.{valid} parses, published first: {valid_first}");
             let named = Err(format!("cell-open.{torn} is no record"));
             assert_eq!(stop_exit(dir, &base, false), named, "{what}");
             let ready = ready_record(&base, valid, &"ab".repeat(32));
-            publish(dir, "ready", valid, &ready);
+            publish(&scratch.held_at(dir), "ready", valid, &ready);
             let behind = format!("{what}, behind a ready record's open");
             assert_eq!(stop_exit(dir, &base, false), named, "{behind}");
             std::fs::remove_file(dir.join(record_name("open", torn))).unwrap();
@@ -1999,12 +2114,17 @@ fn a_wait_reads_its_deadline_behind_the_census_or_record_that_ends_it() {
     assert!(late.contains("at or past the limit"), "{late}");
     assert_eq!(ended(&base, &mut units, (&mut clock(), 2)), Ok(false));
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    publish(dir, "ready", 1, &ready_record(&base, 1, SNAPSHOT));
+    publish(
+        &scratch.anchored(),
+        "ready",
+        1,
+        &ready_record(&base, 1, SNAPSHOT),
+    );
     let late = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 1)).unwrap_err();
     assert!(late.contains("inside the limit"), "{late}");
     let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 2));
@@ -2098,19 +2218,24 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = start_record(&base, 1, "boot", (5, None, None), true);
-    publish(dir, "start", 1, &start);
+    publish(&scratch.anchored(), "start", 1, &start);
     publish(
-        dir,
+        &scratch.anchored(),
         "open",
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
-    publish(dir, "tenure", 1, &tenure_record(&base, 1));
+    publish(
+        &scratch.anchored(),
+        "end",
+        1,
+        &end_record(&base, 1, Ended::Clean),
+    );
+    publish(&scratch.anchored(), "tenure", 1, &tenure_record(&base, 1));
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     for kind in ["tenure", "took", "ready"] {
         let line = tenure_record(&base, 2);
-        publish(dir, kind, 2, &line);
+        publish(&scratch.anchored(), kind, 2, &line);
         let above = stop_exit(dir, &base, false).unwrap_err();
         assert!(
             above.contains(&format!("cell-{kind}.2 stands above")),
@@ -2120,12 +2245,12 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
         std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
     }
     publish(
-        dir,
+        &scratch.anchored(),
         "start",
         3,
         &start_record(&base, 3, "boot", (9, None, None), true),
     );
-    publish(dir, "tenure", 2, &tenure_record(&base, 2));
+    publish(&scratch.anchored(), "tenure", 2, &tenure_record(&base, 2));
     let orphan = stop_exit(dir, &base, false).unwrap_err();
     assert!(orphan.contains("no start record"), "{orphan}");
     std::fs::remove_file(dir.join(record_name("tenure", 2))).unwrap();
@@ -2135,13 +2260,23 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
         "a last start with no end record"
     );
     let digest = "ab".repeat(32);
-    publish(dir, "ready", 3, &ready_record(&base, 3, &digest));
+    publish(
+        &scratch.anchored(),
+        "ready",
+        3,
+        &ready_record(&base, 3, &digest),
+    );
     let orphan = stop_exit(dir, &base, false).unwrap_err();
     assert!(
         orphan.contains("cell-ready.3 stands with no open record"),
         "{orphan}"
     );
-    publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
+    publish(
+        &scratch.anchored(),
+        "ready",
+        1,
+        &ready_record(&base, 1, &digest),
+    );
     std::fs::remove_file(dir.join(record_name("ready", 3))).unwrap();
     assert_eq!(
         stop_exit(dir, &base, false),
@@ -2797,7 +2932,7 @@ fn the_wait_for_the_open_record_ends_with_the_error_of_a_failed_listing() {
         assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
     }
     let line = open_record(&base, 1, &record(Opened::Refused));
-    publish(dir, "open", 1, &line);
+    publish(&scratch.anchored(), "open", 1, &line);
     let mut units = Unlisted::behind(0, &[]);
     let waited = awaited(
         (dir, &base, 1),
