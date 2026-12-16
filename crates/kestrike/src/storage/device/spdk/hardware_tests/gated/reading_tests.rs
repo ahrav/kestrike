@@ -641,6 +641,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         writes: Some(sha256_of(&nine_pieces())),
         settled: 9,
         unjudged: 0,
+        overlapped: 0,
         whole: Vec::new(),
         by_piece: Vec::new(),
         profiles: Vec::new(),
@@ -734,7 +735,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
         "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
-        "settled": 9, "unjudged": 0, "whole": [], "by_piece": [], "profiles": [], "read": 9,
+        "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "profiles": [],
+        "read": 9,
         "neither": 0, "failed": null, "unread": null,
     });
     assert_eq!(stated, members, "the report's members");
@@ -1823,8 +1825,10 @@ fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qu
 
 /// What the replay admits beside the one unit. A write with no seen terminal that is longer than the judged
 /// unit is judged at each settled piece alone: a mix of the two writes' pieces passes, and a third image at a
-/// piece fails nothing and is counted, since the profile does not qualify the write. Two writes with no seen terminal over one piece are judged the same way, and that piece may read
-/// as either's. A unit's pieces that no completed write stands under are read with it: they pass with any
+/// piece fails nothing and is counted, since the profile does not qualify the write. A piece under two writes
+/// with no seen terminal is no trial: it is not read, whatever it holds and whether or not a completed write
+/// stands under it, and the replay and the report count it apart from the unjudged pieces; the first write's
+/// other pieces are judged one by one. A unit's pieces that no completed write stands under are read with it: they pass with any
 /// bytes beside the settled pieces as they stood, and must read as the later write's beside settled pieces
 /// that do. A write with no seen terminal over no settled piece settles nothing and is not read.
 #[test]
@@ -1881,22 +1885,55 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     ];
     let image = [&b[..PIECE], &a[PIECE..3 * PIECE], &last[..]].concat();
     let (judged, failed) = read(&two, &image);
-    let shared = &judged[3];
-    assert!(judged.iter().all(|piece| !piece.whole), "{judged:?}");
+    // The last piece lies under both writes: it is no trial, leaves the pieces the reading reads and is
+    // counted apart. The first write's other pieces are judged one by one, since it is no unit.
+    let starts: Vec<u64> = judged.iter().map(|piece| piece.start).collect();
+    assert_eq!(starts, [0, UNIT, 2 * UNIT], "the shared piece is not read");
+    let alone = |piece: &Judged| !piece.whole && piece.later.len() == 1;
+    assert!(judged.iter().all(alone), "{judged:?}");
+    let stated = replay(&record(&two)).unwrap();
     assert_eq!(
-        shared.later.len(),
-        2,
-        "both writes stand over the last piece"
+        (stated.unjudged, stated.overlapped),
+        (0, 1),
+        "counted apart"
     );
+    assert_eq!(compared(&judged), (Vec::new(), vec![1]));
     assert_eq!(failed, None, "each piece reads as one of its writes'");
-    for (what, held, fails) in [
-        ("the first later write's", &b[3 * PIECE..], None),
-        ("the completed write's", &a[3 * PIECE..], None),
-        ("a third image", &piece(0x44)[..], Some((0, 3 * UNIT))),
+    for (what, held) in [
+        ("the first later write's", &b[3 * PIECE..]),
+        ("the completed write's", &a[3 * PIECE..]),
+        ("a third image", &piece(0x44)[..]),
     ] {
         let image = [&image[..3 * PIECE], held].concat();
-        assert_eq!(read(&two, &image).1, fails, "the shared piece holds {what}");
+        assert_eq!(read(&two, &image).1, None, "the shared piece holds {what}");
     }
+    // The same piece with no completed write under it is counted the same way, and not as unjudged.
+    let bare = [write(0, 0, &last), write(1, 0, &piece(0x34))];
+    let stated = replay(&record(&bare)).unwrap();
+    let counts = (stated.judged.len(), stated.unjudged, stated.overlapped);
+    assert_eq!(
+        counts,
+        (0, 0, 1),
+        "two unresolved writes over a piece no write settled"
+    );
+    // The report states the count in a member of its own, beside the pieces it read, and the told line
+    // counts it.
+    let scratch = Scratch::new();
+    tenured(scratch.path(), 1);
+    started(scratch.path(), 2);
+    std::fs::write(scratch.path().join(WRITES), record(&two)).unwrap();
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &image[..]), None);
+    let counts = (report.settled, report.observed.read, report.unjudged);
+    assert_eq!((counts, report.overlapped), ((3, 3, 0), 1));
+    assert_eq!(
+        (ok, reason.as_str()),
+        (true, "Warm"),
+        "no trial, no failure"
+    );
+    let line: Value = serde_json::from_str(report.line().trim_end()).unwrap();
+    assert_eq!(line["overlapped"], json!(1));
+    let told = "{overlapped} pieces under two unresolved writes, not read; \\";
+    assert_eq!(include_str!("reading.rs").matches(told).count(), 1);
 
     let under = pieces_of(0x10, 2);
     let partly = [write(0, 0, &under), completed(0, true), write(1, 0, &b)];
@@ -1974,23 +2011,23 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
         assert_eq!(failed, fails, "a write that completed whole");
     }
 
-    // A qualified write whose completion states a failure is judged against both
-    // images where a completed write stands under it: its piece reads as it stood or as that write's, and as
-    // no third image. Here it shares its piece with the write with no recorded terminal, so neither is one
-    // unit and each piece is judged alone.
+    // A qualified write whose completion states a failure is unresolved as a write with no recorded terminal
+    // is. Here it shares its piece with such a write: that piece lies under two unresolved writes, is not
+    // read whatever it holds and is counted apart, and the other write's pieces are judged one by one.
     let ended = [&landed[..4], &[completed(2, false)]].concat();
-    for (what, first, fails) in [
-        ("as it stood", &a[..PIECE], None),
-        ("the failed write's", &over[..], None),
-        ("the other write's", &b[..PIECE], None),
-        ("a third image", &other[..], Some((0, 0))),
+    for (what, first) in [
+        ("as it stood", &a[..PIECE]),
+        ("the failed write's", &over[..]),
+        ("the other write's", &b[..PIECE]),
+        ("a third image", &other[..]),
     ] {
         let image = [first, &b[PIECE..2 * PIECE], &a[2 * PIECE..]].concat();
         let (judged, failed) = read(&ended, &image);
-        let alone = judged.iter().all(|piece| !piece.whole);
-        assert!(judged.len() == 4 && alone, "{what}: {judged:?}");
-        assert_eq!(failed, fails, "the piece under a failed write holds {what}");
+        let alone = judged.iter().all(|piece| !piece.whole && piece.start > 0);
+        assert!(judged.len() == 3 && alone, "{what}: {judged:?}");
+        assert_eq!(failed, None, "the piece under two writes holds {what}");
     }
+    assert_eq!(replay(&record(&ended)).unwrap().overlapped, 1);
 
     // A longer write whose completion states a failure opens its pieces: the record says nothing of which of
     // its bytes the device holds, none is read, and each is counted as unjudged.
@@ -2200,6 +2237,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         writes: Some(sha256_of(&record)),
         settled: count,
         unjudged: stated.unjudged,
+        overlapped: stated.overlapped,
         whole,
         by_piece,
         profiles: stated.profiles,

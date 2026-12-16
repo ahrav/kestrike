@@ -262,9 +262,9 @@ read with it. They must read as that write's beside settled pieces that do, and 
 settled pieces that read as they stood, where the read gave the piece whole: the record states no earlier
 content for them, so the reading cannot
 tell that write's bytes there from bytes an earlier cycle left. Every other write with no recorded terminal,
-whatever its length, and two unresolved
-writes over one piece, are judged at each settled piece alone: the piece reads as its completed write's bytes
-or as one of those writes'. Under a write with no recorded terminal that the profile does not qualify, a
+whatever its length, is judged at each settled piece alone, and so is a write that shares a piece with
+another unresolved write, at its pieces under no other: the piece reads as its completed write's bytes
+or as that write's. Under a write with no recorded terminal that the profile does not qualify, a
 piece that read whole as neither of those images is no failure. The cache's landing rule (the head of
 `crates/kestrike/src/storage/device/profile.rs`) gives all old or all new bytes only for a write whose range
 qualifies, and lets any other write leave arbitrary bytes in its range until a successful completion, so
@@ -277,11 +277,12 @@ apart from those judged by piece. An unresolved write that covers no settled pie
 read; its pieces are unjudged.
 
 The record states the order in which the wrapper stated its writes, and no order in which the device took two
-writes that were both unresolved. A range under two unresolved writes is therefore no trial of a write unit:
-the reading judges no unit there, states no order of the two, and passes each settled piece of the range with
-any one of the admitted images, so two whole landings in either order and a mix of the two writes' pieces
-read alike. The report lists both writes among those judged by piece, and does not count such a range apart
-from the other pieces it read.
+writes that were both unresolved. A piece under two unresolved writes is therefore no trial of anything: what
+it may hold is not the record's to say. The reading does not read such a piece, whether or not a completed
+write stands under it; the piece leaves `settled`, the count of the pieces the reading judges, and the report
+counts it apart, in `overlapped`, as the reading's told line does. The pieces of either write that lie under
+no other unresolved write are judged one by one, since a write that shares a piece is no unit, and that
+write stands in `by_piece`; a write all of whose pieces lie under another stands in neither list.
 
 A record replays for a reading only where the device can hold no later tenure's writes: its header states an
 earlier start than the reading's, at most 64 starts back, and no start between the two entered a tenure. A
@@ -352,9 +353,10 @@ removal fails as well, and `check` then judges it.
 | `writer` | the start whose tenure `cell-writes` states; null where the record did not replay |
 | `writes` | the SHA-256 of the bytes of `cell-writes` as the reading read them, a torn last line among them; null where the record did not replay |
 | `settled` | the count of the pieces the reading must read: the settled pieces, and the pieces of a judged unit that no completed write stands under |
-| `unjudged` | the count of the pieces that the reading does not judge: the pieces a failed write opened, the pieces under unresolved writes that no completed write stands under, outside a judged unit, and the pieces `neither` counts |
+| `unjudged` | the count of the pieces that the reading does not judge: the pieces a failed write opened, the pieces under one unresolved write that no completed write stands under, outside a judged unit, and the pieces `neither` counts |
+| `overlapped` | the count of the pieces under two or more unresolved writes. The reading does not read them: they are no trial, and are counted apart from `settled` and from `unjudged` |
 | `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach; their count is the count of trials of a write unit |
-| `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write. Such a range is the application's verdict on its bytes and no trial of a write unit |
+| `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write, for its pieces under no other. Such a range is the application's verdict on its bytes and no trial of a write unit |
 | `profiles` | what the record's `profile` lines state, one for each attach of the recorded tenure, in their order, as they stand: null, or the profile's facts. The reading judges nothing by them |
 | `read` | the count of those pieces the road gave a read of |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
