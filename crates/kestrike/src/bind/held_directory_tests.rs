@@ -11,13 +11,13 @@ use std::time::Duration;
 use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
 };
-use super::fixture::not_run;
+use super::fixture::{not_run, run_body};
 use super::held_directory::{HeldDirectory, Place};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("held-{name}"), 0o700)
+    crate::scratch::own_dir(&super::fixture::temp_base(), &format!("held-{name}"), 0o700)
 }
 
 #[test]
@@ -511,7 +511,7 @@ fn bound_places(first: &Path, second: &Path) -> i32 {
 
 #[test]
 fn a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode() {
-    crate::exact_child::run(
+    run_body(
         "bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode",
         CHILD_DEADLINE,
         || {
