@@ -52,7 +52,7 @@ fn grouped(pid: u32) -> io::Result<u32> {
 ///
 /// `live` returns an error if `own_view` refuses `root`, the listing fails, a record's read fails other than with `ENOENT` or
 /// `ESRCH`, or a record does not parse.
-pub(super) fn live(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
+pub(crate) fn live(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
     pass(root, own, leader, &grouped)
 }
 

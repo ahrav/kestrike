@@ -1489,7 +1489,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v106-a-transfer-s-row-holds-the-directory-state-of-its-target";
+    b"fleet-v107-a-transfer-s-row-holds-the-directory-state-of-its-target-and-a-tenure-with-a-recorded-drop-owes-no-sweep";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1833,14 +1833,13 @@ pub(crate) struct Dropped {
 }
 
 impl Report {
-    /// The verdicts of this report's evidence and logs ([`judge`]). `Fleet::report` judges the report it built
-    /// here, and a control judges its altered copy here again. `recon.incarnations` selects the rules, not the
-    /// configuration's scenario: a copy whose `recon.incarnations` is emptied is judged as a run with no
-    /// reconciler, its settle verdict by the withdrawn rule or the restart bound, with no census verdict.
+    /// Judges this report's evidence and logs with [`judge`]. For a repairing scenario's copy with empty
+    /// `recon.incarnations`, [`judge`] applies the withdrawn rule to determine the settle verdict and returns
+    /// `None` for the census verdict.
     pub(crate) fn judged(&self) -> Verdicts {
-        let (config, evidence) = (&self.config, &self.evidence);
+        let (config, rows) = (&self.config, (&self.shards[..], &self.evidence));
         let faults = (&self.volumes, &self.end_faults());
-        judge(config, self.crashes, evidence, &self.recon, faults)
+        judge(config, self.crashes, rows, &self.recon, faults)
     }
 
     /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
@@ -1903,8 +1902,9 @@ impl Report {
     }
 
     /// A host scenario's credit: the first failed verdict ([`Report::failures`]), then the scenario's first broken
-    /// outcome or missing witness, then the first other verdict the scenario judges that did not pass, and for a
-    /// hostile profile `Unrun(HOSTILE)`.
+    /// outcome or missing witness, then any verdict for a mismatch between a shard's record history and its store
+    /// versions ([`hosts::unpaired`]), then the first other verdict the scenario judges that did not pass, and
+    /// for a hostile profile `Unrun(HOSTILE)`.
     fn hosted_credit(&self) -> Verdict {
         let scenario = self.config.scenario;
         let verdicts = self.verdicts.named();
@@ -1914,6 +1914,9 @@ impl Report {
         let expected = hosts::expected(self);
         if !expected.passed() {
             return expected;
+        }
+        if let Some(unpaired) = hosts::unpaired(self) {
+            return unpaired;
         }
         let open = (verdicts.iter()).find(|(name, v)| !v.passed() && scenario.judges(name));
         match (open, self.config.profile) {
@@ -2259,18 +2262,101 @@ impl From<Refusal> for Stopped {
 /// the volume log beside the faults the script and the receipts hold in force at the run's end
 /// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
 /// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
-/// when `recon.incarnations` holds an entry: `Fleet::report` writes one for each reconciler actor, and
-/// `Fleet::start_hosts` builds `shape.reconcilers` of them a zone in a scenario that repairs
-/// (`Scenario::repairs`) and none in any other.
+/// when a repairing scenario records a `recon.incarnations` entry. `Fleet::report` writes one entry per
+/// reconciler actor.
+/// In every run `judge` keeps a retention row's failure and otherwise fails the retained-set verdict by
+/// `oracles::RETENTION_ROWS` when the sorted shard numbers of `evidence.retention` differ from
+/// `1..=config.shape.shards`. Credit evaluation reads every failed verdict in every scenario
+/// ([`Report::failures`]).
 fn judge(
     config: &Config,
     crashes: u32,
-    evidence: &Evidence,
+    (shards, evidence): (&[ShardReport], &Evidence),
     recon: &ReconLog,
     faults: (&volumes::VolumeLog, &oracles::EndFaults),
 ) -> Verdicts {
-    let repairs = !recon.incarnations.is_empty();
+    let repairs = config.scenario.repairs() && !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
+    let mut rostered: Vec<u32> = (evidence.retention.iter())
+        .map(|row| row.shard.get())
+        .collect();
+    rostered.sort_unstable();
+    let placed = |of: crate::net::ownership::Shard| {
+        let mut logged = (shards.iter()).filter(|shard| shard.placement.shard == of);
+        match (logged.next(), logged.next()) {
+            (Some(shard), None) => Some(shard),
+            _ => None,
+        }
+    };
+    let swept = |row: &oracles::Retention| {
+        let Some(shard) = placed(row.shard) else {
+            return false;
+        };
+        let logged = (evidence.activations.iter()).filter(|(of, ..)| *of == row.shard);
+        let mut open: Vec<(Tenure, Host)> =
+            logged.map(|&(_, tenure, host)| (tenure, host)).collect();
+        let takes = |recovered: &Recovered| {
+            let entry = (recovered.tenure, recovered.host);
+            let at = open.iter().position(|logged| *logged == entry);
+            at.map(|at| open.swap_remove(at)).is_some()
+        };
+        let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
+        let dropped = (evidence.drops.iter()).any(|drop| drop.shard == row.shard);
+        let listed = |recovered: &Recovered| {
+            let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
+            let missed = missed.count() as u64;
+            (recovered.sweep)
+                .is_none_or(|(asked, served)| u64::from(served) + missed == u64::from(asked))
+        };
+        let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
+        let accounted = dropped
+            || (shard.recoveries.iter().all(listed)
+                && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure)));
+        shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
+    };
+    let retained = match oracles::retained(&evidence.retention) {
+        failed @ Verdict::Fail(..) => failed,
+        _ if !rostered.iter().copied().eq(1..=config.shape.shards) => {
+            let shards = config.shape.shards;
+            let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
+            Verdict::Fail(oracles::RETENTION_ROWS, at)
+        }
+        judged => match evidence.retention.iter().find(|row| !swept(row)) {
+            Some(row) => Verdict::Fail(
+                oracles::RETENTION_BACKING,
+                format!("shard {}", row.shard.get()),
+            ),
+            None => judged,
+        },
+    };
+    let mut settling: Vec<u32> = (evidence.settle.iter())
+        .map(|row| row.shard.get())
+        .collect();
+    settling.sort_unstable();
+    let by_roster = |judged: Verdict| match judged {
+        failed @ Verdict::Fail(..) => failed,
+        _ if !settling.iter().copied().eq(1..=config.shape.shards) => {
+            let shards = config.shape.shards;
+            let at = format!("settle rows of shards {settling:?} in a shape of {shards}");
+            Verdict::Fail(oracles::SETTLE_ROWS, at)
+        }
+        judged => judged,
+    };
+    let timed = |row: &oracles::Settle| {
+        let crashed = |shard: &ShardReport| {
+            let behind = shard.recoveries.iter().filter(|r| r.after_crash);
+            behind.map(|r| r.rounds).eq(row.rounds.iter().copied())
+        };
+        placed(row.shard).is_some_and(crashed)
+    };
+    let by_recoveries = |judged: Verdict| match judged {
+        failed @ Verdict::Fail(..) => failed,
+        judged => match evidence.settle.iter().find(|row| !timed(row)) {
+            Some(row) => Verdict::Fail(oracles::UNTIMED, format!("shard {}", row.shard.get())),
+            None => judged,
+        },
+    };
+    let restarted = || oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes);
     Verdicts {
         one_owner: oracles::one_owner(&evidence.histories, &evidence.activations),
         keeps_volume: oracles::keeps_volume(
@@ -2279,11 +2365,11 @@ fn judge(
             crashes,
             &evidence.losses,
         ),
-        retained: oracles::retained(&evidence.retention),
+        retained,
         settles: match (config.scenario.hosted(), repairs) {
             (_, true) => oracles::settled(&evidence.settled, recon, faults),
-            (true, false) => oracles::unsettled(&evidence.settle),
-            (false, false) => oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes),
+            (true, false) => by_recoveries(by_roster(oracles::unsettled(&evidence.settle))),
+            (false, false) => by_recoveries(by_roster(restarted())),
         },
         within_share: oracles::within_share(&evidence.host_use),
         untouched: oracles::untouched(
@@ -5898,7 +5984,15 @@ impl<'c> Fleet<'c> {
             .map(|(at, cell)| Retention {
                 shard: cell.placement.shard,
                 activations: (self.activations.iter())
-                    .filter(|(of, tenure, _)| *of == at && !cell.dropped_rising.contains(tenure))
+                    .filter(|(of, tenure, _)| {
+                        let shard = cell.placement.shard;
+                        // A tenure with a recorded checkpoint drop ended at its refused warm load, ahead of its sweep.
+                        let recorded =
+                            |drop: &Dropped| (drop.shard, drop.tenure) == (shard, *tenure);
+                        *of == at
+                            && !cell.dropped_rising.contains(tenure)
+                            && !self.drops.iter().any(recorded)
+                    })
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
                 // The World's history records each capture, the seeded one and each the serving duties published, and
