@@ -39,7 +39,7 @@ pub(crate) struct Function<'a> {
     /// or `""` for a function outside every such block.
     owner: &'a str,
     via_trait: bool,
-    pub(crate) name: &'a str,
+    name: &'a str,
     /// The byte offset of the `fn` keyword in the source.
     offset: usize,
     /// The token position of the `fn` keyword.

@@ -17,8 +17,9 @@
 //!    a parameter spells. Each gate type is declared once, in its file, with one private
 //!    unit field and no `Default` among its attributes.
 //! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose one parameter is the
-//!    authenticated assignment, and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with no
-//!    public field and no `Default`; the qualification is declared under the lab cfg alone.
+//!    authenticated assignment, and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
+//!    field list that holds a field and no public one, since a type with no field is constructed wherever it is
+//!    named, and no `Default`; the qualification is declared under the lab cfg alone.
 //! 3. Among the Rust sources the rule reads, the lab cfg's name stands only in those [`LAB_SOURCES`] lists by
 //!    path: library files of `crates/kestrike`, and in `crates/kestrike-aws` sources of the owner binary alone. A
 //!    listed file that does not name the cfg, or that is neither, fails the clause. Each source that a manifest
@@ -26,10 +27,13 @@
 //! 4. No file the rule reads sets the cfg. The two manifests [`DECLARING`] lists hold the name once each, in the
 //!    `check-cfg` list of their `[lints.rust]` table, which declares the name to the compiler and sets nothing. No
 //!    other manifest, no Cargo configuration file, workflow, unit file or build script of the two packages, and no
-//!    source of `crates/sim-host`, which builds simulation workers, holds the name in any form. A build script
+//!    source or test of `crates/sim-host`, which builds simulation workers, holds the name. A manifest of
+//!    the two packages holds no line the rule's line-by-line readers cannot follow: an escaped key or header, a
+//!    string of several lines, or a value left open at its line's end. A build script
 //!    of the two packages, at `build.rs` or wherever its manifest names it, declares no module in a file of its
-//!    own and holds no `include!`, so the script's one
-//!    file is its whole text.
+//!    own and holds no `include!`, `include_str!` or `include_bytes!`, so the script's one
+//!    file is its whole source, and a Cargo configuration file holds no `include` key, which names another
+//!    file to read.
 //! 5. No `unsafe` block, function or implementation names a subject, by its name or as `Self` inside an `impl`
 //!    of it. The scope of an `unsafe` keyword runs from the keyword to the close of its own body, the first
 //!    `{` outside parentheses, brackets and generic argument lists; an `unsafe` of an attribute, of a function
@@ -37,8 +41,13 @@
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
-//! directories, the kernel crate's fuzz package, each file of a `.cargo` directory at the root, in `crates` or in
-//! a crate, each file under `.github`, and each systemd unit file directly in a crate's directory. The lane script
+//! directories, the kernel crate's fuzz package, the Rust files under the tests of `crates/sim-host`, each file
+//! of a `.cargo` directory at the root, in `crates` or in
+//! a crate, each file under `.github`, and each systemd unit file directly in a crate's directory. The list is
+//! closed on purpose: the rule is the tree's reading of its own files. It reads no unit file below a crate's
+//! directory and no drop-in of one, no Cargo configuration below the directories named, and nothing outside
+//! the tree, where a host's configuration or a build's environment can set the cfg; the rule holds none of
+//! those setters. The lane script
 //! sets the cfg in the flags of its lab step's two commands; it stands outside the files the rule reads, and a
 //! case of the tools crate holds the script to that one setting.
 //!
@@ -51,16 +60,18 @@
 //! `impl` of the subject counts there wherever it stands outside an item header, a return type, the place
 //! directly behind `:`, where a type annotation or a field's value stands, and a path. In every file the rule
 //! reads, a subject's name counts as well where the text can give the type another name, under which the
-//! declaring file could construct it: on the right side of a `type` alias or of an associated type, outside a
-//! function pointer type, and ahead of the `as` of an import. A file that declares a tuple-struct subject holds
+//! declaring file could construct it: on the right side of a `type` alias or of an associated type, other than
+//! directly behind a reference or a pointer, and ahead of the `as` of an import. A file that declares a tuple-struct subject holds
 //! no brace form that names the field `0` under any other name, and an inherent `impl` of another name whose
-//! header names a subject is read as an `impl` of that subject, so `Self` in it counts. In a
+//! header names a subject is read as an `impl` of that subject, so `Self` in it counts. A function declared
+//! inside another function is none of the listed constructors, whatever its name. In a
 //! declaring file every
 //! module stands under `#[cfg(test)]`, so no module below it
 //! makes the type in a default build, and the file holds no `include!` and no `macro_rules!`.
 //!
 //! The reading errs toward a finding. In a declaring file `Self` in a parameter's type other than directly behind
-//! `:`, and a subject's name in a tuple return type, each count as a construction, so such code fails the rule
+//! `:`, and a subject's name inside a parenthesized group of a return type, a tuple or a function pointer's
+//! parameter list among them, each count as a construction, so such code fails the rule
 //! until the rule names it. A value made without the text above passes: through a macro of another file that
 //! writes `Self` or assembles the name; through the constructor function named in another position of the
 //! declaring file, such as behind `&` or as a field's value, `Self` directly behind `:` among them; behind text
@@ -70,7 +81,12 @@
 //! listed constructors; under another name that a macro or a text the rule does not read as an alias gives a
 //! subject, where the declaring file makes the qualification, whose fields have names, or makes a gate through
 //! `Self` in an `impl` of that name; or in an `unsafe` block that
-//! names no subject, such as a `transmute` whose target type is inferred. The `compile_fail` doctests on the gate
+//! names no subject, such as a `transmute` whose target type is inferred. Clauses 3 and 4 read the cfg's name by
+//! its letters, so a file that spells it through an escape of its own format passes them, and so does a build
+//! script that assembles the name or takes it from a file it opens when it runs. A source that a target of the
+//! two packages takes from outside the files the rule reads, through a `#[path]` attribute, is not read
+//! either: it compiles its lab code only where the cfg is set and constructs no gate, whose field is private
+//! to its module. The `compile_fail` doctests on the gate
 //! types and in the three libraries' documentation hold the default build from outside the crate, and
 //! [`STANDING`] and [`LAB_BLOCKS`] hold those doctests to their text. The pinned stable toolchain's doc-test run
 //! shows that each block fails to compile; the error code a block states is checked by a nightly toolchain's run
@@ -208,14 +224,20 @@ const TEXT_MAX: u64 = 4 << 20;
 /// Linux's `O_NONBLOCK`, so an open of a FIFO that took a file's name returns at once.
 const NONBLOCK: i32 = 0o4000;
 
-/// Whether `dir` is a directory of the checkout. A path that does not exist is none.
+/// Whether `dir` is a directory of the checkout. A path that does not exist, or that lies below a regular file,
+/// is none.
 ///
 /// # Panics
 ///
-/// If `dir` is a symbolic link, whose target could stand outside the checkout.
+/// If `dir` is a symbolic link, whose target could stand outside the checkout, or cannot be inspected for
+/// another reason than its absence, which would pass a directory the walk cannot read as one the checkout
+/// does not hold.
 fn directory(dir: &Path) -> bool {
-    let Ok(seen) = fs::symlink_metadata(dir) else {
-        return false;
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let seen = match fs::symlink_metadata(dir) {
+        Ok(seen) => seen,
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return false,
+        Err(error) => panic!("{}: {error}", dir.display()),
     };
     assert!(
         !seen.file_type().is_symlink(),
@@ -234,7 +256,8 @@ fn directory(dir: &Path) -> bool {
 ///
 /// If `dir` is a symbolic link, or an entry under it is one that `keep` passes or that a deep walk meets; if a
 /// kept entry is no regular file, is replaced between the read of its type and its open, or is longer than
-/// [`TEXT_MAX`] bytes; if a listing or a read fails; or if a kept file's path lies outside `root`.
+/// [`TEXT_MAX`] bytes; if a listing or a read fails; if an entry's name is no UTF-8 text, which the map's key
+/// could not tell from another entry's; or if a kept file's path lies outside `root`.
 fn texts(root: &Path, dir: &Path, deep: bool, keep: &dyn Fn(&str) -> bool, found: &mut Files) {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     if !directory(dir) {
@@ -245,8 +268,9 @@ fn texts(root: &Path, dir: &Path, deep: bool, keep: &dyn Fn(&str) -> bool, found
         let name = path
             .strip_prefix(root)
             .unwrap()
-            .to_string_lossy()
-            .into_owned();
+            .to_str()
+            .unwrap_or_else(|| panic!("{}: a name that is no UTF-8 text", path.display()))
+            .to_owned();
         let seen = fs::symlink_metadata(&path).unwrap();
         let kind = seen.file_type();
         if kind.is_dir() {
@@ -278,13 +302,18 @@ fn texts(root: &Path, dir: &Path, deep: bool, keep: &dyn Fn(&str) -> bool, found
         let mut bytes = Vec::new();
         let read = file.take(TEXT_MAX + 1).read_to_end(&mut bytes).unwrap();
         assert!(read as u64 <= TEXT_MAX, "{name}: above {TEXT_MAX} bytes");
-        found.insert(name, String::from_utf8_lossy(&bytes).into_owned());
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            found.insert(name.clone(), text).is_none(),
+            "{name}: read twice"
+        );
     }
 }
 
 /// The files the rule reads, keyed as [`workspace`] keys them: its manifests and `src/` trees; each build script
 /// and each Rust file under `tests`, `examples` and `benches` of [`PACKAGES`]; the manifest, the Cargo
-/// configuration and the targets of the kernel crate's fuzz package; each file of a `.cargo` directory at the
+/// configuration and the targets of the kernel crate's fuzz package; each Rust file under the tests of
+/// `crates/sim-host`; each file of a `.cargo` directory at the
 /// root, in `crates` or in a crate; each file under `.github`; and each unit file directly in a crate's
 /// directory. The first call of a test process reads the files, and every call returns that one read.
 ///
@@ -325,6 +354,10 @@ fn beside(root: &Path, files: &mut Files) {
         texts(root, &dir.join("fuzz"), false, &manifest, files);
         texts(root, &dir.join("fuzz/.cargo"), false, &all, files);
     }
+    let hosted = root.join("crates/sim-host/tests");
+    if directory(&hosted) {
+        sources(root, &hosted, &mut found);
+    }
     files.extend(found);
     texts(root, &root.join(".cargo"), false, &all, files);
     texts(root, &root.join("crates/.cargo"), false, &all, files);
@@ -338,7 +371,10 @@ fn beside(root: &Path, files: &mut Files) {
 }
 
 /// A function that holds a construction: its name behind the type whose inherent `impl` holds it, as
-/// `Function::qualified` writes it, the predicate of each `cfg` attribute on it in source order, a
+/// `Function::qualified` writes it, with ` (nested)` behind it where the function has no such type and stands
+/// inside braces, as a function declared inside another, in a trait or in an `impl` whose owner the reader
+/// lost does,
+/// the predicate of each `cfg` attribute on it in source order, a
 /// `cfg_attr` standing as `cfg_attr(...)`, the tokens of its generic parameter list and the tokens of its
 /// parameter list, each joined by single spaces.
 #[derive(Debug, PartialEq, Eq)]
@@ -454,11 +490,11 @@ fn parameters(tokens: &[&str], start: usize) -> String {
 
 /// Whether the name at `at` stands in an item header or a return type, where a `(` or `{` behind it opens a field
 /// list or a body: walking back over the tokens of a path, a reference, a pointer, a lifetime, a generic list and
-/// a bound reaches `impl`, `struct` or `->` before any other token.
+/// a bound reaches `impl`, `struct`, `enum`, `union` or `->` before any other token.
 fn signature(tokens: &[&str], at: usize) -> bool {
     for before in (0..at).rev() {
         match tokens[before] {
-            "impl" | "struct" => return true,
+            "impl" | "struct" | "enum" | "union" => return true,
             ">" if before > 0 && tokens[before - 1] == "-" => return true,
             "&" | "*" | "::" | "'" | "<" | ">" | "," | "+" | "!" => {}
             word if is_identifier(word) => {}
@@ -468,33 +504,40 @@ fn signature(tokens: &[&str], at: usize) -> bool {
     false
 }
 
+/// The place of the `{` that opens the body behind an item header whose tokens start at `from`: the first `{`
+/// outside parentheses, brackets and generic argument lists. A parenthesized or bracketed group is passed
+/// whole, so a comparison inside one opens no list, and a braced const argument is passed with its list. A `;`
+/// outside every group ends a header that has no body.
+fn body_of(tokens: &[&str], from: usize) -> Option<usize> {
+    let mut level = 0usize;
+    let mut open = from;
+    while open < tokens.len() {
+        match tokens[open] {
+            "(" | "[" => open = closing(tokens, open),
+            "<" => level += 1,
+            ">" if !matches!(tokens[open - 1], "-" | "=") => level = level.saturating_sub(1),
+            "{" if level == 0 => return Some(open),
+            "{" => open = closing(tokens, open),
+            ";" if level == 0 => return None,
+            _ => {}
+        }
+        open += 1;
+    }
+    None
+}
+
 /// Each item-level `impl` block of `tokens`: the place of its `impl`, its body from the opening brace to the
 /// closing one, and the subject the block implements or implements a trait for. The body opens at the first `{`
-/// behind `impl` that stands outside parentheses, brackets and generic argument lists, so a braced const
-/// argument of the header is no body; the subject is read from the header without its braced groups. An
-/// inherent `impl` of another name whose header names a subject, as an alias with the subject as its argument
-/// does, is an `impl` of that subject.
+/// behind `impl` that stands outside parentheses, brackets and generic argument lists ([`body_of`]), so a braced
+/// const argument of the header is no body; the subject is read from the header without its braced groups. An
+/// `impl` of another name that names a subject, in an inherent `impl`'s header or in the type a trait is
+/// implemented for, as an alias with the subject as its argument does, is an `impl` of that subject.
 fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static str>)> {
     let item = |at: usize| {
         tokens[at] == "impl"
             && (at == 0 || matches!(tokens[at - 1], "}" | ";" | "]" | "{" | "unsafe"))
     };
-    let body = |at: usize| {
-        let mut level = 0usize;
-        let mut open = at + 1;
-        while open < tokens.len() {
-            match tokens[open] {
-                "(" | "[" | "<" => level += 1,
-                ")" | "]" => level = level.saturating_sub(1),
-                ">" if !matches!(tokens[open - 1], "-" | "=") => level = level.saturating_sub(1),
-                "{" if level == 0 => return Some(open..closing(tokens, open)),
-                "{" => open = closing(tokens, open),
-                _ => {}
-            }
-            open += 1;
-        }
-        None
-    };
+    let body = |at: usize| body_of(tokens, at + 1).map(|open| open..closing(tokens, open));
     let subject = |at: usize, body: &Range<usize>| {
         let mut header = Vec::new();
         let mut next = at;
@@ -507,7 +550,17 @@ fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static
             next += 1;
         }
         let (owner, via_trait) = implemented(&header, 0);
-        let named = |subject: &&str| *subject == owner || (!via_trait && header.contains(subject));
+        let target = (0..header.len())
+            .find(|at| via_trait && header[*at] == "for" && header.get(at + 1) != Some(&"<"));
+        let implementer = match target {
+            Some(at) => {
+                let rest = &header[at + 1..];
+                let end = rest.iter().position(|token| *token == "where");
+                &rest[..end.unwrap_or(rest.len())]
+            }
+            None => &header[..],
+        };
+        let named = |subject: &&str| *subject == owner || implementer.contains(subject);
         SUBJECTS.iter().copied().find(named)
     };
     (0..tokens.len())
@@ -520,16 +573,38 @@ fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static
         .collect()
 }
 
-/// Whether the name at `at` stands on the right side of a `type` alias or of an associated type, which can give
-/// the type another name: walking back over the statement reaches `=` and then `type` before a `;`, a `{` or a
-/// `}`. A name behind the `fn` of a function pointer type, among its parameters or in its return type, is none:
-/// such an alias names a function's type.
-fn aliased(tokens: &[&str], at: usize) -> bool {
+/// Whether the name at `at`, the end of a path that opens at `first`, stands on the right side of a `type`
+/// alias or of an associated type, which can give the type another name: walking back over the statement
+/// reaches `=` and then `type`. The walk passes a parenthesized or bracketed group and a braced generic
+/// argument whole, and ends at a `;`, at a `{` and at the `}` of an item's body. A name directly behind `&` or
+/// `*`, with a lifetime or `mut` between, is none: a reference or a pointer to the type is not the type.
+fn aliased(tokens: &[&str], first: usize, at: usize) -> bool {
+    let mut ahead = first;
+    if ahead > 0 && matches!(tokens[ahead - 1], "mut" | "const") {
+        ahead -= 1;
+    }
+    if ahead > 1 && tokens[ahead - 2] == "'" {
+        ahead -= 2;
+    }
+    if ahead > 0 && matches!(tokens[ahead - 1], "&" | "*") {
+        return false;
+    }
     let mut assigned = false;
-    for before in (0..at).rev() {
+    let mut before = at;
+    while before > 0 {
+        before -= 1;
         match tokens[before] {
-            ";" | "{" | "}" => return false,
-            "fn" if !assigned => return false,
+            ")" | "]" | "}" => {
+                let Some(open) = open_of(tokens, before) else {
+                    return false;
+                };
+                let argument = open > 0 && matches!(tokens[open - 1], "<" | ",");
+                if tokens[before] == "}" && (assigned || !argument) {
+                    return false;
+                }
+                before = open;
+            }
+            ";" | "{" => return false,
             "=" => assigned = true,
             "type" => return assigned,
             _ => {}
@@ -539,14 +614,16 @@ fn aliased(tokens: &[&str], at: usize) -> bool {
 }
 
 /// Whether the subject's name, or `Self`, at `at` stands where the text makes a value of the type: directly ahead
-/// of `(` or `{` outside an item header and a return type ([`signature`]); or, in the file that declares the
+/// of `(` or `{`, with an empty generic argument list between or not, outside an item header and a return type
+/// ([`signature`]); or, in the file that declares the
 /// subject (`home`), where a tuple struct's name is its constructor function, as a bare value between `(`, `,`,
-/// `=`, `{`, `;`, `=>`, `return` or `break` and `)`, `,`, `;` or `}`, or ahead of `as`, which gives the name
+/// `=`, `{`, `;`, `=>`, `return` or `break`, with a label or not, and `)`, `,`, `;` or `}`, or ahead of `as`, which gives the name
 /// another. The token
 /// ahead of a bare value is the one ahead of the path that ends in it. `Self` in that file counts wherever it
 /// stands outside an item header, a return type, the place directly behind `:`, where a type annotation or a
 /// field's value stands, and a path ahead of `::`. In every file the name counts where the text can give the
-/// type another name: on the right side of a `type` alias or an associated type ([`aliased`]), and ahead of
+/// type another name: on the right side of a `type` alias or an associated type, other than directly behind a
+/// reference or a pointer ([`aliased`]), and ahead of
 /// the `as` of an import, which a `;`, a `,` or a `}` closes behind the new name.
 fn constructs(tokens: &[&str], at: usize, home: bool) -> bool {
     let mut first = at;
@@ -557,18 +634,24 @@ fn constructs(tokens: &[&str], at: usize, home: bool) -> bool {
         first -= 1;
     }
     let before = if first == 0 { "" } else { tokens[first - 1] };
-    if aliased(tokens, at) {
+    if aliased(tokens, first, at) {
         return true;
     }
-    match tokens.get(at + 1).copied().unwrap_or("") {
+    let mut next = at + 1;
+    if tokens.get(next..next + 3) == Some(&["::", "<", ">"][..]) {
+        next += 3;
+    }
+    match tokens.get(next).copied().unwrap_or("") {
         "(" | "{" => !signature(tokens, at),
         "::" => false,
         _ if home && tokens[at] == "Self" => before != ":" && !signature(tokens, at),
         ")" | "," | ";" | "}" => {
             let arm = before == ">" && first > 1 && tokens[first - 2] == "=";
-            home && (arm || matches!(before, "(" | "," | "=" | "{" | ";" | "return" | "break"))
+            let labeled = first > 2 && tokens[first - 2] == "'" && tokens[first - 3] == "break";
+            let valued = matches!(before, "(" | "," | "=" | "{" | ";" | "return" | "break");
+            home && (arm || labeled || valued)
         }
-        "as" => home || matches!(tokens.get(at + 3).copied(), Some(";" | "," | "}")),
+        "as" => home || matches!(tokens.get(next + 2).copied(), Some(";" | "," | "}")),
         _ => false,
     }
 }
@@ -581,14 +664,19 @@ fn home(subject: &str) -> &'static str {
 
 /// Each construction of a subject in `source`, the text of the file `path`, in file order ([`constructs`]). `Self`
 /// stands for the subject of the innermost `impl` block that holds it, and a name in the header of an `impl`
-/// block, between its `impl` and its body, is no construction.
+/// block, between its `impl` and its body and outside a braced group of that header, is no construction.
 fn constructions(path: &str, source: &str) -> Vec<Site> {
     let tokens = tokens(source);
     let functions = functions(source, &tokens);
     let impls = implementations(&tokens);
     let header = |at: usize| {
-        let heads =
-            |(start, body, _): &(usize, Range<usize>, _)| (*start..body.start).contains(&at);
+        let heads = |(start, body, _): &(usize, Range<usize>, _)| {
+            let count = |brace: &str| {
+                let held = tokens[*start..at].iter();
+                held.filter(|token| **token == brace).count()
+            };
+            (*start..body.start).contains(&at) && count("{") == count("}")
+        };
         impls.iter().any(heads)
     };
     let mut sites = Vec::new();
@@ -599,11 +687,23 @@ fn constructions(path: &str, source: &str) -> Vec<Site> {
         };
         let Some(subject) = subject else { continue };
         if !header(at) && constructs(&tokens, at, home(subject) == path) {
-            let holder = enclosing(&functions, at).map(|function| Holder {
-                name: function.qualified(),
-                cfgs: predicates(&attributes(&tokens, function.start)),
-                generics: generics(&tokens, function.start),
-                parameters: parameters(&tokens, function.start),
+            let holder = enclosing(&functions, at).map(|function| {
+                let depth = |brace: &str| {
+                    let ahead = tokens[..function.start].iter();
+                    ahead.filter(|token| **token == brace).count()
+                };
+                let name = function.qualified();
+                let nested = !name.contains("::") && depth("{") > depth("}");
+                Holder {
+                    name: if nested {
+                        format!("{name} (nested)")
+                    } else {
+                        name
+                    },
+                    cfgs: predicates(&attributes(&tokens, function.start)),
+                    generics: generics(&tokens, function.start),
+                    parameters: parameters(&tokens, function.start),
+                }
             });
             sites.push(Site { subject, holder });
         }
@@ -625,9 +725,8 @@ fn implementer(
 }
 
 /// The `{` that opens the body of the `unsafe` keyword at `at`: of its block, or of the function, `impl`, trait
-/// or `extern` block it qualifies. The body is the first `{` behind the keyword that stands outside parentheses,
-/// brackets and generic argument lists, as [`implementations`] finds an `impl` body, so a braced const argument
-/// of the header is none. An `unsafe` with no body of its own has none: the keyword of an attribute
+/// or `extern` block it qualifies, found as [`body_of`] finds an item's. An `unsafe` with no body of its own has
+/// none: the keyword of an attribute
 /// (`#[unsafe(no_mangle)]`), of a function pointer type (`unsafe fn()`), and of a declaration that a `;` ends
 /// ahead of any body.
 fn unsafe_body(tokens: &[&str], at: usize) -> Option<usize> {
@@ -641,20 +740,7 @@ fn unsafe_body(tokens: &[&str], at: usize) -> Option<usize> {
     if tokens.get(open) == Some(&"fn") && tokens.get(open + 1) == Some(&"(") {
         return None;
     }
-    let mut level = 0usize;
-    while open < tokens.len() {
-        match tokens[open] {
-            "(" | "[" | "<" => level += 1,
-            ")" | "]" => level = level.saturating_sub(1),
-            ">" if !matches!(tokens[open - 1], "-" | "=") => level = level.saturating_sub(1),
-            "{" if level == 0 => return Some(open),
-            "{" => open = closing(tokens, open),
-            ";" if level == 0 => return None,
-            _ => {}
-        }
-        open += 1;
-    }
-    None
+    body_of(tokens, open)
 }
 
 /// Each subject that `source` names between an `unsafe` keyword and the close of that keyword's body
@@ -769,11 +855,12 @@ fn site_findings(files: &Files) -> Vec<String> {
 
 /// The findings of clauses 1 and 2 over the declarations in `files`: a subject declared elsewhere than in its
 /// file, or more or less than once; a declaration whose attributes name `Default`; a gate type whose field list
-/// is not one private unit; a qualification or a verified assignment with a public field or no field list; a
+/// is not one private unit; a qualification or a verified assignment with a public field, with no field list or
+/// with an empty one, or declared as another kind of type than a struct, whose variants would be public; a
 /// qualification declared under other `cfg` attributes than the lab cfg alone; and, in a declaring file, a module
 /// outside `#[cfg(test)]`, which could make the type in a default build, an `include!` or a `macro_rules!`,
-/// whose text the rule would not read as the compiler does, and a brace form that names the field `0` behind
-/// another name than a subject's, which constructs a tuple struct through an alias.
+/// whose text the rule would not read as the compiler does, and a brace form that names the field `0`, behind
+/// an attribute or not, under another name than a subject's, which constructs a tuple struct through an alias.
 fn declaration_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     for subject in SUBJECTS {
@@ -810,7 +897,9 @@ fn declaration_findings(files: &Files) -> Vec<String> {
                     ));
                 }
                 if clause == 2
-                    && (!matches!(fields.first(), Some(&"(") | Some(&"{"))
+                    && (tokens[at] != "struct"
+                        || !matches!(fields.first(), Some(&"(") | Some(&"{"))
+                        || fields.len() < 2
                         || fields.contains(&"pub"))
                 {
                     found.push(format!(
@@ -837,6 +926,7 @@ fn declaration_findings(files: &Files) -> Vec<String> {
             .get(path)
             .map(|source| tokens(source))
             .unwrap_or_default();
+        let impls = implementations(&tokens);
         for (at, pair) in tokens.windows(2).enumerate() {
             let module = pair[0] == "mod" && is_identifier(pair[1]);
             if module && predicates(&attributes(&tokens, at)) != ["test"] {
@@ -855,11 +945,31 @@ fn declaration_findings(files: &Files) -> Vec<String> {
                     "clause {clause}: {path} holds `macro_rules!`, whose expansion the rule does not read"
                 ));
             }
-            let named = at > 0 && (tokens[at - 1] == "Self" || SUBJECTS.contains(&tokens[at - 1]));
-            if pair == ["{", "0"] && tokens.get(at + 2) == Some(&":") && !named {
-                found.push(format!(
-                    "clause {clause}: {path} names the field `0` in a brace form under a name the rule does not read"
-                ));
+            let field = pair == ["0", ":"] && at > 0 && matches!(tokens[at - 1], "{" | "," | "]");
+            if field {
+                let mut level = 0usize;
+                let opener = (0..at).rev().find(|place| match tokens[*place] {
+                    ")" | "]" | "}" => {
+                        level += 1;
+                        false
+                    }
+                    "(" | "[" | "{" if level > 0 => {
+                        level -= 1;
+                        false
+                    }
+                    "(" | "[" | "{" => true,
+                    _ => false,
+                });
+                let named = opener.is_some_and(|open| {
+                    let owner = if open == 0 { "" } else { tokens[open - 1] };
+                    let own = owner == "Self" && implementer(&impls, open - 1).is_some();
+                    tokens[open] == "{" && (own || SUBJECTS.contains(&owner))
+                });
+                if !named {
+                    found.push(format!(
+                        "clause {clause}: {path} names the field `0` in a brace form under a name the rule does not read"
+                    ));
+                }
             }
         }
     }
@@ -867,7 +977,7 @@ fn declaration_findings(files: &Files) -> Vec<String> {
 }
 
 /// Whether `path` names a file that can set a cfg for a build: a file that is no Rust source (a manifest, a Cargo
-/// configuration file, a workflow or a unit file), a build script of [`PACKAGES`], or a source of
+/// configuration file, a workflow or a unit file), a build script of [`PACKAGES`], or a source or a test of
 /// `crates/sim-host`.
 fn sets_cfgs(path: &str) -> bool {
     let script = |package: &&str| path.strip_prefix(package) == Some("/build.rs");
@@ -940,7 +1050,7 @@ fn naming_findings(files: &Files) -> Vec<String> {
         }
         for path in paths {
             let path = format!("{package}/{}", path.trim_start_matches("./"));
-            if !files.contains_key(&path) {
+            if !files.contains_key(&path) || !path.ends_with(".rs") {
                 found.push(format!(
                     "clause 3: {manifest}: target source {path}, which the rule does not read"
                 ));
@@ -993,11 +1103,37 @@ fn built(manifest: &str) -> usize {
     manifest.lines().map(str::trim).filter(spelled).count()
 }
 
+/// Whether the readers of this file, which read a manifest line by line, can follow `manifest`: each line is
+/// blank, a comment, a table header or a whole `key = value`; no header and no key holds a backslash, which
+/// can spell a key the readers compare by its letters; no line holds a triple quote, which opens a string of
+/// several lines; and no value leaves a `[` or a `{` open at its line's end. Behind each of those a line can
+/// read as a header or as a key of another table than the one Cargo gives it.
+fn followed(manifest: &str) -> bool {
+    manifest.lines().map(str::trim).all(|line| {
+        if line.is_empty() || line.starts_with('#') {
+            return true;
+        }
+        if line.contains("\"\"\"") || line.contains("'''") {
+            return false;
+        }
+        if line.starts_with('[') {
+            return !line.contains('\\');
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let open = |opener, closer| value.matches(opener).count() > value.matches(closer).count();
+        !key.contains('\\') && !open('[', ']') && !open('{', '}')
+    })
+}
+
 /// The findings of clause 4 over `files`: a file [`sets_cfgs`] names that holds the lab cfg's name, other than
 /// the one `check-cfg` declaration of each manifest [`DECLARING`] lists; a build script of [`PACKAGES`], at
 /// `build.rs` or where its manifest names it, that holds the lab cfg's name, declares a module in a file of
-/// its own or holds `include!`, whose text the rule does not read as the script's; a manifest of
-/// [`PACKAGES`] that names a build script in a form the rule does not read; and a build
+/// its own or holds `include!`, `include_str!` or `include_bytes!`, whose text the rule does not read as the
+/// script's; a manifest of
+/// [`PACKAGES`] that holds a line the manifest readers do not follow ([`followed`]) or that names a build
+/// script in a form the rule does not read; and a build
 /// script that a manifest of [`PACKAGES`] names outside the files the rule reads.
 fn setting_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
@@ -1014,9 +1150,24 @@ fn setting_findings(files: &Files) -> Vec<String> {
                 "clause 4: {path} holds {LAB}, and the file can set a cfg"
             ));
         }
+        let configured = path.contains(".cargo/");
+        let includes = |line: &str| {
+            let key = line.split_once('=').map(|(key, _)| key.trim());
+            matches!(key, Some("include" | "\"include\"" | "'include'"))
+        };
+        if configured && text.lines().map(str::trim).any(includes) {
+            found.push(format!(
+                "clause 4: {path} includes another configuration file, which the rule does not read"
+            ));
+        }
     }
     for package in PACKAGES {
         let manifest = format!("{package}/Cargo.toml");
+        if !followed(&files[&manifest]) {
+            found.push(format!(
+                "clause 4: {manifest} holds a line the rule's manifest readers do not follow"
+            ));
+        }
         let named = string_fields(&files[&manifest], "[package]", "build");
         if built(&files[&manifest]) != named.len() {
             found.push(format!(
@@ -1052,9 +1203,11 @@ fn setting_findings(files: &Files) -> Vec<String> {
                         pair[1]
                     ));
                 }
-                if pair == ["include", "!"] {
+                if pair[1] == "!" && matches!(pair[0], "include" | "include_str" | "include_bytes")
+                {
                     found.push(format!(
-                        "clause 4: {script} holds `include!`, whose text the rule does not read"
+                        "clause 4: {script} holds `{}!`, whose text the rule does not read",
+                        pair[0]
                     ));
                 }
             }
@@ -1108,8 +1261,9 @@ fn no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg() {
 
 /// The walk beside the guard's sources reads one file of each kind it names and no other: a root, `crates`,
 /// crate and fuzz-package Cargo configuration, a workflow, a unit file, a build script, a test, an example, a
-/// benchmark, the fuzz package's manifest and a fuzz target. A walk without one of its directories lacks that
-/// file here.
+/// benchmark, the fuzz package's manifest, a fuzz target and a test of the simulation host, each with its
+/// text. A walk without one
+/// of its directories lacks that file here.
 #[test]
 fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-walk", 0o700);
@@ -1126,6 +1280,7 @@ fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
         "crates/kestrike/fuzz/Cargo.toml",
         "crates/kestrike/fuzz/fuzz_targets/frame.rs",
         "crates/kestrike/tests/cli.rs",
+        "crates/sim-host/tests/host/main.rs",
     ];
     let passed = [
         "crates/kestrike-aws/notes.txt",
@@ -1135,17 +1290,69 @@ fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
     for name in kinds.iter().chain(&passed) {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, name).unwrap();
+        placed(&path, name);
     }
     let mut files = Files::new();
     beside(&root, &mut files);
-    assert_eq!(files.keys().collect::<Vec<_>>(), kinds);
-    fs::remove_dir_all(&root).unwrap();
+    let read: Files = kinds
+        .iter()
+        .map(|name| ((*name).to_owned(), (*name).to_owned()))
+        .collect();
+    assert_eq!(files, read);
+    let made: Vec<&str> = kinds.iter().chain(&passed).copied().collect();
+    cleared(&root, &made).unwrap();
+}
+
+/// Writes `text` into a file the call creates at `path`, and into none that stands there already.
+///
+/// # Panics
+///
+/// If an entry stands at `path`, or the file cannot be created or written.
+fn placed(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut created = fs::OpenOptions::new();
+    let mut file = created.write(true).create_new(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+/// Removes the fixture a case made under `root`, a directory of the case's own: each file of `files`, named by
+/// its path under `root`, then each directory that held one, the deepest first, and `root` last. The removal
+/// names what the case made and descends into nothing, so an entry the case did not make stays in place and the
+/// removal of the directory that holds it fails.
+fn cleared(root: &Path, files: &[&str]) -> std::io::Result<()> {
+    let mut held = std::collections::BTreeSet::new();
+    for file in files {
+        fs::remove_file(root.join(file))?;
+        let above = Path::new(file).ancestors().skip(1);
+        held.extend(above.filter(|dir| !dir.as_os_str().is_empty()));
+    }
+    for dir in held.into_iter().rev() {
+        fs::remove_dir(root.join(dir))?;
+    }
+    fs::remove_dir(root)
+}
+
+/// A fixture's removal takes the files the case names and no other entry: with a file the case did not name
+/// beside one it did, the removal takes the named file, fails at their directory and leaves the other file as it
+/// was. A removal of the whole tree by its path would take that file too.
+#[test]
+fn a_fixture_s_removal_takes_the_files_its_case_names_and_leaves_another_entry() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-cleared", 0o700);
+    fs::create_dir(root.join("made")).unwrap();
+    placed(&root.join("made/named.yml"), "named");
+    placed(&root.join("made/other.yml"), "other");
+    assert!(cleared(&root, &["made/named.yml"]).is_err());
+    assert!(!root.join("made/named.yml").exists());
+    let kept = fs::read_to_string(root.join("made/other.yml")).unwrap();
+    assert_eq!(kept, "other");
+    cleared(&root, &["made/other.yml"]).unwrap();
+    assert!(!root.exists());
 }
 
 /// A function that takes a listed constructor's short name, cfg and parameters is not that constructor: with
 /// the construction of `HostGate::lab` moved into a function nested in it, the nested function's site is no
-/// listed one and the constructor holds none.
+/// listed one and the constructor holds none. The nested function has no owning type, and it is marked as
+/// nested, so one inside the module-level `verify` would not take that row either.
 #[test]
 fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_site() {
     let nested = concat!(
@@ -1166,7 +1373,7 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
     assert_eq!(
         findings(&files),
         [
-            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in lab, which is no listed constructor",
+            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in lab (nested), which is no listed constructor",
             "clause 1: crates/kestrike/src/host/gate.rs holds 0 constructions of HostGate in HostGate::lab, where the rule lists one",
         ]
     );
@@ -1186,7 +1393,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 57] = [
+    let plants: [(&str, &str, &str, &str); 67] = [
         (
             GATE,
             "    #[cfg(test)]\n    pub fn qualified",
@@ -1473,7 +1680,7 @@ fn each_planted_opening_fails_its_own_clause() {
             GATE,
             HOST,
             "impl HostGate\nwhere\n    core::array::IntoIter<u8, { 1 }>: Sized,\n{\n    pub fn opened() -> Self {\n        Self(())\n    }\n}\n\nimpl HostGate {\n",
-            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in opened, which is no listed constructor",
+            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in opened (nested), which is no listed constructor",
         ),
         (
             GATE,
@@ -1528,6 +1735,66 @@ fn each_planted_opening_fails_its_own_clause() {
             HOST,
             "impl HostGate {\n    pub fn opened() -> Self {\n        super::Opened { 0: () }\n    }\n",
             "clause 1: crates/kestrike/src/host/gate.rs names the field `0` in a brace form under a name the rule does not read",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate {\n    pub fn opened() -> Self {\n        super::Opened {\n            #[allow(unused)]\n            0: (),\n        }\n    }\n",
+            "clause 1: crates/kestrike/src/host/gate.rs names the field `0` in a brace form under a name the rule does not read",
+        ),
+        (
+            "crates/sim-host/tests/host/main.rs",
+            "",
+            "const FLAGS: &str = \"--cfg kestrike_lab\";\n",
+            "clause 4: crates/sim-host/tests/host/main.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl super::Opened {\n    pub fn opened() -> Self {\n        Self { 0: () }\n    }\n}\n\nimpl HostGate {\n",
+            "clause 1: crates/kestrike/src/host/gate.rs names the field `0` in a brace form under a name the rule does not read",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub enum LabQualification {\n    Named { instance: String, volume: String },\n}\n\n#[cfg(kestrike_lab)]\nstruct Fields {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification with a public field or with no field list",
+        ),
+        (
+            ".cargo/config.toml",
+            "",
+            "include = [\"lab.toml\"]\n",
+            "clause 4: .cargo/config.toml includes another configuration file, which the rule does not read",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {}\n\n#[cfg(kestrike_lab)]\nstruct Fields {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification with a public field or with no field list",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "const FLAGS: &str = include_str!(\"flags.txt\");\n",
+            "clause 4: crates/kestrike/build.rs holds `include_str!`, whose text the rule does not read",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\n\"b\\u0075ild\" = \"lab.rs\"\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds a line the rule's manifest readers do not follow",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\ndescription = \"\"\"\n[lab]\n\"\"\"\nbuild = \"lab.rs\"\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds a line the rule's manifest readers do not follow",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\nmetadata.note = [\n  [0],\n]\nbuild = \"lab.rs\"\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds a line the rule's manifest readers do not follow",
         ),
     ];
     let mut files = tree().clone();
@@ -1731,7 +1998,8 @@ fn the_operator_release_s_test_only_constructor_and_its_doctests_stand_byte_for_
 /// one in the documentation of the owner binary's library, so each of those default builds fails to compile the
 /// name. Each block stands once in its file. The owner binary's library opens with its target `cfg`, ahead of
 /// its documentation, so a target on which the package has no kernel crate collects none of its blocks, where
-/// each would fail on an unresolved path.
+/// each would fail on an unresolved path, and it holds the passing block that names both gate types by the
+/// paths of its two `compile_fail` blocks, so on its one target neither fails on an unresolved path.
 #[test]
 fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_compiles() {
     let files = tree();
@@ -1741,18 +2009,27 @@ fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_co
     let library = &files["crates/kestrike-aws/src/lib.rs"];
     let opening = "#![cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n//! ";
     assert!(library.starts_with(opening), "{library}");
+    let resolved = concat!(
+        "//! ```\n",
+        "//! let _ = core::mem::size_of::<kestrike::host::HostGate>();\n",
+        "//! let _ = core::mem::size_of::<kestrike::failover::reconcile::StandbyGate>();\n",
+        "//! ```\n",
+    );
+    assert_eq!(library.matches(resolved).count(), 1, "{library}");
 }
 
 /// The owner binary's lab cases verify a stored assignment, since no signer compiles outside this test build. The
 /// stored bytes are the ones this build signs under the sample host key for the sample assignment with another
 /// owner than its instance, as lines of at most 64 lowercase hexadecimal digits; a format change fails here with the
-/// lines to store.
+/// lines to store. The case reads the stored file through the text walk, which follows no link and reads no
+/// file above its bound, so a failure prints the text of that one file of the checkout.
 #[test]
 fn the_lab_cases_assignment_is_the_one_the_test_build_signs() {
-    let stored = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(OWNER)
-        .join("assignment.hex");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let stored = format!("{OWNER}assignment.hex");
+    let mut found = Files::new();
+    let named = |name: &str| name == stored;
+    texts(&root, &root.join(OWNER), false, &named, &mut found);
     let assignment = Assignment {
         owner: "i-0fffffffffffffff0".into(),
         ..sample()
@@ -1764,29 +2041,26 @@ fn the_lab_cases_assignment_is_the_one_the_test_build_signs() {
         .chunks(64)
         .flat_map(|line| [std::str::from_utf8(line).unwrap(), "\n"])
         .collect();
-    assert_eq!(
-        fs::read_to_string(&stored).unwrap(),
-        lines,
-        "{}",
-        stored.display()
-    );
+    assert_eq!(found.get(&stored), Some(&lines), "{stored}");
 }
 
 /// The text walk reads the regular files of a directory that its filter keeps, and it follows no symbolic link
 /// and reads no file above its bound: a linked root, a linked directory under a deep walk, a kept link and a
 /// kept file one byte above the bound each end the walk, and a link the walk neither keeps nor would descend
-/// into is passed over.
+/// into is passed over. A root that is absent or lies below a file adds nothing; one that cannot be inspected
+/// for another reason ends the walk, and so does an entry whose name is no UTF-8 text.
 #[test]
 fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-closed", 0o700);
     let (inside, outside) = (root.join("inside"), root.join("outside"));
     fs::create_dir_all(inside.join("below")).unwrap();
     fs::create_dir(&outside).unwrap();
-    fs::write(inside.join("kept.yml"), "kept").unwrap();
-    fs::write(inside.join("below/deeper.yml"), "deeper").unwrap();
-    fs::write(outside.join("reached.yml"), "reached").unwrap();
+    placed(&inside.join("kept.yml"), "kept");
+    placed(&inside.join("below/deeper.yml"), "deeper");
+    placed(&outside.join("reached.yml"), "reached");
     let workflow = |name: &str| name.ends_with(".yml");
     let walked = |dir: &Path, deep: bool| {
         let mut found = Files::new();
@@ -1808,6 +2082,22 @@ fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
     assert_eq!(walked(&inside, false), text(&shallow));
     assert_eq!(walked(&inside, true), text(&whole));
     assert_eq!(walked(&root.join("absent"), true), text(&[]));
+    let below = inside.join("kept.yml/below");
+    assert_eq!(walked(&below, true), text(&[]), "a path below a file");
+    assert_eq!(
+        walked(&root.join("in\0side"), false),
+        Err(()),
+        "a root that cannot be inspected"
+    );
+
+    let unnamed = inside.join(std::ffi::OsStr::from_bytes(b"un\xffnamed.yml"));
+    placed(&unnamed, "unnamed");
+    assert_eq!(
+        walked(&inside, false),
+        Err(()),
+        "a name that is no UTF-8 text"
+    );
+    fs::remove_file(&unnamed).unwrap();
 
     symlink(&outside, inside.join("aside")).unwrap();
     assert_eq!(walked(&inside, false), text(&shallow), "a link passed over");
@@ -1826,12 +2116,24 @@ fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
     );
     fs::remove_file(root.join("rooted")).unwrap();
 
-    let long = fs::File::create(inside.join("long.yml")).unwrap();
+    let mut created = fs::OpenOptions::new();
+    let long = created
+        .write(true)
+        .create_new(true)
+        .open(inside.join("long.yml"))
+        .unwrap();
     long.set_len(TEXT_MAX).unwrap();
-    assert!(walked(&inside, false).is_ok(), "a file at the bound");
+    let bounded = walked(&inside, false).expect("a file at the bound");
+    assert_eq!(bounded["inside/long.yml"].len() as u64, TEXT_MAX);
     long.set_len(TEXT_MAX + 1).unwrap();
     assert_eq!(walked(&inside, false), Err(()), "a file above the bound");
-    fs::remove_dir_all(&root).unwrap();
+    let made = [
+        "inside/below/deeper.yml",
+        "inside/kept.yml",
+        "inside/long.yml",
+        "outside/reached.yml",
+    ];
+    cleared(&root, &made).unwrap();
 }
 
 /// The scanner reads a construction in the tuple form, in the brace form and through `Self`, with the function
@@ -1845,13 +2147,16 @@ fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
 /// match arm and at the
 /// end of a path), ahead of `as` and in a type alias, and `Self` as a block's value and behind `&`; `Self` as a
 /// field's value directly behind `:` is none. In every other file it reads the name ahead of the `as` of an
-/// import and on the right side of a type alias or an associated type, alone, in parentheses or as an
-/// argument, and neither a cast of a qualified path nor a name in a function pointer type; `Self` in an
-/// inherent `impl` of another name whose header names the subject reads as the subject. A
+/// import and on the right side of a type alias or an associated type, alone, in parentheses, as an argument or
+/// beside a function pointer type, and neither a cast of a qualified path nor a name behind a reference or a
+/// pointer; `Self` in an
+/// inherent `impl` of another name whose header names the subject reads as the subject. A function declared
+/// inside another is marked as nested, so it takes no listed constructor's name. A
 /// declaration, an `impl` header with its generics, a return type, a pointer return type, a parameter type and a
 /// call of a constructor are no constructions, and `Self` in an `impl` of another type is none. An `unsafe`
 /// block, function and implementation each name the subjects they hold, `Self` inside an `impl` of a subject
-/// among the names; a braced const argument or bound of an `unsafe` item's header does not end its scope, and
+/// among the names; a braced const argument or bound of an `unsafe` item's header does not end its scope, nor
+/// does a comparison inside a bracketed or parenthesized group of an item's header hide its body, and
 /// an `unsafe` of a function pointer type, of an attribute and of a bodyless declaration has none.
 #[test]
 fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_return_types() {
@@ -1925,8 +2230,8 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
         held("HostGate", "HostGate::borrowed", &[], ""),
         loose("HostGate"),
         held("HostGate", "HostGate::bounded", &[], ""),
-        held("HostGate", "angled", &[], ""),
-        held("HostGate", "traited", &[], ""),
+        held("HostGate", "angled (nested)", &[], ""),
+        held("HostGate", "traited (nested)", &[], ""),
         held("StandbyGate", "StandbyGate::default (trait impl)", &[], ""),
         held("HostGate", "named", &[], ""),
         held("HostGate", "tailed", &[], ""),
@@ -1979,12 +2284,50 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     assert_eq!(constructions(RECONCILE, associated), [loose("HostGate")]);
     let wrapped = "type Kept = Id<HostGate>;";
     assert_eq!(constructions(RECONCILE, wrapped), [loose("HostGate")]);
-    let pointed = "type Turn = for<'a> fn(&'a HostGate) -> Option<HostGate>;";
+    let sibling = "type Pair = (fn(), [u8; 3], Kept<{ 1 }, HostGate>);";
+    assert_eq!(constructions(RECONCILE, sibling), [loose("HostGate")]);
+    let pointed =
+        "type Turn = for<'a> fn(&'a HostGate, &mut StandbyGate, *const OperatorRelease) -> u8;";
     assert_eq!(constructions(RECONCILE, pointed), []);
     let owned = "impl Id<HostGate> { fn opened() -> Self { Self(()) } }";
     assert_eq!(
         constructions(RECONCILE, owned),
         [held("HostGate", "Id::opened", &[], "")]
+    );
+    let headed = "impl Marker<{ HostGate(()); 0 }> for u8 {}";
+    assert_eq!(constructions(RECONCILE, headed), [loose("HostGate")]);
+    let traited = "impl From<()> for Id<HostGate> { fn from(_: ()) -> Self { Self(()) } }";
+    assert_eq!(
+        constructions(RECONCILE, traited),
+        [held("HostGate", "Id::from (trait impl)", &[], "_ : ( )")]
+    );
+    let unsound = "impl Made for Id<HostGate> { unsafe fn made() -> Self { core::mem::zeroed() } }";
+    assert_eq!(unsafe_subjects(unsound), ["HostGate"]);
+    let fished = "fn fished() { let _ = HostGate::<>(()); }";
+    assert_eq!(
+        constructions(RECONCILE, fished),
+        [held("HostGate", "fished", &[], "")]
+    );
+    let labeled = "fn looped() -> fn(()) -> HostGate { 'made: loop { break 'made HostGate; } }";
+    assert_eq!(
+        constructions(GATE, labeled),
+        [held("HostGate", "looped", &[], "")]
+    );
+    assert_eq!(constructions(RECONCILE, labeled), []);
+    let compared =
+        "impl HostGate where [(); (0 < 1) as usize]: Sized { fn compared() -> Self { Self(()) } }";
+    assert_eq!(
+        constructions(RECONCILE, compared),
+        [held("HostGate", "HostGate::compared", &[], "")]
+    );
+    let measured =
+        "unsafe fn forged(_: [u8; (0 < 1) as usize]) -> StandbyGate { core::mem::zeroed() }";
+    assert_eq!(unsafe_subjects(measured), ["StandbyGate"]);
+    let inner = "fn verify(bytes: &[u8], key: &[u8; 32]) -> u8 { fn verify(bytes: &[u8], key: &[u8; 32]) -> AuthenticatedAssignment { AuthenticatedAssignment(bytes) } 0 }";
+    let listed = "bytes : & [ u8 ] , key : & [ u8 ; 32 ]";
+    assert_eq!(
+        constructions(ASSIGNMENT, inner),
+        [held(VERIFIED, "verify (nested)", &[], listed)]
     );
     let cast = "fn shown(gate: &HostGate) -> String { <HostGate as Shown>::shown(gate) }";
     assert_eq!(constructions(RECONCILE, cast), []);
