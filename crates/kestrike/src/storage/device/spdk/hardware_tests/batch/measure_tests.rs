@@ -2,21 +2,30 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::super::cell::binding::{Binder, Host, OwnerLock, attached};
-use super::super::cell::measure::{Steps, ebs, kind_gate};
-use super::super::cell::owner::{Cut, Opened, Refused};
+use super::super::cell::binding::{
+    Binder, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound, attached,
+};
+use super::super::cell::device::no_iommu_allowed;
+use super::super::cell::measure::{
+    Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate,
+};
+use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
 use super::super::cell::state;
 use super::given::given;
 use super::given_tests::Inputs;
 use super::judged_tests::{self, opened};
-use super::measure::{Closing, Rigs, bound, measured, recorded, sealed};
+use super::measure::{Closing, Rigs, bound, measured, recorded, sealed, tenures};
 use super::record;
 use super::requests::Row;
 use super::run::{self, Bench};
-use super::run_tests::{Scratch, batch};
+use super::run_tests::{Entry, Scratch, Swapped, batch, entries, start_form};
+use crate::exact_child::{self, ExactChild};
+use crate::native::Environment;
 use crate::oracle::guard_tests::tokens;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -266,14 +275,20 @@ fn ordered(text: &str, calls: &[&str]) {
     );
 }
 
-/// The frame starts an SPDK environment, so its text is held. `tenures` and `driven` are, token for token, the cell's functions of those names but for the bench they hand to `run`, so every call of the standing frame stands in its order: the limit, the bound environment, the held directory, the custody mark, the store's recovery, the arena, the unwind guard, the run, the startup reports and the I/O report, the custody of an unproven stop, the store's advance, the finish and the close. The bench is the cell's member for member, over the owner lock itself and an empty queue of drawn sessions in place of the cell's sessions.
+/// The frame starts an SPDK environment, so its text is held. `tenures` and `driven` are, token for token, the cell's functions of those names but for the bench they hand to `run` and for one named difference of `tenures`: behind the admission of `held_dir`, its state path is that of `binding::held_state` over the lock, where the cell's is the path `held_dir` returns, so the custody mark of `custody_begun` and of `closed` goes by the directory the lock holds. Every call of the standing frame stands in its order: the limit, the bound environment, the held directory, the custody mark, the store's recovery, the arena, the unwind guard, the run, the startup reports and the I/O report, the custody of an unproven stop, the store's advance, the finish and the close. The bench is the cell's member for member, over the owner lock itself and an empty queue of drawn sessions in place of the cell's sessions.
 #[test]
 fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_bench() {
     let end = "\n}\n";
     let named = |text: String| text.replace("&mutBound<", "&mutRigs<");
     let standing = named(body(STANDING, "\npub(crate) fn tenures<T>(", end));
-    let tenures = body(OWN, "\nfn tenures<T>(", end);
-    assert_eq!(tenures, standing.replacen("pub(crate)fn", "fn", 1));
+    let tenures = body(OWN, "\npub(super) fn tenures<T>(", end);
+    let (admitted, held) = ("Ok(held)=>held,", "Ok(_)=>binding::held_state(&lock),");
+    assert_eq!(standing.matches(admitted).count(), 1, "{standing}");
+    let standing = standing.replacen(admitted, held, 1);
+    assert_eq!(
+        tenures,
+        standing.replacen("pub(crate)fn", "pub(super)fn", 1)
+    );
     let split = |driven: String| {
         let (head, rest) = driven.split_once("letmutbench=").expect("the bench");
         let (bench, tail) = rest
@@ -298,6 +313,7 @@ fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_benc
             "if!inside(clock_us(),of.limit_us)",
             ".bound(of.state,of.binding,of.boot,of.shape.cpus)?",
             "held_dir(&lock,of.state)",
+            "binding::held_state(&lock)",
             "Untenured::refused(cut.what).behind(unbound(env))",
             "no_iommu_allowed()",
             "custody_begun(of.state,of.boot,early)",
@@ -523,5 +539,149 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     assert_eq!(OWN.matches("state::publish(").count(), 0);
     for absent in ["taped(", "Tools", "judged(", "runnable("] {
         assert!(!own.contains(absent), "{absent}");
+    }
+}
+
+/// A binder for a case of the frame. Its `bound` takes the owner lock of the state directory and then lets the case's other directory take the state directory's path, as a move behind the binder's own check of that path would. The environment it returns makes no native call and holds one registration, so the frame's end of it makes none either and reads as unfinished.
+struct Moving<'d> {
+    host: Host,
+    dirs: &'d Swapped,
+}
+
+impl Reads for Moving<'_> {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+
+    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
+        Ok(None)
+    }
+
+    fn resolved(&self, _: &str) -> Result<Resolved, String> {
+        Err("the case resolves no device".to_owned())
+    }
+}
+
+impl Steps for Moving<'_> {
+    fn attached(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn state_dir(&self) -> &Path {
+        self.dirs.state.path()
+    }
+
+    fn bind(&self, _: &str, _: &Manifest, _: bool) -> Result<Option<Recorded>, Unbound> {
+        unreachable!("the frame binds nothing")
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        _: &Recorded,
+        _: &str,
+        _: Option<Cpus>,
+    ) -> Result<(OwnerLock, Environment), Untenured> {
+        let lock = OwnerLock::acquire(state).unwrap();
+        self.dirs.swap();
+        let env = Environment::detached();
+        env.registered();
+        Ok((lock, env))
+    }
+
+    fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+        unreachable!("the frame releases nothing")
+    }
+}
+
+/// The id of a boot, of this case's tenure, and of another boot, whose mark is a stale one.
+const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const EARLIER_BOOT: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+const MARK: &str = "cell-unstopped";
+
+/// What the frame left of a tenure whose state directory's path another directory took behind the binder's lock: the frame's answer, whether it reached its run, the other directory's entries as made and behind the frame, and the mark in the directory the lock holds.
+struct Tenured {
+    ended: Result<((), Stopped), Untenured>,
+    ran: bool,
+    other: (Vec<Entry>, Vec<Entry>),
+    mark: Option<String>,
+}
+
+/// Runs the frame over a [`Moving`] binder with the mark `held` in the state directory and the mark `other` in the directory that takes its path. The shape holds no slot, so the cell's arena refuses it on every host ahead of any mapping and the frame ends there, behind its custody mark and ahead of its run.
+fn tenured(held: Option<&str>, other: Option<&str>) -> Tenured {
+    let dirs = Swapped::new();
+    for (dir, mark) in [(dirs.state.path(), held), (dirs.another(), other)] {
+        if let Some(mark) = mark {
+            std::fs::write(dir.join(MARK), mark).unwrap();
+        }
+    }
+    let made = entries(dirs.another());
+    let (recorded, _) = Record::sample().standing(Check::Current).unwrap();
+    let mut shape = batch(Row::Hit, 7, (24, 64), 8).shape;
+    shape.concurrency = 0;
+    let binder = Moving {
+        host: Host::system(),
+        dirs: &dirs,
+    };
+    let of = Tenures {
+        state: dirs.state.path(),
+        binding: &recorded,
+        shape: &shape,
+        scope: ("batch-7", 4),
+        limit_us: u64::MAX,
+        boot: BOOT,
+        binder: &binder,
+    };
+    let ran = Cell::new(false);
+    let (mut io, mut custody) = (None, None);
+    let run = |_: &mut Rigs<'_, '_>| ran.set(true);
+    let ended = tenures(&of, &mut io, &mut custody, run, |_: &()| None);
+    assert!(custody.is_none(), "no driver started");
+    Tenured {
+        ended,
+        ran: ran.get(),
+        other: (made, entries(dirs.another())),
+        mark: state::read(dirs.held(), MARK).unwrap(),
+    }
+}
+
+/// The frame's custody mark stands in the directory the tenure's owner lock holds. Another private directory, furnished as a cell's, takes the state directory's path behind the binder's lock and ahead of the frame's admission, which passes it by its name. An early tenure then unlinks the stale mark of the held directory, installs its own there and removes it at its close, and the other directory keeps every entry and byte, its own stale mark among them. A tenure that is not early reads the mark of an unproven stop of this boot in the held directory and is refused under it, with the other directory unread. The case runs each tenure in a child of its own, which is given the variable that makes a tenure an early one: the frame reads it of the process.
+#[test]
+fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::measure_tests::",
+        "the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path",
+    );
+    if !exact_child::is_child(id) {
+        if start_form() {
+            return;
+        }
+        for early in ["1", "0"] {
+            let child = ExactChild::spawn(id, &[("KESTRIKE_ALLOW_NO_IOMMU", early)]);
+            let outcome = child
+                .unwrap()
+                .finish(Instant::now() + Duration::from_secs(60));
+            assert!(exact_child::credited(id, &outcome), "{early}: {outcome:?}");
+        }
+        return;
+    }
+    exact_child::report(&exact_child::entered(id));
+    let unfinished = Err("the environment stayed unfinished".to_owned());
+    if no_iommu_allowed() {
+        let found = tenured(Some(EARLIER_BOOT), Some(EARLIER_BOOT));
+        assert_eq!(found.other.1, found.other.0, "the directory at the path");
+        assert_eq!(found.mark, None, "the stale mark and the tenure's own");
+        let refused = found.ended.unwrap_err();
+        assert!(refused.why().starts_with("arena "), "{refused:?}");
+        assert!(!refused.is_marked() && !found.ran, "{refused:?}");
+    } else {
+        let found = tenured(Some(BOOT), None);
+        assert_eq!(found.other.1, found.other.0, "the directory at the path");
+        assert_eq!(found.mark.as_deref(), Some(BOOT), "the mark stays");
+        let unproven =
+            "a driver's stop was unproven in this boot: reboot the host before the next bind";
+        let marked = Untenured::marked(unproven.to_owned()).behind(unfinished);
+        assert_eq!(found.ended, Err(marked));
+        assert!(!found.ran, "no run behind a mark");
     }
 }

@@ -1199,13 +1199,17 @@ impl Swapped {
         }
     }
 
-    /// The other directory's entries as the case made them, and as they stand now.
-    pub(super) fn other(&self) -> (&[Entry], Vec<Entry>) {
-        let stands = match self.swapped.get() {
+    /// Where the other directory stands now.
+    pub(super) fn another(&self) -> &Path {
+        match self.swapped.get() {
             true => self.state.path(),
             false => self.other.path(),
-        };
-        (&self.before, entries(stands))
+        }
+    }
+
+    /// The other directory's entries as the case made them, and as they stand now.
+    pub(super) fn other(&self) -> (&[Entry], Vec<Entry>) {
+        (&self.before, entries(self.another()))
     }
 }
 

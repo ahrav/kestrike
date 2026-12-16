@@ -2,7 +2,7 @@
 //!
 //! The command reads its inputs, admits the workload's kind word through the cell's gate and binds the volume as the cell's measure command does, from the manifest's read to the bind. [`tenures`] and [`driven`] then make the calls of the cell's frame of those names in their order, around the stretches of [`run`] in place of the five phases. The cell's bench gives a rig to the five-phase runner alone, so [`Rigs`] gives each stretch a rig of its own over the owner lock, and the draw stands between two stretches.
 //!
-//! The frame's rules stay the cell's: an early tenure runs under the custody mark, a check that unwinds while a driver may reach the arena aborts the process, a driver whose stop is unproven keeps the environment, the arena and the owner lock, and the soak store is advanced past the last session an open took. Behind the close the command releases the volume and publishes the run's record, once and only for a run that ran whole.
+//! The frame's rules stay the cell's: an early tenure runs under the custody mark, a check that unwinds while a driver may reach the arena aborts the process, a driver whose stop is unproven keeps the environment, the arena and the owner lock, and the soak store is advanced past the last session an open took. The frame keeps the custody mark in the directory its owner lock holds, by the path of the lock's descriptor, where the cell's frame goes by the directory's name. Behind the close the command releases the volume and publishes the run's record, once and only for a run that ran whole.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -121,7 +121,9 @@ impl<'a> Bench<'a> for Rigs<'a, '_> {
 }
 
 /// `tenures` makes the calls of the cell's `tenures` in their order: the limit's reading, the binder's bound environment under the owner lock, the held state directory, the custody mark of an early tenure, [`driven`] and the cell's `closed`. Each refusal behind the environment's start carries the environment's end.
-fn tenures<T>(
+///
+/// One thing differs from the cell's `tenures`. Behind `held_dir`, which admits the state directory for the lock, the frame's state path is that of `binding::held_state`: the path of the lock's own descriptor in the binding file's head form, and the lock's state path in its start form. `custody_begun` and `closed` take that path, as the store's recovery in [`driven`] and the mark behind the close do, so the custody mark is read, written and removed in the directory the lock holds, whatever that directory's name leads to by then. The path leads there while the lock lives, which `driven` returns to `closed` or moves into `custody`.
+pub(super) fn tenures<T>(
     of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
     custody: &mut Option<OwnerLock>,
@@ -136,7 +138,7 @@ fn tenures<T>(
         .binder
         .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
     let held = match held_dir(&lock, of.state) {
-        Ok(held) => held,
+        Ok(_) => binding::held_state(&lock),
         Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
     };
     let of = &Tenures {
