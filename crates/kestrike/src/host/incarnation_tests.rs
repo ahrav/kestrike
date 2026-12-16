@@ -145,6 +145,10 @@ enum Start {
 
 type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
 
+/// What a case runs at a reading of the turn clock behind a bring-up that ended short: it takes the device's
+/// control and the reading's count.
+type Draining = Box<dyn FnMut(&SimControl, u32)>;
+
 /// How a case drives one incarnation.
 struct Drive<'d> {
     /// The exit the caller's hook returns from the first serving turn; with `None` that turn sets the stop flag.
@@ -182,7 +186,7 @@ struct Drive<'d> {
     window: Option<u64>,
     /// Runs at each reading of the turn clock behind the point where the bring-up ended short, with the device's
     /// control and the reading's count from one. The first is the reading a volume's drain starts at.
-    drain: Box<dyn FnMut(&SimControl, u32)>,
+    drain: Draining,
     /// `reading` runs before each turn-clock reading with the reading's count from one, the device's control and
     /// the stop flag.
     reading: Reading,
