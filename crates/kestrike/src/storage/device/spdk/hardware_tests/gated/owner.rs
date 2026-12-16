@@ -445,7 +445,6 @@ struct Scope<'d> {
     /// `accepted` sets `foreign` when `state::replaced` or `state::foreign_staging` matches the publication error, or
     /// when `failed.foreign` is true.
     foreign: AtomicBool,
-    /// `accepted` sets `spared` where `commands::published` linked the spare at the record name.
     spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
