@@ -1320,6 +1320,60 @@ fn a_target_at_another_file_of_src_is_refused_for_another_crate_s_place() {
     assert_eq!(far("unit", &files, "unit"), lacking("unit"));
 }
 
+fn held(files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {
+    let named: Vec<(String, &str)> = files
+        .iter()
+        .map(|(name, text)| (format!("crates/far/{name}"), *text))
+        .collect();
+    let mut sources = ROOTED_SOURCES[..2].to_vec();
+    sources.extend(named.iter().map(|(name, text)| (name.as_str(), *text)));
+    let holding = FAR.replace(
+        r#""TARGET": {"tests""#,
+        r#""probe": {"catalog": "other", "tests""#,
+    );
+    assert_ne!(holding, FAR);
+    let inventory = json::parse(&holding).unwrap();
+    let control = control("c::t", &format!("assert!({call}())"));
+    let cited = record("o", "other", "[]", &format!("[{control}]"), "r");
+    let found = judging(&sources, &inventory, &[cited])?;
+    let source = ["nonexistent-test", "missing-violation"];
+    let own = found.into_iter().filter(|(record, code, _)| {
+        *record == Value::String(Text::from("o")) && source.contains(&code.as_str())
+    });
+    Ok(own.map(|(_, code, reason)| (code, reason)).collect())
+}
+
+#[test]
+fn a_holder_s_target_the_manifest_does_not_build_under_tests_is_refused() {
+    let (flat, nested) = (declaring("flat"), declaring("nested"));
+    let package = "[package]\nname = \"far\"\nautotests = false\n";
+    let built = format!("{package}\n[[test]]\nname = \"probe\"\npath = \"tests/probe.rs\"\n");
+    let files = [
+        ("Cargo.toml", built.as_str()),
+        ("tests/probe.rs", flat.as_str()),
+    ];
+    assert_eq!(held(&files, "flat"), Ok(Vec::new()));
+    assert_eq!(held(&files, "other"), lacking("other"));
+    let files = [("Cargo.toml", package), files[1]];
+    let unbuilt = unrooted("probe", "builds no test target probe at tests/probe.rs");
+    for call in ["flat", "other"] {
+        assert_eq!(held(&files, call), unbuilt, "{call}");
+    }
+    let moved = built.replace("tests/probe.rs", "tests/probe/main.rs");
+    let files = [
+        ("Cargo.toml", moved.as_str()),
+        files[1],
+        ("tests/probe/main.rs", nested.as_str()),
+    ];
+    let elsewhere = unrooted(
+        "probe",
+        "roots probe at tests/probe/main.rs, and a cited test is read from tests/probe.rs alone",
+    );
+    for call in ["flat", "nested"] {
+        assert_eq!(held(&files, call), elsewhere, "{call}");
+    }
+}
+
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
 /// test is a test of the library of `duo` with the control's text, no other list names it, and a

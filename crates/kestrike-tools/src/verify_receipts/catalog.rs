@@ -471,18 +471,18 @@ impl<'a> Catalog<'a> {
     /// `origin` returns where the sources of `place` are read from, by [`rooting`]. A place that
     /// another crate's list gives a test reads the one root of its target: the crate's first
     /// root, its binary root, or `tests/<target>.rs` where the manifest builds the target
-    /// there. A target the manifest builds elsewhere or not at all is refused with the words of
-    /// [`Rooting::refusal`], and no file of its name is read for it. A holder's place is read as it was before a place
-    /// had a target, from each root of its crate, or from `tests/<target>.rs` where its target
-    /// falls outside the crate's library targets. A holder's place at its crate's library reads
+    /// there. A holder's place whose target is rooted in `src` reads each root of its crate, and
+    /// a holder's place the manifest builds at `tests/<target>.rs` reads that file. Every other
+    /// place is refused with [`Rooting::cited_refusal`]'s message.
+    /// A holder's place at its crate's library reads
     /// each root of the crate directly. For every other place `origin` reads the crate's
     /// manifest once. A lone surrogate in a place's crate or target makes the place
     /// unresolvable before `origin` performs any reads.
     ///
     /// # Errors
     ///
-    /// `origin` returns the faults of [`rooting`]: the manifest's read, and a crate or target
-    /// that names no directory entry.
+    /// `origin` propagates [`rooting`] faults when a manifest read fails or when a crate or
+    /// target names no directory entry.
     fn origin(&mut self, place: Place<'_>, holder: bool) -> Result<Read, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
@@ -505,9 +505,6 @@ impl<'a> Catalog<'a> {
             Rooting::First => read(Origin::Library),
             Rooting::Binary => read(Origin::Binary),
             Rooting::Tests => read(Origin::Target(target.to_owned())),
-            Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) if holder => {
-                read(Origin::Target(target.to_owned()))
-            }
             Rooting::Source(_) | Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) => {
                 let words = rooting.cited_refusal(krate, target);
                 words.map_or(Read::Nothing, |words| Read::Refused(Text::from(words)))
