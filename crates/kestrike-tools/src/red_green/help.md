@@ -85,8 +85,8 @@ is framing where nothing follows the opening or where libtest's record of the
 outcome does: `ok`, `FAILED`, `FAILED (time limit exceeded)`, `ignored`,
 `ignored, REASON` or `bench: SAMPLES`, each with or without the time
 ` <SECONDS>` of `--report-time`. It is framing too where the text behind the
-opening is itself a framing line or opens a backtrace, and a header behind
-the opening opens its block. Any other text behind the opening stays
+opening is itself a framing line or is `stack backtrace:` whole, and a header
+behind the opening opens its block. Any other text behind the opening stays
 searchable, as a test that runs uncaptured on one test thread prints its
 first line there, and the opening bounds a match. Where that text ends in
 `ok`, `FAILED`, `FAILED (time limit exceeded)` or a benchmark's samples, with
@@ -95,7 +95,17 @@ its outcome to a print that ends in no line break, and the two read alike.
 The ending is left out behind the opening alone: an outcome that libtest
 appends to a later line of such a print stays searchable with that line.
 An outcome reads the same with the color and reset sequences a terminal's
-libtest writes around it.
+libtest writes around it. A color selection ahead of the outcome's word
+counts only with a sequence behind that word, as libtest writes the two
+together, and the reset alone stands between `bench` and its colon. A
+sequence ahead of a word with none behind it stays searchable as the test's.
+A failing outcome on a line of its own, `FAILED` or
+`FAILED (time limit exceeded)` with or without the time and those sequences,
+is framing in standard output up to the header `---- ID stdout ----` or
+`---- ID stderr ----` of the test's captured output. Behind that header it
+is framing only once a line `test ID ... ` held more or less than libtest's
+record of the outcome, since libtest writes an outcome on a line of its own
+behind such a line alone. In standard error the line stays searchable.
 A line `quoted stdout of ID` or `quoted stderr of ID` opens a quoted
 block: each next line that opens with `| ` and holds `| ` behind each CR, VT,
 FF, U+001C to U+001E, U+0085, U+2028 and U+2029 inside it, one final CR aside.
@@ -108,6 +118,8 @@ empty line behind it takes each next line that opens with `| `. A
 line of a block is read without those prefixes and is framing by the lines
 of `ID`, the test the header names, so the result line and the output
 header of another test the executable ran count as the block's text. A
+block's lines are standard output or standard error as its header names
+them, whichever stream holds the block. A
 quoted line that is such a header opens a block inside the block, as the
 report of a test that started a test again holds one: its lines hold `| `
 once for each open block, and a line is read for the innermost open block

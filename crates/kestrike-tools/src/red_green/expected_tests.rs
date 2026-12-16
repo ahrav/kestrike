@@ -186,8 +186,8 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         ),
         (
             format!(
-                "test {TEST} ... ok\r\n---- {TEST} stdout ----\r\n    {TEST}\r\n\
-                 test result: ok. 1 passed\r\nFAILED\r\n"
+                "test {TEST} ... ok\r\nFAILED\r\n---- {TEST} stdout ----\r\n    {TEST}\r\n\
+                 test result: ok. 1 passed\r\n"
             ),
             "\0\n\0\n\0\n\0\n\0\n".to_owned(),
         ),
@@ -378,11 +378,11 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         ),
     ]);
     for (output, expected) in rows {
-        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
         assert_eq!(found, Text::from(expected), "{output:?}");
     }
     let bytes = |data: &[u8]| Text::from_os(OsStr::from_bytes(data));
-    let invalid = unframed(b"a\xff\n\xc3\nfailures:\n", &Text::from(TEST));
+    let invalid = unframed(b"a\xff\n\xc3\nfailures:\n", &Text::from(TEST), STREAMS[0]);
     assert_eq!(
         invalid,
         bytes(b"a\xff\n\xc3\n\0\n"),
@@ -392,6 +392,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         let later = unframed(
             format!("test {TEST} ... first{end}secondFAILED{end}").as_bytes(),
             &Text::from(TEST),
+            STREAMS[0],
         );
         assert_eq!(
             later,
@@ -400,7 +401,11 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         );
     }
     let test = bytes(b"t\xff");
-    let framed = unframed(b"---- t\xff stdout ----\n---- t\xfe stdout ----\n", &test);
+    let framed = unframed(
+        b"---- t\xff stdout ----\n---- t\xfe stdout ----\n",
+        &test,
+        STREAMS[0],
+    );
     assert_eq!(
         framed,
         bytes(b"\0\n---- t\xfe stdout ----\n"),
@@ -409,6 +414,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
     let any = unframed(
         b"test t\xff ... \xff lost\ntest t\xff ... ok\n\xff t\xff\n",
         &test,
+        STREAMS[0],
     );
     assert_eq!(
         any,
@@ -418,6 +424,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
     let summarized = unframed(
         b"test result: child ... trace hash differs\ntest result: FAILED. 0 passed; 1 failed\n",
         &Text::from("result: child"),
+        STREAMS[0],
     );
     assert_eq!(
         summarized,
@@ -427,6 +434,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
     let summary = unframed(
         b"test result: \xff\nthread '\xff' panicked at \xff:1:2:\nnote: run with \xff\n",
         &test,
+        STREAMS[0],
     );
     assert_eq!(
         summary,
@@ -436,6 +444,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
     let reason = unframed(
         b"test t\xff ... ignored, \xff\ntest t\xff ... ignored, caf\xc3\xa9\n",
         &test,
+        STREAMS[0],
     );
     assert_eq!(
         reason,
@@ -445,6 +454,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
     let quoted = unframed(
         b"quoted stdout of t\xff\n| ---- t\xff stdout ----\n| ---- t\xfe stdout ----\n| \xff",
         &Text::from(TEST),
+        STREAMS[0],
     );
     assert_eq!(
         quoted,
@@ -454,6 +464,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
     let dotted = unframed(
         b"---- a.b stdout ----\n---- axb stdout ----\n",
         &Text::from("a.b"),
+        STREAMS[0],
     );
     assert_eq!(
         dotted,
@@ -504,7 +515,7 @@ fn an_outcome_reads_the_same_with_a_reset_that_ends_in_si() {
         kept("FAILED\u{f}"),
     ];
     for (output, expected) in rows {
-        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
         assert_eq!(found, Text::from(expected), "{output:?}");
     }
 }
@@ -526,7 +537,7 @@ fn a_colored_benchmark_record_is_an_outcome() {
         (format!("test {TEST} ... {near}\n"), format!("\0{near}\n")),
     ];
     for (output, expected) in rows {
-        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
         assert_eq!(found, Text::from(expected), "{output:?}");
     }
 }
@@ -564,7 +575,7 @@ fn a_benchmark_record_and_a_time_hold_the_numbers_libtest_writes() {
         "bench:           10.00 ns/iter (+/- 1.00)",
         "bench:  1,234,567,890.12 ns/iter (+/- 0.00)",
     ];
-    let read = |output: String| unframed(output.as_bytes(), &Text::from(TEST));
+    let read = |output: String| unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
     for record in written {
         let whole = read(format!("test {TEST} ... {record}\n"));
         assert_eq!(whole, Text::from("\0\n"), "{record:?}");
@@ -641,7 +652,7 @@ fn a_reset_ahead_of_an_appended_outcome_stays_text() {
         kept("\u{1b}(B\u{1b}[mFAILED (time limit exceeded) <61.000s>"),
     ];
     for (output, expected) in rows {
-        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
         assert_eq!(found, Text::from(expected), "{output:?}");
     }
 }
@@ -663,7 +674,7 @@ fn the_heading_of_the_timed_failures_is_framing() {
         ),
     ];
     for (output, expected) in rows {
-        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
         assert_eq!(found, Text::from(expected), "{output:?}");
     }
     let report = |test: &str| {
@@ -676,14 +687,18 @@ fn the_heading_of_the_timed_failures_is_framing() {
         )
     };
     let read = "\n\0\n\0\n\n\0\n\n\0\nready\n\n\n\0\n\0\n\n\0\n\n";
-    let raw = unframed(report(TEST).as_bytes(), &Text::from(TEST));
+    let raw = unframed(report(TEST).as_bytes(), &Text::from(TEST), STREAMS[0]);
     assert_eq!(raw, Text::from(read), "the report of a timed failure");
     let child = report(CHILD);
     let lines: String = child[..child.len() - 1]
         .split('\n')
         .map(|line| format!("{QUOTE}{line}\n"))
         .collect();
-    let quoted = unframed(format!("{}\n", block(&lines)).as_bytes(), &Text::from(TEST));
+    let quoted = unframed(
+        format!("{}\n", block(&lines)).as_bytes(),
+        &Text::from(TEST),
+        STREAMS[0],
+    );
     assert_eq!(
         quoted,
         Text::from(format!("\0\n{read}\0\n\n")),
@@ -699,7 +714,7 @@ fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
     for (length, kept) in [(NAMED, EXPECT), (NAMED + 1, "\0")] {
         let long = "m".repeat(length);
         let output = format!("{}{long}\n| test {long} ... ok\n{lines}{EXPECT}", QUOTED[0]);
-        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
         let blank = if length > NAMED { "\0" } else { "" };
         assert_eq!(
             found,
@@ -719,7 +734,7 @@ fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
         QUOTED[0], QUOTED[0]
     );
     assert_eq!(
-        unframed(inside.as_bytes(), &Text::from(TEST)),
+        unframed(inside.as_bytes(), &Text::from(TEST), STREAMS[0]),
         Text::from(format!("\0\n\0\n\0\n\0\n{EXPECT}")),
         "a header inside a block past the bound opens no block"
     );
@@ -728,7 +743,7 @@ fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
         QUOTED[1]
     ));
     assert_eq!(
-        unframed(nested.as_bytes(), &Text::from(TEST)),
+        unframed(nested.as_bytes(), &Text::from(TEST), STREAMS[0]),
         Text::from(format!("\0\n\0\n\0\n\0\n{EXPECT}\n\0\n")),
         "a header past the bound inside a block"
     );
@@ -747,7 +762,7 @@ fn a_block_inside_the_most_open_blocks_keeps_no_line() {
         "{inner}{EXPECT}\n{inner}{}a::b\n{inner}{QUOTE}{EXPECT}\n{outer}{EXPECT}\n{EXPECT}",
         QUOTED[0]
     ));
-    let found = unframed(output.as_bytes(), &Text::from(TEST));
+    let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
     let expected = format!(
         "{}{EXPECT}\n{}{EXPECT}",
         "\0\n".repeat(NESTED + 5),
@@ -764,8 +779,9 @@ fn a_header_s_test_id_of_white_space_costs_a_long_line_no_more_than_its_bytes() 
     let test = format!("{}x", " ".repeat(NAMED - 1));
     let spaces = " ".repeat(256 * 1024);
     let output = format!("{}{test}\n| {spaces}\n| {spaces}{test}\n", QUOTED[0]);
-    let (found, spent) =
-        crate::json::tests::with_cpu_time(|| unframed(output.as_bytes(), &Text::from(TEST)));
+    let (found, spent) = crate::json::tests::with_cpu_time(|| {
+        unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0])
+    });
     assert_eq!(found, Text::from(format!("\0\n{spaces}\n\0\n\0\n")));
     assert!(
         spent < std::time::Duration::from_secs(1),
@@ -778,7 +794,7 @@ fn a_header_s_test_id_of_white_space_costs_a_long_line_no_more_than_its_bytes() 
 fn a_test_id_of_120_000_bytes_frames_its_lines() {
     let long = "m".repeat(120_000);
     let output = format!("---- {long} stdout ----\n{EXPECT}\ntest {long} ... FAILED\n");
-    let found = unframed(output.as_bytes(), &Text::from(long.as_str()));
+    let found = unframed(output.as_bytes(), &Text::from(long.as_str()), STREAMS[0]);
     assert_eq!(found, Text::from(format!("\0\n{EXPECT}\n\0\n")));
     let outputs = vec![("stdout", output.into_bytes()), ("stderr", Vec::new())];
     assert_eq!(
@@ -1049,6 +1065,373 @@ fn expect_streams_lists_the_streams_whose_kept_lines_hold_the_text() {
             ),
             expected,
             "{name}"
+        );
+    }
+}
+
+/// libtest wraps a colored word in a color selection and a reset, so a sequence ahead of a word
+/// with no sequence behind the word is the test's text.
+#[test]
+fn a_sequence_ahead_of_an_outcome_with_none_behind_the_word_stays_text() {
+    let samples = "bench:          10.00 ns/iter (+/- 1.00)";
+    let mut rows = Vec::new();
+    for own in [
+        "\u{1b}[39m",
+        "\u{1b}[0;10m",
+        "\u{1b}[39;49m",
+        "\u{1b}[22m",
+        "\u{1b}[31m",
+    ] {
+        rows.extend([
+            (
+                format!("test {TEST} ... trace hash differs{own}FAILED\n"),
+                format!("\0trace hash differs{own}\0\n"),
+            ),
+            (
+                format!("test {TEST} ... {own}FAILED\n"),
+                format!("\0{own}\0\n"),
+            ),
+            (
+                format!("test {TEST} ... {EXPECT}{own}FAILED (time limit exceeded)\n"),
+                format!("\0{EXPECT}{own}\0\n"),
+            ),
+            (
+                format!("test {TEST} ... {EXPECT}{own}ok <0.001s>\n"),
+                format!("\0{EXPECT}{own}\0\n"),
+            ),
+            (
+                format!("test {TEST} ... {EXPECT}{own}FAILED <0.250s>\u{1b}[m\n"),
+                format!("\0{EXPECT}{own}\0\n"),
+            ),
+            (
+                format!("test {TEST} ... {EXPECT}{own}{samples}\n"),
+                format!("\0{EXPECT}{own}\0\n"),
+            ),
+            (
+                format!("test {TEST} ... {own}ignored\n"),
+                format!("\0{own}ignored\n"),
+            ),
+            kept(&format!("{own}FAILED")),
+            kept(&format!("{own}FAILED (time limit exceeded) <61.000s>")),
+        ]);
+    }
+    rows.extend([
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[39mFAILED\u{1b}[m\n"),
+            format!("\0{EXPECT}\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[32mok\u{1b}[0;10m\n"),
+            format!("\0{EXPECT}\0\n"),
+        ),
+        framed(&format!(
+            "test {TEST} ... \u{1b}[33mignored, a reason\u{1b}(B\u{1b}[m"
+        )),
+        framed("\u{1b}[31mFAILED\u{1b}[0;10m <0.250s>"),
+    ]);
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+    let least = unframed(
+        b"test t ... trace hash differs\x1b[39mFAILED\n",
+        &Text::from("t"),
+        STREAMS[0],
+    );
+    assert_eq!(least, Text::from("\0trace hash differs\u{1b}[39m\0\n"));
+}
+
+/// libtest writes its reset between a colored `bench` and the colon, so a color selection or two
+/// resets between them leave the line as the test's text.
+#[test]
+fn the_reset_alone_stands_between_a_colored_bench_and_its_colon() {
+    let samples = ":          10.00 ns/iter (+/- 1.00)";
+    let mut rows = Vec::new();
+    for reset in [
+        "\u{1b}[m",
+        "\u{1b}[0m",
+        "\u{1b}[m\u{f}",
+        "\u{1b}[0m\u{f}",
+        "\u{1b}(B\u{1b}[m",
+        "\u{1b}[m\u{1b}(B",
+        "\u{1b}[0;10m",
+    ] {
+        rows.extend([
+            framed(&format!("test {TEST} ... \u{1b}[36mbench{reset}{samples}")),
+            framed(&format!("test {TEST} ... bench{reset}{samples} <2.000s>")),
+            (
+                format!("test {TEST} ... {EXPECT}\u{1b}[36mbench{reset}{samples}\n"),
+                format!("\0{EXPECT}\0\n"),
+            ),
+        ]);
+    }
+    for other in [
+        "\u{1b}[31m",
+        "\u{1b}[0;31m",
+        "\u{1b}[31m\u{1b}[m",
+        "\u{1b}[m\u{1b}[m",
+        "\u{1b}(B",
+        "\u{1b}[0;10m\u{f}",
+        "\u{1b}[39;49m",
+    ] {
+        let record = format!("bench{other}{samples}");
+        rows.extend([
+            (
+                format!("test {TEST} ... x {record}\n"),
+                format!("\0x {record}\n"),
+            ),
+            (
+                format!("test {TEST} ... \u{1b}[36m{record}\n"),
+                format!("\0\u{1b}[36m{record}\n"),
+            ),
+        ]);
+    }
+    rows.push((
+        format!("test {TEST} ... \u{1b}[36mbench{samples}\n"),
+        "\0\u{1b}[36m\0\n".to_owned(),
+    ));
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+    let least = unframed(
+        b"test t ... x bench\x1b[31m:          10.00 ns/iter (+/- 1.00)\n",
+        &Text::from("t"),
+        STREAMS[0],
+    );
+    assert_eq!(
+        least,
+        Text::from("\0x bench\u{1b}[31m:          10.00 ns/iter (+/- 1.00)\n")
+    );
+}
+
+/// The SI byte ends the reset `ESC [ m` or `ESC [ 0 m`, so behind another sequence it is the
+/// test's text.
+#[test]
+fn si_behind_a_sequence_other_than_the_plain_reset_stays_text() {
+    let mut rows = vec![
+        framed(&format!("test {TEST} ... \u{1b}[31mFAILED\u{1b}[0m\u{f}")),
+        framed("\u{1b}[31mFAILED\u{1b}[0m\u{f}"),
+    ];
+    for rest in [
+        "FAILED\u{1b}[31m\u{f}",
+        "payload FAILED\u{1b}[31m\u{f}",
+        "\u{1b}[31mFAILED\u{1b}[0;10m\u{f}",
+        "FAILED\u{1b}(B\u{f}",
+        "\u{1b}[32mok\u{1b}[m\u{f}\u{1b}[33m\u{f} <0.001s>\u{1b}[m\u{f}",
+        "ok <0.001s>\u{1b}[00m\u{f}",
+    ] {
+        rows.extend([
+            (format!("test {TEST} ... {rest}\n"), format!("\0{rest}\n")),
+            kept(rest),
+        ]);
+    }
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+    for (output, expected) in [
+        (
+            "test t ... FAILED\u{1b}[31m\u{f}\n",
+            "\0FAILED\u{1b}[31m\u{f}\n",
+        ),
+        (
+            "test t ... payload FAILED\u{1b}[31m\u{f}\n",
+            "\0payload FAILED\u{1b}[31m\u{f}\n",
+        ),
+    ] {
+        let found = unframed(output.as_bytes(), &Text::from("t"), STREAMS[0]);
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+}
+
+/// The panic hook writes `stack backtrace:` as a whole line, so behind an opening a longer text
+/// that begins with those words is the test's own print and the lines behind it stay.
+#[test]
+fn a_backtrace_behind_an_opening_starts_at_the_whole_heading() {
+    let rows = [
+        (
+            format!(
+                "test {TEST} ... stack backtrace: unavailable\n  indented diagnostic\nFAILED\n"
+            ),
+            "\0stack backtrace: unavailable\n  indented diagnostic\n\0\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} - should panic ... stack backtrace: \n   0: f\n"),
+            "\0stack backtrace: \n   0: f\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... stack backtrace:FAILED\n   0: f\n"),
+            "\0stack backtrace:\0\n   0: f\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... stack backtrace:\n   0: f\n  indented\nafter\n"),
+            "\0\n\0\n\0\nafter\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... stack backtrace:\r\n   0: f\r\nafter\r\n"),
+            "\0\n\0\nafter\r\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| test {CHILD} ... stack backtrace: unavailable\n|   indented diagnostic\n"
+            )),
+            "\0\n\0stack backtrace: unavailable\n  indented diagnostic\n\0\n".to_owned(),
+        ),
+        (
+            "stack backtrace: unavailable\n  indented diagnostic\n".to_owned(),
+            "\0\n\0\n".to_owned(),
+        ),
+    ];
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+    let least = b"test t ... stack backtrace: unavailable\n  indented diagnostic\nFAILED\n";
+    assert_eq!(
+        unframed(least, &Text::from("t"), STREAMS[0]),
+        Text::from("\0stack backtrace: unavailable\n  indented diagnostic\n\0\n")
+    );
+    let outputs = vec![("stdout", least.to_vec()), ("stderr", Vec::new())];
+    assert_eq!(
+        expect_streams(&readings(outputs), &options("t", "indented diagnostic")),
+        ["stdout"]
+    );
+}
+
+/// On standard error, a failing outcome on its own line is the test's text. On standard output it
+/// counts as framing after the captured-output header only when the text after
+/// `test {TEST} ... ` differs from libtest's record.
+#[test]
+fn a_failing_outcome_on_its_own_line_is_framing_where_libtest_writes_it() {
+    let colored = "\u{1b}[31mFAILED\u{1b}(B\u{1b}[m";
+    let shapes = [
+        "FAILED",
+        "FAILED (time limit exceeded)",
+        "FAILED <0.250s>",
+        "FAILED (time limit exceeded) <61.000s>",
+        colored,
+    ];
+    let read = |output: &str, stream: &str| unframed(output.as_bytes(), &Text::from(TEST), stream);
+    for shape in shapes {
+        let alone = format!("{shape}\n");
+        assert_eq!(read(&alone, STREAMS[0]), Text::from("\0\n"), "{shape:?}");
+        assert_eq!(read(&alone, STREAMS[1]), Text::from(alone), "{shape:?}");
+        let captured = format!("---- {TEST} stdout ----\nready\n{shape}\nmore\n\n");
+        assert_eq!(
+            read(&captured, STREAMS[0]),
+            Text::from(format!("\0\nready\n{shape}\nmore\n\n")),
+            "{shape:?}"
+        );
+        let ahead = format!("{shape}\n---- {TEST} stderr ----\n{shape}\r\n");
+        assert_eq!(
+            read(&ahead, STREAMS[0]),
+            Text::from(format!("\0\n\0\n{shape}\r\n")),
+            "{shape:?}"
+        );
+        let owed = format!("test {TEST} ... first\n---- {TEST} stdout ----\n{shape}\n");
+        assert_eq!(
+            read(&owed, STREAMS[0]),
+            Text::from("\0first\n\0\n\0\n"),
+            "{shape:?}"
+        );
+        let appended = format!("test {TEST} ... firstok\n---- {TEST} stdout ----\n{shape}\n");
+        assert_eq!(
+            read(&appended, STREAMS[0]),
+            Text::from("\0first\0\n\0\n\0\n"),
+            "{shape:?}"
+        );
+        let whole = format!("test {TEST} ... ignored\n---- {TEST} stdout ----\n{shape}\n");
+        assert_eq!(
+            read(&whole, STREAMS[0]),
+            Text::from(format!("\0\n\0\n{shape}\n")),
+            "{shape:?}"
+        );
+        let direct = format!(
+            "test {TEST} ... \nready\n{shape}\n\nfailures:\n\n---- {TEST} stdout ----\n{shape}\n"
+        );
+        assert_eq!(
+            read(&direct, STREAMS[0]),
+            Text::from("\0\nready\n\0\n\n\0\n\n\0\n\0\n"),
+            "{shape:?}"
+        );
+        let other = format!("---- {CHILD} stdout ----\n{shape}\n");
+        assert_eq!(
+            read(&other, STREAMS[0]),
+            Text::from(format!("---- {CHILD} stdout ----\n\0\n")),
+            "{shape:?}"
+        );
+    }
+    let error = format!(
+        "FAILED <0.250s>\nfailures:\ntest {TEST} ... FAILED\ntest {TEST} ... first\nFAILED\n\
+         stack backtrace:\n   0: f\ntest result: FAILED. 0 passed; 1 failed\n"
+    );
+    assert_eq!(
+        read(&error, STREAMS[1]),
+        Text::from("FAILED <0.250s>\n\0\n\0\n\0first\nFAILED\n\0\n\0\n\0\n"),
+        "the other framing lines of standard error"
+    );
+    let report = format!(
+        "\nrunning 1 test\ntest {TEST} ... FAILED\n\nfailures:\n\n---- {TEST} stdout ----\n\
+         ready\nFAILED (time limit exceeded)\nmore\n\n\nfailures:\n    {TEST}\n\n\
+         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n\n"
+    );
+    assert_eq!(
+        read(&report, STREAMS[0]),
+        Text::from(
+            "\n\0\n\0\n\n\0\n\n\0\nready\nFAILED (time limit exceeded)\nmore\n\n\n\0\n\0\n\n\0\n\n"
+        ),
+        "the report of a captured failure"
+    );
+    let blocks = format!(
+        "{}{CHILD}\n| test {CHILD} ... first\n| FAILED\n\n{}{CHILD}\n| FAILED <0.250s>\n\n",
+        QUOTED[0], QUOTED[1]
+    );
+    for stream in STREAMS {
+        assert_eq!(
+            read(&blocks, stream),
+            Text::from("\0\n\0first\n\0\n\0\n\n\0\nFAILED <0.250s>\n\0\n\n"),
+            "a block is read as the stream its header names, in {stream}"
+        );
+    }
+    let inside = format!(
+        "---- {TEST} stdout ----\n{}{CHILD}\n| FAILED\n| ---- {CHILD} stdout ----\n| FAILED\n\n\
+         FAILED\n",
+        QUOTED[0]
+    );
+    assert_eq!(
+        read(&inside, STREAMS[0]),
+        Text::from("\0\n\0\n\0\n\0\nFAILED\n\0\n\nFAILED\n"),
+        "each block and the output around it hold their own captured output"
+    );
+    let least = "---- t stdout ----\nready\nFAILED (time limit exceeded)\nmore\n\n";
+    assert_eq!(
+        unframed(least.as_bytes(), &Text::from("t"), STREAMS[0]),
+        Text::from("\0\nready\nFAILED (time limit exceeded)\nmore\n\n")
+    );
+    type Row<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
+    let rows: [Row; 4] = [
+        ("FAILED <0.250s>\n", "", "FAILED <0.250s>", &[]),
+        ("", "FAILED <0.250s>\n", "FAILED <0.250s>", &["stderr"]),
+        (
+            least,
+            "",
+            "ready\nFAILED (time limit exceeded)\nmore",
+            &["stdout"],
+        ),
+        (
+            "",
+            least,
+            "ready\nFAILED (time limit exceeded)\nmore",
+            &["stderr"],
+        ),
+    ];
+    for (stdout, stderr, expect, expected) in rows {
+        let outputs = vec![("stdout", stdout.into()), ("stderr", stderr.into())];
+        assert_eq!(
+            expect_streams(&readings(outputs), &options("t", expect)),
+            expected,
+            "{stdout:?} {stderr:?}"
         );
     }
 }

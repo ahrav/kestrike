@@ -670,6 +670,7 @@ fn a_quoted_block_gives_the_reproducer_no_summary_line_behind_any_line_break() {
 #[cfg(target_os = "linux")]
 #[test]
 fn red_green_reads_a_quoted_block_as_the_stream_its_test_printed() {
+    use crate::red_green::evidence::STREAMS;
     use crate::red_green::expected::unframed;
 
     let own = Text::from("a::parent_case");
@@ -686,10 +687,10 @@ fn red_green_reads_a_quoted_block_as_the_stream_its_test_printed() {
             } else {
                 format!("{stream}\n")
             };
-            let kept = unframed(printed.as_bytes(), &Text::from(CHILD));
+            let kept = unframed(printed.as_bytes(), &Text::from(CHILD), STREAMS[0]);
             let block = quoted(QUOTED[0], CHILD, &stream);
             assert_eq!(
-                unframed(block.as_bytes(), &own),
+                unframed(block.as_bytes(), &own, STREAMS[0]),
                 Text::join("", [&edge, &kept, &edge, &Text::from("\n")]),
                 "{ended:?} {last:?}"
             );
@@ -703,7 +704,7 @@ fn red_green_reads_a_quoted_block_as_the_stream_its_test_printed() {
                   stack backtrace:\n   0: f\ntest restart::a_child_case ... FAILED\n| a line\n\
                   test a::parent_case ... ok\ntest result: FAILED. 0 passed; 1 failed\n";
     let block = quoted(QUOTED[0], CHILD, stream);
-    assert_eq!(unframed(block.as_bytes(), &own), lines);
+    assert_eq!(unframed(block.as_bytes(), &own, STREAMS[0]), lines);
 }
 
 /// The report holds one block for each stream, so the header of the second stands between the
@@ -711,6 +712,7 @@ fn red_green_reads_a_quoted_block_as_the_stream_its_test_printed() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_report_of_a_rerun_keeps_its_two_streams_in_blocks_of_their_own() {
+    use crate::red_green::evidence::STREAMS;
     use crate::red_green::expected::unframed;
 
     let report = reported(
@@ -727,7 +729,11 @@ fn the_report_of_a_rerun_keeps_its_two_streams_in_blocks_of_their_own() {
     );
     let message = format!("the child's case passes:\n{report}");
     assert_eq!(
-        unframed(message.as_bytes(), &Text::from("a::parent_case")),
+        unframed(
+            message.as_bytes(),
+            &Text::from("a::parent_case"),
+            STREAMS[0]
+        ),
         Text::from(
             "the child's case passes:\n\0\n\0\nfirst payload line\n\0\n\n\0\n\
              second payload line\nthird line\n\0\n\n"
@@ -745,6 +751,7 @@ fn the_report_of_a_rerun_keeps_its_two_streams_in_blocks_of_their_own() {
 #[cfg(target_os = "linux")]
 #[test]
 fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
+    use crate::red_green::evidence::STREAMS;
     use crate::red_green::expected::unframed;
     use crate::test_run::summaries;
 
@@ -761,10 +768,10 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
             "running 1 test{ended}the child's case passes:\n{inner}test {CHILD} ... FAILED{ended}\
              test result: FAILED. 0 passed; 1 failed\n"
         );
-        let kept = unframed(stream.as_bytes(), &Text::from(CHILD));
+        let kept = unframed(stream.as_bytes(), &Text::from(CHILD), STREAMS[0]);
         let block = quoted(QUOTED[0], CHILD, &stream);
         assert_eq!(
-            unframed(block.as_bytes(), &own),
+            unframed(block.as_bytes(), &own, STREAMS[0]),
             Text::join("", [&edge, &kept, &edge, &Text::from("\n")]),
             "{ended:?}"
         );
@@ -794,7 +801,7 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
              quoted stderr of {CHILD}\n\n"
         )
     );
-    let kept = unframed(report.as_bytes(), &own);
+    let kept = unframed(report.as_bytes(), &own, STREAMS[0]);
     assert_eq!(
         kept,
         Text::from(
@@ -809,7 +816,7 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
         );
     }
     let stream = format!("{}| second\n", reported(INNER, "", "first\n"));
-    let kept = unframed(reported(CHILD, &stream, "").as_bytes(), &own);
+    let kept = unframed(reported(CHILD, &stream, "").as_bytes(), &own, STREAMS[0]);
     assert_eq!(
         kept,
         Text::from("\0\n\0\n\0\n\n\0\nfirst\n\0\n\n| second\n\0\n\n\0\n\0\n\n"),
@@ -823,6 +830,7 @@ fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
 #[cfg(target_os = "linux")]
 #[test]
 fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line() {
+    use crate::red_green::evidence::STREAMS;
     use crate::red_green::expected::unframed;
 
     const START: &str = "KESTRIKE_RESTART_UNCAPTURED_RERUN";
@@ -857,7 +865,7 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
             stdout.contains(&format!("\ntest {child} ... {printed}")),
             "{unterminated}: {stdout}"
         );
-        let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
+        let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"), STREAMS[0]);
         assert!(
             kept.contains(&Text::from(kept_line)),
             "{unterminated}: {kept:?}"
@@ -879,6 +887,7 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
 fn a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child() {
     use std::io::Write;
 
+    use crate::red_green::evidence::STREAMS;
     use crate::red_green::expected::unframed;
     use crate::test_run::summaries;
 
@@ -922,7 +931,11 @@ fn a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_chil
         Vec::<Text>::new(),
         "{message}"
     );
-    let kept = unframed(message.as_bytes(), &Text::from("a::parent_case"));
+    let kept = unframed(
+        message.as_bytes(),
+        &Text::from("a::parent_case"),
+        STREAMS[0],
+    );
     for held in [PRINTED, PAYLOAD] {
         assert!(kept.contains(&Text::from(held)), "{held:?} in {kept:?}");
     }

@@ -7,13 +7,21 @@
 //! `---- TEST stderr ----`, or `TEST` behind white space of `classes::SPACE` or behind none. A line that
 //! opens with `test TEST ... ` or `test TEST - should panic ... ` holds libtest's opening of a result
 //! line. `unframed` treats the whole line as framing when the text behind the opening is empty,
-//! matches `RECORDED`, is itself a framing line, or opens a backtrace. For other suffixes,
+//! matches `RECORDED`, is itself a framing line, or is `stack backtrace:` whole. For other suffixes,
 //! `unframed` replaces the opening with one NUL and an outcome that `APPENDED` finds at the suffix's
 //! end with a second. A kept line without an opening retains an outcome at its end. A backtrace
-//! starts when the text begins with `stack backtrace:` and continues through consecutive lines with
+//! starts when a line begins with `stack backtrace:`, or when the text behind an opening is
+//! `stack backtrace:` whole, and continues through consecutive lines with
 //! no libtest opening and a leading space. Each framing and backtrace
 //! line becomes one NUL, which no argument holds, so a match of the expected text lies within one run of
 //! adjacent kept lines and behind any opening on its first.
+//!
+//! A line that matches `FAILING` as a whole, a failing outcome on its own line, is framing on
+//! standard output up to the header of `TEST`'s captured output. Behind that header it is framing
+//! only once the text behind an opening of `TEST` differs from `RECORDED`. On standard error the
+//! line is the test's text. The
+//! stream argument to `unframed` identifies the attempt's stream; each block's header identifies
+//! its stream.
 //!
 //! The shapes that hold no test ID compile once for the process. The lines that hold `TEST` are compared
 //! with the ID by their bytes, in time linear in the line and the ID, so the time one line takes rests on
@@ -46,16 +54,15 @@ use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 
-use super::evidence::Readings;
+use super::evidence::{Readings, STREAMS};
 use super::options::Options;
 use crate::classes;
 use crate::text::{Text, is_line_break, is_space};
 
-/// The framing lines that hold no test ID. `unframed` retains libtest's
+/// `FRAMING` identifies run-level framing lines on either stream. `unframed` retains libtest's
 /// `running N tests (shuffle seed: S)` header under `--shuffle`.
-pub const FRAMING: [&str; 10] = [
+pub const FRAMING: [&str; 9] = [
     r"running \d+ tests?",
-    r"FAILED",
     r"test result: .*",
     r"failures( \(time limit exceeded\))?:",
     r"successes:",
@@ -113,16 +120,28 @@ fn sampled() -> String {
     )
 }
 
-/// `ran` is the pattern of libtest's outcomes for executed tests and benchmarks. libtest colors the
-/// word `bench` alone, so the sequences of [`STYLED`] stand between that word and its colon.
-fn ran() -> String {
-    [
-        r"ok|FAILED( \(time limit exceeded\))?|bench",
-        STYLED,
-        &sampled(),
-    ]
-    .concat()
+/// libtest wraps a colored word in a color selection and a reset, so [`COLOR`] counts only with
+/// one [`SEQUENCE`] behind `word`. A sequence ahead of a word with none behind it is the test's
+/// text.
+fn colored(word: &str) -> String {
+    format!("(?:{COLOR}(?:{word}){SEQUENCE}|(?:{word}))")
 }
+
+/// `ran` is the pattern of libtest's outcomes for executed tests and benchmarks. libtest colors the
+/// word `bench` alone, so [`RESET`] stands between that word and its colon.
+fn ran() -> String {
+    let word = colored(&format!("ok|{FAILED}"));
+    format!("{word}|(?:({COLOR})?bench{RESET}|bench){}", sampled())
+}
+
+/// Under `--report-time`, libtest appends the elapsed time to `outcome`. [`SEQUENCE`]s can precede
+/// or follow the time.
+fn reported(outcome: &str) -> String {
+    format!("(?:{outcome})({SEQUENCE})*{TIMED}({SEQUENCE})*")
+}
+
+/// libtest writes the note for a test that ran past its time limit under `--ensure-time`.
+const FAILED: &str = r"FAILED( \(time limit exceeded\))?";
 
 /// `IGNORED` matches libtest's ignored-test outcome, including any reason from `#[ignore]`.
 const IGNORED: &str = r"ignored(, (?u:.*))?";
@@ -130,13 +149,16 @@ const IGNORED: &str = r"ignored(, (?u:.*))?";
 /// `TIMED` matches the time libtest writes behind an outcome under `--report-time`.
 const TIMED: &str = r"( <(0|[1-9][0-9]*)\.[0-9]{3}s>)?";
 
-/// `COLOR` matches the one sequence libtest writes ahead of a colored outcome: a selection with a
-/// nonzero parameter, so a reset ahead of an outcome stays the test's text.
-const COLOR: &str = r"(\x1b\[[0-9;]*[1-9][0-9;]*m)?";
+/// libtest writes one color selection ahead of a colored word. `COLOR` takes a sequence with a
+/// nonzero parameter as that selection.
+const COLOR: &str = r"\x1b\[[0-9;]*[1-9][0-9;]*m";
 
-/// `STYLED` matches the reset and color sequences libtest writes behind an outcome and around its
-/// time, including an optional trailing SI byte (`\x0f`) on a reset.
-const STYLED: &str = r"(\x1b(\[[0-9;]*m\x0f?|\(B))*";
+/// `SEQUENCE` matches one terminal sequence after an outcome or around its reported time,
+/// including a trailing Shift In byte (`\x0f`) on a reset.
+const SEQUENCE: &str = r"\x1b(\[0?m\x0f?|\[[0-9;]*m|\(B)";
+
+/// `RESET` matches a terminal's `sgr0` sequence, which libtest emits after a colored word.
+const RESET: &str = r"(\x1b\(B\x1b\[m|\x1b\[m\x1b\(B|\x1b\[0?m\x0f?|\x1b\[0;10m)";
 
 pub const QUOTE: &str = "| ";
 
@@ -167,25 +189,23 @@ fn compiled(shapes: &[&str]) -> Regex {
     classes::compiled_bytes(&format!("(?s-u)^(?:{})$", shapes.join("|")))
 }
 
-static UNNAMED: LazyLock<Regex> = LazyLock::new(|| {
-    let failed = format!("{COLOR}FAILED( \\(time limit exceeded\\))?{STYLED}{TIMED}{STYLED}");
-    let mut shapes = FRAMING.to_vec();
-    shapes.push(&failed);
-    compiled(&shapes)
-});
+static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
+
+/// `FAILING` matches a failing outcome on its own line, including any `--report-time` suffix. With
+/// one test thread, libtest prints the outcome on its own line when test output behind the result
+/// line's opening ends in a line break.
+static FAILING: LazyLock<Regex> = LazyLock::new(|| compiled(&[&reported(&colored(FAILED))]));
 
 /// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
 static RECORDED: LazyLock<Regex> = LazyLock::new(|| {
-    let ran = ran();
-    compiled(&[&format!("{COLOR}({ran}|{IGNORED}){STYLED}{TIMED}{STYLED}")])
+    let outcome = format!("{}|{}", ran(), colored(IGNORED));
+    compiled(&[&reported(&outcome)])
 });
 
 /// `APPENDED` finds an outcome of [`ran`], including any `--report-time` suffix, at the end of a
 /// text.
-static APPENDED: LazyLock<Regex> = LazyLock::new(|| {
-    let ran = ran();
-    classes::compiled_bytes(&format!("(?s-u){COLOR}(?:{ran}){STYLED}{TIMED}{STYLED}$"))
-});
+static APPENDED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled_bytes(&format!("(?s-u){}$", reported(&ran()))));
 
 /// `body` returns `line` less one final CR.
 fn body(line: &Text) -> &[u8] {
@@ -202,14 +222,19 @@ fn opening(body: &[u8], test: &[u8]) -> Option<usize> {
     Some(body.len() - rest.len())
 }
 
-/// Whether `body` is one of the framing lines that hold the ID `test` whole: the header of a captured
-/// stream, or the ID behind white space of [`classes::SPACE`] or behind none, as the list of failed
-/// tests holds it. White space is read by code point, so a byte outside UTF-8 ahead of the ID is none.
-fn names(body: &[u8], test: &[u8]) -> bool {
+/// Whether `body` is the header libtest writes ahead of the captured output of the ID `test`.
+fn heads(body: &[u8], test: &[u8]) -> bool {
     let stream = body
         .strip_prefix(b"---- ")
         .and_then(|rest| rest.strip_prefix(test));
-    if stream.is_some_and(|rest| rest == b" stdout ----" || rest == b" stderr ----") {
+    stream.is_some_and(|rest| rest == b" stdout ----" || rest == b" stderr ----")
+}
+
+/// `names` matches `body` against two libtest formats for the exact ID `test`: a captured stdout or
+/// stderr header, or a failed-test list entry with optional UTF-8 indentation from
+/// [`classes::SPACE`].
+fn names(body: &[u8], test: &[u8]) -> bool {
+    if heads(body, test) {
         return true;
     }
     let indent = body.strip_suffix(test).map(std::str::from_utf8);
@@ -252,18 +277,46 @@ fn unquoted(line: &Text) -> Option<Text> {
     Some(text)
 }
 
-/// `unframed` is `output` as an expected text is searched in it for the test `test`: each line as
-/// the module's rules read it, joined by LF.
-pub fn unframed(output: &[u8], test: &Text) -> Text {
+/// The reading state at one depth: the output outside every block, or one open block.
+struct Level {
+    /// `Some(id)` selects the test ID for this level; `None` maps each line to a NUL.
+    test: Option<Text>,
+    /// This level's lines are standard output, the stream libtest writes its outcomes to.
+    stdout: bool,
+    /// The reader has seen a captured-output header for this level's test ID.
+    captured: bool,
+    /// The reader has seen an opening for this level's test ID with text that differs from
+    /// libtest's whole record.
+    uncaptured: bool,
+}
+
+impl Level {
+    fn new(test: Option<Text>, stdout: bool) -> Self {
+        Self {
+            test,
+            stdout,
+            captured: false,
+            uncaptured: false,
+        }
+    }
+
+    /// On stdout, the reader classifies a [`FAILING`] match after a captured-output header as
+    /// outcome framing only when `uncaptured` is set.
+    fn fails(&self) -> bool {
+        self.stdout && (self.uncaptured || !self.captured)
+    }
+}
+
+/// Returns LF-joined searchable text for `test` on `stream`.
+pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
     let nul = Text::from("\0");
     let mut kept = Vec::new();
     let mut backtrace = false;
-    // The open blocks, the outermost first: the ID a block's lines are read for, or `None` for a
-    // block whose every line becomes a NUL.
-    let mut open: Vec<Option<Text>> = Vec::new();
+    // The output outside every block, then the open blocks, the outermost first.
+    let mut open = vec![Level::new(Some(test.clone()), stream == STREAMS[0])];
     for line in output.split(|&byte| byte == b'\n') {
         let mut line = Text::from_os(OsStr::from_bytes(line));
-        let mut quoted = 0;
+        let mut quoted = 1;
         while quoted < open.len()
             && let Some(text) = unquoted(&line)
         {
@@ -274,13 +327,10 @@ pub fn unframed(output: &[u8], test: &Text) -> Text {
             kept.extend(open.drain(quoted..).map(|_| nul.clone()));
             backtrace = false;
         }
-        let read = match open.last() {
-            Some(None) => {
-                kept.push(nul.clone());
-                continue;
-            }
-            Some(Some(read)) => read.as_bytes(),
-            None => test.as_bytes(),
+        let level = &open[quoted - 1];
+        let Some(read) = level.test.as_ref().map(Text::as_bytes) else {
+            kept.push(nul.clone());
+            continue;
         };
         let opened = opening(body(&line), read);
         if let Some(end) = opened {
@@ -290,18 +340,26 @@ pub fn unframed(output: &[u8], test: &Text) -> Text {
         }
         let header = named(&line);
         let text = body(&line);
-        backtrace = header.is_none()
-            && (text.starts_with(b"stack backtrace:")
-                || (opened.is_none() && backtrace && text.starts_with(b" ")));
-        let appended = opened
+        let traced = match opened {
+            Some(_) => text == b"stack backtrace:",
+            None => text.starts_with(b"stack backtrace:") || (backtrace && text.starts_with(b" ")),
+        };
+        backtrace = header.is_none() && traced;
+        let outcome = opened
             .and_then(|_| APPENDED.find(text))
-            .map_or(text.len(), |record| record.start());
-        let recorded = opened.is_some() && (appended == 0 || RECORDED.is_match(text));
+            .map(|record| record.start());
+        let whole = opened.is_some() && (outcome == Some(0) || RECORDED.is_match(text));
+        let recorded = whole || (opened.is_some() && text.is_empty());
+        let printed = opened.is_some() && !whole;
+        let headed = heads(text, read);
         let framing = header.is_some()
             || backtrace
             || recorded
             || UNNAMED.is_match(text)
+            || (level.fails() && FAILING.is_match(text))
             || names(text, read);
+        let block = header.map(|inner| (inner, text.starts_with(QUOTED[0].as_bytes())));
+        let appended = outcome.unwrap_or(text.len());
         kept.push(if framing {
             nul.clone()
         } else if opened.is_some() {
@@ -315,9 +373,12 @@ pub fn unframed(output: &[u8], test: &Text) -> Text {
         } else {
             line
         });
-        if let Some(inner) = header {
-            let read = inner.as_bytes().len() <= NAMED && open.len() < NESTED;
-            open.push(read.then_some(inner));
+        let level = &mut open[quoted - 1];
+        level.captured |= headed;
+        level.uncaptured |= printed;
+        if let Some((inner, stdout)) = block {
+            let read = inner.as_bytes().len() <= NAMED && open.len() <= NESTED;
+            open.push(Level::new(read.then_some(inner), stdout));
         }
     }
     Text::join("\n", &kept)
@@ -328,7 +389,7 @@ pub fn unframed(output: &[u8], test: &Text) -> Text {
 pub(super) fn expect_streams(readings: &Readings, options: &Options) -> Vec<&'static str> {
     readings
         .read()
-        .filter(|(_, data)| unframed(data, &options.test).contains(&options.expect))
+        .filter(|(stream, data)| unframed(data, &options.test, stream).contains(&options.expect))
         .map(|(stream, _)| stream)
         .collect()
 }
