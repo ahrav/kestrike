@@ -143,6 +143,8 @@ enum Start {
     Unwinds,
 }
 
+type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
+
 /// How a case drives one incarnation.
 struct Drive<'d> {
     /// The exit the caller's hook returns from the first serving turn; with `None` that turn sets the stop flag.
@@ -181,7 +183,7 @@ struct Drive<'d> {
     drain: Box<dyn FnMut(&SimControl, u32)>,
     /// `reading` runs before each turn-clock reading with the reading's count from one, the device's control and
     /// the stop flag.
-    reading: Box<dyn FnMut(u32, &SimControl, &AtomicBool)>,
+    reading: Reading,
     serving: Serving,
     log: MemLog,
     /// Makes the caller's stop refuse the driver it is handed, as a stop that is not proven.
