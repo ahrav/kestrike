@@ -3157,7 +3157,9 @@ an `old` of eight spaces and the statement names the first alone, though a plain
 bytes inside the second line too. The statement without its leading spaces stands twice and is refused.
 A line's indentation tells two equal statements of one file apart without a line feed, which the
 ledger's validator refuses in an `old`, and without a line number, which would go stale at every edit
-above it.
+above it. The validator itself counts an `old` by a plain search of the file and reports
+`mutant-target-not-unique` for the `old` of this example, which the tool takes by its indentation. A
+row's `old` is therefore written to stand once by both counts.
 
 ### The receipt
 
