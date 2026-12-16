@@ -2549,8 +2549,8 @@ impl<'s> StandIn<'s> {
         lock.directory().is(&held).unwrap()
     }
 
-    fn stands(&self, lock: &crate::bind::OwnerLock) -> io::Result<bool> {
-        let other = std::fs::symlink_metadata(self.path)?;
+    fn stands(path: &Path, lock: &crate::bind::OwnerLock) -> io::Result<bool> {
+        let other = std::fs::symlink_metadata(path)?;
         Ok(other.is_dir() && !lock.directory().is(&other)?)
     }
 
@@ -2637,24 +2637,54 @@ fn a_lookup_that_finds_no_entry_counts_one_vacancy_for_each_counted_lookup() {
 }
 
 #[test]
+fn a_stand_in_stands_at_a_directory_other_than_the_locked_one_and_at_no_other_entry() {
+    let setup = owner_setup();
+    let state = setup.state.as_path();
+    let other = crate::scratch::own_dir(state, "other", 0o700);
+    let link = state.join("link");
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let resolved = std::fs::metadata(&link).unwrap();
+    assert!(
+        resolved.is_dir() && !setup.lock.directory().is(&resolved).unwrap(),
+        "premise: `link` resolves to a directory other than the locked one"
+    );
+    let regular = std::fs::symlink_metadata(state.join("mappings")).unwrap();
+    assert!(regular.is_file(), "premise: `mappings` is a regular file");
+    let rows = [
+        ("a directory other than the locked one", other, Ok(true)),
+        ("the locked directory", state.to_owned(), Ok(false)),
+        ("a regular file", state.join("mappings"), Ok(false)),
+        ("a link to another directory", link, Ok(false)),
+        (
+            "no entry",
+            state.join("no-entry"),
+            Err(io::ErrorKind::NotFound),
+        ),
+    ];
+    for (entry, path, stands) in rows {
+        let found = StandIn::stands(&path, &setup.lock).map_err(|error| error.kind());
+        assert_eq!(found, stands, "at the path: {entry}");
+    }
+}
+
+#[test]
 fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_path() {
     let setup = owner_setup();
     let path = setup.state.as_path();
     let done = AtomicBool::new(false);
     let reads = AtomicU64::new(0);
     let started = Instant::now();
-    let ((held, stood, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
+    let (mut held, mut stood) = (true, Ok(true));
+    let (mut placed, mut witnessed) = (0_u64, 0_u64);
+    let (expired, vacant) = std::thread::scope(|threads| {
         let watcher = threads.spawn(|| watched(path, &done, &reads, started + WATCHDOG));
-        let placements = {
+        let expired = {
             let _done = Done(&done);
-            let (mut held, mut stood) = (true, Ok(true));
-            let (mut placed, mut witnessed) = (0_u64, 0_u64);
-            let short = |placed, witnessed| placed < PLACED || witnessed < WITNESSED;
             // Two lookups that end inside one placement include one that also began inside it, since the watcher
             // runs one lookup at a time.
             while held
                 && stood == Ok(true)
-                && short(placed, witnessed)
+                && (placed < PLACED || witnessed < WITNESSED)
                 && started.elapsed() < WATCHDOG
                 && !watcher.is_finished()
             {
@@ -2662,19 +2692,16 @@ fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_pa
                 // increments: the increments it counts come before it and the rest after it.
                 let before = reads.fetch_add(0, Ordering::AcqRel);
                 let stand_in = StandIn::new(path);
-                stood = stand_in.stands(&setup.lock).map_err(|error| error.kind());
+                stood = StandIn::stands(path, &setup.lock).map_err(|error| error.kind());
                 held = stand_in.holds(&setup.lock);
                 drop(stand_in);
                 placed += 1;
                 let ended = reads.fetch_add(0, Ordering::AcqRel).saturating_sub(before);
                 witnessed += u64::from(ended >= 2);
             }
-            // The watcher runs until `done` or a clock reading at or past `WATCHDOG`, so a reading below `WATCHDOG`
-            // behind the last placement shows that the watcher outlasted every placement.
-            let expired = started.elapsed() >= WATCHDOG;
-            (held, stood, placed, witnessed, expired)
+            started.elapsed() >= WATCHDOG
         };
-        (placements, watcher.join().expect("the watcher"))
+        (expired, watcher.join().expect("the watcher"))
     });
     assert!(
         held,
@@ -2694,9 +2721,9 @@ fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_pa
     );
     assert!(
         !expired && placed >= PLACED && witnessed >= WITNESSED,
-        "{placed} placements where the case requires {PLACED}; {witnessed} of them held a whole lookup of the \
-         watcher where it requires {WITNESSED}; the clock read {WATCHDOG:?} or more behind the last placement: \
-         {expired}"
+        "{placed} placements where the case requires at least {PLACED}; {witnessed} of them held a whole lookup \
+         of the watcher where it requires at least {WITNESSED}; the clock read {WATCHDOG:?} or more behind the \
+         last placement: {expired}"
     );
     let held = std::fs::symlink_metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
@@ -2780,7 +2807,7 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_panics_with_the_refuser_s_na
     ];
     for (errno, named) in rows {
         let failed = std::panic::catch_unwind(|| drop(StandIn::by(&state, Some(errno))));
-        let failed = failed.expect_err("a refused exchange fails the case");
+        let failed = failed.expect_err("a refused exchange panics");
         let said = failed.downcast_ref::<String>().expect("the panic's text");
         let os = io::Error::from_raw_os_error(errno).to_string();
         assert_eq!(said, &format!("{named}{os}"), "errno {errno}");
