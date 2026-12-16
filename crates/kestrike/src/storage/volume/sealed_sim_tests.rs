@@ -1256,6 +1256,32 @@ fn a_whole_root_at_a_longer_layouts_slot_b_refuses_a_sealed_cold_reset_with_no_w
     }
 }
 
+/// `planted` arms its plant for its body and puts back the plant the thread held before, when the body returns and
+/// when it unwinds. The reissue probe arms its own plant the same way, so an outer plant stands again behind it.
+#[test]
+fn a_plant_scope_puts_back_the_thread_s_prior_plant_on_return_and_on_unwind() {
+    use super::super::volume_fixture::{BootstrapPlant, attach_probing, planted};
+    use super::PLANT;
+    let (outer, inner) = (
+        BootstrapPlant::InvalidAsUnread,
+        BootstrapPlant::InvalidAsOtherLayout,
+    );
+    assert_eq!(PLANT.get(), None);
+    planted(outer, || {
+        assert_eq!(PLANT.get(), Some(outer));
+        planted(inner, || assert_eq!(PLANT.get(), Some(inner)));
+        assert_eq!(PLANT.get(), Some(outer), "behind an inner scope");
+        let (storage, arena) = (plain(2), root_arena());
+        let probe = attach_probing(&storage, &arena, &media(MEDIA), session_at(1, 1), true);
+        assert!(probe.is_ok(), "the reissue probe attaches");
+        assert_eq!(PLANT.get(), Some(outer), "behind the reissue probe");
+    });
+    assert_eq!(PLANT.get(), None, "behind the outer scope");
+    let unwound = std::panic::catch_unwind(|| planted(outer, || panic!("the scope unwinds")));
+    assert!(unwound.is_err());
+    assert_eq!(PLANT.get(), None, "behind an unwound scope");
+}
+
 const ARBITRARY: u64 = 0x0725_B1A4_C0DE_5EED;
 
 #[test]
