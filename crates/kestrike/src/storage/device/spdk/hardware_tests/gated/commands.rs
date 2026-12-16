@@ -346,14 +346,25 @@ pub(crate) fn owner_under(
     kind: Kind<'_>,
     records: &Records<'_>,
 ) -> i32 {
-    commands::owner_by(var, caller, kind, |exercise, given, binder| {
-        let base = &exercise.base;
-        let armed = armed(var, &base.state, (&base.run, base.cycle));
-        match armed.and_then(|armed| earlier(armed, base, given.0)) {
-            Ok(armed) => served(exercise, given, binder, records, armed),
-            Err(why) => usage(&why),
-        }
+    commands::owner_by(var, caller, kind, |exercise, given, binder| match admitted(
+        var,
+        &exercise.base,
+        given.0,
+    ) {
+        Ok(armed) => served(exercise, given, binder, records, armed),
+        Err(why) => usage(&why),
     })
+}
+
+/// `admitted` is what the owner of the start `ordinal` arms: what the words of `var` arm beside the writes
+/// record of `base`'s state directory, with a standing record held to an earlier start by [`earlier`].
+///
+/// # Errors
+///
+/// As [`armed`] and [`earlier`].
+pub(super) fn admitted(var: Var<'_>, base: &Base, ordinal: u64) -> Result<Armed, String> {
+    let armed = armed(var, &base.state, (&base.run, base.cycle))?;
+    earlier(armed, base, ordinal)
 }
 
 /// `written` holds a standing writes record to the start its header states: that start's record and its tenure
