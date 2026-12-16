@@ -1,9 +1,11 @@
 //! The production simulation of a tenure's mutation suffix over one shard's store double and one volume's simulated
 //! media: every membership change of an open suffix is recorded before it moves a membership word or is refused
 //! before its acknowledgment, the volume's delta writer lands each sealed block at its prefix unit ahead of the
-//! checkpoint-unit commands, a removed slot waits for its REMOVE block's persistence, a pass whose snapshot members
-//! left through recorded removals publishes, and the next takeover replays the checkpoint with the suffix over it,
-//! then certifies the predecessor's suffix and opens its own.
+//! checkpoint-unit commands, a removed slot waits for its REMOVE block's persistence while admission is open and
+//! returns at zero rights once slot service observed admission closed, a pass whose snapshot members left through
+//! recorded removals publishes, and the next takeover replays the checkpoint with the suffix over it, then certifies
+//! the predecessor's suffix and opens its own; behind a crash that left a REMOVE block unwritten, a history of its
+//! own shows the successor's warm load restoring that block's entry and reading its published bytes.
 
 use super::super::super::checkpoint::{
     PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
@@ -29,23 +31,22 @@ use super::super::super::recovery::suffix_tests::take;
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::super::volume_fixture::{Device, arena_with, read_back};
-use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage};
+use super::super::super::{
+    AllocationId, BeginError, CacheVersion, HeaderMismatch, IO_UNIT, MetadataOutcome, ReadStatus,
+    ReserveError, SlotState, Storage,
+};
 use super::super::bootstrap_tests::submitted;
 use super::super::checkpoint::{UnitDone, UnitRefused};
 use super::super::metadata::{JOURNAL, Target};
 use super::sim_tests::{
-    PREFIX, SUFFIX_LIMITS, cold, cold_under, layout, load, predecessor_session, storage, takeover,
-    tenure,
+    PREFIX, SUFFIX_LIMITS, cold, cold_under, layout, load, predecessor_session, shard_store_with,
+    storage, takeover, tenure,
 };
 use super::tests::{live, tick, units};
-use crate::failover::records::{
-    Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord,
-};
+use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
-use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, with_c,
-};
+use crate::failover::takeover::tests::{Card, a_holds_c_registered, c_host, c_pair, stored_c};
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::{Arm, Shared};
 
@@ -191,8 +192,12 @@ fn expiring<'s, 'a>(
     lease
 }
 
-/// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
-fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
+/// Ticks until the block of LSN `lsn` is submitted and returns that first write's token while it is pending, or
+/// `None` when eight ticks submit no such block.
+fn first_write(
+    dev: &mut Device<'_, '_>,
+    lsn: u64,
+) -> Option<super::super::super::device::CommandToken> {
     for _ in 0..8 {
         tick(&mut dev.volume, &dev.control);
         let staged = dev.volume.metadata.commands[JOURNAL]
@@ -200,12 +205,19 @@ fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
             .map(|c| c.target);
         if staged == Some(Target::Delta(lsn)) {
             let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
-            return dev
-                .control
-                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            return Some(token);
         }
     }
-    panic!("the block of LSN {lsn} was submitted");
+    None
+}
+
+/// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
+fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
+    let Some(token) = first_write(dev, lsn) else {
+        panic!("the block of LSN {lsn} was submitted");
+    };
+    dev.control
+        .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
 }
 
 /// Ticks while the metadata is `Open`, at most 256 times, and faults the first `fail` writes of the block of LSN
@@ -227,22 +239,6 @@ fn fault_block_writes(dev: &mut Device<'_, '_>, lsn: u64, fail: usize) -> usize 
         seen = writes.len();
     }
     seen
-}
-
-/// The shard's store: the record names the predecessor owner with C as standby, the predecessor's first checkpoint
-/// [`named`] at cut 0 and its suffix `own`; the volume record enrolls the predecessor and C under the test layout.
-fn suffix_store(own: Suffix) -> Shared {
-    let shard = ShardRecord {
-        checkpoint: Some(named()),
-        ancestry: Ancestry::new(&[own]).unwrap(),
-        standby: Some(c_host()),
-        ..restart_tests::shard_record(4)
-    };
-    let volume = VolumeRecord {
-        layout: layout(),
-        ..with_c()
-    };
-    restart_tests::store(shard, volume)
 }
 
 /// `storage` with the words an attach of the predecessor's session publishes: its pair, [`layout`] as the layout
@@ -572,7 +568,7 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
     };
     // The predecessor publishes the pass over its record: the cut is the proof's and its suffix, ending above the
     // cut, stays in the ancestry.
-    let records = suffix_store(predecessor);
+    let records = shard_store_with(named(), false, 4, (0, &[predecessor]));
     let mut host = client(&records);
     let read = host
         .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
@@ -1201,6 +1197,496 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
         1,
         "it stays a member"
     );
+}
+
+/// The object the closed-return history evicts: the entry whose REMOVE's block never reaches the media.
+const ENTRY: u8 = 1;
+/// The object a lease keeps resident through the closed-return history.
+const BYSTANDER: u8 = 2;
+/// The object of the open arm's refill, of the closed arm's refused fill and of the control's planted record.
+const OTHER: u8 = 3;
+
+/// The cut at which the closed arm's tenure crashes: the stage the crash follows. The stages run in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrashAfter {
+    /// Admission closes.
+    Close,
+    /// Slot service runs under the closed admission and returns the entry's slot.
+    Return,
+    /// A new fill and a reservation of the entry's size are attempted and refused.
+    Refusal,
+}
+
+/// How the closed-return history goes on once the write of the REMOVE's block is held at the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReturnArm {
+    /// Admission closes and the stages of [`CrashAfter`] run up to the one its cut names.
+    Closed(CrashAfter),
+    /// Admission stays open, a fill of the entry's size is published and slot service runs.
+    OpenRefill,
+    /// Every stage of [`CrashAfter`] runs, and then a valid record of another key is written on the entry's
+    /// extent: the write that a claim admitted after the close would make.
+    Planted,
+}
+
+/// What a lookup of one key gave the successor: the read's status with the bytes it delivered, or the lookup's
+/// refusal.
+type Looked = Result<(ReadStatus, Vec<u8>), LookupError>;
+
+/// What one closed-return history showed, in plain values that the tests judge once the fixtures are gone.
+#[derive(Debug)]
+struct ClosedReturn {
+    arm: ReturnArm,
+    /// Step 1: whether the store's record named the checkpoint of the tenure's pass, in place of the one it named
+    /// before, with the tenure's suffix, and whether the media held the bystander's INSERT below the published
+    /// cut and the entry's INSERT from that cut on, and no other record, once the suffix drained.
+    recorded: bool,
+    inserted: bool,
+    /// Step 2: whether the eviction's victim was the entry, and the position word of the entry's slot behind
+    /// it.
+    evicted: bool,
+    position: u64,
+    /// Steps 2 and 4: whether the write of the REMOVE's block was submitted and held, and at the crash was the
+    /// one command the device held, its bytes unmoved.
+    held: bool,
+    /// The LSN of the REMOVE's block, `Pool::suffix_tail` after the eviction, and the durable prefix at the
+    /// crash.
+    lsn: u64,
+    tail: u64,
+    prefix: u64,
+    /// The units of the entry's extent.
+    units: u64,
+    /// The allocator's free units, the state of the entry's slot and the units of the entry's extent that the
+    /// allocator's bitmap holds free: before step 2's slot service, after it, and after each stage of step 3, or
+    /// in the open arm after the refill and its slot service.
+    free: Vec<(u64, Option<SlotState>, u64)>,
+    /// What one further slot-service call reported while admission was open, behind step 2's service and in the
+    /// open arm behind the refill's: whether its allowance ran out, and the retired slots with no right left
+    /// that it left waiting for the journal.
+    waiting: Vec<(bool, usize)>,
+    /// Step 3, open arm: whether the refill published.
+    refilled: Option<bool>,
+    /// Step 3, where the refusal stage ran: the refusals of the new fill and of the reservation.
+    refused: Option<(Option<BeginError>, Option<ReserveError>)>,
+    /// Step 4, at the crash: whether admission was closed, and the write commands the device accepted after the
+    /// hold.
+    closed: bool,
+    writes: usize,
+    /// After the crash: whether the media's unit of the REMOVE's block held zero bytes alone, as fresh media do,
+    /// and whether the entry's extent held the bytes its fill wrote.
+    absent: bool,
+    kept: bool,
+    /// Step 5: how the successor's warm load ended, and the units of the named checkpoint that failed a check
+    /// or went unread.
+    outcome: MetadataOutcome,
+    damaged: (u32, u32),
+    /// Step 6: what the successor's lookups of the entry and of the bystander gave, `None` when the load did
+    /// not end open.
+    entry: Option<Looked>,
+    bystander: Option<Looked>,
+}
+
+/// The closed-return history. Its property is the closed case of EXCLUSION-BEFORE-REUSE of the `storage` module:
+/// after a pool-gate holder observes the close, service returns held slots. No fill then gains the right to write
+/// a returned extent without a read of the cutoff behind that close: a reservation reads it under the pool gate
+/// before its claim commits, and a placed fill gets its writable owner only behind its revalidation's read. A
+/// fill admitted ahead of the close writes the extents it already holds. `storage::recovery::durable::reusable`
+/// decides the return: it admits a slot at zero rights when its call observed admission closed, whatever the
+/// slot's position, and while admission is open it admits a slot whose position names a block only once that
+/// block lies inside the durable prefix.
+///
+/// 1. A tenure over an open suffix publishes the bystander, which a lease keeps resident, and publishes a
+///    checkpoint of it through the store double, whose record then names that checkpoint, its cut and the
+///    tenure's suffix. The tenure publishes the entry, whose INSERT block persists at or above that cut.
+/// 2. The entry is evicted, and the write of the REMOVE's block is held at the device; slot service runs.
+/// 3. The history goes on as `arm` says.
+/// 4. The tenure crashes: its device is dropped with no quiesce, so the held write never lands.
+/// 5. The standby takes the volume over and loads warm from the store double's record.
+/// 6. The successor looks the entry and the bystander up and reads them.
+fn closed_return(arm: ReturnArm) -> ClosedReturn {
+    use super::super::super::boundary_tests::free_runs;
+    use super::super::super::evict::Commit;
+    use super::super::super::evict_tests::generous;
+    use super::super::super::publication_tests::{payload, reserved};
+    use super::super::super::publish_tests::{TRIES, budget};
+    use super::super::super::volume_fixture::{
+        device_byte, extent, place, receive_all, record_bytes, writes,
+    };
+    use super::super::journal_tests::{position as slot_position, state as slot_state};
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[own]));
+    // The volume's turns: its delta writer stages whatever the suffix holds for it.
+    let turns = |dev: &mut Device<'_, '_>| (0..4).for_each(|_| tick(&mut dev.volume, &dev.control));
+
+    // Step 1. The store double's record first names `named()`, a literal checkpoint that no tenure of this fixture
+    // wrote, so the history publishes a pass of its own and the successor's load reads a checkpoint whose units
+    // are on the media. The capture start seals the bystander's block, and a sealed block goes before a
+    // checkpoint-unit write, so the suffix drains before the pass is published.
+    let _resident = publish(&storage, &mut dev, &key(BYSTANDER), &[BYSTANDER; 40]).unwrap();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let record = super::super::super::store::Key::Shard(shard());
+    let read = host.read::<ShardRecord>(record).unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    let published = entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    let published = published.value();
+    let recorded = (published.checkpoint)
+        .is_some_and(|now| (now.session, now.capture) == (session, counter))
+        && published.ancestry.as_slice() == [own];
+    let cut = published.cut;
+    let lease = publish(&storage, &mut dev, &key(ENTRY), &[ENTRY; 40]).unwrap();
+    let id = lease.id();
+    drop(lease);
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let lsn = log(&storage).1;
+    let inserts = |lsns: std::ops::Range<u64>| -> Vec<_> {
+        (lsns.flat_map(|lsn| block_records(&dev.control, lsn)))
+            .map(|record| match record {
+                Record::Insert(insert) => Some(insert.key),
+                _ => None,
+            })
+            .collect()
+    };
+    let inserted =
+        inserts(0..cut) == [Some(key(BYSTANDER))] && inserts(cut..lsn) == [Some(key(ENTRY))];
+    let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
+    let written = extent(&storage, &dev.control, locator);
+    let (start, end) = (
+        locator.start_unit(),
+        locator.start_unit() + u64::from(locator.len_units()),
+    );
+    // The third reading is the bitmap's own: the units of the entry's extent that lie inside a free run. The
+    // free-unit count and the slot's word alone would read the same for a return of another extent of this size.
+    let sample = || {
+        let on_extent: u64 = (free_runs(&storage).into_iter())
+            .map(|(at, len)| (at + len).min(end).saturating_sub(at.max(start)))
+            .sum();
+        (units(&storage).0, slot_state(&storage, id), on_extent)
+    };
+    // One slot-service call's report: whether its allowance ran out, and the retired slots it left waiting for
+    // the journal.
+    let service = || {
+        let report = storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
+        (report.budget_exhausted, report.awaiting_journal)
+    };
+
+    // Step 2.
+    let victim = (0..4).find_map(|_| {
+        match storage
+            .evict_step(&mut generous(), |_, _| true)
+            .unwrap()
+            .commit
+        {
+            Some(Commit::Evicted { victim, .. }) => Some(victim),
+            _ => None,
+        }
+    });
+    let tail = log(&storage).0;
+    let position = slot_position(&storage, id.slot_index());
+    let token = first_write(&mut dev, lsn);
+    if let Some(token) = token {
+        dev.control.hold(token);
+    }
+    let accepted = writes(&dev.control);
+    let mut free = vec![sample()];
+    serve(&storage);
+    // The slot is kept by a service that reached it and refused it on its unwritten block: the call reports it
+    // waiting for the journal.
+    let mut waiting = vec![service()];
+    turns(&mut dev);
+    free.push(sample());
+
+    // Step 3. The open arm runs no stage, the control runs them all, and a closed arm stops behind the stage its
+    // cut names.
+    let mut refused = None;
+    let stages: &[CrashAfter] = match arm {
+        ReturnArm::OpenRefill => &[],
+        ReturnArm::Closed(_) | ReturnArm::Planted => {
+            &[CrashAfter::Close, CrashAfter::Return, CrashAfter::Refusal]
+        }
+    };
+    for &stage in stages {
+        match stage {
+            CrashAfter::Close => storage.close(),
+            CrashAfter::Return => serve(&storage),
+            CrashAfter::Refusal => {
+                let fill = storage.begin_fill(&key(OTHER), CacheVersion(0), TRIES, &mut budget());
+                let claim = storage.reserve(Some(4), Some(40), &mut budget());
+                refused = Some((fill.err(), claim.err()));
+            }
+        }
+        // After the close the volume's delta writer still gets its turns, so the hold is what keeps the REMOVE's
+        // block off the media.
+        turns(&mut dev);
+        free.push(sample());
+        if arm == ReturnArm::Closed(stage) {
+            break;
+        }
+    }
+    let other = [OTHER; 40];
+    let refilled = (arm == ReturnArm::OpenRefill).then(|| {
+        // The held write stays outstanding through the refill, so the volume's ticks drive the fill's write to
+        // its terminal.
+        let published = reserved(&storage, &key(OTHER), &other).is_ok_and(|mut fill| {
+            let stream = payload(&key(OTHER), &other);
+            receive_all(&mut fill, &mut dev.volume, &dev.control, &stream, 4096);
+            turns(&mut dev);
+            let published = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
+            published.is_ok()
+        });
+        serve(&storage);
+        waiting.push(service());
+        free.push(sample());
+        published
+    });
+    if arm == ReturnArm::Planted {
+        let next = AllocationId::new(id.slot(), id.incarnation() + 1);
+        let record = record_bytes(
+            &storage,
+            key(OTHER),
+            next,
+            session,
+            &key(OTHER)[..4],
+            &other,
+        );
+        place(&storage, &dev.control, locator, &record);
+    }
+
+    // Step 4.
+    let prefix = (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+    let closed = storage.is_closed();
+    let writes = writes(&dev.control) - accepted;
+    let held = match dev.control.held()[..] {
+        [command] => Some(command.token) == token && !command.moved,
+        _ => false,
+    };
+    drop(dev);
+    let (absent, kept) = {
+        let media = media.borrow();
+        let block = (DELTA + lsn) as usize * IO_UNIT;
+        let at = device_byte(&storage, locator);
+        (
+            media[block..block + IO_UNIT].iter().all(|byte| *byte == 0),
+            media[at..at + written.len()] == written[..],
+        )
+    };
+
+    // Steps 5 and 6.
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (outcome, damaged, entry, bystander) = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            let outcome = volume.metadata_outcome();
+            let warm = volume.recovery_report().warm;
+            let damaged = (warm.failed_units, warm.unread_units);
+            if outcome != MetadataOutcome::Open {
+                return (outcome, damaged, None, None);
+            }
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            let mut looked = |n: u8| {
+                lookup(&mut reader, &key(n), 4).map(|lease| {
+                    let delivered = read_back(volume, control, &lease);
+                    (delivered.status, delivered.bytes)
+                })
+            };
+            let entry = looked(ENTRY);
+            (outcome, damaged, Some(entry), Some(looked(BYSTANDER)))
+        },
+    );
+    ClosedReturn {
+        arm,
+        recorded,
+        inserted,
+        evicted: victim == Some(id),
+        position,
+        held,
+        lsn,
+        tail,
+        prefix,
+        units: u64::from(locator.len_units()),
+        free,
+        waiting,
+        refilled,
+        refused,
+        closed,
+        writes,
+        absent,
+        kept,
+        outcome,
+        damaged,
+        entry,
+        bystander,
+    }
+}
+
+/// Judges the first tenure and the successor's load of one closed-return history: the premises, then the slot
+/// kept under open admission by a service that left it waiting for the journal and, under the closed one, its
+/// return and the refusals, and last the writes the device accepted and the bytes of the entry's extent, which
+/// only the control's plant changes.
+fn judge_first_tenure(seen: &ClosedReturn) {
+    assert!(
+        seen.recorded && seen.inserted && seen.evicted && seen.units > 0,
+        "premise: the store's record names the checkpoint of the tenure's pass and the tenure's suffix, the \
+         media hold the bystander's INSERT below the published cut and the entry's INSERT at or above it, the \
+         eviction took the entry, and the entry's extent holds a unit: {seen:?}"
+    );
+    assert!(
+        seen.held
+            && seen.position >> 32 == seen.lsn
+            && seen.position.checked_add(1) == Some(seen.tail)
+            && seen.prefix == seen.lsn
+            && seen.absent,
+        "premise: the write of the REMOVE's block is the one command the device holds at the crash, the slot's \
+         position names that block and the log's tail is past the REMOVE, the durable prefix stands at the block, \
+         and the crash leaves the block's unit as fresh media: {seen:?}"
+    );
+    assert_eq!(
+        (seen.outcome, seen.damaged),
+        (MetadataOutcome::Open, (0, 0)),
+        "premise: the successor's load ends open and reads every unit of the named checkpoint: {seen:?}"
+    );
+    let (before, _, _) = seen.free[0];
+    let retired = (before, Some(SlotState::Retired), 0);
+    let returned = (before + seen.units, Some(SlotState::Free), seen.units);
+    let free = match seen.arm {
+        ReturnArm::Closed(CrashAfter::Close) => vec![retired; 3],
+        ReturnArm::Closed(CrashAfter::Return) => vec![retired, retired, retired, returned],
+        ReturnArm::Closed(CrashAfter::Refusal) | ReturnArm::Planted => {
+            vec![retired, retired, retired, returned, returned]
+        }
+        ReturnArm::OpenRefill => {
+            assert!(
+                before >= seen.units,
+                "premise: the free units ahead of the refill hold an extent of the entry's size: {seen:?}"
+            );
+            vec![retired, retired, (before - seen.units, retired.1, 0)]
+        }
+    };
+    assert_eq!(
+        seen.free, free,
+        "slot service keeps the entry's slot retired and its units held while admission is open, where a refill \
+         takes other units; under the closed admission it frees the slot and the units of the entry's extent, \
+         and they stay free behind the refused claims: {seen:?}"
+    );
+    let open = seen.arm == ReturnArm::OpenRefill;
+    assert_eq!(
+        seen.waiting,
+        vec![(false, 1); 1 + usize::from(open)],
+        "while admission is open a whole slot-service call leaves one retired slot, the entry's, waiting for \
+         the journal, behind the hold and behind the open arm's refill: {seen:?}"
+    );
+    let refusing = matches!(
+        seen.arm,
+        ReturnArm::Closed(CrashAfter::Refusal) | ReturnArm::Planted
+    );
+    let refusals = (Some(BeginError::Closed), Some(ReserveError::Closed));
+    assert_eq!(
+        (seen.closed, seen.refilled, seen.refused),
+        (!open, open.then_some(true), refusing.then_some(refusals)),
+        "admission is closed at the crash of a closed arm, the open arm's refill publishes, and behind the \
+         closed return a new fill and a reservation refuse as closed: {seen:?}"
+    );
+    assert_eq!(
+        seen.writes,
+        usize::from(open),
+        "behind the hold the device accepts no write command under the closed admission and the refill's one \
+         write under the open one: {seen:?}"
+    );
+    assert_eq!(
+        seen.kept,
+        seen.arm != ReturnArm::Planted,
+        "the entry's extent holds the bytes its fill wrote, in every arm but the control's plant: {seen:?}"
+    );
+}
+
+/// A complete read of the bytes the fill of `key(n)` published.
+fn complete(n: u8) -> Option<Looked> {
+    Some(Ok((ReadStatus::Complete, bytes(&key(n), &[n; 40]))))
+}
+
+/// Judges one closed-return history. Step 6's claims come first, so a run in which a record of another key
+/// reached the entry's extent fails through what the successor read; [`judge_first_tenure`] follows, whose count
+/// of the write commands the device accepted rejects a write that left that read as it was. Equal bytes are the
+/// claim that a read delivered no byte of another key.
+fn judge_closed_return(seen: &ClosedReturn) {
+    assert_eq!(
+        seen.entry,
+        complete(ENTRY),
+        "the successor's read of the entry is complete with its published bytes: {seen:?}"
+    );
+    assert_eq!(
+        seen.bystander,
+        complete(BYSTANDER),
+        "the successor's read of the bystander is complete with its own bytes: {seen:?}"
+    );
+    judge_first_tenure(seen);
+}
+
+/// The closed return at each of its three cuts: after the close, after the slot service that frees the entry's
+/// slot and units while its REMOVE's block is absent from the media, and after the refused fill and
+/// reservation. At every cut the device accepted no write after the hold and the entry's extent holds the bytes
+/// its fill wrote, and the successor's load restores the entry and reads its published bytes while the
+/// bystander reads its own. A cut whose stage did not run fails its own reading: the closed admission, the
+/// freed slot, or the two refusals.
+#[test]
+fn a_slot_returned_under_closed_admission_takes_no_claim_and_the_next_tenure_loads_its_entry_intact()
+ {
+    for cut in [CrashAfter::Close, CrashAfter::Return, CrashAfter::Refusal] {
+        judge_closed_return(&closed_return(ReturnArm::Closed(cut)));
+    }
+}
+
+/// The sibling under open admission: slot service keeps the entry's slot while its REMOVE's block is not
+/// durable, so a refill of the entry's size takes other units, and the successor's load restores the entry and
+/// reads its published bytes. A slot service that returned the slot here would hand the entry's extent to the
+/// refill, and the successor's read of the entry would fail.
+#[test]
+fn a_slot_kept_under_open_admission_gives_a_refill_other_units_and_its_entry_loads_intact() {
+    judge_closed_return(&closed_return(ReturnArm::OpenRefill));
+}
+
+/// Planted defect: behind the closed return a valid record of another key lies on the entry's extent, as a
+/// claim admitted after the close would write it. The first tenure and the load pass their judgment, the
+/// successor restores the entry and its read ends in the header's key refusal with no byte delivered while the
+/// bystander reads its own bytes, and step 6's byte comparison rejects that read.
+#[test]
+#[should_panic(expected = "the successor's read of the entry is complete with its published bytes")]
+fn negative_control_a_record_of_another_key_on_the_returned_extent_fails_the_successors_read() {
+    let seen = closed_return(ReturnArm::Planted);
+    judge_first_tenure(&seen);
+    let planted = Some(Ok((
+        ReadStatus::HeaderMismatch(HeaderMismatch::Key),
+        Vec::new(),
+    )));
+    assert_eq!(
+        (&seen.entry, &seen.bystander),
+        (&planted, &complete(BYSTANDER)),
+        "premise: the read of the planted extent ends in the header's key refusal with no byte, and the \
+         bystander reads its own bytes: {seen:?}"
+    );
+    judge_closed_return(&seen);
 }
 
 /// The waiting set: a retired slot that no right holds and that waits only for its unwritten block is visited once
