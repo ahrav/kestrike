@@ -1198,8 +1198,15 @@ fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
 /// part of a longer name, and the prefix with no quote ahead of it. A twin at another prefix
 /// holds those four lines byte for byte and names its own prefix on `RTE_EAL_PMD_PATH`.
 /// Digested with the twin's prefix as the record's, the first has the twin's raw digest, so the
-/// four lines stayed as they were. The last row puts every byte that `sed` reads as syntax into
-/// both prefixes, and the script prints the digest computed here.
+/// four lines stayed as they were. The second row puts every byte that `sed` reads as syntax into
+/// both prefixes, and the script prints the digest computed here. The last row hands the script
+/// the twin through a link whose name holds a bracket expression, `br[a]cket`, as its include
+/// root and as the install's prefix, which the twin's `rte_build_config.h` then names. A shell
+/// pattern reads `[a]` as the one byte `a`, so a script that read a listed header's path as a
+/// pattern, where it cuts the name record from that path or tells whether the header holds the
+/// lead, would keep the whole path as the record or leave the header's bytes as they are. The
+/// script prints the two digests computed here, of the raw bytes and with the link's prefix
+/// replaced by the first's.
 #[test]
 fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
     let lane = Lane::new();
@@ -1230,6 +1237,18 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
     let swapped = digest(&lane, &krate, Some([from, to]), &twin);
     assert_eq!(swapped, summed(&twin, Some([from, to])));
     assert_ne!(swapped, digest(&lane, &krate, None, &twin));
+    let bracketed = lane.path("br[a]cket");
+    linked(&twin, &bracketed);
+    let named = bracketed.display().to_string();
+    written(
+        &twin.join("include/rte_build_config.h"),
+        build_config(&named, ""),
+    );
+    let raw = digest(&lane, &krate, None, &bracketed);
+    assert_eq!(raw, summed(&bracketed, None));
+    let moved = digest(&lane, &krate, Some([&named, &prefix]), &bracketed);
+    assert_eq!(moved, summed(&bracketed, Some([&named, &prefix])));
+    assert_ne!(moved, raw, "the header names no prefix");
 }
 
 /// The digest's header set is the files `cc` lists under the include root, and the root is
@@ -1482,17 +1501,21 @@ fn a_fixed_path_that_moved_with_an_install_s_prefix_digests_as_the_record_and_is
 
 /// `install.sh record` takes the digest with the install's prefix replaced by the record's where
 /// each of the two include roots is its prefix and `/include`, and of the raw bytes otherwise.
-/// Each row names a record's include root and the prefix the install's DPDK metadata names, `None`
-/// for the install's own path, and tells whether the two give prefixes. The install is the second
-/// of the pair, and its `rte_build_config.h` names the row's prefix without the space that ends
-/// it, so a digest taken with that prefix replaced is the first's and differs from the raw one.
-/// Where the row gives prefixes the
-/// install's digest is the first's, and where it gives none, its raw digest: `record` accepts
-/// the record that holds that value and refuses the one that holds the other, naming that value
-/// as the install's. The rows that give none: a record's root whose last name only ends in
-/// `include` or that ends in a slash, and an install whose metadata names a directory beside
-/// its include root, its own with a slash behind it, the directory above it, its own with a
-/// space behind it, which `record` reads as `pkg-config` prints it, or none.
+/// Each row names a record's include root, the prefix the install's DPDK metadata names, `None`
+/// for the install's own path, and the record's prefix where the two give prefixes. The install
+/// is the second of the pair, and its `rte_build_config.h` names the row's prefix without the
+/// space that ends it, so a digest taken with that prefix replaced is the first's and differs
+/// from the raw one. Where the row gives prefixes the install's digest is the one computed here
+/// from its files with that prefix replaced by the record's, and where it gives none, its raw
+/// digest: `record` accepts the record that holds that value and refuses the one that holds the
+/// other, naming that value as the install's. A record's prefix is its root without the final
+/// `/include` and nothing else: the second row's root holds `/include` twice, the first's include
+/// root, `/spdk` and `/include`, and its prefix is the whole path ahead of the last, where a cut
+/// at the first would give the first's prefix and the first's digest. The rows that give none: a
+/// record's root whose last name only ends in `include` or that ends in a slash, and an install
+/// whose metadata names a directory beside its include root, its own with a slash behind it, the
+/// directory above it, its own with a space behind it, which `record` reads as `pkg-config`
+/// prints it, or none.
 #[test]
 fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let lane = Lane::new();
@@ -1500,22 +1523,25 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let machine = machine();
     let (first, second) = (shown(&pair.first), shown(&pair.second));
     let root = format!("{first}/include");
-    let (ended, aside, slashed, above, padded) = (
+    let (within, ended, aside, slashed, above, padded) = (
+        format!("{root}/spdk"),
         format!("{root}/"),
         format!("{second}/usr"),
         format!("{second}/"),
         shown(lane.dir()),
         format!("{second} "),
     );
-    let rows: [(&str, Option<&str>, bool); 8] = [
-        (&root, None, true),
-        ("/elsewhere/xinclude", None, false),
-        (&ended, None, false),
-        (&root, Some(&aside), false),
-        (&root, Some(&slashed), false),
-        (&root, Some(&above), false),
-        (&root, Some(&padded), false),
-        (&root, Some(""), false),
+    let nested = format!("{within}/include");
+    let rows: [(&str, Option<&str>, Option<&str>); 9] = [
+        (&root, None, Some(&first)),
+        (&nested, None, Some(&within)),
+        ("/elsewhere/xinclude", None, None),
+        (&ended, None, None),
+        (&root, Some(&aside), None),
+        (&root, Some(&slashed), None),
+        (&root, Some(&above), None),
+        (&root, Some(&padded), None),
+        (&root, Some(""), None),
     ];
     let config = pair.second.join("include/rte_build_config.h");
     for (root, prefix, gives) in rows {
@@ -1534,13 +1560,17 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
             "{row}: the header names another prefix"
         );
         let (taken, other) = match gives {
-            true => (&pair.digest, &raw),
-            false => (&raw, &pair.digest),
+            Some(record) => (summed(&pair.second, Some([named, record])), raw),
+            None => (raw, pair.digest.clone()),
         };
-        written(&pair.record, relocatable_head(&machine, root, taken));
+        assert_ne!(taken, other, "{row}: the two records hold one digest");
+        if gives == Some(first.as_str()) {
+            assert_eq!(taken, pair.digest, "{row}");
+        }
+        written(&pair.record, relocatable_head(&machine, root, &taken));
         let step = recorded(&lane, &pair.krate, &pair.second, prefix);
         assert_eq!(step.code, Some(0), "{row}: {}", step.stderr);
-        written(&pair.record, relocatable_head(&machine, root, other));
+        written(&pair.record, relocatable_head(&machine, root, &other));
         let step = recorded(&lane, &pair.krate, &pair.second, prefix);
         let reason = format!(
             "records headers with digest {other}, and this install's headers digest {taken};"

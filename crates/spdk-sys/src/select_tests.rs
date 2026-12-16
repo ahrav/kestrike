@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use crate::select::{
     INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, matching,
-    prefixes, recorded, recorded_sanitizer, sanitizer,
+    normalized, prefixes, recorded, recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -279,12 +279,54 @@ fn the_install_s_flags_open_with_its_include_root_once() {
     }
 }
 
+/// The build and `native/install.sh` read one normalized text from one target line: `normalized`
+/// and `install.sh normalize` are given the same lines, and each gives the text written out here.
+/// Both replace the line's first `-I` token other than `-Inative` by the stand-in for the include
+/// root and keep every other token as written. A second include root behind the first stays, so
+/// two lines that differ in it stay apart, an `-Inative` ahead of the include root is no include
+/// root, and a line that names no include root stays whole. The script's `record` and the lane
+/// compare target lines in this form, and `record` reads a record's include root by the same
+/// test of a token.
+#[test]
+fn the_build_and_the_install_script_normalize_one_target_line_alike() {
+    let rows = [
+        (
+            "Target: x. Flags: -I/a/include -include rte_config.h -Inative",
+            "Target: x. Flags: -I<includedir> -include rte_config.h -Inative",
+        ),
+        (
+            "Target: x. Flags: -Inative -I/a/include -I/b/include",
+            "Target: x. Flags: -Inative -I<includedir> -I/b/include",
+        ),
+        ("Target: x. Flags: -Inative", "Target: x. Flags: -Inative"),
+    ];
+    for (line, expected) in rows {
+        assert_eq!(normalized(line), expected, "{line}");
+    }
+    let run = Command::new("bash")
+        .arg(script())
+        .arg("normalize")
+        .args(rows.map(|(line, _)| line))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "install.sh normalize: {stderr}");
+    let printed = String::from_utf8(run.stdout).unwrap();
+    assert!(printed.ends_with('\n'), "{printed:?}");
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines, rows.map(|(_, expected)| expected));
+}
+
 /// The header digest is taken with the install's prefix replaced by the record's where each of
 /// the two include roots is its prefix and `/include`, and of the raw bytes otherwise: an install
 /// whose metadata names another directory than its include root's parent, that parent with a
 /// slash behind it or none, and a record whose include root ends in another name, ends in a slash
 /// or is absent, give no prefixes. The record's include root is its line's first `-I` token other
-/// than `-Inative`, also where a later token ends in `/include` and the first does not. Each
+/// than `-Inative`, also where a later token ends in `/include` and the first does not. A prefix
+/// is its include root without the final `/include` and nothing else: a record's root and an
+/// install's that hold `/include` ahead of their last name give the whole path ahead of the last,
+/// and an install at the root, whose prefix is empty and whose include root is `/include`, gives
+/// that empty prefix and the words that name it. Each
 /// checked-in record's include root gives the prefix it was taken at, so an install at that
 /// prefix is digested with two equal prefixes. The words the build script hands the digest script
 /// ahead of the install's flags open with `--prefixes`, the install's prefix and the record's, in
@@ -340,6 +382,20 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     assert_eq!(
         prefixes("/opt/spdk", install, after),
         Some(["/opt/spdk", "/a"])
+    );
+    let nested = line("-I/srv/include/spdk/include");
+    assert_eq!(
+        prefixes("/opt/spdk", install, &nested),
+        Some(["/opt/spdk", "/srv/include/spdk"])
+    );
+    assert_eq!(
+        prefixes("/opt/include/spdk", "/opt/include/spdk/include", &local),
+        Some(["/opt/include/spdk", "/usr/local"])
+    );
+    assert_eq!(prefixes("", "/include", &local), Some(["", "/usr/local"]));
+    assert_eq!(
+        digest_words(b"\n", "/include", &local),
+        ["--prefixes", "", "/usr/local", "/include"]
     );
     for prefix in ["/opt", "/opt/spdk/", "/opt/spdk/include", ""] {
         assert_eq!(prefixes(prefix, install, &local), None, "{prefix:?}");
