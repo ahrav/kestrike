@@ -2989,17 +2989,24 @@ one line for a PREFIX outside this rule:
   whose replacement reads `&` and `\` as syntax, and Make expands `$` in that file, so a prefix with one
   of those bytes installs under another path than PREFIX. The list admits no space, quote, `~`, `:`, `%`
   or `=` either.
-- A PREFIX that names an entry is judged by its resolved path alone: the path with each link, `.`, `..`
-  and repeated slash resolved. That path is a directory that holds no entry, read through one open of
-  the directory, and that the real user can search and write (`access` with `W_OK | X_OK`). A link to
-  an empty directory and `empty/.` are admitted, and the word prints the directory's own path.
+- A PREFIX that names an entry is looked up as spelled, with one `stat`, and then judged by its resolved
+  path: the path with each link, `.`, `..` and repeated slash resolved. That path is a directory that
+  holds no entry, read through one open of the directory, and that the real user can search and write
+  (`access` with `W_OK | X_OK`). A link to an empty directory and `empty/.` are admitted, and the word
+  prints the directory's own path.
 - A PREFIX that names no entry ends in a plain name, neither empty nor `.` nor `..`, and its parent
   resolves to a directory the real user can search and write. The word prints the resolved parent and
   that name. A `..` behind a missing component, as `absent/../occupied`, is refused, since its parent
   does not resolve.
 - A lookup that fails for another cause than a missing entry is a refusal that carries the error: a
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and
-  a directory the user cannot search or list are refused this way.
+  a directory the user cannot search or list are refused this way. The lookup of PREFIX as spelled
+  walks every component in the kernel before the path is resolved. A file ahead of `..`, as
+  `file/../empty`, therefore fails with `ENOTDIR` on every target, also where the C library's `realpath`
+  simplifies `file/..` lexically and resolves the sibling `empty`. A spelling over the kernel's path
+  limit, `PATH_MAX`, fails with `ENAMETOOLONG`, also where its resolved path is short, as `empty` with
+  `/.` repeated behind it. A `..` behind a directory the real user cannot search, as `locked/../empty`,
+  fails with `EACCES`, also where glibc's `realpath` resolves the sibling `empty`.
 
 `build` configures, installs, measures and records under the printed path. Where that path differs
 from PREFIX as spelled, `build-inputs.txt` ends with the line `prefix PREFIX resolves to PATH`. Neither
@@ -3014,7 +3021,11 @@ The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` 
 hold each acceptance and refusal on directories of their own. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
-and a guard returns each mode to 0700 ahead of the scratch tree's removal.
+and a guard returns each mode to 0700 ahead of the scratch tree's removal. One case gives `resolved_by`
+the stand-in `lexical` in the place of `canonicalize`, which resolves `..` from the components of the
+path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case, the
+row of the spelling over the path limit and, where the modes bind, the row of a `..` behind the mode
+0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the build case of

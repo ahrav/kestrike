@@ -789,7 +789,7 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 39] = [
+const ITEMS: [(&str, &str); 40] = [
     ("fixtures", "close"),
     ("fixtures", "drained"),
     ("git", "spawned"),
@@ -829,6 +829,7 @@ const ITEMS: [(&str, &str); 39] = [
     ("selector", "load_registry"),
     ("selector", "self"),
     ("stream", "Unbuffered"),
+    ("tools", "fis_controller"),
 ];
 
 const PROCESS: [&str; 8] = [
@@ -1279,6 +1280,16 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             "use crate::host_stop::*;\n",
             Change {
                 path: Some("src/fis_controller/stop.rs: crate::host_stop::*"),
+                ..Change::default()
+            },
+        ),
+        (
+            "the root of another tool",
+            "src/fis_controller/stop.rs",
+            "        let id = self.acknowledged()?;\n",
+            "        let _ = crate::tools::native_install::NAME;\n",
+            Change {
+                path: Some("src/fis_controller/stop.rs: crate::tools::native_install"),
                 ..Change::default()
             },
         ),
