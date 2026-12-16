@@ -6,8 +6,9 @@
 //! A key holds one class on the whole tape, as the writer draws a class by the key: a GET of a key
 //! of the load names the class of that key's fill. A key above the load's is the open section's
 //! alone, and each is new: the first is the load's count and each later one is one more. So the
-//! driver compares a hit with the sizes the key was put with, and a GET of the open section misses
-//! exactly where the tape's writer planned a miss.
+//! driver compares a hit with the sizes the key was put with, and a planned miss names a key the
+//! tape has not named before. Whether such a GET misses is the cache's to answer: it does where
+//! the cache behind the client held none of the tape's new keys as the run started.
 
 use super::plan::Plan;
 
@@ -219,8 +220,9 @@ impl Tape {
     /// `rate * steady_s` rows.
     ///
     /// The reader holds the plan to the tape by its classes and its steady span alone. That the
-    /// plan and the tape come from one workload file is the caller's to see to: the samples file
-    /// names the tape's workload, whatever plan the run took its concurrency and its spans from.
+    /// plan and the tape are made from the same bytes of one workload file is the caller's to see
+    /// to, and one path read at two times does not show it: the samples file names the digest of
+    /// the tape's workload, whatever plan the run took its concurrency and its spans from.
     pub fn read(text: &str, plan: Plan) -> Result<Tape, String> {
         let ended = text.strip_suffix('\n');
         let ended = ended.ok_or("the tape ends with no line feed")?;

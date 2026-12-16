@@ -86,7 +86,7 @@ fn scan(text: &str) -> Result<(), String> {
     let mut imported = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
         let ends = |next: &usize| word(*next) == ";" && entries[*next].group() == entry.group();
-        if ident(at) && word(at) == "use" {
+        if ident(at) && word(at) == "use" && entry.group().is_none() {
             let end = (at..entries.len()).find(ends).unwrap_or(entries.len());
             let names = (at + 1..end).filter(|next| ident(*next));
             imported.extend(names.filter_map(binds));
@@ -115,7 +115,13 @@ fn scan(text: &str) -> Result<(), String> {
             return refused("a path under super outside the driver's own files");
         }
         let joined = |next: usize| entries.get(next).map(Entry::group) == Some(entry.group());
-        let opens = joined(at + 1) && word(at + 1) == "::" && !matches!(before(at), "::" | ".");
+        // A `.` or a `::` ahead of the name continues a path only where it stands in the name's
+        // own group: the table holds no entry for a closing bracket.
+        let ahead = at
+            .checked_sub(1)
+            .filter(|ahead| joined(*ahead))
+            .map_or("", word);
+        let opens = joined(at + 1) && word(at + 1) == "::" && !matches!(ahead, "::" | ".");
         let lower = name.starts_with(|first: char| !first.is_ascii_uppercase());
         let held = ROOTS.contains(&name) || PRIMITIVES.contains(&name) || imported.contains(&name);
         if opens && lower && !held {
@@ -248,6 +254,14 @@ fn the_scan_refuses_each_way_out_of_the_four_roots_and_takes_the_forms_the_drive
         (
             "fn f(b: bool) -> u32 { if b { return u32::MAX } ::std::process::id() }",
             "line 1: a path that opens with ::",
+        ),
+        (
+            "fn f(b: bool) -> usize { if b { drop(stringify!(.)) } regex::escape(\"a\").len() }",
+            "line 1: a path under regex",
+        ),
+        (
+            "fn f() -> u32 { if true { drop(stringify!(std::)) } libc::getpid() as u32 }",
+            "line 1: a path under libc",
         ),
     ] {
         assert_eq!(scan(planted), Err(refusal.to_owned()), "{planted}");

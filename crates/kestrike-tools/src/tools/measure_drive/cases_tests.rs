@@ -6,10 +6,12 @@ use super::{TURN_US, Tape, client, command, content, drive, samples, tape};
 
 mod bytes_tests;
 mod command_tests;
+mod generation_tests;
 mod planted_compare_tests;
 mod planted_loop_tests;
 mod read_back_tests;
 mod readers_tests;
+mod retry_tests;
 mod rows_tests;
 mod samples_tests;
 mod schedule_tests;

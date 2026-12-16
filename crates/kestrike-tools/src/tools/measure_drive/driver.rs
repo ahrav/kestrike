@@ -5,10 +5,18 @@
 //! request's `start_us` is read ahead of the call the client answers `admitted`, and its `end_us`
 //! behind the `poll` call that handed its decision over. In the steady phase `attempted_us` is
 //! read ahead of a request's first call; in the closed loops it is the request's `start_us`. The
-//! content of a fill is generated ahead of the stamps of its call, so no stamp of a request holds
-//! the driver's own work. The rows of a phase are written when it closes, in the tape's order, and
-//! a phase's begin and end are read around its turns alone: no span holds a write of the samples
-//! file.
+//! content of a fill is generated once, ahead of the stamps of its first call, and kept with the
+//! fill until the client admits it, so a call offered again generates nothing and no stamp of a
+//! request holds the generation of its own content. What the driver does between two turns, the
+//! generation of a fill's content and the comparison of a hit, delays the next turn, so it
+//! stands inside the span of every request in flight across it and inside the phase's span. The
+//! driver holds the content of every fill that waits for admission, at the most one object of the
+//! largest class for each miss of the steady phase, and one spare buffer beside them. A hit is
+//! compared in the run's one comparison buffer, which holds no fill's content. The rows of a
+//! phase are written when it closes, in the tape's order. A phase's begin is read ahead of its
+//! first turn and its end where the decisions of its last turn have been taken, the comparison of
+//! that turn's hits among them; every line of the phase is written behind that, and so is every
+//! pass over its rows, so no span holds a write of the samples file.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes
@@ -40,7 +48,8 @@ pub enum Stop {
     /// room for a phase: the phase's last intended send, or the end of the saturation's span, is
     /// a time the sample clock cannot read. The samples file ends with neither last line.
     Client(&'static str),
-    /// The samples file took no further byte.
+    /// The samples file did not take every byte: a write of a line failed, or the flush behind
+    /// the last line did, so the file may hold its closing line and still be short on disk.
     Write(io::Error),
 }
 
@@ -90,18 +99,30 @@ pub(super) struct Flight<'t> {
 /// The requests in flight by their tokens.
 pub(super) type Flights<'t> = BTreeMap<u64, Flight<'t>>;
 
+/// A fill with its content, the metadata's bytes ahead of the body's. The bytes stay with the
+/// request they were generated for, from the generation until the client admits the PUT, so no
+/// offer pairs a request with another's content.
+pub(super) struct Fill<'t> {
+    pub(super) request: &'t Request,
+    content: Vec<u8>,
+}
+
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
-/// next token, the buffer of a turn's decisions and the buffer of a key's content.
+/// next token, the buffer of a turn's decisions and the buffers of content.
 pub(super) struct Run<'a, C, W> {
     client: &'a mut C,
     samples: Samples<W>,
     zero_us: u64,
     tokens: u64,
     decided: Vec<Decided>,
-    content: Vec<u8>,
-    /// The key and the length whose content the buffer holds: an offer and a comparison that
-    /// name them generate nothing, as a PUT offered again behind a `busy` answer does.
+    /// The content the last hit was compared with, and its key and length: a comparison that
+    /// names them generates nothing. No fill's content stands here, so a hit the driver takes
+    /// leaves the content of every fill that waits for admission as it is.
+    compared: Vec<u8>,
     held: Option<(u64, usize)>,
+    /// The buffer of the fill the client admitted last, for the content of the next fill. The
+    /// run keeps this one buffer beside the fills that wait for admission.
+    spare: Vec<u8>,
 }
 
 impl<C: Client, W: Write> Run<'_, C, W> {
@@ -109,31 +130,48 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         self.client.now_us().saturating_sub(self.zero_us)
     }
 
-    /// Holds the content of `request` in the buffer, the metadata's bytes ahead of the body's. A
-    /// loop holds a fill's content ahead of the stamps of its call.
-    pub(super) fn hold(&mut self, request: &Request) {
-        let named = (request.key, request.metadata + request.body);
-        if self.held != Some(named) {
-            content::fill(&mut self.content, named.0, named.1);
-            self.held = Some(named);
+    /// The fill of `request` with its content. A loop generates it once, ahead of the stamps of
+    /// the fill's first call, and keeps it until the client admits the fill, so a PUT offered
+    /// again behind a `busy` answer generates nothing.
+    pub(super) fn fill<'t>(&mut self, request: &'t Request) -> Fill<'t> {
+        let mut content = mem::take(&mut self.spare);
+        content::fill(&mut content, request.key, request.metadata + request.body);
+        Fill { request, content }
+    }
+
+    /// Offers the GET of `request` once and returns its token where the client admits it.
+    pub(super) fn get(&mut self, request: &Request) -> Option<u64> {
+        let admission = self.client.get(self.tokens, request.key);
+        self.spent(admission)
+    }
+
+    /// Offers the PUT of `fill` once. Where the client admits it, returns its token and keeps
+    /// the fill's buffer as the run's spare one.
+    ///
+    /// # Errors
+    ///
+    /// The fill as it was offered, where the client answered `busy`: the loop keeps it for the
+    /// fill's next offer.
+    pub(super) fn put<'t>(&mut self, fill: Fill<'t>) -> Result<u64, Fill<'t>> {
+        let (metadata, body) = fill.content.split_at(fill.request.metadata);
+        let admission = self
+            .client
+            .put(self.tokens, fill.request.key, metadata, body);
+        match self.spent(admission) {
+            Some(token) => {
+                self.spare = fill.content;
+                Ok(token)
+            }
+            None => Err(fill),
         }
     }
 
-    /// Offers `request` once and returns its token where the client admits it. A token is spent
-    /// by the call that is answered `admitted`, so no two admitted requests of a run share one.
-    pub(super) fn offer(&mut self, request: &Request, op: Op) -> Option<u64> {
-        let token = self.tokens;
-        let admission = match op {
-            Op::Get => self.client.get(token, request.key),
-            Op::Fill => {
-                self.hold(request);
-                let (metadata, body) = self.content.split_at(request.metadata);
-                self.client.put(token, request.key, metadata, body)
-            }
-        };
+    /// The token of the call the client answered `admission`. A token is spent by the call that
+    /// is answered `admitted`, so no two admitted requests of a run share one.
+    fn spent(&mut self, admission: Admission) -> Option<u64> {
         (admission == Admission::Admitted).then(|| {
             self.tokens += 1;
-            token
+            self.tokens - 1
         })
     }
 
@@ -191,10 +229,14 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let failed = |cause| Stop::Failed { phase, key, cause };
         let (outcome, compared) = match (flight.op, decided.decision) {
             (Op::Get, Decision::Hit { metadata, body }) => {
-                self.hold(request);
+                let named = (key, request.metadata + request.body);
+                if self.held != Some(named) {
+                    content::fill(&mut self.compared, named.0, named.1);
+                    self.held = Some(named);
+                }
                 let split = request.metadata;
-                match content::difference(&self.content, split, &metadata, &body) {
-                    None => (Outcome::Hit, Some(self.content.len() as u64)),
+                match content::difference(&self.compared, split, &metadata, &body) {
+                    None => (Outcome::Hit, Some(self.compared.len() as u64)),
                     Some(offset) => return Err(failed(Cause::Differs(offset))),
                 }
             }
@@ -236,14 +278,15 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// Runs `body` with the phase's begin and then writes the phase: its opening line, the rows
     /// `body` set, in their order, and its closing line. Every row of a phase that closes is
     /// written, and where `body` stops the opening line and the rows that ended. The phase's
-    /// begin is read ahead of `body` and its end where `body` returns, and every line of the phase
-    /// is written behind that, so the span of a phase holds its turns and none of the time its
-    /// lines take to write.
+    /// begin is read ahead of `body` and its end where `body` returns, behind the taking of the
+    /// last turn's decisions, and every line of the phase is written behind that, so the span of
+    /// a phase holds its turns and none of the time its lines take to write. Returns what `body`
+    /// gave with the phase's rows, so a pass over them stands behind the phase's end.
     fn phase<T>(
         &mut self,
         phase: Phase,
         body: impl FnOnce(&mut Self, u64, &mut Vec<Option<Row>>) -> Result<T, Stop>,
-    ) -> Result<T, Stop> {
+    ) -> Result<(T, Vec<Option<Row>>), Stop> {
         let begin_us = self.now();
         let mut rows = Vec::new();
         let ended = body(self, begin_us, &mut rows);
@@ -254,7 +297,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         }
         let ended = ended?;
         self.samples.end(phase, end_us)?;
-        Ok(ended)
+        Ok((ended, rows))
     }
 
     /// Refuses a phase whose last deadline, `ahead_us` behind its `begin_us`, is a time the
@@ -278,12 +321,20 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         self.phase(Phase::Load, |run, _, rows| {
             run.closed(Phase::Load, slots, |at, _| tape.load().get(at), rows)
         })?;
-        let acked = self.phase(Phase::Steady, |run, begin_us, rows| {
+        let ((), rows) = self.phase(Phase::Steady, |run, begin_us, rows| {
             // The offsets of a tape never fall, so the last request's is the phase's latest.
             let last = tape.steady().last();
             run.room(begin_us, last.map_or(0, |last| last.offset_us))?;
             run.steady(tape.steady(), begin_us, rows)
         })?;
+        // The requests whose fills the client acknowledged, in the tape's order: row `2 * i + 1`
+        // is the fill of request `i`. The pass over the rows stands behind the phase's end.
+        let acked = |(at, row): (usize, &Option<Row>)| {
+            let acked = row.as_ref()?.outcome == Outcome::Acked;
+            acked.then(|| &tape.steady()[at / 2])
+        };
+        let acked: Vec<&Request> = rows.iter().enumerate().filter_map(acked).collect();
+        drop(rows);
         // A read-back writes no row, so its loop sets none.
         let read_back = |at: usize, _| acked.get(at).copied();
         self.closed(Phase::ReadBack, slots, read_back, &mut Vec::new())?;
@@ -323,8 +374,9 @@ pub fn drive<C: Client, W: Write>(client: &mut C, tape: &Tape, out: W) -> Result
         zero_us,
         tokens: 0,
         decided: Vec::new(),
-        content: Vec::new(),
+        compared: Vec::new(),
         held: None,
+        spare: Vec::new(),
     };
     run.samples.header(
         tape.kind(),

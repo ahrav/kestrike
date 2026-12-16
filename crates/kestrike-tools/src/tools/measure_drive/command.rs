@@ -31,7 +31,8 @@ saturation_s. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits a
 tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise.
 dry runs the driver on a stand-in client and creates the samples file of form 2 at the path of
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
-workload; that the plan and the tape come from one workload file is the caller's to see to. The
+workload; that the plan and the tape are made from the same bytes of one workload file is the
+caller's to see to, and the samples file names the digest of the tape's workload alone. The
 stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
 every object of the run in memory. The driver writes the rows of a phase when the phase closes, so
