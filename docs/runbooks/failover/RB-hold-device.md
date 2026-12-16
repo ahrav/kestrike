@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -122,14 +122,21 @@ the device acceptance record, so no hold stands on that record's refusal.
   where the write outlasted its bound. Status 2 is an
   error whose line stands on standard error: the run printed no report, or a stop or teardown error followed a
   report printed whole. An output under status 2 or 3, an output whose last line is not a device line that ends
-  with a line feed, and a verdict that disagrees with the status route nothing in this step. An output is
+  with a line feed, an output that lacks a line its device line stands below, and a verdict that disagrees with
+  the status route nothing in this step. An output is
   evidence of one run on one host in one boot. Record with it the command, its exit status, its standard error,
   and the instance ID and boot ID of the host it ran on, read on that host from
   `/sys/devices/virtual/dmi/id/board_asset_tag` and `/proc/sys/kernel/random/boot_id`. The mode holds the
   `instance` and `boot` of the mappings file to those two before it attaches, and a printed record's first line
   names them as `instance=<id> boot=<id>`; an output that holds the device line alone names neither. Hold the
   instance to the host the shard record's owner names, and both IDs to the record's first line where one was
-  printed: an output of another host or another boot, or one whose run was not recorded, routes nothing. Read the
+  printed. When this step uses an output, read `/proc/sys/kernel/random/boot_id` on the owner's host again, apart
+  from the read recorded with the run, and hold the recorded boot ID to that read, for an output that holds the
+  device line alone as well. That read is the kernel's boot ID of the owner's host, and the writer boot of a
+  host report does not stand in for it. An output whose recorded boot ID differs from that read is of an earlier
+  boot and routes nothing, and where that read cannot be made the output routes nothing. This step asks for no
+  new run of the mode, which reads `TBD - BLOCKS EXECUTION` beside a held owner. An output of another host or
+  another boot, or one whose run was not recorded, routes nothing. Read the
   device line first. Its `kind`, `serial` and `volume` name the mapped device as the mappings file of the host
   the mode ran on records it. The volume stands as recorded, `vol-` and hexadecimal digits. The serial stands as
   one word: a backslash, `=` and each character outside `!` to `~` read `\u{<code>}` with the character's code
@@ -147,8 +154,15 @@ the device acceptance record, so no hold stands on that record's refusal.
   refused ahead of the record, and the code names the check of the driver's attach that refused, with the value
   it read where the check read one. A serial or a model the attach read from the controller stands between
   double quotes, as `read="<text>"`, with the text's blanks and with a backslash ahead of a quote or a backslash
-  of the text, so read `supply=`, `reason=` and `verdict=` only outside the quotes. An output with no record
-  line routes as a device no record was printed for. In a
+  of the text, so read `supply=`, `reason=` and `verdict=` only outside the quotes. A whole output holds one of
+  two forms. Under status 1, a device line with one `reason=SpdkAttachError::<code>` other than `Qpair` and no
+  `supply=` stands alone: that output holds no record line and routes as a device no record was printed for.
+  Every other device line stands below a record: a device line under status 0, one that names a `supply=`, and
+  one that reads `reason=SpdkAttachError::Qpair`. Above such a line stand, in this order, the record's first
+  line with `address=`, `kind=`, `serial=` and `nsid=` behind its `instance=` and `boot=`, the line that starts
+  `model=`, the line `host_id=unset`, the slot lines `S1` to `S4` and the record's own `verdict=` line. An
+  output that lacks one of those lines above such a device line is a cut capture and routes nothing in this
+  step. In a
   record that mode printed, a line
   starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
   outside the crate's test build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A line starting `S3 SupplyRefusal::SharedNamespace`:
@@ -204,8 +218,9 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; for
-  each acceptance mode output this step read, its device line, the run's command, exit status and standard error,
-  and the instance ID and boot ID of the host it ran on.
+  each acceptance mode output this step read, its whole standard output, the run's command, exit status and
+  standard error, the instance ID and boot ID of the host it ran on, and the boot ID this step read on the
+  owner's host.
 
 ### Step D2: Watch the hold end
 
