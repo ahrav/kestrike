@@ -1168,6 +1168,34 @@ fn a_row_of_the_volume_lasts_no_longer_than_the_case_writes() {
     assert_eq!(refusal(Which::Volume, &longer), (4911, reason.to_owned()));
 }
 
+/// A row of the wire ends at most 4,294,967,295 microseconds behind its start as well, the longest row a raw
+/// case's stamp holds: a lost open row and a lost row of a rate part of that length are read as lost, the open
+/// row with the two microseconds it waited in its latency, and each is refused a microsecond longer, whatever
+/// outcome it states. Line 4,811 is the row behind the last part's 800.
+#[test]
+fn a_row_of_the_wire_lasts_no_longer_than_a_case_writes() {
+    let lost =
+        |text: &str, at: usize| changed(text, at, |line| Some(line.replace("\"ok\"", "\"lost\"")));
+    let longest = delayed(Which::Wire, 2, SPAN_MAX_US);
+    let raw = read(Which::Wire, &lost(&longest, 3002)).unwrap();
+    let last = raw.open().samples()[2999];
+    assert_eq!((last.latency_us(), last.ok()), (SPAN_MAX_US + 2, false));
+    let reason = "ends 4294967296 microseconds behind its start, and the wire's row lasts 4294967295 at most";
+    let longer = delayed(Which::Wire, 2, SPAN_MAX_US + 1);
+    for text in [lost(&longer, 3002), longer] {
+        assert_eq!(refusal(Which::Wire, &text), (3002, reason.to_owned()));
+    }
+    let end_us = 10_021_039 + SPAN_MAX_US + 1;
+    let longest = drained_of(Which::Wire, 1, SPAN_MAX_US, end_us);
+    let raw = read(Which::Wire, &lost(&longest, 4811)).unwrap();
+    let last = raw.rate(true).samples()[800];
+    assert_eq!((last.latency_us(), last.ok()), (SPAN_MAX_US, false));
+    let longer = drained_of(Which::Wire, 1, SPAN_MAX_US + 1, end_us);
+    for text in [lost(&longer, 4811), longer] {
+        assert_eq!(refusal(Which::Wire, &text), (4811, reason.to_owned()));
+    }
+}
+
 /// A row of the wire is `ok` where it ends less than a second behind its start and `lost` from a second on, the
 /// wire case's rule of a lost exchange: each outcome is read on its side of the second and refused on the other
 /// side, for a hit and a fill of the open part, for a hit of a rate part, the last of its 500 rows at line

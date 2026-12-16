@@ -33,9 +33,9 @@
 //!   from its start up to its end.
 //! - Parts follow each other in time, the rows of a part stand in the order they started, and each row satisfies
 //!   `begin_us <= intended_us <= start_us <= end_us <= part.end_us`.
-//! - A row of the volume ends at most [`SPAN_MAX_US`] behind its start, the longest row the raw volume case
-//!   writes. A row of the wire is `ok` where it ends less than [`LOST_US`] behind its start and `lost` where it
-//!   ends that long or longer behind it, the wire case's rule of a lost exchange.
+//! - A row ends at most [`SPAN_MAX_US`] behind its start, the longest row a raw case's stamp holds. A row of the
+//!   wire is `ok` where it ends less than [`LOST_US`] behind its start and `lost` where it ends that long or
+//!   longer behind it, the wire case's rule of a lost exchange.
 //!
 //! A row's latency runs from its intended send to its end, so it holds the wait ahead of a late start. An
 //! accepted file keeps 24 bytes a row: 768 MiB for a part of `bounds::COUNT_MAX` rows.
@@ -76,8 +76,8 @@ const _: () = assert!(STRIPE_DATAGRAMS * DATA_BYTES <= u32::MAX as u64);
 /// How long behind its send an exchange of the wire that is not complete is a row `lost`, in microseconds: the
 /// raw wire case's `LOST_US`.
 pub const LOST_US: u64 = 1_000_000;
-/// The longest a row of the volume lasts from its start, in microseconds: what the `u32` of the raw volume
-/// case's stamp holds. The case ends where a row lasts longer.
+/// The longest a row lasts from its start, in microseconds: what the `u32` of a raw case's stamp holds. No raw
+/// case writes a longer row.
 pub const SPAN_MAX_US: u64 = u32::MAX as u64;
 
 /// Which half of the ceiling run a file holds.
@@ -796,19 +796,17 @@ fn sample(
         _ => return Err(format!("holds the outcome {outcome:?}")),
     };
     let span_us = end - start;
-    match which {
-        Which::Volume if span_us > SPAN_MAX_US => {
-            return Err(format!(
-                "ends {span_us} microseconds behind its start, and the volume's row lasts {SPAN_MAX_US} at most"
-            ));
-        }
-        Which::Wire if ok != (span_us < LOST_US) => {
-            let ruled = if ok { which.failed() } else { "ok" };
-            return Err(format!(
-                "holds the outcome {outcome:?} {span_us} microseconds behind its start, where the wire's row is {ruled:?}"
-            ));
-        }
-        _ => {}
+    if span_us > SPAN_MAX_US {
+        let half = which.word();
+        return Err(format!(
+            "ends {span_us} microseconds behind its start, and the {half}'s row lasts {SPAN_MAX_US} at most"
+        ));
+    }
+    if which == Which::Wire && ok != (span_us < LOST_US) {
+        let ruled = if ok { which.failed() } else { "ok" };
+        return Err(format!(
+            "holds the outcome {outcome:?} {span_us} microseconds behind its start, where the wire's row is {ruled:?}"
+        ));
     }
     let sample = Sample {
         end_us: end,
