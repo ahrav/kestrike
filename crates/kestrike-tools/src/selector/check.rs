@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
-use super::input::read_plain;
+use super::input::read_plain_walked;
 use super::inventory::check_catalog;
 use super::samples::text_list;
 use super::{Error, READ_BYTES, Registry, cited_tests};
@@ -125,10 +125,10 @@ fn problem_of(error: &Error) -> Text {
     }
 }
 
-/// `load` reads the committed inventory, registry and catalog through [`read_plain`], so a rule judges
-/// each file's bytes with its control sequences as they stand.
+/// `load` reads the committed inventory, registry and catalog through [`read_plain_walked`], so a rule
+/// judges each file's bytes with its control sequences as they stand.
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
-    let loaded = load_documents(top, read_plain)?;
+    let loaded = load_documents(top, read_plain_walked)?;
     check_catalog(&loaded.committed, &loaded.catalog)?;
     Ok(Loaded {
         top,
