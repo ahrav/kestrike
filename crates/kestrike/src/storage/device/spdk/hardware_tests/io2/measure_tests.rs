@@ -1143,20 +1143,24 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
     assert_eq!(saturated(&cut.samples, |_, _| Some(window)), None);
 }
 
-/// `samples` with one closed saturation span behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as the cell's writer writes them.
+/// `samples` with one closed saturation span behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as the cell's writer writes them: a get under a key of its own, and a fill under the key of the row ahead of it, the get that missed and queued it.
 fn saturation_behind(
     mut samples: Samples,
     (begin_us, end_us): (u64, u64),
     rows: &[(Op, Outcome)],
 ) -> Samples {
     samples.begin("saturation", begin_us, None).unwrap();
-    for (key, &(op, outcome)) in rows.iter().enumerate() {
+    let mut key = 0;
+    for (at, &(op, outcome)) in rows.iter().enumerate() {
+        if op != Op::Fill {
+            key = at as u64;
+        }
         let row = Sample {
             intended_us: begin_us,
             start_us: begin_us,
             end_us,
             op,
-            key: key as u64,
+            key,
             bytes: 4096,
             outcome,
         };

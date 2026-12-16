@@ -18,7 +18,7 @@ use super::super::cell::tape::Tape;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    captured, held_form,
+    captured, held_form, thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -454,9 +454,11 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     let [first, second_span] = ran.spans.as_slice() else {
         panic!("{:?}", ran.spans);
     };
-    assert!(
-        first.cpu_us.is_some() && second_span.cpu_us.is_some(),
-        "the serving thread's processor clock was read ahead of each span's timed loop and behind it"
+    let readable = thread_cpu_us().is_some();
+    assert_eq!(
+        (first.cpu_us.is_some(), second_span.cpu_us.is_some()),
+        (readable, readable),
+        "a span states a processor time where this thread's processor clock can be read, and none where it cannot"
     );
     let both = vec![
         spanned("steady", steady, first.cpu_us),
@@ -1612,24 +1614,25 @@ fn a_capture_span_of_no_length_stands_the_capture_arm_down() {
     assert!(ran.stands());
 }
 
-/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed, two refused and one failed here so that neither count stands for the other. A get that missed and the fill it queued, whatever answered the fill, are rows of `completed` alone.
+/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed. The rows here hold four hits, three misses, two refused gets and one failed, so that no count stands for another and a missed get is told from each. A get that missed and the fill it queued, whatever answered the fill, are rows of `completed` alone.
 #[test]
 fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
     let mut rows = Counted::default();
-    let sampled = [
-        (Op::Get, Outcome::Hit),
-        (Op::Get, Outcome::Miss),
-        (Op::Fill, Outcome::Acked),
-        (Op::Get, Outcome::Refused),
-        (Op::Get, Outcome::Refused),
-        (Op::Get, Outcome::Error),
+    let gets = [
+        (Outcome::Hit, 4),
+        (Outcome::Miss, 3),
+        (Outcome::Refused, 2),
+        (Outcome::Error, 1),
     ];
-    for (op, outcome) in sampled {
-        rows.row(op, outcome);
+    for (outcome, times) in gets {
+        for _ in 0..times {
+            rows.row(Op::Get, outcome);
+        }
     }
+    rows.row(Op::Fill, Outcome::Acked);
     let counted = Counted {
-        completed: 6,
-        hits: 1,
+        completed: 11,
+        hits: 4,
         refused: 2,
         failed: 1,
     };
@@ -1638,7 +1641,7 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
         rows.row(Op::Fill, outcome);
     }
     let fills = Counted {
-        completed: 8,
+        completed: 13,
         ..counted
     };
     assert_eq!(rows, fills, "a fill refused or failed is no get");

@@ -313,7 +313,7 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
     let long = "x".repeat(300);
     let refused = Err("\"".repeat(300));
     let cut = record(&captured(Some(&long)), None, Some(&refused), 7);
-    assert_eq!(cut["samples_sha256"], Value::Null);
+    assert_eq!(cut.get("samples_sha256"), Some(&Value::Null));
     assert_eq!(cut["pass"]["intact"], false);
     assert_eq!(
         (&cut["cut"], &cut["judge"]),
@@ -321,10 +321,8 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
         "each text holds 256 bytes of a JSON string's body at most"
     );
     let lines = Ok(vec!["a line".to_owned()]);
-    assert_eq!(
-        record(&captured(None), None, Some(&lines), 7)["judge"],
-        Value::Null
-    );
+    let judged = record(&captured(None), None, Some(&lines), 7);
+    assert_eq!(judged.get("judge"), Some(&Value::Null));
 }
 
 /// A run that ended with exit 0 prints the capture lines behind the arm "none"'s, each with the member, and the record's count states the lines of both arms. A run that ended otherwise prints no line. The capture arm's record stands in `RECORD` wherever a capture tenure ran, and `arms` states for each arm whether its lines were printed and one word of why not.
@@ -365,8 +363,8 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
         "a targets file of capture rows alone"
     );
     assert_eq!(
-        (&alone.record["measures"], &alone.record["verdict"]),
-        (&json!(3), &Value::Null)
+        (&alone.record["measures"], alone.record.get("verdict")),
+        (&json!(3), Some(&Value::Null))
     );
     assert!(alone.measures[0].ends_with(", \"members\": {\"warm_install_run\": 16}}"));
     assert_eq!(alone.record["arms"], arms(Some("lines"), None));
@@ -554,8 +552,8 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
     let ebs = "MEASURE {\"target\": \"ebs.first-recovered-hit\", \"value\": 3}";
     let foreign = amended(ended(0, &[ebs]), None, None, (None, 1200, 16));
     assert_eq!(
-        foreign.record["first_recovered_hit"],
-        Value::Null,
+        foreign.record.get("first_recovered_hit"),
+        Some(&Value::Null),
         "another kind's line"
     );
 }
