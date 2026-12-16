@@ -6,36 +6,52 @@
 //! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
 //!   the cell's `ok` is true and [`reading::Report::fact`] passes the reading of the start the cell judged.
+//! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
+//!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
+//!   start, the cell's check report, the reading's report, the writes record and the start and tenure records
+//!   through that descriptor alone, whatever the configured path names later. It judges a reading only where
+//!   [`tied`] ties that directory and that start to the ones the cell's check judged; every other reading
+//!   reads `check:reading`.
 
+use std::fs::File;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::super::cell::binding::Host;
-use super::super::cell::commands::{self, Var, answering, own_euid, remote, told};
-use super::super::cell::exercise::last_start;
+use super::super::cell::commands::{
+    self, Var, answering, own_euid, pinned, remote, state_held, told,
+};
+use super::super::cell::exercise::{last_start, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{named, usage, written};
 use super::hold::Armed;
 use super::instant::Instant;
 use super::reading::{self, Start, UNREAD};
 
-/// The gated check's command: [`check_by`] over the cell's own check with its own seams.
+/// The gated check's command: [`check_by`] over the cell's own check with its own seams, for the owner of the
+/// state directory that the cell's check demands.
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     let cell = |printed: &mut Vec<u8>| {
         commands::check_as(var, caller, (answering, remote), &mut clock_us, printed)
     };
-    check_by(var, cell, &mut Printed)
+    check_by(var, caller.0, cell, &mut Printed)
 }
 
 /// `check_by` runs the cell's check `cell` with a buffer as its writer and prints the gated result to `out`.
 /// It returns 2, with `cell` not run, for an arm's or an instant's word the gated start refuses; the status of
-/// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns.
+/// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
+/// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
+/// ([`Held::admitted`]).
 pub(crate) fn check_by(
     var: Var<'_>,
+    owner: u32,
     cell: impl FnOnce(&mut Vec<u8>) -> i32,
     out: &mut impl Write,
 ) -> i32 {
@@ -43,23 +59,94 @@ pub(crate) fn check_by(
         Ok(instant) => instant,
         Err(why) => return usage(&why),
     };
+    let held = instant.map(|instant| (instant, Held::admitted(var, owner)));
     let mut printed = Vec::new();
     match cell(&mut printed) {
-        0 => judged(var, instant, &printed, out),
+        0 => {
+            let under = held
+                .as_ref()
+                .map(|(instant, held)| (*instant, held.as_ref()));
+            judged(under, &printed, out)
+        }
         exit => exit,
     }
 }
 
-/// `judged` prints the gated result for the output `cell` of a cell's check that ended 0, under the words of
-/// `var`. A check that names an `instant` reads the cycle's reading; under the control arm and with no
-/// instant it reads none. It returns 0 for the lines printed and 1, with the reason told, where they are not.
+/// The state directory a check under an instant holds across the cell's check and its own judgment, with the
+/// start that stood last in it ahead of the cell's check and the file that stood at that start's check
+/// report then.
+pub(crate) struct Held {
+    dir: File,
+    by: Start,
+    report: Option<(u64, u64)>,
+}
+
+impl Held {
+    /// `admitted` opens the state directory the words of `var` name, once, as the cell's check admits its own
+    /// ([`state_held`]: a directory that is no link, of mode 0700, that `owner` owns), and reads through that
+    /// descriptor the last start and the file at its check report's name. `None` where the words that name
+    /// the directory, the run and the cycle do not read, where the directory is not admitted and where its
+    /// starts do not read.
+    pub(crate) fn admitted(var: Var<'_>, owner: u32) -> Option<Self> {
+        let reader = Reader(var);
+        let dir = state_held(&reader.path("STATE").ok()?, owner).ok()?;
+        let within = pinned(&dir);
+        let by = Start {
+            run: reader.run().ok()?,
+            cycle: reader.number("CYCLE").ok()?,
+            ordinal: last_start(&within).ok()?,
+        };
+        let report = filed(&within, by.ordinal);
+        Some(Self { dir, by, report })
+    }
+}
+
+/// `filed` is the device and the inode of the regular file at the name of the check report of the start
+/// `ordinal` in `dir`, or `None` where no regular file stands there.
+fn filed(dir: &Path, ordinal: u64) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(dir.join(record_name("check", ordinal))).ok()?;
+    (meta.is_file()).then(|| (meta.dev(), meta.ino()))
+}
+
+/// `tied` holds the directory and the start of `held` to the ones the cell's check judged, by what that check
+/// leaves: it judges the last start of the directory it holds and publishes the report `cell-check.<ordinal>`
+/// there, with its run, its cycle, that ordinal and its result, ahead of its `RESULT` line. The tie stands
+/// where the held directory's last start is still the one that stood ahead of the cell's check, and that
+/// start's check report there is another file than the one that stood then and states the held run, cycle
+/// and ordinal with `result`, the object the cell's check printed. A publish replaces the entry with a file it
+/// wrote while the earlier one stood, so a report that an earlier check left never passes as this check's.
+/// A cell's check that judged another directory, or another start, leaves no such report in the held one.
+fn tied(held: &Held, result: &Value) -> bool {
+    let (dir, by) = (pinned(&held.dir), &held.by);
+    if last_start(&dir).ok() != Some(by.ordinal) {
+        return false;
+    }
+    let fresh = filed(&dir, by.ordinal).is_some_and(|file| Some(file) != held.report);
+    let stated = (state::read(&dir, &record_name("check", by.ordinal)).ok())
+        .flatten()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    fresh
+        && stated.is_some_and(|report| {
+            report["run"] == json!(by.run)
+                && report["cycle"] == json!(by.cycle)
+                && report["ordinal"] == json!(by.ordinal)
+                && report["result"] == *result
+        })
+}
+
+/// `judged` prints the gated result for the output `cell` of a cell's check that ended 0. A check under an
+/// instant reads the cycle's reading in the directory it holds: `under` is its instant with what it held
+/// ahead of the cell's check, or `None` under the control arm and with no instant, which read none. It returns
+/// 0 for the lines printed and 1, with the reason told, where they are not.
 pub(crate) fn judged(
-    var: Var<'_>,
-    instant: Option<Instant>,
+    under: Option<(Instant, Option<&Held>)>,
     cell: &[u8],
     out: &mut impl Write,
 ) -> i32 {
-    let read = instant.map(|instant| read(var, instant));
+    let read = under.map(|(instant, held)| match (held, stated(cell)) {
+        (Some(held), Some(result)) => read(held, instant, &result),
+        _ => Read::Missing,
+    });
     match printed(cell, read.as_ref(), out) {
         Ok(()) => 0,
         Err(why) => {
@@ -71,8 +158,9 @@ pub(crate) fn judged(
 
 /// What a check under an instant reads of the cycle's reading.
 pub(crate) enum Read {
-    /// No report of a reading stands, the entry at its name does not read or is no report's line, or the
-    /// words that name the state directory, the run and the cycle do not read.
+    /// No report of a reading stands, the entry at its name does not read or is no report's line, the words
+    /// that name the state directory, the run and the cycle do not read, the directory is not admitted, or
+    /// the held directory and start are not tied to the ones the cell's check judged.
     Missing,
     /// The report that stands: its line, and the first fact of it that fails, or none.
     Stands {
@@ -90,27 +178,20 @@ impl Read {
     }
 }
 
-/// `read` reads the reading for the start the cell's check judged: the last start of the state directory the
-/// words of `var` name, of their run and cycle. It replays the writes record beside the report, so the report
+/// `read` reads the reading for the start the cell's check judged: the start of `held`, in the directory
+/// `held` keeps, once [`tied`] ties both to the cell's check by its printed `result`. It replays the writes
+/// record beside the report, so the report
 /// is held to the start and the count of pieces the record states. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
 /// writer left no start record or no tenure record; one that is not, by the digest of its bytes, the record
 /// the report states it replayed; and a report that does not state the digest of the start record that
 /// stands for its start, which another start of the same ordinal would have left.
-fn read(var: Var<'_>, instant: Instant) -> Read {
-    let reader = Reader(var);
-    let checked = reader.path("STATE").ok().and_then(|dir| {
-        let by = Start {
-            run: reader.run().ok()?,
-            cycle: reader.number("CYCLE").ok()?,
-            ordinal: last_start(&dir).ok()?,
-        };
-        Some((dir, by))
-    });
-    let Some((dir, by)) = checked else {
+fn read(held: &Held, instant: Instant, result: &Value) -> Read {
+    if !tied(held, result) {
         return Read::Missing;
-    };
+    }
+    let (dir, by) = (pinned(&held.dir), &held.by);
     let Ok(Some(report)) = reading::standing(&dir) else {
         return Read::Missing;
     };
@@ -120,7 +201,7 @@ fn read(var: Var<'_>, instant: Instant) -> Read {
         ..super::authority::based(dir.clone())
     };
     let launch = reading::launched(&dir, by.ordinal);
-    let declared = reading::record(&dir, &by)
+    let declared = reading::record(&dir, by)
         .ok()
         .filter(|replay| {
             let writer = Armed::Later(instant, replay.header.ordinal);
@@ -133,8 +214,26 @@ fn read(var: Var<'_>, instant: Instant) -> Read {
         .map(|replay| (replay.header.ordinal, replay.judged.len() as u64));
     Read::Stands {
         line: report.line(),
-        fact: report.fact(&by, declared),
+        fact: report.fact(by, declared),
     }
+}
+
+/// The one line of `tag` in `text`, the output of the cell's check.
+///
+/// # Errors
+///
+/// The reason, where `text` holds no line of the tag or more than one.
+fn lined<'t>(text: &'t str, tag: &str) -> Result<&'t str, String> {
+    let mut lines = (text.lines()).filter_map(|line| line.strip_prefix(tag)?.strip_prefix(' '));
+    let line = lines.next().filter(|_| lines.next().is_none());
+    line.ok_or_else(|| format!("the cell's check printed no one {tag} line"))
+}
+
+/// `stated` is the result object of the one `RESULT` line in `cell`, the output of the cell's check, or `None`
+/// where it holds no such line.
+fn stated(cell: &[u8]) -> Option<Value> {
+    let result = lined(std::str::from_utf8(cell).ok()?, "RESULT").ok()?;
+    serde_json::from_str(result).ok()
 }
 
 /// `resulted` is the gated result for the cell's result object `cell`: the same members, with `format_version`
@@ -168,12 +267,7 @@ pub(crate) fn printed(
     out: &mut impl Write,
 ) -> Result<(), String> {
     let text = std::str::from_utf8(cell).map_err(|_| "the cell's check printed no text")?;
-    let lined = |tag: &str| {
-        let mut lines = (text.lines()).filter_map(|line| line.strip_prefix(tag)?.strip_prefix(' '));
-        let line = lines.next().filter(|_| lines.next().is_none());
-        line.ok_or_else(|| format!("the cell's check printed no one {tag} line"))
-    };
-    let (result, clock) = (lined("RESULT")?, lined("CLOCK")?);
+    let (result, clock) = (lined(text, "RESULT")?, lined(text, "CLOCK")?);
     let result = (serde_json::from_str::<Value>(result).ok())
         .and_then(|cell| resulted(&cell, read.and_then(Read::fact)))
         .ok_or("the cell's result states no format version and verdict")?;

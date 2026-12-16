@@ -6,6 +6,7 @@ use std::ffi::OsString;
 
 use serde_json::{Value, json};
 
+use super::super::cell::commands::own_euid;
 use super::super::cell::measure::tagged;
 use super::check::{READING_TAG, Read, check_by, printed, resulted};
 use super::reading::{UNREAD, UNSTORED};
@@ -182,7 +183,7 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
             status
         };
         let mut out = Vec::new();
-        let ended = check_by(&var, cell, &mut out);
+        let ended = check_by(&var, own_euid(), cell, &mut out);
         assert_eq!((ended, runs.get()), (exit, ran), "{what}");
         let text = String::from_utf8(out).unwrap();
         let results: Vec<&str> = (text.lines())
@@ -204,8 +205,40 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     for call in [
         "commands::check_as(",
         "&mut clock_us, printed)",
-        "check_by(var, cell, &mut Printed)",
+        "check_by(var, caller.0, cell, &mut Printed)",
     ] {
         assert_eq!(command.matches(call).count(), 1, "{call}: {command}");
     }
+    // ONE-DIRECTORY: the case names the state directory once, in the hold it takes ahead of the cell's check,
+    // and the reading's judgment takes that hold and no words.
+    let by = &source[source.find("\npub(crate) fn check_by(").unwrap()..];
+    let by = &by[..by.find("\n}\n").unwrap()];
+    let steps = [
+        "Held::admitted(var, owner)",
+        "cell(&mut printed)",
+        "judged(under, &printed, out)",
+    ];
+    let places = steps.map(|step| by.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the hold stands ahead of the cell's check: {places:?}"
+    );
+    for once in [
+        "reader.path(\"STATE\")",
+        "state_held(&",
+        "last_start(&within)",
+    ] {
+        assert_eq!(source.matches(once).count(), 1, "{once}");
+    }
+    let read = &source[source.find("\nfn read(").unwrap()..];
+    let read = &read[..read.find("\n}\n").unwrap()];
+    assert!(read.starts_with("\nfn read(held: &Held, instant: Instant, result: &Value) -> Read {"));
+    let tie = read.find("if !tied(held, result) {").expect("the tie");
+    let report = read.find("reading::standing(&dir)").expect("the report");
+    assert!(tie < report, "the tie stands ahead of every read: {read}");
+    assert_eq!(read.matches("pinned(&held.dir)").count(), 1, "{read}");
+    assert!(
+        !read.contains("Reader("),
+        "the judgment reads no word: {read}"
+    );
 }

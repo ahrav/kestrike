@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     Binder, Host, Manifest, RecordStep, SCRIPT, Script, Scripted, Unbound,
 };
-use super::super::cell::commands::taken as custody_taken;
-use super::super::cell::exercise::{record_name, start_record, tenure_record};
+use super::super::cell::commands::{own_euid, taken as custody_taken};
+use super::super::cell::exercise::{last_start, record_name, start_record, tenure_record};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{Steps, Stopped, marked, tagged};
 use super::super::cell::owner::Opened;
@@ -24,7 +24,7 @@ use super::super::cell::rules::{Arm, Event};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::check::{READING_TAG, judged};
+use super::check::{READING_TAG, check_by};
 use super::commands::{Cased, recorded, worded};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{SECOND_BOOT, acts, judge, killed, rebooted, served};
@@ -753,16 +753,40 @@ fn passing_cell() -> Value {
     })
 }
 
-/// `checked` runs the gated check's printing over the cell's result `cell` under the words of `state`, and
+/// Publishes in `state` the report the cell's check leaves of the start `ordinal` with the result `cell`.
+fn check_reported(state: &Path, ordinal: u64, cell: &Value) {
+    let report = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "arm": "event",
+        "result": cell, "missed_fills": 0,
+    });
+    let name = record_name("check", ordinal);
+    state::publish(state, &name, format!("{report}\n").as_bytes()).unwrap();
+}
+
+/// A stand-in for the cell's check over `state` whose result is `cell`: as the cell's check does, it publishes
+/// the check report of the directory's last start ahead of its two lines, and ends 0.
+fn celled<'c>(state: &'c Path, cell: &'c Value) -> impl FnOnce(&mut Vec<u8>) -> i32 + 'c {
+    move |printed| {
+        check_reported(state, last_start(state).unwrap(), cell);
+        tagged(printed, "RESULT", &cell.to_string()).unwrap();
+        tagged(printed, "CLOCK", "{\"source\":\"none\"}").unwrap();
+        0
+    }
+}
+
+/// `checked` runs the gated check over [`celled`], the cell's result `cell`, under the words of `state`, and
 /// returns the one `RESULT` object it printed with the tags of its lines in their order.
 fn checked(state: &Path, arm: Option<&'static str>, cell: &Value) -> (Value, Vec<String>) {
-    let mut printed = Vec::new();
-    tagged(&mut printed, "RESULT", &cell.to_string()).unwrap();
-    tagged(&mut printed, "CLOCK", "{\"source\":\"none\"}").unwrap();
     let var = words(state, arm);
-    let instant = super::commands::named(&var).unwrap();
     let mut out = Vec::new();
-    assert_eq!(judged(&var, instant, &printed, &mut out), 0);
+    let ended = check_by(&var, own_euid(), celled(state, cell), &mut out);
+    assert_eq!(ended, 0);
+    lines_of(out)
+}
+
+/// The one `RESULT` object among the lines `out` that a gated check printed, held to the cell's six members
+/// with the format version as text, with the tags of the lines in their order.
+fn lines_of(out: Vec<u8>) -> (Value, Vec<String>) {
     let text = String::from_utf8(out).unwrap();
     let lines: Vec<(&str, &str)> = (text.lines())
         .filter_map(|line| line.split_once(' '))
@@ -892,11 +916,9 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         "KESTRIKE_CELL_CYCLE" => None,
         name => words(dir, None)(name),
     };
-    let mut printed = Vec::new();
-    tagged(&mut printed, "RESULT", &cell.to_string()).unwrap();
-    tagged(&mut printed, "CLOCK", "{}").unwrap();
     let mut out = Vec::new();
-    assert_eq!(judged(&cycleless, Some(HELD), &printed, &mut out), 0);
+    let ended = check_by(&cycleless, own_euid(), celled(dir, &cell), &mut out);
+    assert_eq!(ended, 0);
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("\"reason_code\":\"check:reading\""), "{text}");
     assert!(
@@ -911,7 +933,8 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         name => words(dir, None)(name),
     };
     let mut out = Vec::new();
-    assert_eq!(judged(&reworded, Some(other), &printed, &mut out), 0);
+    let ended = check_by(&reworded, own_euid(), celled(dir, &cell), &mut out);
+    assert_eq!(ended, 0);
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.contains("\"reason_code\":\"check:reading\"") && text.contains(READING_TAG),
@@ -1025,16 +1048,243 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         "ok": false, "open": "warm", "reason_code": "check:3", "format_version": 7,
         "first_hit_ms": null, "refill_s": null,
     });
-    let mut printed = Vec::new();
-    tagged(&mut printed, "RESULT", &failed.to_string()).unwrap();
-    tagged(&mut printed, "CLOCK", "{}").unwrap();
     let (var, mut out) = (words(dir, None), Vec::new());
-    assert_eq!(judged(&var, Some(HELD), &printed, &mut out), 0);
+    let ended = check_by(&var, own_euid(), celled(dir, &failed), &mut out);
+    assert_eq!(ended, 0);
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.contains("\"reason_code\":\"check:3\"") && text.contains("\"format_version\":\"7\""),
         "the cell's own failure stands ahead of the reading's: {text}"
     );
+}
+
+/// Makes at `path` a state directory as the cell's commands admit one: of mode 0700.
+fn state_dir(path: &Path) {
+    std::fs::create_dir(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Lays at `path` a state directory of mode 0700 with what a cycle's second start leaves ahead of a check: the
+/// records of the start 1 and its tenure, the record of the start 2, the writes record of nine pieces and,
+/// where one is given, the reading's report.
+fn evidenced(path: &Path, report: Option<&Report>) {
+    state_dir(path);
+    tenured(path, 1);
+    started(path, 2);
+    std::fs::write(path.join(WRITES), nine_pieces()).unwrap();
+    if let Some(report) = report {
+        state::publish(path, READING, report.line().as_bytes()).unwrap();
+    }
+}
+
+/// ONE-DIRECTORY: the check under an instant judges the reading of the directory it held ahead of the cell's
+/// check, for the start that stood last there, and only beside the report the cell's check left of that start
+/// in that directory with the result it printed. A path that names another directory behind the cell's check
+/// credits nothing of that directory: the held one's missing report reads `check:reading` and its failing one
+/// its own fact, beside a replacement that passes by itself. A cell's check that judged another directory than
+/// the held one, a start that stands behind the held one, a check report that an earlier check left, and one
+/// of another result, start or run each read `check:reading` beside a whole report. So does a directory the
+/// cell's rule does not admit: of another mode, or named through a link. The cell's own text is held to what
+/// the tie reads of it: the report's members and its publish ahead of the `RESULT` line.
+#[test]
+fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_check() {
+    let (cell, whole) = (passing_cell(), whole_report());
+    let (unread, passed) = ((false, UNREAD), (true, "Warm"));
+    let reported = ["RESULT", "CLOCK", READING_TAG];
+    let ran = |path: &Path, stand_in: &dyn Fn(&mut Vec<u8>) -> i32| {
+        let (var, mut out) = (words(path, None), Vec::new());
+        assert_eq!(check_by(&var, own_euid(), stand_in, &mut out), 0);
+        let text = String::from_utf8(out.clone()).unwrap();
+        let (result, tags) = lines_of(out);
+        (
+            verdict(&result).0,
+            result["reason_code"].clone(),
+            tags,
+            text,
+        )
+    };
+    let read =
+        |ran: &(bool, Value, Vec<String>, String)| (ran.0, ran.1.as_str().unwrap().to_owned());
+    let lost = failing_reports()
+        .into_iter()
+        .find(|(_, _, fact)| *fact == UNSTORED)
+        .map(|(_, report, _)| report)
+        .expect("a report of a lost piece");
+    for original in [None, Some(&lost)] {
+        let root = Scratch::new();
+        let (path, other) = (root.path().join("state"), root.path().join("other"));
+        evidenced(&path, original);
+        evidenced(&other, Some(&whole));
+        let behind = |printed: &mut Vec<u8>| {
+            let ended = celled(&path, &cell)(printed);
+            std::fs::rename(&path, root.path().join("aside")).unwrap();
+            std::fs::rename(&other, &path).unwrap();
+            ended
+        };
+        let swapped = ran(&path, &behind);
+        let (fact, tags): (_, &[&str]) = match original {
+            None => (UNREAD, &reported[..2]),
+            Some(_) => (UNSTORED, &reported),
+        };
+        assert_eq!(read(&swapped), (false, fact.to_owned()), "{}", swapped.3);
+        assert_eq!(swapped.2, tags, "the held directory's own lines");
+        if let Some(lost) = original {
+            let line = format!("{READING_TAG} {}", lost.line().trim_end());
+            assert!(swapped.3.contains(&line), "the held report: {}", swapped.3);
+        }
+        let (alone, tags) = checked(&path, None, &cell);
+        assert_eq!(
+            verdict(&alone),
+            passed,
+            "the replacement, checked by itself"
+        );
+        assert_eq!(tags, reported);
+    }
+
+    let root = Scratch::new();
+    let (path, other) = (root.path().join("state"), root.path().join("other"));
+    evidenced(&path, Some(&whole));
+    evidenced(&other, Some(&whole));
+    let (first, tags) = checked(&path, None, &cell);
+    assert_eq!(verdict(&first), passed);
+    assert_eq!(tags, reported);
+    let (again, _) = checked(&path, None, &cell);
+    assert_eq!(
+        verdict(&again),
+        passed,
+        "each check leaves a report of its own"
+    );
+    let ahead = |printed: &mut Vec<u8>| {
+        std::fs::rename(&path, root.path().join("aside")).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        celled(&path, &cell)(printed)
+    };
+    let elsewhere = ran(&path, &ahead);
+    assert_eq!(
+        read(&elsewhere),
+        (false, UNREAD.to_owned()),
+        "{}",
+        elsewhere.3
+    );
+    assert_eq!(
+        elsewhere.2,
+        reported[..2],
+        "the cell judged another directory"
+    );
+
+    let root = Scratch::new();
+    let path = root.path().join("state");
+    evidenced(&path, Some(&whole));
+    let printing = |printed: &mut Vec<u8>| {
+        tagged(printed, "RESULT", &cell.to_string()).unwrap();
+        tagged(printed, "CLOCK", "{}").unwrap();
+        0
+    };
+    let failed = json!({
+        "ok": false, "open": "warm", "reason_code": "check:3",
+        "format_version": crate::storage::recovery::BLOCK_VERSION,
+        "first_hit_ms": null, "refill_s": null,
+    });
+    let another_run = |printed: &mut Vec<u8>| {
+        let report = json!({
+            "form": 1, "run": "another", "cycle": CYCLE, "ordinal": 2, "arm": "event",
+            "result": cell, "missed_fills": 0,
+        });
+        let line = format!("{report}\n");
+        state::publish(&path, &record_name("check", 2), line.as_bytes()).unwrap();
+        printing(printed)
+    };
+    type StandIn<'s> = &'s dyn Fn(&mut Vec<u8>) -> i32;
+    let later = |printed: &mut Vec<u8>| {
+        let ended = celled(&path, &cell)(printed);
+        started(&path, 3);
+        ended
+    };
+    let untied: [(&str, bool, StandIn<'_>); 6] = [
+        ("no check report", false, &printing),
+        ("a check report of another result", false, &|printed| {
+            check_reported(&path, 2, &failed);
+            printing(printed)
+        }),
+        ("a check report of another start", false, &|printed| {
+            check_reported(&path, 1, &cell);
+            printing(printed)
+        }),
+        ("a check report of another run", false, &another_run),
+        ("the report an earlier check left", true, &printing),
+        ("a start behind the judged one", false, &later),
+    ];
+    for (what, checked_first, stand_in) in untied {
+        if checked_first {
+            assert_eq!(verdict(&checked(&path, None, &cell).0), passed, "{what}");
+        }
+        let untied = ran(&path, stand_in);
+        assert_eq!(
+            read(&untied),
+            (false, UNREAD.to_owned()),
+            "{what}: {}",
+            untied.3
+        );
+        assert_eq!(untied.2, reported[..2], "{what}: no report is credited");
+    }
+    let (later, tags) = checked(&path, None, &cell);
+    assert_eq!(verdict(&later), unread, "the start 3 made no reading");
+    assert_eq!(tags, reported, "the tie stands for the start 3");
+    std::fs::remove_file(path.join(record_name("start", 3))).unwrap();
+    assert_eq!(verdict(&checked(&path, None, &cell).0), passed);
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let open = ran(&path, &|printed| celled(&path, &cell)(printed));
+    assert_eq!(
+        read(&open),
+        (false, UNREAD.to_owned()),
+        "a directory of another mode"
+    );
+    assert_eq!(open.2, reported[..2]);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let linked = ran(&link, &|printed| celled(&path, &cell)(printed));
+    assert_eq!(
+        read(&linked),
+        (false, UNREAD.to_owned()),
+        "a link to the directory"
+    );
+    assert_eq!(linked.2, reported[..2]);
+    assert_eq!(verdict(&checked(&path, None, &cell).0), passed);
+
+    let source = include_str!("../cell/commands.rs");
+    let body = |open: &str| {
+        let from = &source[source.find(open).unwrap_or_else(|| panic!("{open}"))..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let report = body("\npub(crate) fn check_report(");
+    let members = [
+        "\"run\": exercise.base.run,",
+        "\"cycle\": exercise.base.cycle,",
+        "\"ordinal\": ordinal,",
+        "\"result\": result,",
+    ];
+    for member in members {
+        assert_eq!(report.matches(member).count(), 1, "{member}: {report}");
+    }
+    let check = body("\npub(crate) fn checked<");
+    let steps = [
+        "let (last, opening) = last_open(exercise, &workload)?;",
+        "let report = check_report(exercise, last, &result, unanswered);",
+        "state::publish(dir, &record_name(\"check\", last), report.as_bytes())",
+        "tagged(out, \"RESULT\", &result.to_string())",
+    ];
+    let places = steps.map(|step| check.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the report stands ahead of the line: {places:?}"
+    );
+    let last = body("\npub(crate) fn last_open(");
+    assert_eq!(last.matches("last_start(dir)").count(), 1, "{last}");
+    let held = body("\npub(crate) fn checked_held<");
+    let admitted = "state_held(&exercise.base.state, owner)";
+    assert_eq!(held.matches(admitted).count(), 1, "{held}");
 }
 
 /// The bounds of a record's replay, and its empty edge. A record replays for a reader up to 64 starts on and
@@ -1114,7 +1364,11 @@ fn a_record_replays_inside_its_bounds_and_one_that_settles_no_piece_passes_with_
     );
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
     let (var, mut out) = (words(empty.path(), None), Vec::new());
-    let lineless = judged(&var, Some(HELD), b"CLOCK {}\n", &mut out);
+    let lineless = |printed: &mut Vec<u8>| {
+        printed.extend_from_slice(b"CLOCK {}\n");
+        0
+    };
+    let lineless = check_by(&var, own_euid(), lineless, &mut out);
     assert_eq!((lineless, out.is_empty()), (1, true), "no RESULT line");
 }
 
@@ -1922,7 +2176,7 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
 fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_and_owed() {
     let scratch = Scratch::new();
     let (host, state) = (hosted(&scratch), scratch.path().join("state"));
-    std::fs::create_dir(&state).unwrap();
+    state_dir(&state);
     let bytes = piece(3);
     let lines = [write(0, 0, &bytes), completed(0, true)];
     std::fs::write(state.join(WRITES), record(&lines)).unwrap();
@@ -2102,7 +2356,7 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
     let laid = || {
         let scratch = Scratch::new();
         let (host, state) = (hosted(&scratch), scratch.path().join("state"));
-        std::fs::create_dir(&state).unwrap();
+        state_dir(&state);
         tenured(&state, 1);
         started(&state, 2);
         std::fs::write(state.join(WRITES), record(&lines)).unwrap();

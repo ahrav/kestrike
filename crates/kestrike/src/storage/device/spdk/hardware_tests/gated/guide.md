@@ -361,13 +361,21 @@ no object with a format version and a verdict, and where a line does not print. 
 `cell-check.<ordinal>` keeps the cell's object.
 
 Under `event` with an instant, where the cell's `ok` is true, the case judges the reading for the start the cell
-judged, the last start of the state directory. It replays `cell-writes` beside the report and holds the
+judged, the last start of the state directory. It opens that directory once, ahead of the cell's check, by the
+cell's own rule (a directory that is no link, of mode 0700, that the command's user owns), and reads everything
+it judges through that one descriptor: the last start, the cell's report `cell-check.<ordinal>`, `cell-reading`,
+`cell-writes` and the start and tenure records. A path that names another directory behind that open changes
+nothing the case reads. The cell's check opens the directory for itself, so the case ties the two by what the
+cell's check leaves: the held directory's last start is still the one that stood ahead of the cell's check,
+and its `cell-check.<ordinal>` there is a file written since, which states the check's run, cycle and that
+ordinal with the result the cell printed. Without that tie the case judges no reading.
+It replays `cell-writes` beside the report and holds the
 record's bytes to the digest the report states. Where a fact fails,
 the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or another instant than the check's words name, or a writer that left no start record or no tenure record; or neither road gave a read of a piece the reading must read |
+| `check:reading` | the state directory is not one the cell's rule admits; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or another instant than the check's words name, or a writer that left no start record or no tenure record; or neither road gave a read of a piece the reading must read |
 | `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
