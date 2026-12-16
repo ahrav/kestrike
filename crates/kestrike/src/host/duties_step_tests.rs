@@ -815,12 +815,37 @@ impl Choices {
 }
 
 /// The object keys the seeded cycles check, fill and invalidate: the warm volume's objects 1 to 4 and 5 to 12.
-const KEYS: std::ops::RangeInclusive<u8> = 1..=12;
+pub(super) const KEYS: std::ops::RangeInclusive<u8> = 1..=12;
 
 /// The turns one cycle may take before it reports a stall, below the stage's round bound.
 const CYCLE_TURNS: u64 = 15_000;
 
 pub(super) type Held = std::collections::BTreeMap<u8, Vec<u8>>;
+
+/// Judges the GET of object `n`, which ended `outcome` with `bytes`, against `held`: `Err` names the object with
+/// what was served and what `held` holds for it, the GET's ending when it neither completed nor answered missing, or
+/// the count of the bytes an answer of missing surfaced: a missing answer serves no byte.
+pub(super) fn judged(
+    held: &Held,
+    (n, outcome, bytes): (u8, Fetched, Vec<u8>),
+) -> Result<(), String> {
+    let wanted = held.get(&n);
+    let got = match outcome {
+        Fetched::Complete => Some(bytes),
+        Fetched::Missing if bytes.is_empty() => None,
+        Fetched::Missing => {
+            let surfaced = bytes.len();
+            return Err(format!(
+                "object {n}: answered missing after {surfaced} bytes"
+            ));
+        }
+        other => return Err(format!("object {n}: the GET ended {other:?}")),
+    };
+    match got.as_ref() == wanted {
+        true => Ok(()),
+        false => Err(format!("object {n}: served {got:?}, held {wanted:?}")),
+    }
+}
 
 /// The counts one seed's cycles reach, and an FNV-1a digest of the objects every cycle held at its end.
 pub(super) struct Reached {
@@ -951,24 +976,9 @@ pub(super) fn run_cycle_as(
                     if let Some((n, id, bytes)) = pending.as_mut()
                         && let Some(outcome) = rounds.fetched(*id, bytes)
                     {
-                        let wanted = expected.get(n);
-                        let served = match outcome {
-                            Fetched::Complete => Ok(Some(std::mem::take(bytes))),
-                            Fetched::Missing => Ok(None),
-                            other => Err(other),
-                        };
-                        match served {
-                            Ok(got) if got.as_ref() == wanted => {}
-                            Ok(got) => {
-                                failure.get_or_insert(format!(
-                                    "object {n}: served {got:?}, held {wanted:?}"
-                                ));
-                            }
-                            Err(outcome) => {
-                                failure.get_or_insert(format!(
-                                    "object {n}: the GET ended {outcome:?}"
-                                ));
-                            }
+                        let got = (*n, outcome, std::mem::take(bytes));
+                        if let Err(mismatch) = judged(&expected, got) {
+                            failure.get_or_insert(mismatch);
                         }
                         checked += 1;
                         pending = None;
