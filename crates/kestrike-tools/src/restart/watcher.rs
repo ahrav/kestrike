@@ -13,29 +13,6 @@
 //!   opener gives it.
 //! - It starts a watcher process in a session of its own, which holds a process descriptor of
 //!   this process.
-//! - It registers fork handlers. The handlers act on a child that this process forks through the
-//!   C library's `fork`, as the standard library forks a `Command` that carries a `pre_exec`
-//!   hook. The child requests SIGKILL at the exit of the thread that forked it. The kernel sends
-//!   SIGKILL to the child when the forking thread exits, provided the thread still lives when the
-//!   child requests the signal; `Command::spawn` returns after the child's `exec`, so its
-//!   children meet that condition. The child then opens a process descriptor of itself and sends
-//!   it to the watcher on the record socket. The watcher acknowledges the handoff by queueing
-//!   [`ACK`] with the value [`HANDED`] through the process descriptor the child sent, and the
-//!   child continues once it takes that acknowledgment. If the kernel refuses the child's request
-//!   to receive SIGKILL when its forking thread exits, if the test process ended first, or if the
-//!   handoff fails or the acknowledgment deadline of [`ANSWER_MS`] expires, the child sends
-//!   SIGKILL to itself before `exec`. The child first attempts one write of a line to descriptor
-//!   2. On a pipe, a FIFO or a socket whose buffer lacks room for the line, the write fails with
-//!   `EAGAIN` or returns a short count. The write can wait for the pipe's mutex or the socket's
-//!   lock, and on a regular file it can wait on the file system. If the child survives its
-//!   SIGKILL, it exits with
-//!   status [`UNSIGNALLED`]. The child requests SIGKILL at the exit of its forking thread in
-//!   every case and attempts the descriptor handoff only if the watcher answered at startup.
-//!
-//!   The kernel clears the child's request to receive SIGKILL if the child changes its effective
-//!   user or group ID after the fork handler runs. The kernel also clears the request when the
-//!   child's `exec` starts a set-user-ID program, a set-group-ID program or a program with file
-//!   capabilities.
 //!
 //! After this process ends, by any exit, the watcher sends SIGKILL to each child it holds and to
 //! the process group that child leads (`PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9). The group signal
@@ -106,16 +83,10 @@ const UNSIGNALLED: libc::c_int = 127;
 const FLOOR: RawFd = 3;
 const NULL_DEVICE: libc::dev_t = libc::makedev(1, 3);
 
-/// [`forked`] writes this line if descriptor 2 can accept it immediately and the kernel refuses
-/// the child's request to receive SIGKILL when its forking thread exits.
 const UNREQUESTED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the kernel refused its request for SIGKILL at the exit of the forking thread\n";
-/// [`forked`] writes this line if descriptor 2 can accept it immediately and the child's parent
-/// differs from the process that ran [`arrange`].
 const ORPHANED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the test process ended first\n";
-/// [`forked`] writes this line if descriptor 2 can accept it immediately and [`handed`] returns
-/// false.
 const UNHANDED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the watcher did not acknowledge its process descriptor\n";
 
