@@ -1,10 +1,10 @@
 //! Files of the state directory: published by an exclusive create and a rename or installed by a link of a file with no name, read through one descriptor, and removed by a rename aside where the removal names a file.
-//! [`unlinked`] and [`unlinked_unsynced`] compare the device and inode at the process-specific aside name with those of `file`. After a match, they unlink whichever entry occupies the aside name at the second lookup. On a mismatch, they try to rename the entry back to `dir/name`. If the rename fails, the entry stays at the aside name.
+//! [`unlinked`] and [`unlinked_unsynced`] compare the device and inode at the process-specific aside name with those of `file`. After a match, they unlink whichever entry occupies the aside name at the second lookup. On a mismatch, they try to rename the entry back to `dir/name`. If the rename fails, they return an error that [`unreturned`] reads true for.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -142,24 +142,22 @@ pub(crate) fn restored_unsynced(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<RestoredUnsynced>())
 }
 
-/// `unlinked_by` returns an error carrying `Unreturned` when it takes aside a different file and the rename of that
-/// file back to its name fails. The payload holds the original path and the rename error.
+/// `unlinked_by` returns an error carrying `Unreturned` when `installed` or `decides` returns an error and
+/// `returned` fails. The payload holds what the comparison found and the rename error.
 #[derive(Debug)]
-struct Unreturned(PathBuf, io::Error);
+struct Unreturned(String, io::Error);
 
 impl fmt::Display for Unreturned {
     fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (path, error) = (self.0.display(), &self.1);
-        write!(
-            text,
-            "{path} is another entry than the file written, and its return failed: {error}"
-        )
+        let (found, error) = (&self.0, &self.1);
+        write!(text, "{found}, and its return failed: {error}")
     }
 }
 
 impl std::error::Error for Unreturned {}
 
-/// `unreturned` identifies a failed rename back to its name of a different file that `unlinked_by` took aside.
+/// `unreturned` identifies errors from `unlinked_by` when `installed` or `decides` fails and `returned` then fails
+/// to rename `taken` back to `target`.
 pub(crate) fn unreturned(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<Unreturned>())
 }
@@ -173,6 +171,10 @@ thread_local! {
     pub(crate) static REFUSED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// `TAKING` runs once between a removal's check of the entry at the name and its rename of that entry.
     pub(crate) static TAKING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// After `aside` moves the entry, `unlinked_by` takes the callback stored in `COMPARING` and runs it before
+    /// the comparison at the aside name.
+    pub(crate) static COMPARING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// After `installed` succeeds at the aside name, `unlinked_by` takes the callback stored in `DISCARDING` and
     /// runs it before `discard`.
@@ -396,6 +398,10 @@ fn unlinked_by(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     }
+    #[cfg(test)]
+    if let Some(between) = COMPARING.take() {
+        between();
+    }
     match installed(&taken, file).and_then(|()| decides(file)) {
         Ok(true) => {
             #[cfg(test)]
@@ -412,10 +418,12 @@ fn unlinked_by(
             }
             let foreign = replaced(&unread);
             if let Err(kept) = returned(&taken, &target) {
-                return Err(match foreign {
-                    true => io::Error::new(kept.kind(), Unreturned(target, kept)),
-                    false => kept,
-                });
+                let named = target.display();
+                let found = match foreign {
+                    true => format!("{named} is another entry than the file written"),
+                    false => format!("the entry taken from {named} is unread: {unread}"),
+                };
+                return Err(io::Error::new(kept.kind(), Unreturned(found, kept)));
             }
             match (foreign, sync_directory(dir)) {
                 (true, Ok(())) => Err(another(dir, name)),
@@ -440,7 +448,7 @@ fn restored(dir: &Path, taken: &Path, target: &Path) -> io::Result<()> {
 fn returned(taken: &Path, target: &Path) -> io::Result<()> {
     aside(taken, target).map_err(|error| {
         let (taken, target) = (taken.display(), target.display());
-        let kept = format!("{taken} keeps the entry taken from {target}: {error}");
+        let kept = format!("the entry taken from {target} to {taken} was not returned: {error}");
         io::Error::new(error.kind(), kept)
     })
 }
@@ -505,12 +513,21 @@ pub(crate) fn unfollowed(dir: &Path, name: &str) -> io::Result<Option<fs::File>>
 
 /// `head` reads at most `limit + 1` bytes of `file` from offset 0 through its descriptor.
 /// The extra byte distinguishes an oversized file from one exactly `limit` bytes long.
+/// Each read names its own offset, so the offset `file` shares with its duplicates stays where it stood.
 pub(crate) fn head(file: &fs::File, limit: usize) -> io::Result<Vec<u8>> {
-    let mut reader = file;
-    reader.seek(io::SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    let bound = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    reader.take(bound).read_to_end(&mut bytes)?;
+    use std::os::unix::fs::FileExt;
+    let bound = limit.saturating_add(1);
+    let (mut bytes, mut block) = (Vec::new(), [0u8; 4096]);
+    while bytes.len() < bound {
+        let wanted = block.len().min(bound - bytes.len());
+        let at = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        match file.read_at(&mut block[..wanted], at) {
+            Ok(0) => break,
+            Ok(read) => bytes.extend_from_slice(&block[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(bytes)
 }
 
