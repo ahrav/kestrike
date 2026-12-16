@@ -251,9 +251,8 @@ fn deadline(given: Option<&Integer>, default_seconds: u64) -> Result<Duration, S
 }
 
 fn plain(name: &str) -> Result<&Path, String> {
-    let path = Path::new(name);
-    if path.file_name() == Some(path.as_os_str()) {
-        Ok(path)
+    if crate::paths::single(OsStr::new(name)) {
+        Ok(Path::new(name))
     } else {
         Err(format!("{name:?} is not a plain file name"))
     }
