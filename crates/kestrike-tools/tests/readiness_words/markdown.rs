@@ -112,6 +112,11 @@ pub(super) const SEPARATOR: &str = "a code span over a cell separator of a table
      word tables read writes a `|` of a code span in a table as `\\|`, since a page \
      splits the row into cells ahead of its code spans";
 
+pub(super) const DIVIDED: &str = "a link's parentheses over a cell separator of a table's row; a Markdown document \
+     that the word tables read writes a `|` of a link's destination in a table as \
+     `\\|`, since a page splits the row into cells ahead of its links and shows the \
+     parentheses";
+
 pub(super) const CELLS: &str = "more cells than the delimiter row of its table; a Markdown document that the \
      word tables read gives a table's row at most the cells of that row, since a \
      page drops the cells behind them";
@@ -563,6 +568,9 @@ fn prose(
                     brackets.dead = brackets.open;
                 } else if next == Some(&b'(') {
                     let close = destination(line, at + 2)?;
+                    if tabled && (at + 2..close).any(|at| separates(bytes, at)) {
+                        return Err(DIVIDED);
+                    }
                     let inside = &bytes[at + 2..close];
                     let opener = |at: usize| inside[at] == b'[' && !escaped(inside, at);
                     for (form, held) in [

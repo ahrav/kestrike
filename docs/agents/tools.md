@@ -1863,9 +1863,10 @@ and closes on one line, and it refuses:
   behind it or holds `]:` there: a link reference definition, which a page does not show;
 - in a table, from the line above a delimiter row to the next blank line, a row with more cells than
   the narrowest delimiter-shaped line since the last blank line or fenced block, and a code span
-  over a `|` with no backslash directly ahead of it, since a page splits a row into cells ahead of
-  its code spans. A page drops the cells behind those of the table's delimiter row; a
-  delimiter-shaped row of an open table can make the reader's limit stricter than the page's;
+  or a link's parentheses over a `|` with no backslash directly ahead of it, since a page splits
+  a row into cells ahead of its code spans and its links. A page drops the cells behind those of
+  the table's delimiter row; a delimiter-shaped row of an open table can make the reader's limit
+  stricter than the page's;
 - a fenced block whose info string opens with `mermaid`, `geojson`, `topojson`, `stl` or `math`,
   which a page draws, and a fence whose info string holds `&` or a backslash, which a page decodes
   before it reads the block's language;

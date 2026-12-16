@@ -4,8 +4,8 @@
 use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
-    ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO,
-    LEFT, LONG, MATH, OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
+    ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE, INDENT,
+    INFO, LEFT, LONG, MATH, OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -309,6 +309,24 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             "Shown.\n2. > See [the\n   > end](needle) bad needle ok\n",
             3,
             CARRIED,
+        ),
+        (
+            "divided.md",
+            "| A | B |\n| - | - |\n| [x](needle|z) bad needle ok |\n",
+            3,
+            DIVIDED,
+        ),
+        (
+            "divided-bare.md",
+            "a | b\n--- | ---\n[x](needle|v) bad needle ok\n",
+            3,
+            DIVIDED,
+        ),
+        (
+            "divided-header.md",
+            "[x](needle|z) bad needle ok\n--- | ---\na | b\n",
+            1,
+            DIVIDED,
         ),
     ] {
         tree.write(name, text.as_bytes());
@@ -685,6 +703,12 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "| a | b |\n| - | - |\n| x | [the step](RB-x.md#the-gate-holds) |\n",
             "[]",
         ),
+        (
+            "piped.md",
+            "| a | b |\n| - | - |\n| x | [the step](RB-x.md\\|the-gate-holds) |\n",
+            "[]",
+        ),
+        ("bar.md", "See [the step](RB-x.md|the-gate-holds).\n", "[]"),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
         ("pair.md", "See [[a](b)[c](the-gate-holds).\n", "[]"),
         ("bracket.md", "See [x](a\\[the-gate-holds) d.\n", "[]"),
