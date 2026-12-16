@@ -4854,12 +4854,12 @@ fn a_successor_answers_missing_for_an_invalidate_held_at_the_stop_of_mutations_b
 }
 
 /// Control for the cells' judge of the successor's serve, over one run of the dropped arm with the replay's
-/// exclusion off. The run is first judged in full against its own expected set and must hold, its serve and every
-/// reading of both tenures, so it is the dropped arm the control names: an INVALIDATE admitted, held and dropped at
-/// the stop of mutations, a page write issued and not committed, and a load that read the named checkpoint alone.
-/// The same answers, judged with the key expected missing, as the dropped arm under production's replay is judged,
-/// then fail by the successor's serve of the key. The failure names the object, the bytes served, which are the
-/// earlier version's, and the absent expectation.
+/// exclusion off. The run is first judged as cell 4 and must hold, its answers matching the full warm set and all
+/// its cell premises passing, so it is the dropped arm the control names: an INVALIDATE admitted, held and dropped
+/// at the stop of mutations, a page write issued and not committed, and a load that read the named checkpoint alone.
+/// The same answers, given in order to the same judge with the key expected missing, as the dropped arm under
+/// production's replay is judged, then fail by the successor's serve of the key. The failure names the object, the
+/// bytes served, which are the earlier version's, and the absent expectation.
 #[test]
 fn control_a_dropped_coverage_write_with_the_replay_s_exclusion_off_serves_the_earlier_version() {
     let answers = held_invalidate_cell(false, false, &super::step_tests::warm_objects())
