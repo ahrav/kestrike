@@ -4654,7 +4654,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     assert_eq!(opened.get(..head.len()), Some(head));
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
-        "match admit(&inputs.base(), 0, |lock| {",
+        "match admitted_alone(&inputs.base(), 0, |lock| {",
         "device(&inputs.base(), &*binder, lock)",
         "    let inputs = Inputs {\n        state: lock.0.state_dir().to_owned(),\n        ..inputs\n    };\n",
         "    let mut provenance = Provenance {",
@@ -5194,7 +5194,9 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     let sentences = [
         "place, root and the PID namespace, an ENI, the kind) has no effect.",
         "sync is refused, the levels made ahead of it stay.",
-        "leaves that directory; a refusal of the device,\nof its size or of the identity record leaves its bind.lock too.",
+        "its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,\nof its size or of the identity record leaves its bind.lock too.",
+        "lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or\nuntil it has handed the device back where no tenure does.",
+        "measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds\nnothing.",
     ];
     for sentence in sentences {
         assert!(USAGE.contains(sentence), "{sentence}");
@@ -5638,6 +5640,107 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
     let commands = squashed(include_str!("commands.rs"));
     let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";
     assert_eq!(commands.matches(start).count(), 1);
+}
+
+#[test]
+fn the_measure_command_s_admission_holds_the_lifecycle_lock_or_refuses_ahead_of_the_owner_lock() {
+    use super::commands::{BUSY, LIFECYCLE, lifecycle};
+    use super::measure::admitted_alone;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = super::device_tests::BuildScratch::new();
+    let state = scratch.path().join("cells/state");
+    let inputs = inputs(&state);
+    let user = owner(scratch.path());
+    let listing = || {
+        let names = std::fs::read_dir(&state).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let held = || lifecycle(&state).map(drop).map_err(|error| error.kind());
+    let busy = Err(io::ErrorKind::WouldBlock);
+    let alone = |probe: &dyn Fn(&OwnerLock) -> Result<Device, String>| {
+        admitted_alone(&inputs.base(), user, probe).map(|(cycle, admitted)| {
+            drop(admitted);
+            cycle
+        })
+    };
+    assert_eq!(settled(&state, user), Ok(()));
+    let mode = |mode| std::fs::set_permissions(&state, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o750);
+    let rule = "KESTRIKE_CELL_STATE: a directory of mode 0700 that the command's user owns";
+    assert_eq!(alone(&unprobed).map(drop), Err(rule.to_owned()));
+    assert_eq!(listing().len(), 0, "a refused directory takes no lock file");
+    mode(0o700);
+
+    let other = lifecycle(&state).unwrap();
+    let refused = alone(&unprobed).map(drop);
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {BUSY}")));
+    assert_eq!(listing(), [LIFECYCLE], "no owner lock beside a held lock");
+    drop(other);
+
+    std::fs::remove_file(state.join(LIFECYCLE)).unwrap();
+    std::fs::create_dir(state.join(LIFECYCLE)).unwrap();
+    let unlocked = alone(&unprobed).map(drop).unwrap_err();
+    let named = format!("KESTRIKE_CELL_STATE: {LIFECYCLE}: ");
+    assert!(unlocked.starts_with(&named), "{unlocked}");
+    assert_eq!(
+        listing(),
+        [LIFECYCLE],
+        "no owner lock beside an unusable lock"
+    );
+    std::fs::remove_dir(state.join(LIFECYCLE)).unwrap();
+
+    symlink(scratch.path(), state.join("bind.lock")).unwrap();
+    let unlocked = alone(&unprobed).map(drop).unwrap_err();
+    assert!(
+        unlocked.starts_with("KESTRIKE_CELL_STATE: the owner lock: "),
+        "{unlocked}"
+    );
+    assert_eq!(
+        held(),
+        Ok(()),
+        "a refused admission frees the lifecycle lock"
+    );
+    std::fs::remove_file(state.join("bind.lock")).unwrap();
+    assert_eq!(listing(), [LIFECYCLE]);
+
+    let unread = |_: &OwnerLock| Err("the serial is unreadable".to_owned());
+    let refused = freed(|| alone(&unread).map(drop));
+    let named = "KESTRIKE_CELL_DEVICE: the serial is unreadable".to_owned();
+    assert_eq!(refused, Err(named));
+    assert_eq!(listing(), ["bind.lock", LIFECYCLE]);
+    assert_eq!(held(), Ok(()), "a refused device frees the lifecycle lock");
+
+    let bindable = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let cycle = freed(|| alone(&bindable)).unwrap();
+    assert_eq!(held(), busy, "the admission's lifecycle lock");
+    let second = alone(&unprobed).map(drop);
+    assert_eq!(second, Err(format!("KESTRIKE_CELL_STATE: {BUSY}")));
+    drop(cycle);
+    assert_eq!(held(), Ok(()), "the lock ends with the returned file");
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let order = [
+        "if let Err(reason) = settled(&inputs.state, 0) {",
+        "match admitted_alone(&inputs.base(), 0, |lock| {",
+        "    let mut cycle = Some(cycle);\n",
+        "let binding = bind(&device, manifest, &*binder, lock, clock, &inputs.base())?;",
+        "let tape = taped(",
+        "let run = |bench: &mut Bound<'_, '_>| {\n                    drop(cycle.take());\n",
+        "tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "release(&device.serial, Some(&binding), &*binder, || limit_us)",
+        "Err((why, standing)) => unbound(why, standing),\n    };\n    drop(cycle);\n",
+    ];
+    let mut rest = command;
+    for step in order {
+        let at = rest.find(step).unwrap_or_else(|| panic!("{step}"));
+        rest = &rest[at + step.len()..];
+    }
+    assert_eq!(command.matches("drop(cycle").count(), 2, "{command}");
+    assert_eq!(command.matches("admit(").count(), 0, "{command}");
 }
 
 #[test]

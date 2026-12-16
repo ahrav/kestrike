@@ -972,11 +972,26 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         commands,
         "\npub(crate) fn stop_by(",
         &[
-            "match kind(binder(base), None) {",
-            "Err(reason) => return usage(&reason),",
-            "stop_run(",
+            "if let Err(reason) = kind(binder(base), None) {\n        return usage(&reason);\n    }",
+            "let own = || {",
+            "let binder = kind(binder(base), None)?;",
+            "stop_run(base, &held, units, &mut waited, own, custody)",
         ],
     );
+    ordered(
+        commands,
+        "\npub(crate) fn stop_run<",
+        &[
+            "let _cycle = match alone(base, clock) {",
+            "let release = match own() {",
+            "Err(reason) => return usage(&reason),",
+            "stopped(base, state, units, clock,",
+            "unidentified(base, state, units, clock, &reason)",
+        ],
+    );
+    let waits = &commands[commands.find("\npub(crate) fn alone(").unwrap()..];
+    let waits = &waits[..waits.find("\n}\n").unwrap()];
+    assert!(!waits.contains("units"), "{waits}");
 
     let record = Record::sample();
     let cell = Planted::new(&record, VOLUME_SERIAL, EBS);
@@ -1566,6 +1581,10 @@ impl super::super::super::units::Units for Running {
         self.stopped.push(unit.to_owned());
         Ok(super::super::super::units::Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Cycle {
@@ -1582,9 +1601,16 @@ impl Cycle {
 
     /// `stop_by` over the cycle's one live unit, with no workload and a limit of one second on a clock that steps 100 ms a reading: its exit, the units it stopped and the cycle's unit. `None` on a cycle outside the commands' guard.
     fn stop_run(&self) -> Option<(i32, Vec<String>, String)> {
+        let (exit, stopped, unit, _) = self.stop_without(&[])?;
+        Some((exit, stopped, unit))
+    }
+
+    /// Only the `kind` lookup treats the variables in `without` as unset. The fourth tuple element counts clock reads.
+    fn stop_without(&self, without: &[&str]) -> Option<(i32, Vec<String>, String, u64)> {
         if !self.guarded {
             return None;
         }
+        let unset: Vec<String> = without.iter().map(|short| Reader::name(short)).collect();
         let (workload, limit) = (Reader::name("WORKLOAD"), Reader::name("LIMIT_S"));
         let var = |name: &str| match name {
             name if name == limit => Some(std::ffi::OsString::from("1")),
@@ -1592,6 +1618,7 @@ impl Cycle {
                 .filter(|_| name != workload)
                 .map(std::ffi::OsString::from),
         };
+        let stated = |name: &str| var(name).filter(|_| !unset.iter().any(|unset| unset == name));
         let base = Reader(&var).base().unwrap();
         let unit = super::super::super::units::unit_name(&base, 1);
         let mut units = Running {
@@ -1601,12 +1628,31 @@ impl Cycle {
         let caller = (euid(), (0, &Host::system()));
         let kind = |made: Binder, word: Option<&str>| {
             assert_eq!(word, None, "stop is given no kind word");
-            assert_eq!(made.state_dir(), self.state);
-            stopping(&var, self.binder())
+            let id = |dir: &Path| {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(dir)
+                    .map(|meta| (meta.dev(), meta.ino()))
+                    .ok()
+            };
+            assert_ne!(
+                made.state_dir(),
+                self.state,
+                "stop hands its kind a held directory"
+            );
+            assert_eq!(
+                id(made.state_dir()),
+                id(&self.state),
+                "that directory is the state path's"
+            );
+            stopping(&stated, self.binder())
         };
-        let mut stepped = (1..).map(|reading: u64| Some(reading * 100_000));
-        let exit = stop_by(&base, caller, &kind, &mut units, &mut || stepped.next()?);
-        Some((exit, units.stopped, unit))
+        let mut readings = 0_u64;
+        let mut clock = || {
+            readings += 1;
+            Some(readings * 100_000)
+        };
+        let exit = stop_by(&base, caller, &kind, &mut units, &mut clock);
+        Some((exit, units.stopped, unit, readings))
     }
 }
 
@@ -1676,11 +1722,40 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
             Some(_) => {
                 assert_eq!((exit, stopped.len()), (2, 0), "row {at}");
                 assert_eq!(cycle.stood(), before, "row {at}");
+                let held = super::super::super::commands::lifecycle(&cycle.state).unwrap();
+                let (exit, stopped, _, readings) = cycle.stop_without(&[]).unwrap();
+                let beside = (exit, stopped.len(), readings);
+                assert_eq!(beside, (2, 0, 0), "row {at}: beside a held lock");
+                drop(held);
             }
             None => assert_eq!((exit, stopped), (1, vec![unit]), "row {at}"),
         }
     }
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    let malformed = [(VOLUME, CACHE_NAME), (SERIAL, "a serial")];
+    let (hdd, nvme, bad) = (&hdd_pairs[..], &nvme_pairs[..], &malformed[..]);
+    let unstated = [
+        ("hdd with no VOLUME", "hdd", hdd, &["VOLUME"][..]),
+        ("nvme with no VOLUME", "nvme", nvme, &["VOLUME"][..]),
+        ("nvme with no SERIAL", "nvme", nvme, &["SERIAL"][..]),
+        ("nvme with a malformed SERIAL", "nvme", bad, &[][..]),
+    ];
+    for (what, word, pairs, unset) in unstated {
+        let cycle = Cycle::of(word, pairs, VOLUME_SERIAL);
+        let without = [&["WORKLOAD"], unset].concat();
+        assert!(cycle.unstopped(&without).is_some(), "{what}");
+        let before = cycle.stood();
+        let Some((exit, stopped, _, readings)) = cycle.stop_without(unset) else {
+            continue;
+        };
+        assert_eq!((exit, stopped.len(), readings), (2, 0, 0), "{what}");
+        assert_eq!(cycle.stood(), before, "{what}: no lock file");
+        let held = super::super::super::commands::lifecycle(&cycle.state).unwrap();
+        let (exit, stopped, _, readings) = cycle.stop_without(unset).unwrap();
+        let beside = (exit, stopped.len(), readings);
+        assert_eq!(beside, (2, 0, 0), "{what}: beside a held lock");
+        drop(held);
+    }
     let stated = |cycle: &Cycle| {
         let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
         stopping(&var, cycle.binder()).err()
@@ -5555,7 +5630,6 @@ fn a_misbound_record_of_a_directly_attached_disk_is_released_by_its_stated_seria
     }
 }
 
-/// With a missing or earlier-boot record, `stop` reads the block node. If the stated `nvme` serial appears on the `hdd` controller `1d0f:cd02`, `stopping` names both kinds and `stop_by` exits 2 before stopping any unit or changing state. With a current-boot record, `stopping` accepts the controller; `stop_by` stops the unit, then exits 1 when `release` rejects the mismatch. In each of the three record states, `stopping` accepts a controller of the stated row and a host that lists no controller of the serial.
 #[test]
 fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_controller() {
     let _quiet = spawn_quiet();
