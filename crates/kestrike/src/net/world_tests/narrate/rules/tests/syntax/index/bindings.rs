@@ -199,6 +199,26 @@ impl Index {
         self.bind_possible(possible);
     }
 
+    /// Binds each name of an uninitialized `let` under an undecided `cfg`
+    /// as undetermined: the name holds this binding in some builds and the
+    /// outer binding in the rest.
+    pub(super) fn bind_conditional(&mut self, pat: &Pat) {
+        let mut found = Vec::new();
+        let mut collect = |pat: &syn::PatIdent, _: Option<&[Slot]>| found.push(pat.ident.clone());
+        let mut names = Names {
+            bind: &mut collect,
+            projection: Some(Vec::new()),
+            possible: Vec::new(),
+        };
+        names.visit_pat(pat);
+        let possible = names.possible;
+        for ident in found {
+            let outer = self.outer_callable(&name(&ident));
+            self.bind(&ident, Binding::Undetermined(outer, Hiding::Conditional));
+        }
+        self.bind_possible(possible);
+    }
+
     pub(super) fn outer_callable(&self, key: &str) -> Option<usize> {
         match self.lookup(key) {
             Some(Binding::Callable(id, _)) => Some(*id),

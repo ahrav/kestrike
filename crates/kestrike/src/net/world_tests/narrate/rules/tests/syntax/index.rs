@@ -1743,9 +1743,7 @@ impl<'ast> Visit<'ast> for Index {
         }
         self.retype(&names, typed);
         if attrs.conditional {
-            self.bind_pattern(&local.pat, |_, _| {
-                Value::Unknown("conditional rule binding")
-            });
+            self.bind_conditional(&local.pat);
         } else {
             self.mask(&local.pat);
         }

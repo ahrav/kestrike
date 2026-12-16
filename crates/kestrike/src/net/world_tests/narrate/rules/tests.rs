@@ -5005,3 +5005,21 @@ fn a_disabled_module_drops_each_file_layout_it_names() {
         "ambiguous module file",
     );
 }
+
+#[test]
+fn an_uninitialized_conditional_let_leaves_the_call_undetermined() {
+    let source = "fn send(rule: &'static str) { Failure::Violation(0, rule); }\nfn ignore(_: &'static str) {}\npub fn run() { #[cfg(unix)] let send: fn(&'static str); #[cfg(unix)] { send = ignore; } send(\"actual\"); }";
+    let report = ast_scan(source);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("send may name a conditional binding")),
+        "{report:?}"
+    );
+    let rule = "pub fn run() { #[cfg(unix)] let rule: &str; #[cfg(unix)] { rule = \"unix\"; } Violation { rule }; }";
+    let report = ast_scan(rule);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(!report.failures.is_empty(), "{report:?}");
+}
