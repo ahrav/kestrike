@@ -44,7 +44,7 @@ A driver's file is refused where its header, its rows or its counts differ from 
 workload file and the header's seed, where a row of a closed loop starts ahead of the row before
 it or the loop holds more requests in flight than the
 workload file's concurrency, where the saturation phase spans less than its saturation_s or a
-row of it starts at or behind its begin plus saturation_s, where
+row of it starts at or behind its begin plus saturation_s in microseconds, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. A steady
 fill is refused unless it stands directly behind a miss of its key and intended send and is
 first tried at or behind that miss's end, and a steady miss unless a fill row stands directly

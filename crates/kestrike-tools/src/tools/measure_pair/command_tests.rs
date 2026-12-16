@@ -339,6 +339,13 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
         assert_eq!(held(&stated, &["expected", *row]), counts(3200, 3), "{row}");
     }
     assert_eq!(held(&stated, &["expected", ROWS[3]]), counts(larges, 0));
+    // The hit gate's record states the four hit-latency rows and no other.
+    let whole = format!(
+        r#"{{"hit-latency-p50": {0}, "hit-latency-p90": {0}, "hit-latency-p99": {0}, "hit-latency-large-p99": {1}}}"#,
+        counts(3200, 3),
+        counts(larges, 0)
+    );
+    assert_eq!(held(&stated, &["expected"]), whole);
     let (ended, stated) = record(&ended_as(hit(false), "\"error\""), "over.json");
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..4]));
     let hits = ROWS[..3].iter().map(|row| others(row, 4, 3200));
@@ -620,7 +627,9 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
 
 /// The record counts each outcome under its own name. The hit gate's fixture holds one miss,
 /// one refusal and one error; with its miss ended as an error the record reads no miss, one
-/// refusal and two errors, and the four lines stand as three GETs in 3,200 are no hits.
+/// refusal and two errors, and the four lines stand as three GETs in 3,200 are no hits. A
+/// driver's file with one steady fill refused and two steady hits ended in an error reads one
+/// refusal and two errors beside its other counts.
 #[test]
 fn the_record_counts_each_outcome_under_its_own_name() {
     let desk = Desk::new();
@@ -635,6 +644,34 @@ fn the_record_counts_each_outcome_under_its_own_name() {
     let text = fs::read_to_string(&path).expect("the record stands");
     let record = json::parse(&text).expect("the record is JSON");
     let outcomes = r#"{"hit": 3197, "miss": 0, "acked": 0, "refused": 1, "error": 2}"#;
+    assert_eq!(held(&record, &["outcomes"]), outcomes);
+
+    // A driver's file with one steady fill refused and two steady hits ended in an error.
+    let driver = driver();
+    let steady = rows(&driver, "steady");
+    let count = |mark: &str| driver.iter().filter(|line| line.contains(mark)).count();
+    let (hits, misses, acked) = (count("\"hit\""), count("\"miss\""), count("\"acked\""));
+    let failed = steady.clone().filter(|at| driver[*at].contains("\"hit\""));
+    let failed: Vec<usize> = failed.take(2).collect();
+    let mut lines = failed
+        .iter()
+        .fold(driver.clone(), |lines, at| errored(&lines, *at));
+    let fill = steady.clone().find(|at| driver[*at].contains("\"fill\""));
+    let fill = fill.expect("a steady fill");
+    lines[fill] = lines[fill].replace("\"acked\"", "\"refused\"");
+    let last = lines.len() - 1;
+    let closing = counted(&lines[last], "fills", |fills| fills - 1);
+    lines[last] = counted(&closing, "read_back", |read| read - 1);
+    let path = desk.path("driver.json");
+    let ended = desk.lines(&lines, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let text = fs::read_to_string(&path).expect("the record stands");
+    let record = json::parse(&text).expect("the record is JSON");
+    let outcomes = format!(
+        r#"{{"hit": {}, "miss": {misses}, "acked": {}, "refused": 1, "error": 2}}"#,
+        hits - 2,
+        acked - 1
+    );
     assert_eq!(held(&record, &["outcomes"]), outcomes);
 }
 
@@ -937,6 +974,21 @@ fn a_first_line_of_neither_form_prints_no_line() {
         ),
         (driver[2].clone(), "line 1 is no JSON object"),
         (" ".repeat(65_537), "line 1 is longer than 65536 bytes"),
+        // Three spellings of the hit gate's header that the command's first reading refuses,
+        // two of which the hit gate judge's own parse takes: a byte order mark ahead of the
+        // object, a member that stands twice, and a whole number above 2^64 - 1.
+        (format!("\u{feff}{}", gate()[0]), "line 1 is no JSON object"),
+        (
+            gate()[0].replace("\"slots\":2", "\"slots\":2,\"slots\":2"),
+            "line 1 is no JSON object",
+        ),
+        (
+            gate()[0].replace(
+                "\"started_unix_ms\":1700000000000",
+                "\"started_unix_ms\":18446744073709551616",
+            ),
+            "line 1 is no JSON object",
+        ),
     ] {
         let mut lines = driver.clone();
         lines[0] = first;
@@ -964,4 +1016,51 @@ fn a_first_line_of_neither_form_prints_no_line() {
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     assert!(ended.err[0].contains("absent.jsonl\""), "{:?}", ended.err);
     assert!(!ended.err[0].contains("line 1"), "{:?}", ended.err);
+}
+
+/// A header of form 2 reaches the form's reader through the command's reading of line 1. With
+/// blanks between its tokens alone the lines and the notes are the compact fixture's; with a
+/// carriage return behind it the file is refused at line 1 and prints no line.
+#[test]
+fn a_padded_header_of_form_2_is_read_by_the_form_s_reader() {
+    let desk = Desk::new();
+    let driver = driver();
+    let compact = desk.lines(&driver, &[]);
+    assert_eq!(compact.code, 0, "{:?}", compact.err);
+    let mut spaced = driver.clone();
+    spaced[0] = spaced[0].replace(",\"", ", \"").replace("\":", "\": ");
+    assert_ne!(spaced[0], driver[0]);
+    assert_eq!(desk.lines(&spaced, &[]), compact);
+    let mut returned = driver.clone();
+    returned[0].push('\r');
+    let ended = desk.lines(&returned, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "line 1: holds white space around its value";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+}
+
+/// A load phase that spans no time gives the note of `fill-throughput` and the six other lines,
+/// and its rate in the record is `null`: every load row of the fixture intended, started and
+/// ended at the phase's begin, where requests of no length at one stamp count as one in flight,
+/// and the phase closed at that stamp.
+#[test]
+fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
+    let desk = Desk::new();
+    let mut driver = driver();
+    let load = rows(&driver, "load");
+    for at in load.clone() {
+        let stamped = [0, 1, 2, 8].into_iter();
+        driver[at] = stamped.fold(driver[at].clone(), |row, place| with(&row, place, 0));
+    }
+    driver[load.end] = r#"{"phase":"load","end_us":0}"#.to_owned();
+    let path = desk.path("record.json");
+    let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS[..6]));
+    let note = "measure-pair: fill-throughput: phase load spans no time".to_owned();
+    assert!(ended.err.contains(&note), "{:?}", ended.err);
+    let text = fs::read_to_string(&path).expect("the record stands");
+    let record = json::parse(&text).expect("the record is JSON");
+    let rates = r#"{"load": null, "saturation": 392}"#;
+    assert_eq!(held(&record, &["rates"]), rates);
 }

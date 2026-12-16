@@ -6,18 +6,23 @@
 //! the command removes the entry it created and exits 1 with no line and the record's
 //! diagnostic. The control arm keeps the test process's soft file size limit: the command exits
 //! 0 with its four lines, and the record stands with more than `LIMIT` bytes.
+//!
+//! A second case gives the child standard output opened for append on a file already at the
+//! child's soft file size limit, which the record stays under: the record is written whole, the
+//! write of the lines returns `EFBIG`, and the command exits 3 with the record standing.
 
 use std::fs;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::hit_gate::draw;
 use kestrike_tools::temp_dir::make_temp_dir;
 
-use crate::pre_push_checks::file_size::started;
-use crate::restart::bounded;
+use crate::hit_gate::{LIMIT as OUTPUT_BYTES, sized};
+use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
+use crate::restart::{bounded, bounded_started, waitable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -122,13 +127,16 @@ fn ran(scratch: &Path, record: &str, limit: Option<u64>) -> (Output, PathBuf) {
 /// `MEASURE` lines and, on standard error, the one note that no sample is left uncounted, and
 /// the record stands with more than `LIMIT` bytes, one JSON object on one line. `ran` fails the
 /// case and names the signal where a signal ends either arm, as SIGXFSZ does where the tool's
-/// entry leaves it at its default action.
+/// entry leaves it at its default action. The case writes no file larger than its samples file,
+/// and it fails ahead of its first file where the test process's soft file size limit is below
+/// that file's length.
 #[test]
 fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is_written() {
-    crate::hit_gate::headroom();
+    let samples = samples();
+    soft_file_size_at_least(u64::try_from(samples.len()).expect("a length"));
     let scratch = Scratch::new();
     fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
-    fs::write(scratch.0.join("samples.jsonl"), samples()).expect("the samples file is written");
+    fs::write(scratch.0.join("samples.jsonl"), samples).expect("the samples file is written");
 
     let (output, record) = ran(&scratch.0, "limited.json", Some(LIMIT));
     let unwritten = format!(
@@ -166,6 +174,56 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
     let written = fs::read_to_string(&record).expect("the control arm's record reads");
     let longer = u64::try_from(written.len()).expect("a length") > LIMIT;
     assert!(longer, "the record holds more bytes than the limit");
+    assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
+    assert!(written.ends_with("}\n"), "{written}");
+    assert_eq!(written.lines().count(), 1, "{written}");
+}
+
+/// With standard output opened for append on a file of `OUTPUT_BYTES` bytes and that count as
+/// the child's soft file size limit, the record, which is shorter, is written whole and the
+/// write of the lines stops at the limit: the binary exits 3, standard error holds the run's
+/// note and then the line that the lines are not written whole with the system's text for
+/// `EFBIG`, the output file keeps its length, and the record stands, one JSON object on one
+/// line. The child runs with SIGXFSZ unblocked at its default action, and the case fails and
+/// names the signal where one ends the run; [`bounded_started`] ends a run past [`WITHIN`].
+#[test]
+fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
+    soft_file_size_at_least(OUTPUT_BYTES);
+    let scratch = Scratch::new();
+    fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
+    fs::write(scratch.0.join("samples.jsonl"), samples()).expect("the samples file is written");
+    let (lines, record) = (scratch.0.join("lines"), scratch.0.join("record.json"));
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["measure-pair", "lines", "--workload"])
+        .arg(scratch.0.join("workload.json"))
+        .arg("--samples")
+        .arg(scratch.0.join("samples.jsonl"))
+        .arg("--record")
+        .arg(&record)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(sized(&lines))
+        .stderr(Stdio::piped());
+    started(&mut command, libc::SIG_DFL, Some(OUTPUT_BYTES));
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+    let status = output.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    let unwritten = "measure-pair: 0 samples are neither a hit nor an acknowledged fill and count \
+                     for no measure\nmeasure-pair: the lines are not written whole: File too \
+                     large (os error 27)\n";
+    assert_eq!(
+        (
+            status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ),
+        (Some(3), unwritten.to_owned())
+    );
+    let length = fs::metadata(&lines).expect("the output file's length reads");
+    assert_eq!(length.len(), OUTPUT_BYTES, "no line is written");
+    let written = fs::read_to_string(&record).expect("the record reads");
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");
     assert_eq!(written.lines().count(), 1, "{written}");

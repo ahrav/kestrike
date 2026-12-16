@@ -105,7 +105,9 @@ impl Driven {
     /// What the figures and the record read of the file.
     pub(super) fn run(&self, population: u64) -> Run {
         let staged = || Stage::ALL.into_iter().zip(&self.spans);
-        let requests = staged().flat_map(|(stage, span)| {
+        let rows = self.spans.iter().map(|span| span.entries.len()).sum();
+        let mut requests = Vec::with_capacity(rows);
+        requests.extend(staged().flat_map(|(stage, span)| {
             span.entries.iter().map(move |entry| Request {
                 stage,
                 fill: entry.fill,
@@ -118,7 +120,7 @@ impl Driven {
                 start_us: entry.start_us,
                 end_us: entry.end_us,
             })
-        });
+        }));
         Run {
             form: Form::Driven,
             seed: self.seed,
@@ -127,7 +129,7 @@ impl Driven {
             spans: staged()
                 .map(|(stage, span)| (stage, span.begin_us, span.end_us))
                 .collect(),
-            requests: requests.collect(),
+            requests,
         }
     }
 }

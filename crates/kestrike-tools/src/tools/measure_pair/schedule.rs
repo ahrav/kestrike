@@ -14,7 +14,7 @@
 //! closed loop starts the tape's rows in their order, each behind the admission of the one
 //! before it, on one monotonic clock. The stamps and the order of the rows of neither closed-loop phase force
 //! more than `concurrency` requests in flight, the saturation phase spans `saturation_s` seconds
-//! or more and starts each of its rows ahead of its `begin_us` plus `saturation_s`, and the closing line holds
+//! or more and starts each of its rows ahead of its `begin_us` plus `saturation_s` in microseconds, and the closing line holds
 //! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
 //! rows and, as `read_back`, the acknowledged fills of the steady phase.
 
@@ -52,11 +52,11 @@ const SPARE: &str = "the workload file's restart_span_s is above its steady_s, s
                      would hold open rows that no steady phase reads";
 
 /// The refusal of a saturation row started at or behind the phase's `begin_us` plus the
-/// workload file's `saturation_s`. The closed loop of the saturation phase starts its requests
+/// workload file's `saturation_s` in microseconds, `begin_us + saturation_s * 1,000,000`. The closed loop of the saturation phase starts its requests
 /// for `saturation_s` seconds and lets those in flight end behind them, so a row may end past
 /// that instant and none starts at it.
 const LATE: &str = "is started at or behind the phase's begin_us plus the workload file's \
-                    saturation_s";
+                    saturation_s in microseconds";
 
 /// The refusal of a load or a saturation row that starts ahead of the row before it. The
 /// closed loop of either phase takes the tape's rows in their order and starts a row only
