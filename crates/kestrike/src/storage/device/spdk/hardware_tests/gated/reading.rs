@@ -940,6 +940,11 @@ impl<D: Disk> Medium for Driven<'_, D> {
 /// adapter hands out, ahead of handing that driver to the cache, and gives every driver on and back unchanged.
 /// The inner adapter hands out a driver with no command outstanding, as the rig's does: [`Driven`] reads on
 /// that ground.
+///
+/// The hand-over stands ahead of the tenure's fence. The device adapter's driver starts under the medium
+/// gate and refuses every read until its fence's gate pass, so on a cell each read here is refused, the
+/// report states the pieces unread, and the check reads [`UNREAD`]: the road issues no medium command ahead of
+/// the fence on hardware. The simulated rig's driver has no medium gate, and the road reads there.
 pub(crate) struct Attached<'a, W> {
     inner: W,
     owed: Option<Owed>,

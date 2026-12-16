@@ -228,6 +228,13 @@ road. The owner of that start then finds its own start's report with no piece fa
 and takes the second road ahead of the cache's first command. A start that reuses a standing bind runs no
 bind step and reads nothing, and its owner then owes no reading.
 
+At this tree the second road gives no read on a cell. The gated connect starts the device rig's driver under
+the medium gate, where the driver refuses every read and write until its fence's gate pass, and the second
+road reads at the hand-over of that driver, ahead of the fence. So the road issues no medium command ahead of
+the fence on hardware: the driver refuses each of its reads, the report states the pieces unread, and `check`
+reads `check:reading`, never a pass. Over the simulated disk the adapter's driver has no medium gate, and the
+road reads. A road that reads behind the gate pass and ahead of the cache's first write is not built.
+
 On either road the reading precedes every write of the second start and passes through no serving owner. The
 first runs ahead of the bind that gives the owner its driver, and the second ahead of the cache's hold of that
 driver. The report is replaced by the cell's own publish of a record: the report is written and synced under a
