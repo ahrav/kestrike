@@ -163,12 +163,14 @@ esac
 "#;
 
 /// The stand-in Git: Git itself, behind a SIGTERM to the command that starts it where
-/// `ROW_STANDIN=interrupt-copy` and the call adds a worktree; with `ROW_STANDIN=spoil-copy`
-/// it leaves a file in the worktree it added.
+/// `ROW_STANDIN=interrupt-copy` and the call adds a worktree, or `ROW_STANDIN=interrupt-removal`
+/// and the call removes one; with `ROW_STANDIN=spoil-copy` it leaves a file in the worktree it
+/// added.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 case "${ROW_STANDIN-}: $* " in
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
+  interrupt-removal:*" worktree remove "*) kill -TERM "$PPID" ;;
   spoil-copy:*" worktree add "*)
     "$git" "$@" || exit
     eval "place=\${$(($# - 1))}"
@@ -734,6 +736,14 @@ const CASES: &[Case] = &[
         shows: "the first refusal that is lane-level or names the record decides; exit 2, not the record's mismatch",
         evidence: FAILED_CONTRACT, judged: true,
         said: "unit-one: workspace missing-result: the protocol contract case", ..REFUSED },
+    Case { name: "a lane-level refusal ahead of a failed exact test",
+        shows: "the selection: a lane-level refusal decides ahead of an exact test's own, as ahead of a record's; exit 2",
+        evidence: FAILED_CONTRACT, judged: true, row: UNITS,
+        said: "replay lib: workspace missing-result: the protocol contract case", ..REFUSED },
+    Case { name: "exact tests that passed behind a passed-over refusal",
+        shows: "RW1: exit 0 on passed-over refusals alone, for exact tests as for a record",
+        evidence: SELECTION, row: UNITS,
+        said: "replay lib: workspace selection-refused: the saved judgment refused; no refusal names the row's selection", ..REFUSED },
     Case { name: "a record the run did not judge",
         shows: "RW1: exit 0 on a record the run did not judge",
         row: OTHER_JOB, said: "ledger-one: workspace unjudged: the lane's run did not judge the record", ..REFUSED },
@@ -764,22 +774,22 @@ const CASES: &[Case] = &[
         words: &["row", "--ledger", LEDGER, "--row", FORMLESS, "--job", "workspace", "--record", "unit-one"],
         said: "the judge of the row e-holds-a-judge-of-no-form is not `scripts/tool.sh verify-receipts row", ..REFUSED },
     Case { name: "words that are none of the form",
-        shows: "exit 2 ahead of any read for words that no judge may hold",
+        shows: "exit 2 for words that no judge may hold",
         row: FORMLESS, receipt: "", said: "the command's words are not `scripts/tool.sh verify-receipts row", ..REFUSED },
     Case { name: "a word that is an absolute path",
-        shows: "equal keys: exit 2 ahead of any read for a word that a second checkout would hold under another name",
+        shows: "equal keys: exit 2 for a word that a second checkout would hold under another name",
         words: &["row", "--ledger", LEDGER, "--row", ONE, "--job", "workspace", "--record", "/unit-one"], receipt: "",
         said: "the command's words hold an absolute path, /unit-one", ..REFUSED },
     Case { name: "a job given twice",
         shows: "exit 2 for a shared option given twice: the last is not taken for the judge's",
         words: &["{judge}", "--job", "workspace"], receipt: "", said: "row takes --job once", ..REFUSED },
     Case { name: "a receipt named twice",
-        shows: "exit 2 for two receipts, so no stale file stays at the first place",
+        shows: "exit 2 for two receipts: the last is not taken for the place",
         words: &["{judge}", "--receipt", "a.json", "--receipt", "b.json"], receipt: "",
         said: "row takes --receipt once", ..REFUSED },
     Case { name: "an evidence variable that is set and empty",
-        shows: "exit 2 for an empty EVIDENCE, which would start the lane's whole run unasked",
-        stored: false, standin: "empty-evidence", receipt: "", said: "EVIDENCE is set and names no directory", ..REFUSED },
+        shows: "exit 2 for an empty EVIDENCE, which would start the lane's whole run unasked; the place is cleared first",
+        stored: false, standin: "empty-evidence", said: "EVIDENCE is set and names no directory", ..REFUSED },
     Case { name: "a project file that no commit holds",
         shows: "exit 2 in the live mode for a judge whose project file the judged commit lacks",
         row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
@@ -789,6 +799,9 @@ const CASES: &[Case] = &[
     Case { name: "a mutant of two lines",
         shows: "the mutant: one line; exit 2 for an old text that holds a line feed",
         mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "a mutant is one line", ..REFUSED },
+    Case { name: "a mutant whose new text is two lines",
+        shows: "the mutant: one line; exit 2 for a new text that holds a line feed",
+        mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "a mutant is one line", ..REFUSED },
     Case { name: "a lane no arm serves",
         shows: "exit 2 for a job with no arm: no fallback judge",
         row: OTHER_ARM, said: "no arm of row serves the job loom", ..REFUSED },
@@ -942,6 +955,17 @@ const SCRATCH: &[Case] = &[
     Case { name: "a scratch copy that differs from the commit",
         shows: "one full commit: a copy that holds a file the commit lacks is no copy; exit 2, and the copy is removed",
         stored: false, standin: "spoil-copy", said: "no scratch copy: it differs from {head} at stray.txt", ..REFUSED },
+    Case { name: "a mutant that changes nothing",
+        shows: "RW3: a mutant receipt from a line that was never applied: the new text is the old",
+        mutant: [OLD, OLD], said: "the mutant changes nothing of crates/replay/src/lib.rs", ..UNJUDGED },
+    Case { name: "a signal while the mutant's copy is added",
+        shows: "RW4: a mutant run on a stored lane run holds its handlers ahead of its copy; exit 3 behind the copy's removal",
+        standin: "interrupt-copy", mutated: true, exit: 3,
+        said: "unit-one: workspace interrupted: the rerun of unit::one stopped: signal 15", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal while the lane's copy is removed",
+        shows: "an interrupted run: a signal recorded by the end of the live judgment ends the run ahead of the mutant's copy; exit 3",
+        stored: false, standin: "interrupt-removal", mutated: true, exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the mutant's run", leaves: "incomplete", ..GOOD },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

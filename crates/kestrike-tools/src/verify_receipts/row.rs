@@ -13,7 +13,7 @@
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
 //! change, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; the one write of a run is the receipt at the place `--receipt` names, and a run
-//! that read its words and ends at exit 2 leaves no file there.
+//! that read its words with one such place and ends at exit 2 leaves no file there.
 //!
 //! An [`Arm`] is the interface a lane fills. A further lane is added as one arm in a file of
 //! its own and one item of [`ARMS`], with no change of a standing arm.
@@ -488,17 +488,17 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// `ran` runs the steps of one row's judgment in this order: the command's words, the receipt's
 /// place, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// catalog's admission, the project file, under `--mutant` what refuses a mutant run ahead of
-/// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
-/// that ends at a later step leaves no file there. A run that makes a scratch copy installs
+/// any run, the live judgment, the mutant, and the receipt. The place comes behind the words
+/// alone, so a run that ends at a later step leaves no file there. A run that makes a scratch copy installs
 /// the signal handlers ahead of it. Under `--mutant` a live mismatch is a tool failure, a live
 /// tool failure or incomplete run stands as it is, and a signal recorded by then ends the run
 /// as incomplete ahead of the mutant's copy. The detail is one line.
 ///
 /// # Errors
 ///
-/// A request the command refuses: the refusals of [`asked`]; an `EVIDENCE` that is set and
-/// empty; a receipt named twice or at no path, or at a place inside the tree, its Git
-/// directories or the evidence; a head that names no one commit; a ledger that is no
+/// A request the command refuses: the refusals of [`asked`]; a receipt named twice or at no
+/// path, or at a place inside the tree, its Git directories or the evidence; an `EVIDENCE`
+/// that is set and empty; a head that names no one commit; a ledger that is no
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row or a project file that
 /// the commit lacks; a catalog the admission refuses or that lacks an assumed record; under
@@ -509,13 +509,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let (started, clock) = (stamp_now(), Instant::now());
     let asked = asked(values)?;
     let (ledger, id, job) = (asked.ledger, asked.row, asked.job);
-    let stored = match environ::get(environ, "EVIDENCE") {
-        Some(named) if named.is_empty() => {
-            let unset = "EVIDENCE is set and names no directory; unset it to run the lane's recipe";
-            return Err(refusal(unset));
-        }
-        named => named.map(PathBuf::from),
-    };
+    let evidence = environ::get(environ, "EVIDENCE");
+    let stored = evidence.filter(|named| !named.is_empty());
+    let stored = stored.map(PathBuf::from);
     let mut closed = vec![top.to_owned()];
     for directory in ["--absolute-git-dir", "--git-common-dir"] {
         closed.push(top.join(git(top, environ, &["rev-parse", directory])?));
@@ -526,6 +522,10 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         [path] if !path.is_empty() => Some(placed(Path::new(path), &closed)?),
         _ => return Err(refusal("row takes --receipt once, with the path of a file")),
     };
+    if evidence.is_some() && stored.is_none() {
+        let unset = "EVIDENCE is set and names no directory; unset it to run the lane's recipe";
+        return Err(refusal(unset));
+    }
     let commit = commit(top, environ)?;
     let side = Tree::new(top, environ).at(&commit);
     let Some((Kind::Verification, doc)) = held(&side, ledger)? else {
