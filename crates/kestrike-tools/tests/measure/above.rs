@@ -26,6 +26,9 @@
 //! inner form `#![macro_use]` has the same effect in the module's own file. On an `extern crate`,
 //! the attribute imports that crate's macros for the whole crate.
 //!
+//! `paths` and `listed` return the strings of `path` attributes, with CRLF normalized to LF to
+//! match rustc's input.
+//!
 //! `shadows` and `macro_use` read each text as written, before macro calls and `include!` expand.
 
 use kestrike_tools::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
@@ -172,13 +175,27 @@ pub(crate) fn macro_use(text: &str) -> Result<(), String> {
     }
 }
 
+/// `plain` returns the value of a backslash-free string literal, with CRLF normalized to LF to
+/// match rustc's input.
+fn plain(text: &str, entry: Option<&Entry>) -> Option<String> {
+    match entry.map(Entry::kind) {
+        Some(Kind::Literal {
+            kind: LiteralKind::Str,
+            content: Some(content),
+        }) if !text[content.clone()].contains('\\') => {
+            Some(text[content.clone()].replace("\r\n", "\n"))
+        }
+        _ => None,
+    }
+}
+
 /// `paths` returns the string of each `path = "..."` inside a top-level attribute of `text`.
 ///
 /// # Errors
 ///
 /// Each `path =` in a top-level attribute requires a string literal whose content is
 /// backslash-free. `paths` reports the line of the first `path` that violates this rule.
-pub(crate) fn paths(text: &str) -> Result<Vec<&str>, String> {
+pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
     let tokens = lexed(text)?;
     let entries = tokens.entries();
     let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
@@ -207,15 +224,50 @@ pub(crate) fn paths(text: &str) -> Result<Vec<&str>, String> {
         if !attribute {
             continue;
         }
-        match entries.get(at + 2).map(Entry::kind) {
-            Some(Kind::Literal {
-                kind: LiteralKind::Str,
-                content: Some(content),
-            }) if !text[content.clone()].contains('\\') => found.push(&text[content.clone()]),
-            _ => {
+        let line = entry.line();
+        let path = plain(text, entries.get(at + 2))
+            .ok_or_else(|| format!("line {line} holds a path attribute with no plain string"))?;
+        found.push(path);
+    }
+    Ok(found)
+}
+
+/// `listed` returns the `path` string of each module that `text` declares.
+///
+/// # Errors
+///
+/// Each `mod` in `text` must belong to a top-level declaration `#[path = "..."] pub mod <name>;`
+/// that opens the text or follows a `;`, and the string must be backslash-free. `listed` reports
+/// the line of the first `mod` that violates this rule.
+pub(crate) fn listed(text: &str) -> Result<Vec<String>, String> {
+    let tokens = lexed(text)?;
+    let entries = tokens.entries();
+    let tops = top_level(entries);
+    let mut found = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        if !matches!(entry.kind(), Kind::Ident { raw: false }) || &text[entry.range()] != "mod" {
+            continue;
+        }
+        let place = tops.binary_search(&at).ok();
+        let token = |by: isize| {
+            let place = place?.checked_add_signed(by)?;
+            tops.get(place).map(|at| (*at, &entries[*at]))
+        };
+        let word = |by: isize| token(by).map_or("", |(_, entry)| spelled(text, entry));
+        let attribute = token(-2).and_then(|(group, _)| {
+            let held: Vec<(usize, &str)> = run(text, inside(entries, group), group).collect();
+            let form = held.len() == 4 && held[..3] == [(0, "["), (1, "path"), (1, "=")];
+            plain(text, entries.get(group + 3)).filter(|_| form)
+        });
+        let named = token(1).is_some_and(|(_, entry)| matches!(entry.kind(), Kind::Ident { .. }));
+        let opens = place == Some(3) || word(-4) == ";";
+        let declared = word(-3) == "#" && word(-1) == "pub" && named && word(2) == ";" && opens;
+        match attribute.filter(|_| declared) {
+            Some(path) => found.push(path),
+            None => {
                 let line = entry.line();
                 return Err(format!(
-                    "line {line} holds a path attribute with no plain string"
+                    "line {line} holds a mod outside a declaration #[path = \"...\"] pub mod <name>;"
                 ));
             }
         }

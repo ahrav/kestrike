@@ -8,7 +8,7 @@
 //! seed 6.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -105,13 +105,13 @@ fn scratch() -> PathBuf {
         .expect("the scratch directory is made")
 }
 
-fn planted(path: &Path, text: &str) {
+fn planted(path: &Path, bytes: impl AsRef<[u8]>) {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .expect("the file is made");
-    std::io::Write::write_all(&mut file, text.as_bytes()).expect("the file is written");
+    std::io::Write::write_all(&mut file, bytes.as_ref()).expect("the file is written");
 }
 
 struct Scratch(PathBuf);
@@ -992,12 +992,15 @@ fn walked_name(package: &Path, path: &Path) -> Result<String, String> {
     Ok(format!("crates/kestrike-tools/{inside}"))
 }
 
-/// Each pair contains a walked path and its checkout-relative name.
+/// Each pair contains a walked path and its checkout-relative name. A source file's name ends in
+/// `.rs` in any ASCII letter case: a directory that folds case resolves a `mod` line to such a
+/// file.
 fn sources(package: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut files = Vec::new();
     for path in walked(&package.join("src"))? {
         let name = walked_name(package, &path)?;
-        if name.ends_with(".rs") {
+        let suffix = name.as_bytes().last_chunk::<3>();
+        if suffix.is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".rs")) {
             files.push((path, name));
         }
     }
@@ -1833,25 +1836,31 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
 }
 
 fn checked(
-    package: &Path,
+    files: &[(PathBuf, String)],
     skipped: &[String],
     check: impl Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
-    let mut files = 0;
-    for (path, name) in sources(package)? {
-        if skipped.contains(&name) {
+    let mut read = 0;
+    for (path, name) in files {
+        if skipped.contains(name) {
             continue;
         }
-        let text = String::from_utf8(read(&path)).expect("UTF-8");
-        check(&path, &text).map_err(|refusal| format!("{name}: {refusal}"))?;
-        files += 1;
+        text_of(path)
+            .and_then(|text| check(path, &text))
+            .map_err(|refusal| format!("{name}: {refusal}"))?;
+        read += 1;
     }
-    Ok(files)
+    Ok(read)
+}
+
+fn text_of(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    String::from_utf8(bytes).map_err(|_| "the file is no UTF-8 text".to_owned())
 }
 
 /// `impls_outside` scans only `package/src`.
 fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
-    checked(package, sealed, |_, text| {
+    checked(&sources(package)?, sealed, |_, text| {
         match types.iter().any(|name| text.contains(name.as_str())) {
             true => impls::outside(text, types),
             false => Ok(()),
@@ -1894,9 +1903,26 @@ fn loaded(package: &Path, from: &Path, target: &str) -> Result<(PathBuf, String)
     Ok((path, name))
 }
 
-/// The `macro_use` check covers all Rust files under `package/src`, including sealed files, and
-/// each file that a top-level `path` attribute of `lib.rs` or `tools/mod.rs` loads from outside
-/// that set.
+/// `files` is the listing the caller reads, so `loaded_beside` returns only the files that a
+/// top-level `path` attribute of `text` loads and the listing lacks. `from` is the path of `text`.
+fn loaded_beside(
+    package: &Path,
+    files: &[(PathBuf, String)],
+    from: &Path,
+    text: &str,
+) -> Result<Vec<(PathBuf, String)>, String> {
+    let mut found = Vec::new();
+    for target in above::paths(text)? {
+        let (path, name) = loaded(package, from, &target)?;
+        if !files.iter().any(|(walked, _)| *walked == path) {
+            found.push((path, name));
+        }
+    }
+    Ok(found)
+}
+
+/// The `macro_use` check covers each source file under `package/src`, sealed files included, and
+/// each file that a top-level `path` attribute of `lib.rs` or `tools/mod.rs` loads.
 fn macro_use_in(package: &Path) -> Result<usize, String> {
     let held = |text: &str| match above::IMPORTS.iter().any(|word| text.contains(word)) {
         true => above::macro_use(text),
@@ -1904,24 +1930,37 @@ fn macro_use_in(package: &Path) -> Result<usize, String> {
     };
     let inside = |parent: &str| package.join(parent.trim_start_matches("crates/kestrike-tools/"));
     let parents = [LIB, TOOLS].map(inside);
-    let beside = Cell::new(0);
-    let files = checked(package, &[], |path, text| {
+    let files = sources(package)?;
+    let extra = Cell::new(0);
+    let walked = checked(&files, &[], |path, text| {
         held(text)?;
         if !parents.iter().any(|parent| parent == path) {
             return Ok(());
         }
-        for target in above::paths(text)? {
-            let (path, name) = loaded(package, path, target)?;
-            if name.starts_with("crates/kestrike-tools/src/") && name.ends_with(".rs") {
-                continue;
-            }
-            let text = String::from_utf8(read(&path)).expect("UTF-8");
-            held(&text).map_err(|refusal| format!("{name}: {refusal}"))?;
-            beside.set(beside.get() + 1);
+        for (path, name) in loaded_beside(package, &files, path, text)? {
+            text_of(&path)
+                .and_then(|text| held(&text))
+                .map_err(|refusal| format!("{name}: {refusal}"))?;
+            extra.set(extra.get() + 1);
         }
         Ok(())
     })?;
-    Ok(files + beside.get())
+    Ok(walked + extra.get())
+}
+
+/// `list_loads` counts the modules that the generated list declares and requires each `path` to
+/// name a file of `files`. The `macro_use` check reads each file of `files`, so it reads each file
+/// that an accepted list loads.
+fn list_loads(files: &[(PathBuf, String)], list: &str) -> Result<usize, String> {
+    let walked: HashSet<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
+    let targets = above::listed(list).map_err(|refusal| format!("{LIST}: {refusal}"))?;
+    let unread = |target: &&String| !walked.contains(Path::new(target.as_str()));
+    match targets.iter().find(unread) {
+        Some(target) => Err(format!(
+            "{LIST}: the path {target:?} names no source file under src"
+        )),
+        None => Ok(targets.len()),
+    }
 }
 
 #[test]
@@ -2035,6 +2074,13 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     );
     let escaped = macro_use_in(&dir);
     fs::remove_file(dir.join("src/escaped.rs")).expect("the file is removed");
+    made("src", "folded.RS", inner);
+    let folded = macro_use_in(&dir);
+    fs::remove_file(dir.join("src/folded.RS")).expect("the file is removed");
+    planted(&dir.join("src/bytes.rs"), [0xff]);
+    let bytes = macro_use_in(&dir);
+    fs::remove_file(dir.join("src/bytes.rs")).expect("the file is removed");
+    let absent = text_of(&dir.join("src/absent.rs"));
     made(
         "src/tools/probe",
         "mod.rs",
@@ -2043,6 +2089,9 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let below = macro_use_in(&dir);
     fs::remove_file(dir.join("src/tools/probe/mod.rs")).expect("the file is removed");
     made("tests", "clean.rs", "pub fn run() {}\n");
+    planted(&dir.join("tests/bytes.rs"), [0xff]);
+    made("src", "h\r\n.inc", "pub fn run() {}\n");
+    made("src", "h\n.inc", inner);
     let rooted = |text: &str| {
         fs::remove_file(dir.join("src/lib.rs")).expect("the file is removed");
         made("src", "lib.rs", text);
@@ -2060,9 +2109,23 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         "#[path = r\"helpers.inc\"]",
         "#[path = \"missing.rs\"]",
         "#[path = \"tools/../helpers.inc\"]",
+        "#[path = \"helpers\\x2einc\"]",
+        "#[path = \"h\r\n.inc\"]",
+        "#[path = \"../tests/bytes.rs\"]",
     ]
     .map(loads);
     let reset = rooted(lib);
+    // `unlisted` models a case-insensitive directory that reports `quoted.rs` with different
+    // capitalization than `#[path]` uses.
+    let listing = sources(&dir).expect("the planted src lists");
+    let unlisted: Vec<_> = listing
+        .iter()
+        .filter(|(_, name)| !name.ends_with("/quoted.rs"))
+        .cloned()
+        .collect();
+    let quoted = "#[path = \"quoted.rs\"]\nmod quoted;\n";
+    let skipped = loaded_beside(&dir, &listing, &dir.join("src/lib.rs"), quoted);
+    let read = loaded_beside(&dir, &unlisted, &dir.join("src/lib.rs"), quoted);
     let parent = "#[path = \"../helpers.inc\"]\nmod helpers;\n";
     made("src/tools", "mod.rs", parent);
     let through_tools = macro_use_in(&dir);
@@ -2080,9 +2143,12 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         "src/lib.rs",
         "src/quoted.rs",
         "src/helpers.inc",
+        "src/h\r\n.inc",
+        "src/h\n.inc",
         "src/unread.rs",
         "tests/helpers.rs",
         "tests/clean.rs",
+        "tests/bytes.rs",
         "build.rs",
     ] {
         fs::remove_file(dir.join(path)).expect("the file is removed");
@@ -2099,6 +2165,16 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     assert_eq!(beside, Err(refusal.to_owned()));
     let refusal = "crates/kestrike-tools/src/escaped.rs: line 1 holds macro_escape";
     assert_eq!(escaped, Err(refusal.to_owned()));
+    let refusal = "crates/kestrike-tools/src/folded.RS: line 1 holds macro_use";
+    assert_eq!(folded, Err(refusal.to_owned()));
+    let refusal = "crates/kestrike-tools/src/bytes.rs: the file is no UTF-8 text";
+    assert_eq!(bytes, Err(refusal.to_owned()));
+    assert!(
+        absent
+            .as_ref()
+            .is_err_and(|refusal| refusal.contains("os error 2")),
+        "{absent:?}"
+    );
     let refusal = "crates/kestrike-tools/src/tools/probe/mod.rs: line 2 holds macro_use";
     assert_eq!(below, Err(refusal.to_owned()));
     let held = |file: &str| {
@@ -2118,6 +2194,9 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         raw,
         missing,
         back,
+        escape,
+        returned,
+        unreadable,
     ] = loaded;
     let refusal = format!("{LIB}: the path \"tools/../helpers.inc\" holds .. behind a name");
     assert_eq!(back, Err(refusal));
@@ -2129,7 +2208,14 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     assert_eq!(climbs, left("../../outside.rs"));
     assert_eq!(absolute, left("/outside.rs"));
     let refusal = format!("{LIB}: line 1 holds a path attribute with no plain string");
-    assert_eq!(raw, Err(refusal));
+    assert_eq!(raw, Err(refusal.clone()));
+    assert_eq!(escape, Err(refusal));
+    assert_eq!(returned, held("src/h\n.inc"));
+    let refusal = format!("{LIB}: crates/kestrike-tools/tests/bytes.rs: the file is no UTF-8 text");
+    assert_eq!(unreadable, Err(refusal));
+    assert_eq!(skipped, Ok(Vec::new()), "a file the listing holds");
+    let quoted = "crates/kestrike-tools/src/quoted.rs".to_owned();
+    assert_eq!(read, Ok(vec![(dir.join("src/quoted.rs"), quoted)]));
     let missing = missing.expect_err("the loaded file is absent");
     let named = missing.starts_with(&format!("{LIB}: ")) && missing.contains("src/missing.rs: ");
     assert!(named, "{missing}");
@@ -2140,6 +2226,70 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let unread = unread.expect_err("the file lexes no further");
     let refusal = "crates/kestrike-tools/src/unread.rs: line 1: ";
     assert!(unread.starts_with(refusal), "{unread}");
+}
+
+#[test]
+fn each_module_of_the_generated_list_loads_a_source_file_under_src() {
+    let files = sources(&package()).expect("src lists");
+    let declared = TOOL_LIST
+        .lines()
+        .filter(|line| line.starts_with("pub mod "))
+        .count();
+    assert!(declared >= ROOTS.len(), "{declared}");
+    assert_eq!(list_loads(&files, TOOL_LIST), Ok(declared), "{LIST}");
+    let source = |path: &str| {
+        let name = path.replacen("/package", "crates/kestrike-tools", 1);
+        (PathBuf::from(path), name)
+    };
+    let files = [
+        source("/package/src/tools/probe.rs"),
+        source("/package/src/tools/group/mod.rs"),
+    ];
+    let line = |path: &str, name: &str| format!("#[path = \"{path}\"]\npub mod {name};\n");
+    let probe = line("/package/src/tools/probe.rs", "probe");
+    let group = line("/package/src/tools/group/mod.rs", "group");
+    let whole = format!("const _: () = assert!(true);\n{probe}{group}tools!(group, probe);\n");
+    assert_eq!(list_loads(&files, &whole), Ok(2));
+    assert_eq!(list_loads(&files, "tools!();"), Ok(0));
+    for (list, at) in [
+        (format!("{probe}mod seal_helper;\n"), 3),
+        (format!("{probe}pub mod seal_helper;\n"), 3),
+        (probe.replacen("pub mod", "mod", 1), 2),
+        (probe.replacen("pub mod", "pub(crate) mod", 1), 2),
+        (probe.replacen("path = ", "path = r", 1), 2),
+        (probe.replacen("probe.rs", "probe\\x2ers", 1), 2),
+        (format!("#[cfg(any())]\n{probe}"), 3),
+        (format!("/// The probe.\n{probe}"), 3),
+        (
+            "#[cfg_attr(all(), path = \"/package/src/tools/probe.rs\")]\npub mod probe;\n"
+                .to_owned(),
+            2,
+        ),
+        (format!("mod wrap {{\n    {probe}}}\n"), 1),
+        (format!("pub mod wrap {{\n    {probe}}}\n"), 1),
+        (format!("{probe}tools!(mod);\n"), 3),
+    ] {
+        assert!(rust_tokens::read(&list).is_ok(), "{list} lexes");
+        let refusal = Err(format!(
+            "{LIST}: line {at} holds a mod outside a declaration #[path = \"...\"] pub mod <name>;"
+        ));
+        assert_eq!(list_loads(&files, &list), refusal, "{list}");
+    }
+    for path in [
+        "/package/tests/seal_support.inc",
+        "/package/src/tools/probe.inc",
+        "/package/src/tools/../tools/probe.rs",
+        "/elsewhere/src/tools/probe.rs",
+        "src/tools/probe.rs",
+    ] {
+        let list = format!("{}{probe}", line(path, "seal_support"));
+        let refusal = Err(format!(
+            "{LIST}: the path {path:?} names no source file under src"
+        ));
+        assert_eq!(list_loads(&files, &list), refusal, "{path}");
+    }
+    let unread = list_loads(&files, "pub mod probe; )").expect_err("the list lexes no further");
+    assert!(unread.starts_with(&format!("{LIST}: line 1: ")), "{unread}");
 }
 
 #[test]
