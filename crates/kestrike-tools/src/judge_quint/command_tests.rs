@@ -1,12 +1,15 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
 use super::command::{Declared, run_declared};
 use crate::environ::Environ;
-use crate::json::{self, Value};
+use crate::fixtures::tests::script;
+use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
+
+const REGISTRY: &str = "verification/quint/expected.json";
 
 fn laid(scratch: &Path, text: &str) -> String {
     let directory = scratch.join("verification/quint");
@@ -16,11 +19,35 @@ fn laid(scratch: &Path, text: &str) -> String {
 }
 
 fn started(top: &Path, declared: Declared<'_>, words: &[&str]) -> (u8, String, String) {
+    let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    started_in(top, declared, &words, &Environ::new())
+}
+
+fn started_in(
+    top: &Path,
+    declared: Declared<'_>,
+    words: &[&OsStr],
+    environ: &Environ,
+) -> (u8, String, String) {
     let args: Vec<OsString> = words.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run_declared(top, &args, &Environ::new(), declared, &mut out, &mut err);
+    let code = run_declared(top, &args, environ, declared, &mut out, &mut err);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the streams are UTF-8");
     (code, text(out), text(err))
+}
+
+fn kept() -> Environ {
+    ["PATH", "HOME"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name.into(), value)))
+        .collect()
+}
+
+fn object<'a>(value: Option<&'a Value>, of: &str) -> &'a Object {
+    match value {
+        Some(Value::Object(object)) => object,
+        other => panic!("{of} is {other:?}"),
+    }
 }
 
 fn top() -> &'static Path {
@@ -92,4 +119,110 @@ fn properties_reads_the_admitted_cases_alone() {
     assert!(listed(Declared::checkout(top())) > 0);
     let without = Declared::new(&|name| !name.starts_with("mint-"), top());
     assert_eq!(listed(without), 0);
+}
+
+#[test]
+fn derive_binds_the_declared_registry_where_its_first_turn_reads_none() {
+    let derived = |registry: &Path| {
+        let evidence = Scratch::new("judge-quint-declared-evidence");
+        let words = ["derive", "--evidence"].map(OsStr::new);
+        let words = [words[0], words[1], evidence.0.as_os_str()];
+        let declared = Declared::new(&|_| true, registry);
+        let (code, out, err) = started_in(top(), declared, &words, &kept());
+        assert_eq!((code, err.as_str()), (0, ""));
+        let printed = json::parse_unique(out.trim_end()).expect("the document is JSON");
+        let printed = object(Some(&printed), "the document");
+        let receipt = object(printed.get("receipt"), "the receipt");
+        let inputs = object(receipt.get("inputs"), "the inputs").clone();
+        let report = object(printed.get("report"), "the report");
+        let reason = match report.get("reason") {
+            Some(Value::String(reason)) => reason.to_string(),
+            other => panic!("the reason is {other:?}"),
+        };
+        (inputs, reason)
+    };
+    let unread = Scratch::new("judge-quint-declared");
+    let digest = laid(&unread.0, "no json\n");
+    let path = unread.0.join(REGISTRY);
+    let (inputs, reason) = derived(&unread.0);
+    assert_eq!(
+        reason,
+        format!("unreadable {}: expected a value at byte 0", path.display())
+    );
+    assert_eq!(inputs.get(REGISTRY), Some(&Value::String(digest.into())));
+    let bare = Scratch::new("judge-quint-declared");
+    let path = bare.0.join(REGISTRY);
+    let (inputs, reason) = derived(&bare.0);
+    assert_eq!(
+        reason,
+        format!(
+            "unreadable {}: No such file or directory (os error 2)",
+            path.display()
+        )
+    );
+    assert_eq!(inputs.get(REGISTRY), None);
+    assert!(inputs.get("quint/mint.qnt").is_some(), "{inputs:?}");
+}
+
+#[test]
+fn a_host_shard_s_identity_binds_the_registry_below_the_declared_directory() {
+    let scratch = Scratch::new("judge-quint-declared-identity");
+    let root = &scratch.0;
+    let tools = [
+        (
+            "jdk/bin/java",
+            "#!/bin/sh\necho 'openjdk version \"21\"' >&2\n",
+        ),
+        ("node/bin/node", "#!/bin/sh\necho v24\n"),
+        ("npm/node_modules/.bin/quint", "#!/bin/sh\necho 0.33.0\n"),
+    ];
+    for (tool, text) in tools {
+        let path = root.join(tool);
+        fs::create_dir_all(path.parent().expect("a tool stands below a directory"))
+            .expect("the tool's directory is made");
+        script(&path, text);
+    }
+    let files = [
+        ("apalache/lib/apalache.jar", "jar"),
+        (
+            "npm/node_modules/@informalsystems/quint/dist/src/apalache.js",
+            "exports.DEFAULT_APALACHE_VERSION_TAG = '0.62.1';\n",
+        ),
+    ];
+    for (file, text) in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().expect("a file stands below a directory"))
+            .expect("the file's directory is made");
+        fs::write(&path, text).expect("the file is written");
+    }
+    let digest = laid(&root.join("declared"), "{\"blocked\": {}}\n");
+    let declared = root.join("declared");
+    let declared = Declared::new(&|_| true, &declared);
+    let at = |below: &str| root.join(below).into_os_string();
+    let given = [
+        ("--java", at("jdk/bin/java")),
+        ("--node", at("node/bin/node")),
+        ("--apalache", at("apalache")),
+        ("--quint", at("npm/node_modules/.bin/quint")),
+        ("--evidence", at("evidence")),
+        ("--shard", "0".into()),
+    ];
+    let mut words = vec![OsStr::new("identity")];
+    for (flag, value) in &given {
+        words.extend([OsStr::new(flag), value.as_os_str()]);
+    }
+    let mut environ = kept();
+    environ.push((
+        "QUINT_HOST_RUN".into(),
+        "host-20261204T112307Z-9f2c61ab".into(),
+    ));
+    let (code, out, err) = started_in(top(), declared, &words, &environ);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    let record = fs::read_to_string(root.join("evidence/identity.json")).expect("the record reads");
+    let record = json::parse_unique(&record).expect("the record is JSON");
+    let shard = object(
+        object(Some(&record), "the record").get("shard"),
+        "the shard",
+    );
+    assert_eq!(shard.get("registry"), Some(&Value::String(digest.into())));
 }
