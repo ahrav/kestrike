@@ -1552,6 +1552,34 @@ fn a_turn_whose_receive_filled_its_batch_returns_its_own_time() {
     });
 }
 
+/// A poll whose transport failed is counted, so a failing transport does not read as an idle turn to the one who holds the driver. The link fails every receive of the driver's end for three rounds: each of those turns counts one failed poll, and no turn before or behind them counts one. A get under way before the failure completes once the transport serves again.
+#[test]
+fn a_poll_whose_transport_failed_is_counted() {
+    let stored = payload(100, 6);
+    scene_with(0xFA11, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        let failed = |scene: &Scene<'_, '_>| scene.driver.counters().failed_polls;
+        assert_eq!(failed(&scene), 0, "the transport served every poll so far");
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        scene.round();
+        let failing = super::link::Faults {
+            error: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(0, failing);
+        for turns in 1..=3 {
+            scene.round();
+            assert_eq!(failed(&scene), turns, "a failed receive is one failed poll");
+        }
+        scene.net.borrow_mut().set_faults(0, Default::default());
+        let terminal = scene.end(id, 100);
+        assert_eq!(terminal.outcome, Outcome::Complete);
+        assert!(terminal.bytes() == stored.as_slice(), "the exact bytes");
+        assert_eq!(failed(&scene), 3, "a poll the transport served counts none");
+        scene.drain();
+    });
+}
+
 /// An entry at its last generation retires with its operation: that operation ends as any other, its handle stays gone, the entry takes no later operation, and the table refuses a submit one entry earlier. The entry retires where its release runs: in the take of an acknowledged invalidate, which leaves the engine nothing, and, where `retiring`, in the turn that retires the engine request of a cancelled get whose terminal was taken first.
 fn an_entry_at_its_last_generation_retires(retiring: bool) {
     scene(0x1A57, |mut scene| {

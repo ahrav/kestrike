@@ -55,6 +55,8 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Results dropped behind a terminal: each result the owner decided that the engine held in the turn whose deadline or cancel wrote the terminal, and each INVALIDATED that acknowledged no pending invalidate: one that named none by its request field, key and interval, and one that named an invalidate sent at the session generation's last value. The driver reads no reply that arrives for a get or a put after that turn, and the engine drops a get's reply in the poll of its deadline's turn; neither is counted here.
     pub late_results: u64,
+    /// Polls whose report named a failure of the transport: a receive or a send it failed, or a frame that failed to encode or tag. The turn of such a poll does everything else a turn does, so only this count tells a failing transport from a silent owner.
+    pub failed_polls: u64,
 }
 
 /// A request driver over transport `D`, borrowing its client's receive pool and release board for `'m`.
@@ -70,6 +72,7 @@ pub struct Driver<'m, D> {
     batch: u32,
     generation: u64,
     late_results: u64,
+    failed_polls: u64,
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
@@ -127,6 +130,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             batch: config.client.batch,
             generation: 0,
             late_results: 0,
+            failed_polls: 0,
         })
     }
 
@@ -192,6 +196,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         let began = self.client.state();
         let report = self.client.poll(now_us);
+        self.failed_polls += u64::from(report.failed.is_some());
         let activated =
             began != SessionState::Active && self.client.state() == SessionState::Active;
         // At its last value the count stands, and no invalidate sent there is acknowledged.
@@ -238,13 +243,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .min()
     }
 
-    /// An owned snapshot of the counters: the engine's and the late results as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
+    /// An owned snapshot of the counters: the engine's, the late results and the failed polls as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
     pub fn counters(&self) -> Counters {
         Counters {
             fetch: self.client.fetch_report(),
             refusals: self.client.refusals(),
             entries_in_use: self.operations.live(),
             late_results: self.late_results,
+            failed_polls: self.failed_polls,
         }
     }
 
