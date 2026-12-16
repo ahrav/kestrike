@@ -9,6 +9,10 @@
 //! with the recording. The replay expands fixture tokens before launch and normalizes the captured
 //! output.
 //!
+//! A start writes the judge's two streams to its own standard output and standard error, so
+//! [`bounded`] reads them under its limit on a child's output. On standard output, [`PREAMBLE`]
+//! precedes the judge's bytes, and [`judged`] skips that prefix.
+//!
 //! Each start runs under the declaration its recording read, laid in a scratch directory
 //! ([`Laid`]): the roster of the names that [`REGISTRY`] held at [`COMMIT`], and the registry of
 //! the blob [`REGISTRY_BLOB`], whose SHA-256 the document's head records.
@@ -38,8 +42,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -54,7 +59,7 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::stream::catch_file_size_signal;
 use kestrike_tools::temp_dir::make_temp_dir;
 
-use crate::restart::bounded;
+use crate::restart::{Start as Token, bounded, started_again, without_token_with};
 use crate::scratch_support::scratch_root;
 
 /// `COMMIT` identifies the source commit for the recorded rows.
@@ -570,16 +575,13 @@ fn models() -> &'static str {
     })
 }
 
-/// Passes the checkout as the CLI's first argument. The working directory is the row's scratch
-/// directory when supplied and the checkout otherwise. Copies only the set [`KEPT`] variables
-/// from the test process. Sends child coverage profiles outside the paths the replay observes.
-fn tool_command(tool: &str, directory: Option<&Path>) -> Command {
+fn quint_check_command() -> Command {
     let top = top();
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
     command
         .arg(top)
-        .arg(tool)
-        .current_dir(directory.unwrap_or(top))
+        .arg("quint-check")
+        .current_dir(top)
         .env_clear()
         .envs(
             KEPT.iter()
@@ -589,12 +591,8 @@ fn tool_command(tool: &str, directory: Option<&Path>) -> Command {
     command
 }
 
-fn judge_command(
-    directory: Option<&Path>,
-    laid: &Path,
-    streams: &Path,
-    arguments: &[String],
-) -> Command {
+/// The child runs the judge only after it claims the returned `Token` with `started_again`.
+fn judge_command(directory: Option<&Path>, laid: &Path, arguments: &[String]) -> (Command, Token) {
     let _: fn() = a_start_under_the_laid_declaration;
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
     command
@@ -612,25 +610,24 @@ fn judge_command(
         )
         .env("LLVM_PROFILE_FILE", "/dev/null")
         .env(format!("{START}DECLARED"), laid)
-        .env(format!("{START}STREAMS"), streams)
         .env(format!("{START}ARGC"), arguments.len().to_string());
     for (at, argument) in arguments.iter().enumerate() {
         command.env(format!("{START}ARG{}", at + 1), argument);
     }
-    command
+    let token = Token::of(&mut command, &format!("{START}ROLE"));
+    (command, token)
 }
 
 #[test]
 fn a_start_under_the_laid_declaration() {
-    let Some(laid) = std::env::var_os(format!("{START}DECLARED")) else {
+    if started_again(&format!("{START}ROLE")).is_none() {
         return;
-    };
-    let laid = PathBuf::from(laid);
+    }
     let variable = |name: &str| {
         std::env::var_os(format!("{START}{name}"))
             .unwrap_or_else(|| panic!("the start names its {name}"))
     };
-    let streams = PathBuf::from(variable("STREAMS"));
+    let laid = PathBuf::from(variable("DECLARED"));
     let count: usize = variable("ARGC")
         .to_str()
         .and_then(|count| count.parse().ok())
@@ -647,13 +644,15 @@ fn a_start_under_the_laid_declaration() {
         .filter(|(name, _)| !name.as_encoded_bytes().starts_with(START.as_bytes()))
         .collect();
     let admits = |name: &str| names.contains(name);
-    let open = |name: &str| {
-        OpenOptions::new()
-            .write(true)
-            .open(streams.join(name))
-            .unwrap_or_else(|error| panic!("{name}: {error}"))
+    let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+    let own = |stream: BorrowedFd<'_>| {
+        File::from(
+            stream
+                .try_clone_to_owned()
+                .expect("the stream's descriptor duplicates"),
+        )
     };
-    let (mut out, mut err) = (open("stdout"), open("stderr"));
+    let (mut out, mut err) = (own(stdout.as_fd()), own(stderr.as_fd()));
     catch_file_size_signal().expect("SIGXFSZ is caught");
     let code = std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -679,11 +678,8 @@ fn a_start_under_the_laid_declaration() {
 fn each_replay_command_discards_its_child_coverage_profile() {
     let (directory, laid) = (Path::new("row"), Path::new("laid"));
     for (tool, command) in [
-        ("quint-check", tool_command("quint-check", None)),
-        (
-            "judge-quint",
-            judge_command(Some(directory), laid, directory, &[]),
-        ),
+        ("quint-check", quint_check_command()),
+        ("judge-quint", judge_command(Some(directory), laid, &[]).0),
     ] {
         let profile = command
             .get_envs()
@@ -704,7 +700,7 @@ struct Inputs {
 fn inputs() -> &'static HashMap<String, Inputs> {
     static INPUTS: OnceLock<HashMap<String, Inputs>> = OnceLock::new();
     INPUTS.get_or_init(|| {
-        let mut command = tool_command("quint-check", None);
+        let mut command = quint_check_command();
         command.arg("cases");
         let ended = bounded(command, WITHIN);
         assert!(
@@ -1244,13 +1240,6 @@ fn started(row: &Row, document: &Document, laid: &Laid) -> Given {
     let made =
         Scratch(make_temp_dir("judge-quint-replay-", &root).expect("the row's directory is made"));
     let scratch = made.0.as_path();
-    let streams = Scratch(
-        make_temp_dir("judge-quint-replay-streams-", &root)
-            .expect("the streams' directory is made"),
-    );
-    for name in ["stdout", "stderr"] {
-        put(&streams.0.join(name), "");
-    }
     materialized(scratch, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
     let arguments: Vec<String> = row
@@ -1258,21 +1247,13 @@ fn started(row: &Row, document: &Document, laid: &Laid) -> Given {
         .iter()
         .map(|argument| argument.replace("<scratch>", scratch.to_str().expect("a UTF-8 path")))
         .collect();
-    let mut command = judge_command(
-        (!row.at_top).then_some(scratch),
-        laid.path(),
-        &streams.0,
-        &arguments,
-    );
+    let (mut command, token) =
+        judge_command((!row.at_top).then_some(scratch), laid.path(), &arguments);
     for name in RUN_VARIABLES {
         command.env_remove(name);
     }
     command.envs(row.environment.iter().map(|(name, value)| (name, value)));
     let ended = bounded(command, WITHIN);
-    let stream = |name: &str| {
-        fs::read(streams.0.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
-    };
-    let (stdout, stderr) = (stream("stdout"), stream("stderr"));
     let after = snapshot(scratch);
     let mut digests: Vec<(String, String)> = Vec::new();
     let mut named = |digest: String, token: String| {
@@ -1310,20 +1291,31 @@ fn started(row: &Row, document: &Document, laid: &Laid) -> Given {
             .filter(|path| !after.contains_key(*path))
             .map(|path| format!("{path} is removed")),
     );
-    if ended.stdout != PREAMBLE.as_bytes() || !ended.stderr.is_empty() {
-        other.push(format!(
-            "the start wrote {:?} to its own standard output and {:?} to its own standard error",
-            shown(&String::from_utf8_lossy(&ended.stdout)),
-            shown(&String::from_utf8_lossy(&ended.stderr))
-        ));
+    let stdout = judged(&ended.stdout).unwrap_or_else(|unled| {
+        other.push(unled);
+        &ended.stdout
+    });
+    if !token.taken() {
+        other.push("the start left its token unclaimed".to_owned());
     }
     Given {
         status: ended.status.code(),
-        stdout: text(&stdout),
-        stderr: text(&stderr),
+        stdout: text(stdout),
+        stderr: text(&ended.stderr),
         written,
         other,
     }
+}
+
+/// The judge's bytes follow [`PREAMBLE`] on a start's standard output.
+fn judged(stdout: &[u8]) -> Result<&[u8], String> {
+    stdout.strip_prefix(PREAMBLE.as_bytes()).ok_or_else(|| {
+        format!(
+            "the start's standard output begins {:?} and not with the test harness's line for \
+             one case",
+            shown(&String::from_utf8_lossy(stdout))
+        )
+    })
 }
 
 fn shown(text: &str) -> String {
@@ -1920,10 +1912,74 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
                 broken
                     .differences
                     .iter()
-                    .any(|found| found.contains("the start wrote")),
+                    .any(|found| found.contains("the tool Some(101)")),
                 "{:?}",
                 broken.differences
             );
         },
     );
+}
+
+/// [`bounded`] reads the judge's two streams, so its limit on a child's output bounds them: the
+/// document of `blocked-cases` arrives on the start's own standard output behind the test
+/// harness's line, and the refusal of a `shard` with no index on its own standard error.
+#[test]
+fn a_start_writes_the_judge_s_streams_to_its_own() {
+    let declared = declaration();
+    let laid = Laid::new(&declared.registry, &declared.names);
+    let start = |words: &[&str]| {
+        let arguments: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let (command, token) = judge_command(None, laid.path(), &arguments);
+        let ended = bounded(command, WITHIN);
+        assert!(token.taken(), "{ended:?}");
+        ended
+    };
+    let printed = start(&["blocked-cases"]);
+    assert_eq!(printed.status.code(), Some(0), "{printed:?}");
+    let document = printed
+        .stdout
+        .strip_prefix(PREAMBLE.as_bytes())
+        .expect("the test harness's line leads the start's standard output");
+    assert!(
+        String::from_utf8_lossy(document).contains(&declared.digest),
+        "{printed:?}"
+    );
+    assert_eq!(printed.stderr, b"", "{printed:?}");
+    let refused = start(&["shard"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(refused.stdout, PREAMBLE.as_bytes(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("judge-quint: error: "),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_standard_output_that_another_line_leads_is_a_difference() {
+    assert_eq!(judged(b"\nrunning 1 test\n{}\n"), Ok(&b"{}\n"[..]));
+    assert_eq!(judged(PREAMBLE.as_bytes()), Ok(&b""[..]));
+    let unled = judged(b"\nrunning 0 tests\n\ntest result: ok. 0 passed")
+        .expect_err("a start that ran no case");
+    assert!(unled.contains("running 0 tests"), "{unled}");
+}
+
+/// A process that holds a start's variables and no token of its parent runs the case as any
+/// other: the case passes, and the judge prints nothing.
+#[test]
+fn a_process_without_its_parent_s_token_takes_no_start() {
+    let declared = declaration();
+    let laid = Laid::new(&declared.registry, &declared.names);
+    let case = crate::case_id(
+        module_path!(),
+        stringify!(a_start_under_the_laid_declaration),
+    );
+    let name = |part: &str| format!("{START}{part}");
+    let (role, place, count, word) = (name("ROLE"), name("DECLARED"), name("ARGC"), name("ARG1"));
+    let values = [
+        (place.as_str(), laid.path().to_str().expect("a UTF-8 path")),
+        (count.as_str(), "1"),
+        (word.as_str(), "blocked-cases"),
+    ];
+    let stdout = without_token_with(&case, &[&role], &values).passed();
+    assert!(!stdout.contains(&declared.digest), "{stdout}");
 }
