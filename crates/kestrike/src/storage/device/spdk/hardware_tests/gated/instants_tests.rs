@@ -178,6 +178,8 @@ struct Parked {
     record: RefCell<Option<Record>>,
     writes: RefCell<Vec<u64>>,
     lengths: RefCell<Vec<u64>>,
+    /// `polls` counts wire polls that reach `link` after an `Op::Get` request sets `gone`.
+    polls: Cell<u32>,
 }
 
 type Crash = (
@@ -231,22 +233,29 @@ fn first_by<T: Send>(
     let loses = instant == Some(Instant::Loss);
     let stop = Arc::new(AtomicBool::new(false));
     let requested = Arc::new(AtomicBool::new(false));
+    let parked = Rc::new(Parked::default());
     if stalled.is_some() || stopping.is_some() {
         let (writes, asked) = (Rc::clone(&held.removals), Arc::clone(&requested));
         let gone = Rc::clone(&held.gone);
         let broken = Rc::new(Cell::new(false));
         let breaks = Rc::clone(&broken);
-        let link: Link = Box::new(move |(request, ended), _| match request {
-            Some(request) if Some(request) == stalled && ended.is_none() => writes.set(true),
-            Some(request) if Some(request) == stopping && ended.is_none() => {
-                asked.store(true, Ordering::Release);
+        let polled = Rc::clone(&parked);
+        let link: Link = Box::new(move |(request, ended), _| {
+            if gone.get() {
+                polled.polls.set(polled.polls.get() + 1);
             }
-            Some(request) if request.op == Op::Get && loses => {
-                gone.set(true);
-                breaks.set(cut);
+            match request {
+                Some(request) if Some(request) == stalled && ended.is_none() => writes.set(true),
+                Some(request) if Some(request) == stopping && ended.is_none() => {
+                    asked.store(true, Ordering::Release);
+                }
+                Some(request) if request.op == Op::Get && loses => {
+                    gone.set(true);
+                    breaks.set(cut);
+                }
+                Some(request) if request.op == Op::Get => writes.set(false),
+                _ => {}
             }
-            Some(request) if request.op == Op::Get => writes.set(false),
-            _ => {}
         });
         PLANT.with(|planted| {
             *planted.borrow_mut() = Plant {
@@ -256,7 +265,6 @@ fn first_by<T: Send>(
             }
         });
     }
-    let parked = Rc::new(Parked::default());
     let (seen, killing, raised) = (
         Rc::clone(&parked),
         Rc::clone(&held.killed),
@@ -809,6 +817,10 @@ fn a_loss_with_a_journal_block_s_write_outstanding_records_that_write_and_owes_n
         0,
         "a loss holds at nothing: {tenured:?}"
     );
+    assert!(
+        parked.polls.get() >= 1,
+        "with the wire whole, the tenure serves a turn behind the get's before it first reads the loss"
+    );
     let record = Lost::read(&dir, &base, 1).unwrap();
     let record = record.unwrap_or_else(|| panic!("no loss record: {tenured:?}"));
     assert_eq!(record.exit, "Exit::Rerun(ControllerEvent)", "{record:?}");
@@ -873,6 +885,11 @@ fn a_loss_first_read_on_a_turn_whose_serving_turn_fails_is_sampled_ahead_of_the_
     );
     filled.unwrap().unwrap();
     assert_eq!(parked.times.get(), 0, "{tenured:?}");
+    assert_eq!(
+        parked.polls.get(),
+        0,
+        "the wire's poll fails on every turn behind the get's, the turn that first reads the loss among them"
+    );
     let record = Lost::read(&dir, &base, 1).unwrap();
     let record = record.unwrap_or_else(|| panic!("no loss record: {tenured:?}"));
     assert_eq!(
@@ -914,7 +931,10 @@ fn turn<'t>(
 
 #[test]
 fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_records_it_once() {
-    use super::instants::{Lost, Stop, exited, stopped, turned};
+    use super::instants::{Journal, Lost, Stop, exited, stopped, turned};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
     let pattern = super::commands::counted(&acts());
@@ -922,6 +942,25 @@ fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_r
         .unwrap()
         .layout;
     let storage = super::sizing::storage(&shape(), pattern, &layout).unwrap();
+    let journal = storage.with_suffix(|log| {
+        let opened = opened(log);
+        for block in 0..3 {
+            let record = Change::Insert(wide(block, 8 * block as u64, 1));
+            log.append(1 + block as u64, &record).unwrap();
+            log.seal_cut();
+            if block < 2 {
+                let (lsn, _) = take(log).expect("a sealed block");
+                log.written(lsn);
+            }
+        }
+        log.certified(1);
+        (opened, log.recorded().certified, log.durable(), log.head())
+    });
+    assert_eq!(
+        journal.ok(),
+        Some((true, 1, 2, 3)),
+        "premise: one block is certified, two are written and a third is sealed"
+    );
     let (asked, answer) = (Cell::new(0), Cell::new(true));
     let lost = || {
         asked.set(asked.get() + 1);
@@ -954,14 +993,21 @@ fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_r
         "a watch that was given another word, or none, never asks and records nothing"
     );
 
+    let beside = || {
+        let mut shown = turn(&storage, &dir, &publish, &lost);
+        shown.report.writes_submitted += 5;
+        shown.report.metadata_submitted += 5;
+        shown.table_commands += 5;
+        shown
+    };
     let guard = watching(watch(Some(Instant::Loss)));
     answer.set(false);
-    turned(|| turn(&storage, &dir, &publish, &lost));
+    turned(beside);
     exited(|| unreachable!("a turn that read no loss left no sample"));
     answer.set(true);
     // The turn of the loss finds the capture mutex held, as a lane's thread can hold it on a cell.
     (storage.with_suffix(|_| turned(|| turn(&storage, &dir, &publish, &lost)))).unwrap();
-    turned(|| turn(&storage, &dir, &publish, &lost));
+    turned(beside);
     assert_eq!(
         asked.get(),
         2,
@@ -983,7 +1029,11 @@ fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_r
     );
 
     let guard = watching(watch(Some(Instant::Loss)));
+    answer.set(false);
+    turned(beside);
+    answer.set(true);
     turned(|| turn(&storage, &dir, &publish, &lost));
+    turned(beside);
     exited(|| "Exit::Stopped".to_owned());
     stopped(&Stopped::Clean, &publish);
     drop(guard);
@@ -1003,17 +1053,18 @@ fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_r
     assert_eq!(
         (unread.outstanding, clean.outstanding),
         (counted, counted),
-        "each count is the turn's: the report's submitted less done and failed, and the table's commands"
+        "each count is of the first turn that read the loss, and of no turn beside it: the report's submitted \
+         less done and failed, and the table's commands"
     );
-    let words = storage.with_suffix(|log| super::instants::Journal {
-        certified: log.recorded().certified,
-        persisted: log.durable(),
-        head: log.head(),
-    });
+    let words = Journal {
+        certified: 1,
+        persisted: 2,
+        head: 3,
+    };
     assert_eq!(
         (clean.journal, clean.acked),
-        (Some(words.unwrap()), 0),
-        "the journal's certified end, persisted prefix and head are the log's"
+        (Some(words), 0),
+        "the journal's certified end, persisted prefix and head are the log's, each in its own word"
     );
     assert_eq!(
         (unread.instant, unread.session, unread.exit.as_str()),
@@ -1046,11 +1097,55 @@ fn a_watch_asks_for_the_loss_only_where_it_was_given_loss_samples_one_turn_and_r
     );
 }
 
+/// The holder acquires the capture mutex before the turn and holds it until `lost` signals release: the turn's
+/// acknowledgment encounters contention, and `lost` acquires the capture mutex after the holder releases it.
+fn contended(
+    storage: &Storage<TestPlatform>,
+    dir: &Path,
+    publish: &dyn Fn(&str, &[u8]) -> std::io::Result<()>,
+    acked: u64,
+) {
+    use std::sync::mpsc;
+    std::thread::scope(|threads| {
+        let (held, holding) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let (freed, free) = mpsc::channel::<()>();
+        threads.spawn(move || {
+            let asked = storage.with_suffix(|_| {
+                let _ = held.send(());
+                released.recv_timeout(SPAN)
+            });
+            // The holder releases the capture mutex before `expect` can panic on a receive error.
+            let _ = freed.send(());
+            asked
+                .expect("the holder takes the capture mutex")
+                .expect("the watch asks for the loss while the capture mutex is held");
+        });
+        holding
+            .recv_timeout(SPAN)
+            .expect("the holder took the capture mutex ahead of the turn");
+        let lost = || {
+            release
+                .send(())
+                .expect("the holder waits for the loss's reading");
+            free.recv_timeout(SPAN)
+                .expect("the holder released the capture mutex");
+            true
+        };
+        turned(|| {
+            let mut shown = turn(storage, dir, publish, &lost);
+            shown.acts.acked = acked;
+            shown
+        });
+    });
+}
+
 #[test]
 fn a_loss_s_sample_gives_an_acknowledgment_with_no_end_yet_the_journal_s_end_of_its_own_try() {
-    use std::sync::mpsc;
-
-    use super::instants::{Lost, exited, stopped, turned};
+    use super::instants::{Journal, Lost, exited, stopped};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
     let pattern = super::commands::counted(&acts());
@@ -1063,44 +1158,193 @@ fn a_loss_s_sample_gives_an_acknowledgment_with_no_end_yet_the_journal_s_end_of_
         (published.borrow_mut()).push(String::from_utf8(bytes.to_vec()).unwrap());
         Ok(())
     };
-    let (held, holding) = mpsc::channel::<()>();
-    let (release, released) = mpsc::channel::<()>();
-    let (freed, free) = mpsc::channel::<()>();
-    std::thread::scope(|threads| {
-        // Another thread holds the capture mutex from ahead of the turn until the owner is asked for its loss, so
-        // the turn's acknowledgment takes no end and the loss's own try of the mutex succeeds.
-        let log = &storage;
-        threads.spawn(move || {
-            let held = log.with_suffix(|_| {
-                held.send(()).unwrap();
-                released.recv().unwrap();
-            });
-            held.unwrap();
-            freed.send(()).unwrap();
-        });
-        holding.recv().unwrap();
-        let lost = || {
-            release.send(()).unwrap();
-            free.recv().unwrap();
-            true
-        };
+    let sampled = |ahead: &dyn Fn(), acked: u64| {
         let watch = Watch::of(&dir, &base, (1, KEYS), Some(Instant::Loss), Box::new(|| ()));
         let guard = watching(watch.unwrap());
-        turned(|| {
-            let mut shown = turn(&storage, &dir, &publish, &lost);
-            shown.acts.acked = 1;
-            shown
-        });
+        ahead();
+        contended(&storage, &dir, &publish, acked);
         exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
         stopped(&Stopped::Clean, &publish);
         drop(guard);
+        let line = published.borrow_mut().pop().expect("the loss's record");
+        assert!(published.borrow().is_empty(), "one record for one loss");
+        let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
+        (record.acked, record.owed, record.journal)
+    };
+    let words = |certified: u64, persisted: u64, head: u64| {
+        Some(Journal {
+            certified,
+            persisted,
+            head,
+        })
+    };
+    let open = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        (opened, log.head(), log.durable())
     });
-    let records = published.borrow();
-    let record: Lost = serde_json::from_str(records[0].trim_end()).unwrap();
     assert_eq!(
-        (records.len(), record.acked, record.owed),
-        (1, 1, Some(1)),
-        "the act acknowledged on the turn of the loss is counted against that turn's persisted prefix: {record:?}"
+        open.ok(),
+        Some((true, 0, 0)),
+        "the first act's record lies in the open block"
+    );
+    assert_eq!(
+        sampled(&|| (), 1),
+        (1, Some(0), words(0, 0, 0)),
+        "an act whose record lies in the open block ends above the persisted prefix and is not owed"
+    );
+    let written = storage.with_suffix(|log| {
+        log.seal_cut();
+        let taken = take(log).map(|(lsn, _)| lsn);
+        log.written(0);
+        (taken, log.head(), log.durable())
+    });
+    assert_eq!(
+        written.ok(),
+        Some((Some(0), 1, 1)),
+        "the block of the first act's record is written"
+    );
+    assert_eq!(
+        sampled(&|| (), 1),
+        (1, Some(1), words(0, 1, 1)),
+        "an act whose block is written ends at the persisted prefix and is owed"
+    );
+    let unlost = || false;
+    let later = || {
+        turned(|| {
+            let mut shown = turn(&storage, &dir, &publish, &unlost);
+            shown.acts.acked = 1;
+            shown
+        });
+        let appended = storage.with_suffix(|log| log.append(2, &Change::Insert(wide(1, 8, 1))));
+        appended.unwrap().unwrap();
+    };
+    assert_eq!(
+        sampled(&later, 2),
+        (2, Some(1), words(0, 1, 1)),
+        "the first act keeps the journal end 1 of its own turn and is owed; the second takes the end 2 of \
+         the loss's try, with its record in the open block, and is not"
+    );
+}
+
+#[test]
+fn a_turn_whose_serving_turn_failed_parks_no_owner_and_answers_no_ask_and_still_samples_a_loss() {
+    use super::instants::{Lost, exited, stopped};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let pattern = super::commands::counted(&acts());
+    let layout = super::sizing::sized(&shape(), pattern, &super::owner::BOUNDS)
+        .unwrap()
+        .layout;
+    let storage = super::sizing::storage(&shape(), pattern, &layout).unwrap();
+    let published = RefCell::new(Vec::new());
+    let publish = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        published.borrow_mut().push(record);
+        Ok(())
+    };
+    let lost = || true;
+    let shown = |faulted: bool| {
+        let mut shown = turn(&storage, &dir, &publish, &lost);
+        (shown.now_us, shown.acts.acked, shown.faulted) = (ASK_PERIOD_US, KEYS / 2, faulted);
+        shown
+    };
+    let parks = Rc::new(Cell::new(0));
+    let watch = |instant: Option<Instant>| {
+        let counted = Rc::clone(&parks);
+        let park = Box::new(move || counted.set(counted.get() + 1));
+        watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap())
+    };
+    let seen = || (parks.get(), published.borrow().len());
+
+    let held = watch(Some(Instant::PayloadWrite));
+    turned(|| shown(true));
+    assert_eq!(
+        seen(),
+        (0, 0),
+        "a turn whose serving turn failed parks no owner and records no hold"
+    );
+    turned(|| shown(false));
+    assert_eq!(
+        seen(),
+        (1, 1),
+        "control: the same turn parks the owner behind its record where its serving turn served"
+    );
+    drop(held);
+    published.borrow_mut().clear();
+
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    let asked = watch(None);
+    turned(|| shown(true));
+    assert_eq!(
+        seen(),
+        (1, 0),
+        "a turn whose serving turn failed answers no ask"
+    );
+    turned(|| shown(false));
+    drop(asked);
+    let answers: Vec<_> = published.borrow_mut().drain(..).collect();
+    let [(name, line)] = answers.as_slice() else {
+        panic!("control: the ask that stood is answered once: {answers:?}");
+    };
+    let answer: Record = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(
+        (name.as_str(), answer.ask, answer.instant.as_str()),
+        ("cell-instant.1", Some(1), ASKED),
+        "control: the next turn that served answers the ask that stood over the failed one"
+    );
+
+    let losing = watch(Some(Instant::Loss));
+    turned(|| shown(true));
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Clean, &publish);
+    drop(losing);
+    let records = published.borrow();
+    let [(name, line)] = records.as_slice() else {
+        panic!("one record for the loss: {records:?}");
+    };
+    let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(
+        (name.as_str(), record.acked, record.session, parks.get()),
+        ("cell-loss.1", KEYS / 2, 7, 1),
+        "a loss first read on a turn whose serving turn failed is sampled with that turn's counts"
+    );
+}
+
+#[test]
+fn a_loss_record_whose_publication_is_refused_is_handed_over_once_and_no_second_time() {
+    use super::instants::{Lost, exited, stopped};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let pattern = super::commands::counted(&acts());
+    let layout = super::sizing::sized(&shape(), pattern, &super::owner::BOUNDS)
+        .unwrap()
+        .layout;
+    let storage = super::sizing::storage(&shape(), pattern, &layout).unwrap();
+    let handed = RefCell::new(Vec::new());
+    let refusing = |name: &str, bytes: &[u8]| {
+        let record = (name.to_owned(), String::from_utf8(bytes.to_vec()).unwrap());
+        handed.borrow_mut().push(record);
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    };
+    let lost = || true;
+    let watch = Watch::of(&dir, &base, (1, KEYS), Some(Instant::Loss), Box::new(|| ()));
+    let guard = watching(watch.unwrap());
+    turned(|| turn(&storage, &dir, &refusing, &lost));
+    exited(|| "Exit::Rerun(ControllerEvent)".to_owned());
+    stopped(&Stopped::Clean, &refusing);
+    assert_eq!(handed.borrow().len(), 1, "the record is handed over");
+    stopped(&Stopped::Clean, &refusing);
+    drop(guard);
+    let handed = handed.borrow();
+    let [(name, line)] = handed.as_slice() else {
+        panic!("a refused record is handed over no second time: {handed:?}");
+    };
+    let record: Lost = serde_json::from_str(line.trim_end()).unwrap();
+    assert_eq!(
+        (name.as_str(), record.exit.as_str(), record.stop.unproven),
+        ("cell-loss.1", "Exit::Rerun(ControllerEvent)", false),
+        "the one handover carries the loss's record: {record:?}"
     );
 }
 
@@ -1129,9 +1373,12 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
          tenure whose open record stayed unwritten"
     );
     let stopped = source.find(stopped).unwrap();
+    let proven = tenured + source[tenured..].find("if inside.unproven(rig) {").unwrap();
+    let next = source.find("pub(super) fn turned(").unwrap();
     assert!(
-        tenured < stopped && stopped < served,
-        "the stop's outcome is handed over at the tenure's end, outside the function that serves"
+        proven < stopped && stopped < next && !source[proven..stopped].contains("\n}"),
+        "the stop's outcome is handed over in the function that matches on the open, behind its adjustment for \
+         a rig that is not stopped and ahead of the next item, `turned`"
     );
     for path in [include_str!("ops.rs"), include_str!("relay.rs")] {
         assert!(
@@ -1158,13 +1405,16 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
         "the tenure reads its device's loss for the watch inside the closure alone"
     );
     let fault = "if let Err(why) = served {";
+    let written = behind.find("match write {").unwrap();
     assert_eq!(
         (
             ahead[turn..].matches("return").count(),
+            behind[..written].matches(fault).count(),
             behind.matches(fault).count()
         ),
-        (0, 1),
-        "a serving turn that fails returns its fault behind the watch's turn"
+        (0, 1, 1),
+        "a serving turn that fails returns its fault behind the watch's turn, ahead of the turn's next \
+         statement"
     );
 }
 

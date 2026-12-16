@@ -23,10 +23,11 @@
 //! - EARLIER-ARMS-NOTHING: a start behind an earlier accepted open of its cycle arms no hold; its owner states the
 //!   reuse of the earlier start's recorded ranges.
 //! - LOSS-ONCE: a watch that was given `loss` samples one turn, the first on which the owner reads its device as
-//!   lost, and the tenure publishes [`Lost`] once, behind the serving loop's return and the driver's stop, only
-//!   where that sample and the loop's exit stand. It does so in every tenure that was given the word, the one
-//!   behind an earlier start among them, each under its own ordinal. A watch that was given another word, or
-//!   none, never calls [`Turn::lost`].
+//!   lost. The teardown stops the driver the serving loop returned, or keeps an owner that refused to shut down
+//!   and ends with the stop unproven. The tenure publishes [`Lost`] once, behind the serving loop's return and
+//!   that teardown, only where that sample and the loop's exit stand. It does so in every tenure that was given
+//!   the word, the one behind an earlier start among them, each under its own ordinal. A watch that was given
+//!   another word, or none, never calls [`Turn::lost`].
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -624,8 +625,9 @@ impl Record {
 }
 
 /// The outcome of a tenure's stop, in the tenure's own words. `cut` reads null behind a clean stop and else holds
-/// the cut's words, the serving loop's cut ahead of the driver's where both stand; `unproven` tells that the stop
-/// is not proven, so the owner parts with its stop mark standing.
+/// the cut's words, the serving loop's cut ahead of the teardown's where both stand; the teardown's cut is the
+/// driver's, or the word of an owner that the teardown kept and stopped no driver for. `unproven` tells that the
+/// stop is not proven, so the owner parts with its stop mark standing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stop {
@@ -647,8 +649,9 @@ impl Stop {
 /// The owner's record `cell-loss.<ordinal>` of a tenure that was given `loss` and read its device as lost.
 ///
 /// `outstanding`, `journal`, `acked` and `owed` are of one turn: the first on which the owner's `lost()` read true,
-/// which is the turn the serving loop ends on. `journal` and `owed` read null together where that turn's one try
-/// at the journal failed, as it does while another thread holds the capture mutex; `owed` is counted as in
+/// which is the turn the serving loop ends on. If the sample cannot acquire the capture mutex or finds the
+/// storage closed, both `journal` and `owed` are null. The turn tries the journal separately for an
+/// acknowledgment's end and an ask's answer; either attempt can succeed. The sample counts `owed` as in
 /// [`Record`], against that turn's persisted prefix. `exit` is the serving loop's exit in the owner's words, and
 /// `stop` the outcome of the tenure's stop behind it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -707,7 +710,7 @@ impl Lost {
 struct Loss {
     session: u64,
     outstanding: Outstanding,
-    /// The journal's words with the count of owed acts; `None` where the turn's one try at the journal failed.
+    /// The journal's words with the count of owed acts; `None` if the sample's own journal read failed.
     journal: Option<(Journal, u64)>,
     acked: u64,
     exit: Option<String>,
@@ -725,8 +728,11 @@ enum Cause {
 /// session, whether the tenure is stopping (the duties' turn chose an exit, the drain is latched, or a stop is
 /// requested or raised), whether the turn's serving turn failed, the directory and the publisher of the tenure's
 /// records, and `lost`, the owner's reading of whether its device is lost, which a watch calls only where it was
-/// given `loss`. On a turn whose serving turn failed the tenure ends with that fault, and a watch takes its
-/// counts and a loss's sample and neither holds nor answers an ask.
+/// given `loss`. The first true answer of that reading withdraws the storage's readiness, as HOLD-OBSERVES
+/// states, and the watch's call can be that answer. A serving turn that fails ends the serving loop with the
+/// first exit that stands: the owner's own (`host::ended`, the controller event where the device is lost), then
+/// the duties', then the fault. On such a turn a watch takes its counts and a loss's sample and neither holds nor
+/// answers an ask.
 pub(super) struct Turn<'t> {
     pub(super) now_us: u64,
     pub(super) acts: Counts,
@@ -784,9 +790,9 @@ pub(super) fn exited(exit: impl FnOnce() -> String) {
     });
 }
 
-/// `stopped` tells the thread's watch the outcome of the tenure's stop, behind the driver's stop, and a watch that
-/// holds a loss's sample and the serving loop's exit then hands `publish` its loss record. With no watch installed
-/// it reads [`WATCH`] and returns.
+/// `stopped` tells the thread's watch the outcome of the tenure's stop, behind the tenure's teardown, which stops
+/// the driver or keeps an owner that refused to shut down, and a watch that holds a loss's sample and the serving
+/// loop's exit then hands `publish` its loss record. With no watch installed it reads [`WATCH`] and returns.
 pub(super) fn stopped(stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
     WATCH.with_borrow_mut(|watch| {
         if let Some(watch) = watch {

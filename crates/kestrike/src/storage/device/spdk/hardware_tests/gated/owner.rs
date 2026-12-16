@@ -727,8 +727,7 @@ where
             Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
         };
     }
-    // The owner's loss record takes its name as its other records do: an entry that stands there gives way, so
-    // the record that `loss` and `check` read is the one this tenure wrote.
+    // The write of the owner's loss record replaces an entry that stands at the record's name.
     let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
     super::instants::stopped(&tenured.stopped, &published);
     tenured

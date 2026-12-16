@@ -111,11 +111,7 @@ impl Cycle {
     }
 
     fn report(&self, ordinal: u64) -> Value {
-        let name = record_name("check", ordinal);
-        let text = state::read(self.dir(), &name)
-            .unwrap()
-            .expect("the check report");
-        serde_json::from_str(text.trim_end()).unwrap()
+        report_of(self.dir(), ordinal)
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
@@ -322,6 +318,12 @@ fn check(exercise: &Exercise) -> (i32, String) {
 fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
+}
+
+/// The check report `cell-check.<ordinal>` of the state directory `dir`.
+fn report_of(dir: &Path, ordinal: u64) -> Value {
+    let text = state::read(dir, &record_name("check", ordinal)).unwrap();
+    serde_json::from_str(text.expect("the check report").trim_end()).unwrap()
 }
 
 #[test]
@@ -725,13 +727,7 @@ fn check_by(
     let held = exercise.clone();
     let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
     let result = tagged(&String::from_utf8(out).unwrap(), "RESULT").unwrap_or(Value::Null);
-    let name = record_name("check", ordinal);
-    let report = state::read(&exercise.base.state, &name).unwrap().unwrap();
-    (
-        exit,
-        result,
-        serde_json::from_str(report.trim_end()).unwrap(),
-    )
+    (exit, result, report_of(&exercise.base.state, ordinal))
 }
 
 #[test]
@@ -2039,7 +2035,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
 
 /// The serving loop's exit on a device loss, in the gated owner's words.
 const CONTROLLER_EVENT: &str = "Exit::Rerun(ControllerEvent)";
-/// The cut of a tenure whose serving loop ended on another exit than its drain's stop.
+/// The cut of a listening tenure whose serving loop ended with no cut of its own and no drain begun.
 const UNDRAINED: &str = "the serving loop ended with no drain";
 /// The words of a stop mark of the boot that reads it.
 const MARKED: &str =
@@ -2234,6 +2230,19 @@ impl Units for Uncounted<'_> {
     }
 }
 
+/// The cycle's units where no command may list them: a `loss` that reaches them fails its case.
+struct Unlisted;
+
+impl Units for Unlisted {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        unreachable!("a later start gets no wait for a unit's end")
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        unreachable!("loss waits for a unit's end and stops none")
+    }
+}
+
 /// `lost` runs `loss` over `units` with a watch of `limit_s` seconds on `clock` and a release that leaves its
 /// line and refuses, as the release behind a standing mark does. It returns the exit and the lines.
 fn lost(
@@ -2354,14 +2363,25 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
             (changed.owed, changed.journal) = (owed, record.journal.filter(|_| owed.is_some()));
             state::publish(dir, &name, line(&changed).as_bytes()).unwrap();
         };
-        let report = || {
-            let text = state::read(dir, &record_name("check", 2)).unwrap();
-            serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
-        };
+        let report = || report_of(dir, 2);
         rewritten(Some(0));
         let passing = check_with(exercise, Some(key), 2);
         rewritten(None);
         let asked = check_with(exercise, Some(key), 2);
+        // The loss record states no count: an answer of the owner that no owner writes for it states none.
+        let answer = Record::read(dir, base, 1).unwrap();
+        let answer = answer.expect("the owner's answer to the fill's ask");
+        let answered = |change: &dyn Fn(&mut Record)| {
+            let mut changed = answer.clone();
+            change(&mut changed);
+            let named = record_name("instant", 1);
+            state::publish(dir, &named, line(&changed).as_bytes()).unwrap();
+            (check(exercise), report())
+        };
+        let unnumbered = answered(&|answer| answer.ask = Some(0));
+        let fewer = answered(&|answer| (answer.acked, answer.owed) = (sent - 1, sent - 1));
+        let named = record_name("instant", 1);
+        state::publish(dir, &named, line(&answer).as_bytes()).unwrap();
         let refused = |change: &dyn Fn(&mut Lost)| {
             let mut changed = record.clone();
             change(&mut changed);
@@ -2370,6 +2390,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         };
         let foreign = refused(&|lost| lost.session += 1);
         let worded = refused(&|lost| lost.instant = Instant::Streaming);
+        let unpaired = refused(&|lost| lost.journal = None);
         rewritten(None);
         std::fs::remove_file(dir.join(record_name("instant", 1))).unwrap();
         let unread = (check(exercise), report());
@@ -2377,7 +2398,9 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         let absent = (check(exercise), report());
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
         let unarmed = (check(exercise), report());
-        let cut = [foreign, worded, unread, absent, unarmed];
+        let cut = [
+            unnumbered, fewer, foreign, worded, unpaired, unread, absent, unarmed,
+        ];
         (whole, changed, failing, passing, asked, cut)
     });
     assert_eq!(
@@ -2430,8 +2453,11 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         "a loss record that states no count leaves the rule the count of the owner's last answer"
     );
     let whys = [
+        "states a count of owed acts",
+        "states a count of owed acts",
         "cell-loss.1 names another session than the open of its start",
         "cell-loss.1 names streaming and no loss",
+        "cell-loss.1",
         "states a count of owed acts",
         "left no loss record",
         "start 2 was given loss and start 1, which it stands behind, was not armed with it",
@@ -2443,10 +2469,14 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         assert_eq!(report["result"], Value::Null);
     }
     assert_eq!(
-        (changed.0, &changed.1["ok"], &changed.2["loss"]["owed"]),
-        (0, &json!(false), &json!(sent)),
+        (changed.0, verdict(&changed.1), &changed.2["loss"]["owed"]),
+        (0, (json!(false), json!("check:1")), &json!(sent)),
         "a changed byte behind the restart fails the cycle as the standing check reads it: {}",
         changed.1
+    );
+    assert_eq!(
+        changed.2["result"], changed.1,
+        "the report holds the standing rule's verdict as the line does"
     );
 }
 
@@ -2476,24 +2506,28 @@ fn a_start_armed_with_loss_that_stopped_cleanly_is_no_result_with_a_loss_record_
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let (second, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &unarmed), |_| {
-        let report = || {
-            let text = state::read(dir, &record_name("check", 2)).unwrap();
-            serde_json::from_str::<Value>(text.expect("the check report").trim_end()).unwrap()
-        };
+        let report = || report_of(dir, 2);
         let unwitnessed = (check(exercise), report());
         let name = record_name("loss", 1);
         state::publish(dir, &name, line(&loss_record(Some(4))).as_bytes()).unwrap();
         let witnessed = (check(exercise), report());
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
         let unarmed = (check(exercise), report());
-        (unwitnessed, witnessed, unarmed)
+        let held = Given {
+            instant: Some(Instant::PayloadWrite),
+            ..Given::default()
+        };
+        let other = Armed::of((base, 1), &held).unwrap();
+        state::publish(dir, &record_name("armed", 1), line(&other).as_bytes()).unwrap();
+        let worded = (check(exercise), report());
+        (unwitnessed, witnessed, unarmed, worded)
     });
     assert_eq!(
         (second.open, &second.stopped),
         (Opened::Warm, &Stopped::Clean),
         "{second:?}"
     );
-    let (unwitnessed, witnessed, unarmed) = judged;
+    let (unwitnessed, witnessed, unarmed, worded) = judged;
     let whys = [
         (
             unwitnessed,
@@ -2504,6 +2538,7 @@ fn a_start_armed_with_loss_that_stopped_cleanly_is_no_result_with_a_loss_record_
             "cell-loss.1 stands beside a clean end record of its start, which no loss leaves",
         ),
         (unarmed, "cell-loss.1 stands beside no armed record of loss"),
+        (worded, "cell-loss.1 stands beside no armed record of loss"),
     ];
     for (((exit, out), report), why) in whys {
         assert_eq!((exit, out.as_str()), (1, ""), "no RESULT line: {why}");
@@ -2512,6 +2547,226 @@ fn a_start_armed_with_loss_that_stopped_cleanly_is_no_result_with_a_loss_record_
             (&Value::Null, Some(why))
         );
     }
+}
+
+#[test]
+fn a_restart_given_loss_behind_three_starts_is_held_to_its_own_predecessor_and_to_no_earlier_loss()
+{
+    let (armed, unarmed) = (loss(), Given::default());
+    let cycle = Cycle::new();
+    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    // Start 1 is armed with loss, loses its device behind its fill and leaves a loss record with its count.
+    let lost = |lose: &AtomicBool| {
+        let (exit, _) = fill(exercise, &armed);
+        lose.store(true, Ordering::Release);
+        served_out(dir);
+        exit
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (first, filled_exit, _) = tenure_to(&cycle, rigs, (1, &armed), End::Loss, lost);
+    assert_eq!(filled_exit, 0, "{first:?}");
+    let record = Lost::read(dir, base, 1).unwrap();
+    let record = record.expect("the loss record of start 1");
+    assert!(
+        record.owed.is_some(),
+        "premise: the loss record of start 1 states its count, so a cycle judged behind it has a result: \
+         {record:?}"
+    );
+    // Start 2 is given no instant, opens warm and stops clean, with its clean end record.
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &unarmed), |_| ());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    // Start 3 leaves its start record and its tenure record and no open: its owner ended ahead of its open.
+    let start = start_record(base, 3, FIRST_BOOT, (3_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 3), start.as_bytes()).unwrap();
+    let tenure_3 = tenure_record(base, 3);
+    state::publish(dir, &record_name("tenure", 3), tenure_3.as_bytes()).unwrap();
+    // Start 4 is given loss. It stands behind start 2, and start 1's loss is an older interruption of the cycle.
+    let again = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &again);
+    let (fourth, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &armed), |_| {
+        let clean = (check(exercise), report_of(dir, 4));
+        std::fs::remove_file(dir.join(record_name("end", 2))).unwrap();
+        let unarmed = (check(exercise), report_of(dir, 4));
+        (clean, unarmed)
+    });
+    assert_eq!(
+        (fourth.open, &fourth.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{fourth:?}"
+    );
+    let (clean, unarmed) = judged;
+    let whys = [
+        (
+            clean,
+            "start 4 was given loss and stands behind a start whose tenure ended in a clean stop",
+        ),
+        (
+            unarmed,
+            "start 4 was given loss and start 2, which it stands behind, was not armed with it",
+        ),
+    ];
+    for (((exit, out), report), why) in whys {
+        assert_eq!(
+            (exit, out.as_str()),
+            (1, ""),
+            "the loss of start 1 judges no restart behind start 2: {why}"
+        );
+        assert_eq!(
+            (&report["result"], report["no_result"].as_str()),
+            (&Value::Null, Some(why))
+        );
+    }
+}
+
+#[test]
+fn a_loss_record_takes_its_name_from_another_writer_s_entry_and_a_refused_write_leaves_that_entry_unrelayed()
+ {
+    let given = loss();
+    let name = record_name("loss", 1);
+    let staging = format!("{name}.tmp");
+    let mut foreign = loss_record(Some(4));
+    foreign.session = SESSION + 9;
+    let planted = line(&foreign);
+    for refused in [false, true] {
+        let cycle = Cycle::new();
+        let (dir, base) = (cycle.dir(), cycle.base());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        // Another writer's record stands at the name ahead of the loss, and an entry at its staging name: a file
+        // there gives way to the record's write, and a directory refuses it.
+        let plant = |lose: &AtomicBool| {
+            state::publish(dir, &name, planted.as_bytes()).unwrap();
+            match refused {
+                true => std::fs::create_dir(dir.join(&staging)).unwrap(),
+                false => std::fs::write(dir.join(&staging), b"another writer's\n").unwrap(),
+            }
+            lose.store(true, Ordering::Release);
+            served_out(dir);
+        };
+        let rigs = (&mut rig, &mut doubled);
+        let (tenured, (), _) = tenure_to(&cycle, rigs, (1, &given), End::Loss, plant);
+        let stored = super::super::cell::exercise::opening(dir, 1, base).unwrap();
+        let session = stored.expect("the open record").0.session;
+        assert_ne!(
+            session,
+            Some(foreign.session),
+            "premise: the planted record names another session than the tenure's: {tenured:?}"
+        );
+        let stands = Lost::read(dir, base, 1).unwrap();
+        let stands = stands.expect("an entry at the loss record's name");
+        let (exit, lines) = lost(
+            base,
+            Signalled(Vec::new(), true),
+            (&mut clock_us, 60),
+            FIRST_BOOT,
+        );
+        if refused {
+            assert_eq!(
+                (line(&stands), dir.join(&staging).is_dir()),
+                (planted.clone(), true),
+                "a write of the loss record that is refused leaves what stood at its name"
+            );
+            assert_eq!(
+                (exit, lines),
+                (1, Vec::new()),
+                "another writer's record names another session than its start's open: no LOSS line"
+            );
+        } else {
+            assert_eq!(
+                (Some(stands.session), stands.exit.as_str()),
+                (session, CONTROLLER_EVENT),
+                "the tenure's record took the name from another writer's entry: {stands:?}"
+            );
+            assert!(
+                !dir.join(&staging).exists(),
+                "the file at the staging name gave way to the record's write"
+            );
+            assert_eq!(
+                (exit, lines.first()),
+                (0, Some(&format!("LOSS {}", line(&stands).trim_end()))),
+                "loss relays the record the tenure wrote: {lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_check_holds_the_rows_of_a_session_armed_with_loss_to_its_owed_acts_where_it_holds_no_row() {
+    let (armed, unarmed) = (loss(), Given::default());
+    let cycle = Cycle::new();
+    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    // Start 1 is given no instant, fills the pattern and stops clean: the ledger's rows are its session's.
+    let (first, (filled, _), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &unarmed), |_| {
+        fill(exercise, &unarmed)
+    });
+    assert_eq!((filled, &first.stopped), (0, &Stopped::Clean), "{first:?}");
+    cycle.ended(1);
+    // Start 2 is armed with loss and loses its device with no act acknowledged: its session holds no row.
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let lost = |lose: &AtomicBool| {
+        lose.store(true, Ordering::Release);
+        served_out(dir);
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (second, (), _) = tenure_to(&cycle, rigs, (2, &armed), End::Loss, lost);
+    let record = Lost::read(dir, base, 2).unwrap();
+    let record = record.expect("the loss record of start 2");
+    assert_eq!(
+        (record.acked, record.owed),
+        (0, Some(0)),
+        "premise: the loss met a tenure that had acknowledged no act: {second:?}"
+    );
+    let again = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &again);
+    let name = record_name("loss", 2);
+    let (third, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &armed), |_| {
+        let unowed = check_with(exercise, None, 3);
+        let mut one = record.clone();
+        (one.acked, one.owed) = (1, Some(1));
+        state::publish(dir, &name, line(&one).as_bytes()).unwrap();
+        let owed = (check(exercise), report_of(dir, 3));
+        (unowed, owed)
+    });
+    assert_eq!(
+        (third.open, &third.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{third:?}"
+    );
+    let (unowed, ((exit, out), report)) = judged;
+    assert_eq!(
+        (unowed.0, &unowed.1["ok"], &unowed.2["owed"]),
+        (0, &json!(true), &json!(0)),
+        "the control: a loss that owes no act is judged with no row of its session: {unowed:?}"
+    );
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "one acknowledged and one owed act with no row of the session is no result"
+    );
+    assert_eq!(
+        (&report["result"], report["no_result"].as_str()),
+        (
+            &Value::Null,
+            Some(
+                "the ledger holds 0 rows of the session of start 2, whose loss counts 1 owed acts"
+            )
+        )
+    );
 }
 
 /// A loss record of start 1 whose turn of the loss read the journal where `owed` is some count, and none where
@@ -2526,6 +2781,21 @@ fn loss_record(owed: Option<u64>) -> Lost {
         "stop": {"cut": "shutdown", "unproven": true},
     });
     serde_json::from_value(record).unwrap()
+}
+
+/// `opened_by_its_owner` runs a tenure of start `ordinal` on the simulated owner, which stops clean behind its
+/// open, so the case's directory holds the accepted open record as the owner's own start writes it. It returns
+/// the session that record names.
+fn opened_by_its_owner(cycle: &Cycle, ordinal: u64, given: &Given) -> u64 {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (tenured, (), _) = tenure(cycle, (&mut rig, &mut doubled), (ordinal, given), |_| ());
+    assert_ne!(tenured.open, Opened::Refused, "{tenured:?}");
+    let stored = super::super::cell::exercise::opening(cycle.dir(), ordinal, cycle.base());
+    let (open, _) = stored.unwrap().expect("the open record");
+    assert_ne!(open.open, Opened::Refused, "{open:?}");
+    open.session.expect("an accepted open names its session")
 }
 
 #[test]
@@ -2580,7 +2850,31 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (1, none.clone()),
         "no loss record inside the limit: no line, so the cycle is no result"
     );
-    let (record, name) = (loss_record(Some(4)), record_name("loss", 1));
+    let (mut record, name) = (loss_record(Some(4)), record_name("loss", 1));
+    // The start holds no open record yet: its loss record is relayed for no open.
+    state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+    assert_eq!(
+        lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT),
+        (1, none.clone()),
+        "a loss record whose start has no accepted open prints no LOSS"
+    );
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    let session = opened_by_its_owner(&cycle, 1, &loss());
+    assert_eq!(
+        Lost::read(dir, base, 1),
+        Ok(None),
+        "premise: the tenure that wrote the open lost no device and left no loss record"
+    );
+    record.session = session + 1;
+    state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+    assert_eq!(
+        lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT),
+        (1, none.clone()),
+        "a loss record of another session than its start's accepted open prints no LOSS"
+    );
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    // From here on the record names the session of the accepted open, and `loss` relays it.
+    record.session = session;
     let (record, name) = (&record, name.as_str());
     // A clock that reads 20 s more at each reading, at whose reading of 60 s the owner's record arrives.
     let arriving = || {
@@ -2613,6 +2907,24 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (0, vec![relayed.clone(), unmarked.clone(), left.clone()]),
         "a record read inside the limit and an ended unit, with no mark standing and a release that failed"
     );
+    // A start record that the standing stop refuses under its lock is a wait that failed, behind the release.
+    let started = std::fs::read(dir.join(record_name("start", 1))).unwrap();
+    state::publish(dir, &record_name("start", 1), b"{}\n").unwrap();
+    assert_eq!(
+        lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT),
+        (1, vec![relayed.clone(), unmarked.clone(), left.clone()]),
+        "a start record that the standing stop refuses: exit 1 behind all three lines"
+    );
+    state::publish(dir, &record_name("start", 1), &started).unwrap();
+    // An armed record that is refused ahead of the watch.
+    let armed_as = std::fs::read(dir.join(record_name("armed", 1))).unwrap();
+    state::publish(dir, &record_name("armed", 1), b"{}\n").unwrap();
+    assert_eq!(
+        lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT),
+        (2, none.clone()),
+        "an armed record of the last start that is refused: exit 2 with no line"
+    );
+    state::publish(dir, &record_name("armed", 1), &armed_as).unwrap();
     for (behind, printed) in [(0, [&unmarked, &left]), (1, [&relayed, &left])] {
         let refusing = lost_behind(base, ended(), (&mut clock_us, 60), FIRST_BOOT, Some(behind));
         assert_eq!(
@@ -2636,14 +2948,17 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
     let lone = line(record).replace("\"owed\":4", "\"owed\":null");
     let over = line(record).replace("\"owed\":4", "\"owed\":5");
     let cutless = line(record).replace("\"cut\":\"shutdown\"", "\"cut\":null");
-    for refused in [other, lone, over, cutless] {
+    let journal = "\"journal\":{\"certified\":0,\"persisted\":5,\"head\":5}";
+    let unread = line(record).replace(journal, "\"journal\":null");
+    for refused in [other, lone, over, cutless, unread] {
         assert_ne!(refused, line(record), "premise: the record's text changed");
         state::publish(dir, name, refused.as_bytes()).unwrap();
         assert_eq!(
             lost(base, ended(), (&mut stepped, 60), FIRST_BOOT),
             (1, none.clone()),
             "a record of another word, with a journal and no owed acts, with more owed acts than \
-             acknowledged ones or with an unproven stop and no cut is refused: {refused}"
+             acknowledged ones, with an unproven stop and no cut or with owed acts and no journal is \
+             refused: {refused}"
         );
     }
     state::publish(dir, name, line(record).as_bytes()).unwrap();
@@ -2696,6 +3011,24 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
     );
     let later = start_record(base, 2, FIRST_BOOT, (2_000_000, None, None), true);
     let readings = Cell::new(0);
+    // The later start is published behind the record's read, at the watch's reading of its clock, and the
+    // cycle's device identity cannot be read: `loss` hands nothing to the standing stop's run.
+    let mut behind_the_record = || {
+        readings.set(readings.get() + 1);
+        if readings.get() == 2 {
+            state::publish(dir, &record_name("start", 2), later.as_bytes()).unwrap();
+        }
+        clock_us()
+    };
+    std::fs::remove_file(dir.join(identity)).unwrap();
+    assert_eq!(
+        lost(base, Unlisted, (&mut behind_the_record, 60), FIRST_BOOT),
+        (1, vec![relayed.clone()]),
+        "a later start beside an identity that cannot be read gets no wait of the standing stop's run"
+    );
+    state::publish(dir, identity, &held).unwrap();
+    std::fs::remove_file(dir.join(record_name("start", 2))).unwrap();
+    readings.set(0);
     // The later start is published behind the record's watch, at the reading the stop's lock takes for its window.
     let mut advancing = || {
         readings.set(readings.get() + 1);
@@ -2715,13 +3048,15 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
 fn a_check_report_that_is_no_object_stays_as_it_stands_behind_a_cycle_that_is_no_result() {
     let cycle = Cycle::new();
     let (dir, report) = (cycle.dir(), record_name("check", 2));
-    state::publish(dir, &report, b"[1]\n").unwrap();
-    void(dir, 2, "no result");
-    assert_eq!(
-        state::read(dir, &report).unwrap().as_deref(),
-        Some("[1]\n"),
-        "the report is told and takes no member"
-    );
+    for standing in ["[1]\n", "null\n", "7\n", "\"result\"\n"] {
+        state::publish(dir, &report, standing.as_bytes()).unwrap();
+        void(dir, 2, "no result");
+        assert_eq!(
+            state::read(dir, &report).unwrap().as_deref(),
+            Some(standing),
+            "the report is told and takes no member"
+        );
+    }
 }
 
 #[test]
@@ -2865,7 +3200,7 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         "a loss costs the ledger no row, so the rows cover what the loss owed"
     );
     // An older interrupted start whose loss states no count, behind a later one with no row and no arm.
-    let two = |older: Interrupted| {
+    let two = |older: Interrupted, missed: &BTreeSet<u64>| {
         let later = Interrupted {
             ordinal: 2,
             session: Some(SESSION + 1),
@@ -2874,19 +3209,107 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
             loss: None,
         };
         let result = json!({"ok": true, "open": "warm", "reason_code": "opened warm"});
-        let report = json!({"missed_fills": 0, "result": result});
+        let report = json!({"missed_fills": missed.len(), "result": result});
         let read = (&ledger, TWO, None);
-        ruled(&[older, later], None, read, &unmissed, (result, report)).1
+        ruled(&[older, later], None, read, missed, (result, report))
     };
-    let mut unknown = behind(true, Some(loss_record(None)));
-    unknown.record.as_mut().unwrap().owed = 3;
-    let older = two(unknown).unwrap_err();
+    let unknown = || {
+        let mut unknown = behind(true, Some(loss_record(None)));
+        unknown.record.as_mut().unwrap().owed = 3;
+        unknown
+    };
+    for missed in [&unmissed, &missed] {
+        let (report, older) = two(unknown(), missed);
+        let older = older.unwrap_err();
+        assert!(
+            older.contains(
+                "the session of start 1 holds ledger rows, its loss record states no count of owed acts"
+            ),
+            "an older loss with no count is no result and owes no 0 acts, with a missed fill of its \
+             session and with none: {older}"
+        );
+        assert_eq!(
+            (&report["result"], &report["owed"]),
+            (&Value::Null, &Value::Null),
+            "the latest interrupted start left no record: its unknown count reads null and no 0"
+        );
+    }
     assert!(
-        older.contains("start 1 acknowledged acts and left no record of what it owes"),
-        "an older loss with no count is no result and owes no 0 acts: {older}"
+        two(behind(true, Some(loss_record(None))), &unmissed)
+            .1
+            .is_ok(),
+        "the same older loss beside an answer that counts its every act as owed is judged"
+    );
+    let (report, counted) = two(behind(true, Some(loss_record(Some(4)))), &missed);
+    assert_eq!(
+        (
+            counted.map(|result| result["reason_code"].clone()),
+            &report["missed_failing"]
+        ),
+        (Ok(json!("check:missed-fill")), &json!(1)),
+        "the control: the same missed fill of the older session fails the cycle where its loss states \
+         the count"
+    );
+    // A session with no row whose loss record counts one acknowledged act: the kill's allowance of one row
+    // admits it, and the loss's rule on its owed acts decides.
+    let rowless = rows_of(&[(Op::Fill, 0, 1, SESSION + 1)]);
+    let one = |owed: u64| {
+        let mut one = loss_record(Some(owed));
+        one.acked = 1;
+        Some(one)
+    };
+    assert_eq!(
+        rows(&rowless, false, one(1)),
+        Err(
+            "the ledger holds 0 rows of the session of start 1, whose loss counts 1 owed acts"
+                .to_owned()
+        ),
+        "one acknowledged and one owed act with no row of the session is no result"
     );
     assert!(
-        two(behind(true, Some(loss_record(None)))).is_ok(),
-        "the same older loss beside an answer that counts its every act as owed is judged"
+        rows(&rowless, false, one(0)).is_ok(),
+        "the control: one acknowledged act that the loss does not owe, with no row, is judged"
+    );
+    // A standing verdict that fails stays as it reads behind a loss, rule 2's among them.
+    let failed = json!({"ok": false, "open": "warm", "reason_code": "check:2"});
+    let report = json!({"missed_fills": 0, "result": failed});
+    let interrupted = [behind(false, Some(loss_record(Some(4))))];
+    let read = (&fills(4), TWO, None);
+    let (report, standing) = ruled(
+        &interrupted,
+        None,
+        read,
+        &unmissed,
+        (failed.clone(), report),
+    );
+    assert_eq!(
+        (standing, &report["result"]),
+        (Ok(failed.clone()), &failed),
+        "the loss's rules leave a failing standing verdict as the standing check reads it"
+    );
+    // A loss record beside a start that was armed with another word stands in no record's place.
+    let mut worded = behind(true, Some(loss_record(Some(1))));
+    worded.armed = Some(armed(Instant::PayloadWrite.word(), None));
+    let result = json!({"ok": true, "open": "warm", "reason_code": "opened warm"});
+    let report = json!({"missed_fills": 0, "result": result});
+    let read = (&ledger, TWO, None);
+    let (report, _) = ruled(&[worded], None, read, &unmissed, (result, report));
+    assert_eq!(
+        report["owed"],
+        json!(4),
+        "the count of a start that was armed with another word is its owner's record's, whatever a \
+         loss record beside it states"
+    );
+    // A loss record with no count and no answer: the report states the unknown count as null.
+    let result = json!({"ok": true, "open": "warm", "reason_code": "opened warm"});
+    let report = json!({"missed_fills": 0, "result": result});
+    let interrupted = [behind(false, Some(loss_record(None)))];
+    let read = (&ledger, TWO, None);
+    let (report, uncounted) = ruled(&interrupted, None, read, &unmissed, (result, report));
+    assert!(uncounted.is_err(), "{uncounted:?}");
+    assert_eq!(
+        (&report["owed"], &report["result"]),
+        (&Value::Null, &Value::Null),
+        "an unknown count is written as null: {report}"
     );
 }
