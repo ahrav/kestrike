@@ -15,6 +15,8 @@ use super::given::{Given, given, held_inputs};
 use super::kept;
 use super::requests::{Batch, Row};
 use super::run_tests::Scratch;
+use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
+use crate::bind::fixture::{not_run, run_body};
 
 /// The cell's fixture workload: two classes with the weights 1 and 3, 8 objects and 2 requests in flight.
 const WORKLOAD: &str = include_str!("../cell/fixtures/workload.json");
@@ -920,34 +922,34 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
 
 /// An input that is reached through a second mount is refused at both gates where the state directory keeps it, though no name of its path as spelled is a kept one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount, spelled out and through a link that names that link there: no entry the directory keeps has the file's device and inode, and the name its route takes in the state directory judges it. The name alone judges a file below the handoff directory as the second mount shows it, where a mount covers that directory in the state directory's own mount and the listing reads the cover. A file at a free name through the second mount passes both gates, and so does a file reached there through a free link that names a directory by its parent, which leads nowhere from the state directory's own path.
 ///
-/// The case takes the crate's road for a case that mounts. Its body runs in a one-case child through the mount fixture's `run_body`, and binds the directories in a forked copy that takes a user and mount namespace of its own. Where the namespace refuses the first bind the case reports `not run` through the fixture, which fails it where the run requires the body; a bind behind the first that is refused fails the case, and so does a row that does not hold. A host that refuses the user namespace itself fails the case inside the fixture's `in_a_copy`, as it fails the crate's own cases that mount. The case is not in the lane's list of the cases that mount, whose count the lane's reader holds: a run under the lane's hold, which grants no mount, passes the case through its `not run` path, and only a run outside the hold with `KESTRIKE_REQUIRE_BODY` set shows the line `body ran`. The case joins that list with the cell's own second-mount cases, in one change of the list's count.
+/// The case takes the crate's road for a case that mounts. Its body runs in a one-case child through the mount fixture's `run_body`, and binds the directories in a forked copy that takes a user and mount namespace of its own. Where the namespace refuses the first bind the case reports `not run` through the fixture, which fails it where the run requires the body; a bind behind the first that is refused fails the case, and so does a row that does not hold. A host that refuses the user namespace itself fails the case at its own last arm, with the words `the copy exited 3`: the fixture's `in_a_copy` hands back the copy's exit code alone. The case is not in the lane's list of the cases that mount, whose count the lane's reader holds: a run under the lane's hold, which grants no mount, passes the case through its `not run` path, and only a run outside the hold with `KESTRIKE_REQUIRE_BODY` set shows the line `body ran`. The case joins that list with the cell's own second-mount cases, in one change of the list's count.
 #[test]
 fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it() {
-    use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
-    use crate::bind::fixture::{not_run, run_body};
-    let id = concat!(
-        "storage::device::spdk::hardware_tests::batch::given_tests::",
-        "an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it",
+    run_body(
+        "storage::device::spdk::hardware_tests::batch::given_tests::an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it",
+        Duration::from_secs(60),
+        || {
+            let inputs = Inputs::new("ebs");
+            let outcome = in_a_copy(|| inputs_through_second_mounts(&inputs));
+            drop(inputs);
+            match outcome {
+                0 => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                MOUNT_FAILED => {
+                    panic!("premise: the first bind fails with an error other than a refusal")
+                }
+                LATER_BIND => panic!("a bind behind the first is refused"),
+                code if (ROW..ROW + 4 * ROWS).contains(&code) => {
+                    let place = code - ROW;
+                    let (input, row, gate) = (place / (2 * ROWS), place / 2 % ROWS, place % 2 + 1);
+                    panic!(
+                        "input {input}, row {row} of the table, gate {gate}: the row does not hold"
+                    )
+                }
+                code => panic!("the copy exited {code}"),
+            }
+        },
     );
-    run_body(id, Duration::from_secs(60), || {
-        let inputs = Inputs::new("ebs");
-        let outcome = in_a_copy(|| inputs_through_second_mounts(&inputs));
-        drop(inputs);
-        match outcome {
-            0 => {}
-            NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
-            MOUNT_FAILED => {
-                panic!("premise: the first bind fails with an error other than a refusal")
-            }
-            LATER_BIND => panic!("a bind behind the first is refused"),
-            code if (ROW..ROW + 4 * ROWS).contains(&code) => {
-                let place = code - ROW;
-                let (input, row, gate) = (place / (2 * ROWS), place / 2 % ROWS, place % 2 + 1);
-                panic!("input {input}, row {row} of the table, gate {gate}: the row does not hold")
-            }
-            code => panic!("the copy exited {code}"),
-        }
-    });
 }
 
 /// The batch holds neither the rate, the durations nor the seed list of the workload file: a file that differs in those alone gives the same shape and the same classes of its keys.
