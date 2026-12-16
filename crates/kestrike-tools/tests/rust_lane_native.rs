@@ -871,7 +871,9 @@ fn patches_line(patches: &[(&str, String)]) -> String {
 /// listing its apply took. `git apply --index` at the tree's root refuses `0002-sub.patch`, so a build that
 /// applies with `--index` fails here. With a fourth patch that does not apply, the build exits
 /// nonzero with Git's refusal, `configure` does not start, no entry stands at the prefix and the
-/// record keeps its bytes.
+/// record keeps its bytes. That build runs under `LC_ALL=de_DE.UTF-8` and the refusal is Git's
+/// English text all the same: the script runs `git apply` in the C locale, where a host that
+/// holds the German locale and Git's German texts would refuse in German.
 #[test]
 fn the_controlled_build_applies_the_patches_of_its_own_checkout_to_the_tree_s_files() {
     let lane = Lane::new();
@@ -964,7 +966,9 @@ fn the_controlled_build_applies_the_patches_of_its_own_checkout_to_the_tree_s_fi
     let miss = one_line_patch("top.c", "absent", "four");
     applied.push(("0004-miss.patch", miss));
     patch_set(&krate, &applied);
-    let step = patched.build(lane.dir(), &env);
+    let mut german = env.to_vec();
+    german.push(("LC_ALL", OsStr::new("de_DE.UTF-8")));
+    let step = patched.build(lane.dir(), &german);
     assert_ne!(step.code, Some(0), "{}", step.stdout);
     let refusal = "top.c: patch does not apply";
     assert!(step.stderr.contains(refusal), "{}", step.stderr);

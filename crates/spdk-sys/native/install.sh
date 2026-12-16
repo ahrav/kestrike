@@ -302,10 +302,11 @@ build() (
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
   # `patch_set` lists the set here, once for this build: the loop applies it, and `measure` digests the same
   # listing below. Each patch is one word and reaches `git apply` on standard input, read by the path the digest
-  # reads it by. A patch that does not apply ends the build here, ahead of configure.
+  # reads it by. `git apply` runs in the C locale, so its refusal reads the same under every caller's locale. A
+  # patch that does not apply ends the build here, ahead of configure.
   patch_set
   for patch in "${PATCHES[@]}"; do
-    git -C "$tree/spdk" apply < "native/patches/$patch" || die "native/patches/$patch does not apply"
+    LC_ALL=C git -C "$tree/spdk" apply < "native/patches/$patch" || die "native/patches/$patch does not apply"
   done
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)
