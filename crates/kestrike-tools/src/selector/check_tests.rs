@@ -5021,6 +5021,11 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
             Some("labels"),
         ),
         (
+            "macro_rules! r#labels { () => { mod stale; }; }\nr#labels! {}\n",
+            None,
+            Some("labels"),
+        ),
+        (
             "use crate::mounts as labels;\nlabels! {}\n",
             None,
             Some("labels"),
@@ -5061,7 +5066,10 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
                     fs::read_to_string(path)
                         .expect("the source reads")
                         .lines()
-                        .any(|line| line.starts_with(&format!("{called}!")))
+                        .any(|line| {
+                            line.trim_start_matches("r#")
+                                .starts_with(&format!("{called}!"))
+                        })
                 })
                 .map(|path| path.file_name().expect("a name").to_string_lossy().into_owned())
                 .collect();
