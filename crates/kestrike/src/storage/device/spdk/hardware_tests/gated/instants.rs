@@ -15,7 +15,7 @@
 //! - EARLIER-ARMS-NOTHING: a start behind an earlier accepted open of its cycle arms no hold; its owner states the
 //!   reuse of the earlier start's recorded ranges.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::io;
 use std::ops::Range;
@@ -130,7 +130,8 @@ impl Default for Given {
 }
 
 impl Given {
-    /// `read` takes the instant and the stream's two variables, which every gated command of a cycle reads. An
+    /// `read` takes the instant and the stream's two variables, as `fill` reads them; `reuse` and `check` read
+    /// the start's armed record in their place. An
     /// unset or empty variable takes its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. It reads
     /// no timeout: a `start` and its owner take theirs through [`Given::launching`].
     ///
@@ -233,7 +234,8 @@ impl Given {
     }
 }
 
-/// `refilled` counts the keys whose last row of the pattern is a fill: one round of a stream refills each once.
+/// `refilled` counts the keys whose last row of the pattern is a fill: one round of a stream refills each once,
+/// and so does the one round of `reuse` that a tenure given `late` holds.
 pub(crate) fn refilled(acts: &Pattern) -> u64 {
     let filled = |key: &u64| acts.fate(*key) != Fate::Invalidated;
     (0..acts.keys).filter(filled).count() as u64
@@ -518,6 +520,9 @@ pub(super) struct Turn<'t> {
 thread_local! {
     /// The watch of the tenure that runs on this thread. It holds nothing unless [`watching`] installed one.
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+    /// Whether the thread's watch is that of a tenure that was given `late`. [`watching`] sets it with the watch
+    /// and the drop of [`Watching`] clears it, so a reader takes no borrow of the watch and may run inside a turn.
+    static LATE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `Watching` removes its thread's watch at its drop, on return and on unwind.
@@ -526,12 +531,14 @@ pub(crate) struct Watching(std::marker::PhantomData<*const ()>);
 
 impl Drop for Watching {
     fn drop(&mut self) {
+        LATE.set(false);
         WATCH.take();
     }
 }
 
 /// `watching` installs `watch` for the tenure that runs next on the calling thread, which holds no other watch.
 pub(crate) fn watching(watch: Watch) -> Watching {
+    LATE.set(watch.instant == Some(Instant::Late));
     let standing = WATCH.replace(Some(watch));
     debug_assert!(standing.is_none(), "the thread already holds a watch");
     Watching(std::marker::PhantomData)
@@ -549,10 +556,9 @@ pub(super) fn turned<'t>(turn: impl FnOnce() -> Turn<'t>) {
 
 /// `given_late` reads whether the tenure that runs on the calling thread was given `late`: the thread's watch
 /// holds that instant. It reads `false` beside every other instant, beside none and with no watch installed.
+/// It takes no borrow of the watch, so a closure that a turn of the watch calls may read it.
 pub(super) fn given_late() -> bool {
-    WATCH.with_borrow(|watch| {
-        (watch.as_ref()).is_some_and(|watch| watch.instant == Some(Instant::Late))
-    })
+    LATE.get()
 }
 
 /// `parked` is the hold of an owner that runs as a unit: it returns only with the process's end.

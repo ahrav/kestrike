@@ -72,8 +72,9 @@ pub(crate) fn timeout(var: Var<'_>) -> Result<Option<u64>, String> {
 /// The three late counts and `reports` measure different events. A late count times one command on the boot
 /// clock, from the wrapper's reading behind the driver's acceptance to its reading behind the pick that handed
 /// the terminal out, and counts only a command that reached a terminal. `reports` counts the driver's timeout
-/// callbacks on every queue, the admin queue's included, for commands still outstanding at one of its polls. A
-/// late terminal therefore implies no report, and a report no late terminal.
+/// callbacks on every queue, the admin queue's included, for commands still outstanding at one of its polls. So
+/// neither implies the other: a late terminal can come with no report, a report with no late terminal, and one
+/// command can raise both.
 #[derive(Debug)]
 pub(crate) struct Counts {
     timeout_us: u64,
@@ -219,7 +220,7 @@ impl<D: Disk> Timed<D> {
         };
         if let Some(seen) = self.seen {
             let reports = &self.counts.reports;
-            reports.set(reports.get() + read.saturating_sub(seen));
+            reports.set(reports.get().saturating_add(read.saturating_sub(seen)));
         }
         self.seen = Some(read);
     }
