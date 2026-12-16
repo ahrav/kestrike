@@ -238,6 +238,9 @@ struct Index {
     macro_names: Vec<String>,
     /// The block that holds the outermost macro of `macro_names`.
     macro_block: Option<(super::Place, super::Place)>,
+    /// The inline modules that enclose the outermost macro of
+    /// `macro_names`, as `inline_name` joins them.
+    macro_inline: String,
 }
 
 pub(super) fn parse(path: &str, text: &str) -> File {
@@ -267,6 +270,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         impl_owner: None,
         macro_names: Vec::new(),
         macro_block: None,
+        macro_inline: String::new(),
     };
     match syn::parse_file(text) {
         Ok(file) if disabled(&file.attrs) => {
@@ -564,6 +568,18 @@ impl Index {
         self.file.found.push((self.site(span), event));
     }
 
+    /// A possible declaration of a macro's parsed input also stands in the
+    /// invocation's module, since the expansion can lift it out of an
+    /// inline module of the input.
+    fn push_quoted(&mut self, span: Span, event: impl Fn() -> Event) {
+        if !self.macro_names.is_empty() && self.macro_inline != self.inline_name() {
+            let mut site = self.site(span);
+            site.inline = self.macro_inline.clone();
+            self.file.found.push((site, event()));
+        }
+        self.push(span, event());
+    }
+
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.push(span, Event::Error(message.into()));
     }
@@ -755,7 +771,11 @@ impl Index {
             _ => None,
         };
         let previous = self.owner;
+        // An item of a macro's parsed input stays with the invocation's
+        // owner, so pruning keeps its possible declarations with the
+        // invocation.
         if self.owner == 0
+            && self.macro_names.is_empty()
             && let Some(candidate) = candidate
         {
             for attr in item_attrs(item) {
@@ -1159,6 +1179,7 @@ impl<'ast> Visit<'ast> for Index {
             {
                 if self.macro_names.is_empty() {
                     self.macro_block = self.block;
+                    self.macro_inline = self.inline_name();
                 }
                 self.macro_names.push(path);
                 for member in &members {
@@ -1569,6 +1590,7 @@ impl Index {
         {
             if self.macro_names.is_empty() {
                 self.macro_block = self.block;
+                self.macro_inline = self.inline_name();
             }
             // An item-position macro can expand its input's names into items
             // of another kind, as a foreign static or a constant of a parsed
@@ -1764,17 +1786,18 @@ impl Index {
         let Some(origin) = self.macro_names.last() else {
             return;
         };
-        let event = Event::Opaque {
+        let origin = origin.clone();
+        let block = self.macro_block;
+        self.push_quoted(ident.span(), || Event::Opaque {
             name: origin.clone(),
             words: BTreeSet::new(),
             constants: BTreeSet::from([name(ident)]),
             sink: false,
             module: false,
             item: false,
-            block: self.macro_block,
+            block,
             wide: false,
-        };
-        self.push(ident.span(), event);
+        });
     }
 
     /// The active statics of an extern block, the `safe static` and
@@ -2387,25 +2410,23 @@ impl Index {
         // or rename a rule sink in a shape the readers do not model.
         sink |= words.contains("type") && words.contains("Violation")
             || words.contains("Failure") && (words.contains("Violation") || words.contains("type"));
-        self.push(
-            span,
-            Event::Opaque {
-                name: origin.to_owned(),
-                words,
-                constants,
-                sink,
-                module,
-                item: matches!(source, OpaqueSource::Macro { item: true }),
-                // Inside a macro's parsed input the invocation's block holds
-                // what the expansion writes.
-                block: if self.macro_names.is_empty() {
-                    self.block
-                } else {
-                    self.macro_block
-                },
-                wide: matches!(source, OpaqueSource::Attribute),
-            },
-        );
+        // Inside a macro's parsed input the invocation's block holds what
+        // the expansion writes.
+        let block = if self.macro_names.is_empty() {
+            self.block
+        } else {
+            self.macro_block
+        };
+        self.push_quoted(span, || Event::Opaque {
+            name: origin.to_owned(),
+            words: words.clone(),
+            constants: constants.clone(),
+            sink,
+            module,
+            item: matches!(source, OpaqueSource::Macro { item: true }),
+            block,
+            wide: matches!(source, OpaqueSource::Attribute),
+        });
     }
 }
 

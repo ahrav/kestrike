@@ -4106,3 +4106,68 @@ fn an_item_macro_writes_items_of_its_position() {
         );
     }
 }
+
+/// An item of a macro's parsed input stays with the invocation's pruning
+/// owner, and a possible declaration in an inline module of the input also
+/// stands in the invocation's module and block, since the expansion can
+/// lift it out. With pruning on, as the catalog check runs, the
+/// obstruction stands.
+#[test]
+fn a_possible_declaration_of_macro_input_survives_pruning_and_its_module() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    for (files, ending) in [
+        (
+            vec![
+                (
+                    "macro.rs",
+                    "wrap! { mod inner { const RULE_TEXT: &str = \"hidden\"; } }",
+                ),
+                (
+                    "sink.rs",
+                    "pub fn raise() { Failure::Violation(0, RULE_TEXT); }",
+                ),
+                remote,
+            ],
+            "opaque wrap can declare rule constant RULE_TEXT",
+        ),
+        (
+            vec![
+                (
+                    "fixture.rs",
+                    "pub fn raise() { expose! { mod unused { fn inner() { static RULE_TEXT: &str = \"actual\"; } } } Failure::Violation(0, RULE_TEXT); }",
+                ),
+                remote,
+            ],
+            "opaque expose can declare rule constant RULE_TEXT",
+        ),
+        (
+            vec![
+                (
+                    "fixture.rs",
+                    "hoist! { mod unused { fn inner() { static RULE_TEXT: &str = \"actual\"; } } }\npub fn raise() { Failure::Violation(0, RULE_TEXT); }",
+                ),
+                remote,
+            ],
+            "opaque hoist can declare rule constant RULE_TEXT",
+        ),
+        (
+            vec![(
+                "fixture.rs",
+                "const RULE_TEXT: &str = \"cataloged\";\npub fn raise() { extract! { mod inner { const RULE_TEXT: &str = \"uncataloged\"; } } Failure::Violation(0, RULE_TEXT); }",
+            )],
+            "opaque extract can declare rule constant RULE_TEXT",
+        ),
+        (
+            vec![(
+                "fixture.rs",
+                "const RULE_TEXT: &str = \"cataloged\";\npub fn raise() { extract! { mod m { trait T { #[cfg(any())] pub const RULE_TEXT: &str = \"uncataloged\"; } } } Failure::Violation(0, RULE_TEXT); }",
+            )],
+            "opaque extract (unparsed syntax) can declare rule constant RULE_TEXT",
+        ),
+    ] {
+        for prune in [true, false] {
+            let report = ast_fixture(&files, prune).scan();
+            assert_ast_refusal(&report, ending);
+        }
+    }
+}
