@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
-use super::{EnvConfig, EnvError, EnvSteps, Environment, Finalizer, PciAddress};
+use super::{EnvConfig, EnvError, EnvSteps, Environment, Finalizer, PciAddress, Reservation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -161,7 +161,7 @@ struct Observed {
 
 fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script) -> Observed {
     script.latch = Arc::clone(latch);
-    let result = Environment::initialize_with(config, script).map(|env| {
+    let result = Environment::initialize_with(config, script, None).map(|env| {
         assert_eq!(env.probe_log(), "probe report\n");
     });
     Observed {
@@ -418,6 +418,54 @@ fn an_invalid_configuration_calls_no_step_and_leaves_the_latch_clear() {
         assert!(observed.steps.is_empty(), "{config:?}");
         assert!(observed.latched, "{config:?}");
     }
+}
+
+/// A reservation holds the latch ahead of the initialization it admits.
+/// While it lives, a second reservation and an entrant without one are
+/// refused before any step. Dropped unspent, or handed to an initialization
+/// whose configuration is refused, it clears the latch. An initialization
+/// past its configuration checks spends it, and the latch then stays set.
+#[test]
+fn a_reservation_holds_the_latch_until_it_is_spent_or_dropped() {
+    let latch = Arc::new(AtomicBool::new(false));
+    let mut script = Script::healthy(CORE);
+    let reserved = Reservation::of(&latch).expect("a clear latch admits a reservation");
+    assert!(
+        Reservation::of(&latch).is_none(),
+        "a second reservation is refused"
+    );
+    let entrant = attempt(&config(&[]), &latch, &mut script);
+    assert_eq!(judge_retry(&entrant), Ok(()), "an entrant without it");
+    drop(reserved);
+    assert!(
+        !latch.load(Ordering::Acquire),
+        "a reservation dropped unspent clears the latch"
+    );
+
+    let invalid = EnvConfig {
+        core: sys::RTE_MAX_LCORE,
+        ..config(&[])
+    };
+    let reserved = Reservation::of(&latch).unwrap();
+    let refused = Environment::initialize_with(&invalid, &mut script, Some(reserved));
+    assert_eq!(refused.err(), Some(EnvError::Config));
+    assert!(
+        script.steps.is_empty(),
+        "a refused configuration calls no step"
+    );
+    assert!(
+        !latch.load(Ordering::Acquire),
+        "a refused configuration leaves the environment unspent"
+    );
+
+    let reserved = Reservation::of(&latch).unwrap();
+    let started = Environment::initialize_with(&config(&[]), &mut script, Some(reserved));
+    assert!(started.is_ok(), "{started:?}");
+    assert_eq!(script.steps, THROUGH_CORE);
+    assert!(latch.load(Ordering::Acquire), "a spent reservation latches");
+    assert!(Reservation::of(&latch).is_none());
+    let later = attempt(&config(&[]), &latch, &mut Script::healthy(CORE));
+    assert_eq!(judge_retry(&later), Ok(()));
 }
 
 #[test]

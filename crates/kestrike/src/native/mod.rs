@@ -46,13 +46,18 @@
 //!   which a stop and a failed start both run and which ends with the arena
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
-//!   arena stays mapped. A process starts once.
+//!   arena stays mapped. A release held behind an unproven stop or an
+//!   expired teardown watchdog returns once the supervisor's `contain`
+//!   returns, so under a supervisor that parks it does not return. A
+//!   process starts once.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state the transport retains:
 //!     each packet mempool's boxed ops state and a payload pool's
 //!     descriptor stack, out flags and descriptor memory, the burst logic's
 //!     translations, routes, batch arrays and boxed registration callbacks,
-//!     and the addressing's source table and header templates. Each
+//!     the addressing's source table and header templates, and the peers'
+//!     station table. The wire stage of [`bring_up`] charges the boxed
+//!     station slice. Each
 //!     constructor charges its state to a
 //!     copy of the caller's [`EngineBudget`](crate::storage::EngineBudget)
 //!     before it allocates, claims a pool kind or creates a native pool, and
