@@ -17,6 +17,7 @@ use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::state::OWNER;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, forward, run};
+use super::measure::identity;
 use super::pass::{Flight, GAP_S, Pass};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -29,6 +30,10 @@ pub(crate) const OWNED: &str = "open: an owner file stands behind the capture te
 
 /// The cut of a capture tenure whose open came back live and is not a cold open that read no owner file and fell back from none.
 pub(crate) const UNFRESH: &str = "open: not a cold open behind the capture tenure's zeroing";
+
+/// The cut of a capture tenure whose stand states, ahead of a stretch, no owner lock where it stated one at the admission, or a lock of another directory than the admitted one.
+pub(crate) const UNHELD: &str =
+    "state-directory: the stand's owner lock does not hold the admitted directory";
 
 /// The share of a capture span, in percent, that the pass must stand in flight for the capture arm's lines. A working value.
 pub(crate) const SHARE_PERCENT: u64 = 95;
@@ -43,6 +48,8 @@ pub(crate) enum Stretch {
 /// What the capture tenure runs over: a rig for each stretch and the draw of the open's sessions between the two.
 pub(crate) trait Stand<'a> {
     /// The owner lock of the state directory, where this stand holds one. The tenure then zeroes and opens in [`held_form`] of that lock and does not ask [`admits`](Self::admits), so each step of the zeroing and the open acts in the directory the lock holds, whatever that directory's name leads to by then.
+    ///
+    /// The stand keeps that one lock alive and in place from the tenure's admission until [`captured`] returns: the held form leads through the lock's descriptor, and a descriptor that is closed gives its number to the next one opened. The tenure holds the stand to that ahead of each stretch and no finer: it reads the directory's device and inode numbers through the lock at the admission, and ahead of each stretch reads them again through the lock the stand states then and takes the stretch's path from that lock. A stand that states no lock there, or a lock of another directory, cuts the tenure with [`UNHELD`]. A lock that is replaced inside a stretch is not seen.
     fn lock(&self) -> Option<&OwnerLock>;
 
     /// The directory the tenure zeroes and opens in for the state directory `dir`, over a stand that holds no owner lock: `dir` itself unless the stand says otherwise. The zeroing and the open go by this name and resolve it again at each of their steps, so the stand keeps it leading to one directory through both stretches.
@@ -65,7 +72,7 @@ pub(crate) trait Stand<'a> {
 ///
 /// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The path returned leads through the descriptor and not through the name. The zeroing and the open resolve the path they are handed again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. Through this path each of those steps acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
 ///
-/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number. It rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. Its start form, `cell/binding_start.rs`, gives the lock's state path, a name, and this module is built in no tree that takes the start form.
+/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number: a lock that is released gives that number up, and the path then leads wherever the number's next descriptor does. This function checks nothing of that behind its return. [`captured`] reads the directory's numbers through the lock at its admission and holds the lock its stand states to them ahead of each stretch, as [`Stand::lock`] says. The path rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. Its start form, `cell/binding_start.rs`, gives the lock's state path, a name, and this module is built in no tree that takes the start form.
 pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
     let named = held_dir(lock, dir)?;
     binding::state_held(Some(lock), &named).map_err(Cut::new)?;
@@ -573,9 +580,28 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     staged(arm.plan, arm.slots)?;
     outlast_us(arm.plan)?;
     arm.dir = admitted(stand, &arm.dir)?;
-    stand.over(arm, Stretch::Zero)?;
-    stand.draw()?;
-    stand.over(arm, Stretch::Serve)
+    let held = match stand.lock() {
+        Some(lock) => Some(identity(lock).ok_or_else(|| Cut::new(UNHELD))?),
+        None => None,
+    };
+    for stretch in [Stretch::Zero, Stretch::Serve] {
+        if stretch == Stretch::Serve {
+            stand.draw()?;
+        }
+        if let Some(held) = held {
+            arm.dir = still_held(stand, held)?;
+        }
+        stand.over(arm, stretch)?;
+    }
+    Ok(())
+}
+
+/// The held path of the owner lock `stand` states now, where that lock holds the directory of the numbers `held`, which the tenure read through the stand's lock at its admission. A stand that states no lock, or a lock whose directory reads other numbers, is cut with [`UNHELD`]: its lock was released behind the admission, and the path taken there can lead to another directory by now.
+fn still_held<'a, S: Stand<'a>>(stand: &S, held: (u64, u64)) -> Result<PathBuf, Cut> {
+    match stand.lock() {
+        Some(lock) if identity(lock) == Some(held) => Ok(held_path(lock)),
+        _ => Err(Cut::new(UNHELD)),
+    }
 }
 
 /// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. A plan whose concurrent fills pass the staging limit, or with a class of no body, cuts it with the five phases' words for that, and spans whose sum passes the clock cut it with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.

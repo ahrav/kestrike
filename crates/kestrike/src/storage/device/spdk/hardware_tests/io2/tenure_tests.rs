@@ -17,8 +17,8 @@ use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
-    Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, captured,
-    held_form,
+    Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
+    captured, held_form,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -1236,48 +1236,64 @@ pub(super) struct Swapped {
     pub(super) held: (Vec<String>, Vec<String>),
 }
 
-/// A swap of two directories that its drop undoes, on a return and on an unwind: the directory at `dir` goes back to `other`, and the one parked at `moved` back to `dir`. A pair that was never swapped stays as it stands. `moved` is a name in a directory of the case's own, on the file system of the other two.
+/// A swap of two directories that its drop undoes as far as the swap got, on a return and on an unwind. [`swap`](Self::swap) parks the directory at `dir` at `moved` and then puts `other` at `dir`, each by a move that replaces nothing, and counts the moves it made. The drop takes those moves back, the last first: the directory at `dir` goes back to `other` where both were made, and the one parked at `moved` back to `dir` where the first was. A pair that was never swapped, and one whose first move failed, stay as they stand. `moved` is a name in a directory of the case's own, on the file system of the other two.
 pub(super) struct Restored<'p> {
-    pub(super) dir: &'p Path,
-    pub(super) other: &'p Path,
-    pub(super) moved: &'p Path,
+    dir: &'p Path,
+    other: &'p Path,
+    moved: &'p Path,
+    made: Cell<u8>,
 }
 
-impl Restored<'_> {
+impl<'p> Restored<'p> {
+    /// A pair of `dir` and `other` that parks at `moved`, with no move made.
+    pub(super) fn of(dir: &'p Path, other: &'p Path, moved: &'p Path) -> Self {
+        Self {
+            dir,
+            other,
+            moved,
+            made: Cell::new(0),
+        }
+    }
+
     /// Parks the directory at `dir` at `moved` and puts `other` at `dir`.
     pub(super) fn swap(&self) {
-        std::fs::rename(self.dir, self.moved).unwrap();
-        std::fs::rename(self.other, self.dir).unwrap();
+        state::aside(self.dir, self.moved).unwrap();
+        self.made.set(1);
+        state::aside(self.other, self.dir).unwrap();
+        self.made.set(2);
     }
 }
 
 impl Drop for Restored<'_> {
     fn drop(&mut self) {
-        if !self.moved.exists() {
-            return;
-        }
-        let back = std::fs::rename(self.dir, self.other)
-            .and_then(|()| std::fs::rename(self.moved, self.dir));
+        let made = self.made.replace(0);
+        let unswapped = match made {
+            2 => state::aside(self.dir, self.other),
+            _ => Ok(()),
+        };
+        let back = unswapped.and_then(|()| match made {
+            0 => Ok(()),
+            _ => state::aside(self.moved, self.dir),
+        });
         if !std::thread::panicking() {
             back.unwrap();
         }
     }
 }
 
-/// Runs the capture tenure over a simulated stand that holds `lock`, the owner lock of the state directory `dir`. At `at` the state directory is parked in a directory of this call's own and another private directory is renamed to its path: one furnished as a cell's, and with `spoil` one whose soak store the cell's admission refuses. Behind the tenure, and on an unwind, both directories go back under their own names.
+/// Runs the capture tenure over a simulated stand that holds `lock`, the owner lock of the state directory `dir`. At `at` the state directory is parked in a directory of this call's own and another directory of that one private root is renamed to its path: one furnished as a cell's, and with `spoil` one whose soak store the cell's admission refuses. Behind the tenure, and on an unwind, both directories go back under their own names.
 pub(super) fn swapped(dir: &Dir, lock: &OwnerLock, at: Swap, spoil: bool) -> Swapped {
-    let (plan, other, park) = (plan(), Dir::new(), Dir::new());
-    furnished(other.path(), "another cell");
+    use std::os::unix::fs::PermissionsExt;
+    let (plan, root) = (plan(), Dir::new());
+    let (other, moved) = (root.path().join("other"), root.path().join("held"));
+    std::fs::create_dir(&other).unwrap();
+    std::fs::set_permissions(&other, PermissionsExt::from_mode(0o700)).unwrap();
+    furnished(&other, "another cell");
     if spoil {
-        spoiled(other.path());
+        spoiled(&other);
     }
-    let before = (entries(other.path()), names(dir.path()));
-    let moved = park.path().join("held");
-    let pair = Restored {
-        dir: dir.path(),
-        other: other.path(),
-        moved: &moved,
-    };
+    let before = (entries(&other), names(dir.path()));
+    let pair = Restored::of(dir.path(), &other, &moved);
     let owner_at_swap = Cell::new(false);
     let swap = || {
         owner_at_swap.set(dir.path().join(state::OWNER).exists());
@@ -1438,11 +1454,7 @@ fn the_held_form_leads_through_the_lock_s_descriptor_to_the_directory_it_holds()
     let refused = {
         let park = Dir::new();
         let moved = park.path().join("held");
-        let pair = Restored {
-            dir: dir.path(),
-            other: other.path(),
-            moved: &moved,
-        };
+        let pair = Restored::of(dir.path(), other.path(), &moved);
         pair.swap();
         held_form(&lock, dir.path())
     };
@@ -1453,6 +1465,105 @@ fn the_held_form_leads_through_the_lock_s_descriptor_to_the_directory_it_holds()
     let (before, behind) = &found.other;
     assert_eq!(behind, before, "the directory at the path");
     assert_eq!(entries(dir.path()), kept, "the held directory");
+}
+
+/// A swap that fails is undone as far as it got. With no directory at the other name the second move fails behind the first: the swap unwinds with the state directory parked, and the pair's drop puts it back, so the directory the lock holds stands at its name again with every entry. With the parking name taken the first move fails and replaces nothing: the state directory never left its name, and the entry at the parking name stands as it stood.
+#[test]
+fn a_swap_that_fails_at_either_move_leaves_the_held_directory_at_its_name() {
+    let (dir, park) = (Dir::new(), Dir::new());
+    furnished(dir.path(), "the locked cell");
+    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    let kept = entries(dir.path());
+    let (moved, absent) = (park.path().join("held"), park.path().join("absent"));
+    let swap = |other: &Path| {
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Restored::of(dir.path(), other, &moved).swap();
+        }));
+        assert!(unwound.is_err(), "premise: the swap failed");
+        assert_eq!(binding::state_held(Some(&lock), dir.path()), Ok(()));
+        assert!(entries(dir.path()) == kept, "the held directory");
+    };
+    swap(&absent);
+    assert!(!moved.exists(), "the parked directory went back");
+
+    std::fs::create_dir(&moved).unwrap();
+    std::fs::write(moved.join("taken"), "a name in use\n").unwrap();
+    let taken = entries(&moved);
+    let other = Dir::new();
+    swap(other.path());
+    assert!(entries(&moved) == taken, "the entry at the parking name");
+    assert!(other.path().is_dir(), "the other directory stayed");
+}
+
+/// A stand over a simulated rig that owns the owner lock of its state directory and replaces it at its draw: it releases that lock, opens the directory `other` until a descriptor of it stands at the number the lock's directory stood at, and takes the owner lock of `other`. `renumbered` tells whether a descriptor of `other` took that number; another thread's descriptor can take it first.
+struct Replacing<'a> {
+    sim: Sim<'a>,
+    lock: Option<OwnerLock>,
+    other: PathBuf,
+    opened: Vec<std::fs::File>,
+    renumbered: bool,
+}
+
+impl<'a> Stand<'a> for Replacing<'a> {
+    fn lock(&self) -> Option<&OwnerLock> {
+        self.lock.as_ref()
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        arm.stretch(&mut self.sim, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        use std::os::fd::AsRawFd;
+        let released = self.lock.take().expect("premise: one draw");
+        let number = binding::held_state(&released)
+            .file_name()
+            .and_then(|number| number.to_str()?.parse::<i32>().ok())
+            .expect("premise: the held state is a descriptor's path");
+        drop(released);
+        // An open takes the lowest free number, so the opens come to the released one unless another thread took it.
+        while (self.opened.last()).is_none_or(|last| last.as_raw_fd() < number) {
+            self.opened.push(std::fs::File::open(&self.other).unwrap());
+        }
+        self.renumbered = (self.opened.last()).is_some_and(|last| last.as_raw_fd() == number);
+        let taken = OwnerLock::acquire(&self.other);
+        self.lock = Some(taken.map_err(|error| Cut::new(format!("{:?}", error.kind())))?);
+        Ok(())
+    }
+}
+
+/// A stand that replaces its owner lock behind the tenure's admission is seen ahead of the next stretch. The stand here releases its lock at its draw and takes the lock of another private directory, with a descriptor of that directory at the number the first lock's directory stood at, so the path the tenure took at its admission leads to the other directory. The tenure is cut ahead of its open, by the words of a lock that does not hold the admitted directory, and the other directory keeps every entry and gains none: no store is made in it and no session is drawn over it.
+#[test]
+fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_its_open() {
+    let plan = plan();
+    for _ in 0..16 {
+        let (dir, elsewhere) = (Dir::new(), Dir::new());
+        std::fs::write(elsewhere.path().join("kept"), "another cell\n").unwrap();
+        drop(OwnerLock::acquire(elsewhere.path()).unwrap());
+        let before = entries(elsewhere.path());
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut stand = Replacing {
+            sim: Sim::shaped(&arena, &plan.shape),
+            lock: Some(OwnerLock::acquire(dir.path()).unwrap()),
+            other: elsewhere.path().to_owned(),
+            opened: Vec::new(),
+            renumbered: false,
+        };
+        let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
+        if !stand.renumbered {
+            continue;
+        }
+        assert_eq!(ran.cut, Some(Cut::new(UNHELD)));
+        assert!(ran.open.is_none() && ran.spans.is_empty());
+        assert_eq!(stand.sim.stops, 1, "the zeroing's driver alone");
+        assert!(entries(elsewhere.path()) == before, "the other directory");
+        return;
+    }
+    panic!("premise: in no run of sixteen did the stand's descriptor take the released number");
 }
 
 /// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it, and a span of no length holds no share: it is not held, where a span of one microsecond with the pass in flight for that microsecond and released for none is.

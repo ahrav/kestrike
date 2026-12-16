@@ -178,11 +178,7 @@ fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitte
     assert_eq!(keep_store(other.path()), Ok(()));
     drop(OwnerLock::acquire(other.path()).unwrap());
     let moved = park.path().join("held");
-    let pair = Restored {
-        dir: dir.path(),
-        other: other.path(),
-        moved: &moved,
-    };
+    let pair = Restored::of(dir.path(), other.path(), &moved);
     pair.swap();
     let before = entries(dir.path());
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
@@ -228,11 +224,7 @@ fn the_setup_s_recovery_and_stop_mark_act_in_the_held_directory_when_another_tak
     let volume = volume(&mut lock, (&env, &arena), &plan, false);
     let held = admitted(&volume, dir.path()).unwrap();
     let moved = park.path().join("held");
-    let pair = Restored {
-        dir: dir.path(),
-        other: other.path(),
-        moved: &moved,
-    };
+    let pair = Restored::of(dir.path(), other.path(), &moved);
     pair.swap();
     let before = entries(dir.path());
     let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
@@ -344,11 +336,7 @@ fn the_five_phases_over_a_held_bench_act_in_the_held_directory_when_another_take
         let lock = OwnerLock::acquire(dir.path()).unwrap();
         let before = entries(other.path());
         let moved = park.path().join("held");
-        let pair = Restored {
-            dir: dir.path(),
-            other: other.path(),
-            moved: &moved,
-        };
+        let pair = Restored::of(dir.path(), other.path(), &moved);
         let swap = || pair.swap();
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let bench = Swapping {

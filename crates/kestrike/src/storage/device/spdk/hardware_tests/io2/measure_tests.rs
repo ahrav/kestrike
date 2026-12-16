@@ -927,6 +927,19 @@ fn the_targets_file_is_read_bounded_and_as_a_regular_file() {
     assert_eq!(reason.as_deref(), Some("the targets file: InvalidData"));
 }
 
+/// [`resealed`], asked again for up to ten seconds while it takes no lock. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
+fn resealed_once_free(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+    let asked = std::time::Instant::now();
+    loop {
+        match resealed(state, admitted) {
+            None if asked.elapsed() < std::time::Duration::from_secs(10) => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            taken => return taken,
+        }
+    }
+}
+
 /// Behind a tenure that released its lock, the run takes the owner lock again by the state directory's name only where that name still leads to the directory it was admitted in, which the run holds open: another private directory at the name, which a plain lock would take, is refused with no lock taken and no entry made in it. A directory made at the name behind the removal of the admitted one is refused the same way: the open directory keeps the admitted one's numbers from passing to it.
 #[test]
 fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
@@ -938,7 +951,7 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     };
     let admitted = AdmittedDir::of(&OwnerLock::acquire(state.path()).unwrap()).unwrap();
     assert!(admitted.identity().is_some());
-    let again = resealed(state.path(), admitted.identity());
+    let again = resealed_once_free(state.path(), admitted.identity());
     assert_eq!(again.as_ref().and_then(identity), admitted.identity());
     drop(again);
 
@@ -965,7 +978,7 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     );
     assert_eq!(made, 0, "no lock file is made in the other directory");
     assert!(
-        resealed(state.path(), admitted.identity()).is_some(),
+        resealed_once_free(state.path(), admitted.identity()).is_some(),
         "the admitted directory, back at its name"
     );
 
@@ -1372,6 +1385,25 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!(ended.record["capture"]["samples_sha256"], Value::Null);
 }
 
+/// Puts a state directory that a judge's stand-in parked at `moved` back at `state` at its drop, on a return and on an unwind. `moved` is a name in a directory of the case's own, so a directory there is the parked one: the empty directory the stand-in made at `state` is removed, and the parked one goes back by a move that replaces nothing. Where nothing was parked the drop leaves both names as they stand.
+struct Unparked<'p> {
+    state: &'p Path,
+    moved: &'p Path,
+}
+
+impl Drop for Unparked<'_> {
+    fn drop(&mut self) {
+        if !self.moved.is_dir() {
+            return;
+        }
+        let back = std::fs::remove_dir(self.state)
+            .and_then(|()| super::super::cell::state::aside(self.moved, self.state));
+        if !std::thread::panicking() {
+            back.unwrap();
+        }
+    }
+}
+
 /// The arm "none" is judged and checked ahead of the capture samples' judge run, so a check that fails behind that run is the capture arm's alone: where the state directory's name leads to another directory once the capture judge has run, the run still ends with exit 0 and the arm "none"'s lines, and `RECORD` states the refused check as the capture judge's.
 #[test]
 fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
@@ -1387,12 +1419,13 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
         "#!/bin/sh\ncase \"$*\" in\n  *{CAPTURE_SAMPLES}*) mv -T {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
     );
     std::fs::write(&inputs.top, script).unwrap();
+    let unparked = Unparked {
+        state,
+        moved: &moved,
+    };
     let ended = run.ended(&inputs, Ok(&run.none), true);
     let swapped = moved.is_dir();
-    if swapped {
-        std::fs::remove_dir(state).unwrap();
-        std::fs::rename(&moved, state).unwrap();
-    }
+    drop(unparked);
     assert!(
         swapped,
         "premise: the capture judge ran and moved the directory"
