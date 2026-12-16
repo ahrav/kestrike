@@ -3333,22 +3333,34 @@ fn a_control_rerun_whose_gate_failed_is_held_uncounted() {
 fn a_control_directory_that_left_its_name_is_judged_held_with_the_counts_unchanged() {
     session!(case, plan, worker, session);
     let control = control(&plan.root);
+    let stored = claimed(&session, PLANTED);
+    let caught = Filed {
+        key: stored.key,
+        rerun: Some("reproduced"),
+        cut: false,
+    };
     let (named, aside) = (plan.root.join("control"), plan.root.join("aside"));
+    let displaced = |filed: Option<&Filed>, state: &str| {
+        let held = session.judged(&control, filed);
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("control gives another")),
+            "{state}: {held:?}"
+        );
+        assert_eq!(controls(&plan.root), (0, 0, false), "{state}");
+    };
     std::fs::rename(&named, &aside).unwrap();
     std::fs::create_dir(&named).unwrap();
-    let held = session.judged(&control, None);
-    assert!(
-        matches!(&held, Err(Error::Held(reason)) if reason.contains("control gives another")),
-        "{held:?}"
-    );
-    assert_eq!(controls(&plan.root), (0, 0, false));
+    displaced(None, "another directory");
+    displaced(Some(&caught), "another directory behind a stored control");
     std::fs::remove_dir(&named).unwrap();
-    let vacant = session.judged(&control, None);
-    assert!(matches!(vacant, Err(Error::Held(_))), "{vacant:?}");
-    assert_eq!(controls(&plan.root), (0, 0, false));
+    displaced(Some(&caught), "a vacant name");
+    std::os::unix::fs::symlink(&aside, &named).unwrap();
+    displaced(Some(&caught), "a link to the made directory");
+    std::fs::remove_file(&named).unwrap();
     std::fs::rename(&aside, &named).unwrap();
-    assert_eq!(session.judged(&control, None).unwrap(), Control::Missed);
-    assert_eq!(controls(&plan.root), (0, 1, true));
+    let judged = session.judged(&control, Some(&caught)).unwrap();
+    assert_eq!(judged, Control::Caught);
+    assert_eq!(controls(&plan.root), (1, 0, false));
 }
 
 /// `session.controlled` returns `Error::Held` when `control/` names a

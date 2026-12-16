@@ -1642,7 +1642,6 @@ impl Session<'_> {
         base: &crate::store::HeldDir,
         filed: Option<&Filed>,
     ) -> Result<Control, Error> {
-        self.standing(base)?;
         let caught = match filed {
             Some(filed) => intake::caught(base, filed)?,
             None => false,
@@ -1650,6 +1649,7 @@ impl Session<'_> {
         if !caught {
             base.sync_filesystem().map_err(held)?;
         }
+        self.standing(base)?;
         let mut filing = self.filing.lock().expect("no thread panics holding it");
         let record = &mut filing.record;
         let control = &mut record.control;
