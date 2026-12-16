@@ -2648,7 +2648,9 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
     let cases: [(&str, Spoil, Result<(), Reason>); 11] = [
         (
             "a held replacement on another shard",
-            |world| drop(world.states.insert(shard(2), HELD)),
+            |world| {
+                world.states.insert(shard(2), HELD);
+            },
             Err(Reason::ReplacementHeld),
         ),
         (
@@ -2661,12 +2663,16 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
         ),
         (
             "a recorded-holder hold on the restart's shard",
-            |world| drop(world.states.insert(shard(1), HOLDER)),
+            |world| {
+                world.states.insert(shard(1), HOLDER);
+            },
             Err(Reason::RestartRefused),
         ),
         (
             "a recorded-holder hold on another shard",
-            |world| drop(world.states.insert(shard(2), HOLDER)),
+            |world| {
+                world.states.insert(shard(2), HOLDER);
+            },
             Ok(()),
         ),
         (
