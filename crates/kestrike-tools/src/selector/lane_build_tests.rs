@@ -727,7 +727,8 @@ struct Root {
 /// target's own table: a library is `src/lib.rs`, a name beside a path of `src` reads the
 /// library's root, and any other name is `tests/<name>.rs`.
 /// [`each_root_of_this_reader_is_the_listing_reader_s_for_the_checkout`] holds each root it
-/// gives to the one the verifier's listing reader takes from the manifest read.
+/// gives, for the checkout's inventory and for that inventory with a required list on each
+/// tools target, to the one the verifier's listing reader takes from the manifest read.
 fn libtest_roots(declared: &Value) -> Vec<Root> {
     let mut roots = Vec::new();
     let Some(Value::Object(crates)) = at(declared, &["ordinary"]) else {
@@ -907,31 +908,42 @@ fn each_lane_architecture_lists_every_required_control() {
 }
 
 /// This file's reader roots a target by its name, and the verifier's listing reader by the
-/// manifest read. For each required libtest target of the checkout the two give the same crate
-/// and target in the same order, the same root text, the same module directory and the same
-/// `Running` header, so a target the two would root apart fails here.
+/// manifest read. For each required libtest target of the checkout, and of the checkout with a
+/// required list on each tools target, the two give the same crate and target in the same
+/// order, the same root text, the same module directory and the same `Running` header, so a
+/// target the two would root apart fails here.
 #[test]
 fn each_root_of_this_reader_is_the_listing_reader_s_for_the_checkout() {
-    let (declared, _) = load_declared(&top()).expect("the checkout's inventory loads");
-    let ours = libtest_roots(&declared);
-    let theirs = crate::verify_receipts::libtest_roots(&top(), &declared)
-        .expect("the listing reader roots each target");
-    let named = |roots: &mut dyn Iterator<Item = (&String, &String)>| -> Vec<String> {
-        roots
-            .map(|(krate, target)| format!("{krate}/{target}"))
-            .collect()
-    };
-    assert_eq!(
-        named(&mut ours.iter().map(|root| (&root.krate, &root.target))),
-        named(&mut theirs.iter().map(|(krate, target, _)| (krate, target)))
-    );
-    assert!(!ours.is_empty());
-    for (root, (_, _, listed)) in ours.iter().zip(&theirs) {
-        let place = format!("{}/{}", root.krate, root.target);
-        assert_eq!(root.directory, listed.directory(), "{place}");
-        assert_eq!(root.text, listed.text(), "{place}");
-        let (all, _) = listed.listings(&[], &[]);
-        assert_eq!(all.lines().next(), Some(root.header.as_str()), "{place}");
+    let (committed, _) = load_declared(&top()).expect("the checkout's inventory loads");
+    let (listed, _) = checkout_with_tools_lists();
+    for (declared, tools) in [(committed, false), (listed, true)] {
+        let ours = libtest_roots(&declared);
+        let theirs = crate::verify_receipts::libtest_roots(&top(), &declared)
+            .expect("the listing reader roots each target");
+        let named = |roots: &mut dyn Iterator<Item = (&String, &String)>| -> Vec<String> {
+            roots
+                .map(|(krate, target)| format!("{krate}/{target}"))
+                .collect()
+        };
+        let places = named(&mut ours.iter().map(|root| (&root.krate, &root.target)));
+        assert_eq!(
+            places,
+            named(&mut theirs.iter().map(|(krate, target, _)| (krate, target)))
+        );
+        assert!(!places.is_empty());
+        for target in ["kestrike-tools/kestrike_tools", "kestrike-tools/tools"] {
+            assert!(
+                !tools || places.iter().any(|place| place == target),
+                "{target}"
+            );
+        }
+        for (root, (_, _, listed)) in ours.iter().zip(&theirs) {
+            let place = format!("{}/{}", root.krate, root.target);
+            assert_eq!(root.directory, listed.directory(), "{place}");
+            assert_eq!(root.text, listed.text(), "{place}");
+            let (all, _) = listed.listings(&[], &[]);
+            assert_eq!(all.lines().next(), Some(root.header.as_str()), "{place}");
+        }
     }
 }
 
@@ -1266,6 +1278,10 @@ fn a_tools_package_reads_on_both_architectures_wherever_its_checkout_stands() {
         ("src/tools/beta/mod.rs", "#[cfg(test)]\nmod tests;\n"),
         ("src/tools/beta/tests.rs", "#[test]\nfn holds() {}\n"),
         ("src/tools/target_arch_probe.rs", "#[test]\nfn holds() {}\n"),
+        (
+            "src/tools/target_arch_kit/mod.rs",
+            "#[test]\nfn holds() {}\n",
+        ),
         ("tests/tools.rs", cases.as_str()),
         ("tests/grouped/mod.rs", "mod inner;\n"),
         ("tests/grouped/inner.rs", "#[test]\nfn holds() {}\n"),
@@ -1291,6 +1307,7 @@ fn a_tools_package_reads_on_both_architectures_wherever_its_checkout_stands() {
     };
     for arch in ARCHES {
         listed(&library, &source, "tools::target_arch_probe", arch);
+        listed(&library, &source, "tools::target_arch_kit", arch);
         listed(&root, &directory, "target_arch_cases", arch);
         let ignored = "target_arch_cases::ignored_on_one";
         let refused = lane_compiles(&root, &directory, ignored, arch, false);

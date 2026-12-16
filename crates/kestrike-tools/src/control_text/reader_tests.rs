@@ -528,6 +528,41 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
     assert!(reader.declares_test("own", OsStr::new("absent")).unwrap());
 }
 
+/// Rust decodes the escapes of a cooked string literal, so the root's `include!("a\x2ers")`
+/// includes `a.rs`. A read from the library's root opens no file for that literal: the id `t`
+/// names no test there and reads no text, beside a file named by the literal's written spelling
+/// whose `t` holds other text. The lookup over the package's roots reads that file.
+#[test]
+fn a_read_from_one_root_opens_no_file_for_an_include_with_an_escaped_literal() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let top = planted(
+        "reader-escaped-include",
+        &[
+            ("crates/escaped/src/lib.rs", "include!(\"a\\x2ers\");\n"),
+            (
+                "crates/escaped/src/a.rs",
+                "#[test]\nfn t() {\n    assert!(real())\n}\n",
+            ),
+            (
+                "crates/escaped/src/a\\x2ers",
+                "#[test]\nfn t() {\n    assert!(decoy())\n}\n",
+            ),
+        ],
+    );
+    let escaped = OsStr::new("escaped");
+    let mut reader = Reader::new(&top.0);
+    let declared = reader.declares_test_from("t", escaped, Start::Library);
+    assert!(!declared.unwrap());
+    let text = reader.control_text_from("t", escaped, Start::Library);
+    assert_eq!(text.unwrap(), "");
+    assert!(reader.declares_test("t", escaped).unwrap());
+    let text = reader.control_text("t", escaped).unwrap();
+    assert!(text.contains("assert!(decoy())"), "{text}");
+}
+
 /// An include with an outer attribute inside a macro call's parentheses or brackets is the
 /// call's input. Each start leaves it as written and answers every id of the package: the
 /// root's own test and a module's test are found, and the test of the included file is not.
