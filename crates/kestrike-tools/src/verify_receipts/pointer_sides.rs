@@ -206,6 +206,17 @@ impl<'a> Tree<'a> {
         Ok(reached.then(|| self.at(commit)))
     }
 
+    /// `regular` tells whether the tree holds a regular file at `path`, reached through no link,
+    /// by the walk that [`Side::file`] reads a file with. It reads none of the file's bytes.
+    pub(super) fn regular(&self, path: &str) -> Result<bool, Fault> {
+        Ok(below(path) && matches!(self.side.walked(path)?, Reached::Opened(..)))
+    }
+
+    /// The checkout's top.
+    pub(super) fn top(&self) -> &'a Path {
+        self.side.top
+    }
+
     /// `holds` tells whether the tree holds an entry of any kind at `path`, by the walk that
     /// [`Side::file`] reads a file with: every end of it but a missing entry is an entry, a
     /// link, a path through a file and a name the system refuses among them.

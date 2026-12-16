@@ -101,28 +101,31 @@ impl Ledger {
     }
 }
 
-/// `entries` lends each object of the array `member` of `doc` that holds a text `id`, under
-/// that id and in the array's order.
-pub(super) fn entries<'a>(doc: &'a Value, member: &str) -> Vec<(&'a str, &'a Object)> {
+/// `each` lends each object of the array `member` of `doc` that holds a text `id`, under that id
+/// and in the array's order.
+fn each<'a>(doc: &'a Value, member: &str) -> impl Iterator<Item = (&'a str, &'a Object)> {
     let held = match doc {
         Value::Object(doc) => doc.get(member),
         _ => None,
     };
-    let Some(Value::Array(held)) = held else {
-        return Vec::new();
+    let held = match held {
+        Some(Value::Array(held)) => held.as_slice(),
+        _ => &[],
     };
-    let entry = |entry: &'a Value| match entry {
+    held.iter().filter_map(|entry| match entry {
         Value::Object(entry) => Some((text(entry, "id")?, entry)),
         _ => None,
-    };
-    held.iter().filter_map(entry).collect()
+    })
 }
 
-/// `entry` is the entry of `member` in `doc` whose id is `id`.
+/// `entries` is the list of [`each`] entry of `member` in `doc`.
+pub(super) fn entries<'a>(doc: &'a Value, member: &str) -> Vec<(&'a str, &'a Object)> {
+    each(doc, member).collect()
+}
+
+/// `entry` is the entry of `member` in `doc` whose id is `id`, found with no list made.
 pub(super) fn entry<'a>(doc: &'a Value, member: &str, id: &str) -> Option<&'a Object> {
-    let found = entries(doc, member)
-        .into_iter()
-        .find(|(held, _)| *held == id);
+    let found = each(doc, member).find(|(held, _)| *held == id);
     found.map(|(_, entry)| entry)
 }
 

@@ -443,6 +443,10 @@ const RECORD_SIDE: &str = r#"{"status": "held-bounded", "bounds": "two binders",
 /// A second property, which links the binder's record, and a third, which links none.
 const SECOND: &str = r#"{"id": "e-second", "target": "e-binder-restore-model", "name": "Second", "status": "unchecked", "bounds": null, "check": null, "intent": {"kind": "design-doc", "ref": "verification/obligations.json, record binder-unlink-only-after-restores-model"}}"#;
 const THIRD: &str = r#"{"id": "e-third", "target": "e-binder-restore-model", "name": "Third", "status": "unchecked", "bounds": null, "check": null, "intent": {"kind": "design-doc", "ref": "another statement"}}"#;
+/// A case of the binder's record where the expected-outcome file's `blocked` member names it.
+const BLOCKED: &str = "blocked/binder-reach-guarded-unlink";
+/// One byte more than the verifier reads of a file.
+const PAST_LIMIT: u64 = (1 << 30) + 1;
 /// An id whose record file's name passes the length a file's name may have.
 const LONG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LONG_ID: &str = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"";
@@ -634,7 +638,7 @@ const CASES: &[Case] = &[
     Case { name: "an unchecked property whose id gives a name the system refuses",
         falsifier: "an id ends the judgment with no report",
         head: &[&[Write("formal/records/properties/another.json", "{}"), Set(F, "properties/0/id", LONG_ID)]],
-        refused: &[("ledger-held", LONG, "reads unchecked and carries")], ..ON_F },
+        refused: &[("ledger-held", LONG, "which is no path the rule reads")], ..ON_F },
     Case { name: "an entry whose id holds a line feed",
         falsifier: "a refusal or a notice that names an entry prints a line of the entry's own",
         head: &[&[Set(E, "rows/1/id", r#""a\nverify-receipts: another line""#)]], args: &["--ledger", E],
@@ -873,6 +877,28 @@ const CASES: &[Case] = &[
         falsifier: "a line the base's list never named as a path is held as one, and a head that keeps each path is refused",
         base: &[&[Bytes(LIST, b"verification/e/ledger.json\nverification/b\xff/ledger.json\nverification/b/ledger.json\r\n")]],
         head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
+    Case { name: "an unchecked property whose target holds a file past the read limit",
+        falsifier: "a file's presence is judged by reading it whole, and a large file ends the judgment with no report",
+        head: &[&[Sparse("formal/large.bin", PAST_LIMIT), Set(F, "targets/0/paths/2", r#""formal/large.bin""#)]], ..ON_F },
+    Case { name: "the target states another backend than the lane of its property's record",
+        falsifier: "PT2: a property passes on a Quint record while its target is another backend's",
+        head: &[&[Set(F, "targets/0/backend", r#""kani""#), Set(F, "targets/0/kind", r#""code""#)]],
+        refused: &[("ledger-link", P, "its target's backend is not quint")], ..ON_F },
+    Case { name: "the target holds another model than the one its record's cases check",
+        falsifier: "PT2: a property passes on a target that holds no model of its record",
+        head: &[&[Set(F, "targets/0/paths/0", r#""quint/keyops.qnt""#)]],
+        refused: &[("ledger-link", P, "quint/binder.qnt")], ..ON_F },
+    Case { name: "a held status whose bounds are another text than its target's",
+        falsifier: "PT2: a held status passes with bounds its target does not state",
+        head: &[CREDIT, &[Set(F, BOUNDS, r#""three binders""#), Set(FILED, "bounds", r#""three binders""#)]],
+        refused: &[("ledger-held", P, "its bounds are not its target's bounds text")], ..ON_F },
+    Case { name: "a held status on a record with a blocked case",
+        falsifier: "a held status passes on a record the credit job withholds",
+        head: &[CREDIT, &[Set(EXPECTED, BLOCKED, r#""an external gate""#)]],
+        refused: &[("ledger-held", P, "blocked")], ..ON_F },
+    Case { name: "an unchecked property on a record with a blocked case",
+        falsifier: "a blocked case refuses a property that claims no credit",
+        head: &[&[Set(EXPECTED, BLOCKED, r#""an external gate""#)]], ..ON_F },
     Case { name: "a property's intent.ref names a file whose name only opens with the catalog's path",
         falsifier: "a property the formal validator owns is refused for a text that names another file",
         head: &[&[Set(F, REF, r#""verification/obligations.json.md, section 2""#)]],
@@ -901,6 +927,14 @@ const CASES: &[Case] = &[
         falsifier: "PT2: a file Git keeps for itself counts as a file of the tree",
         head: &[&[Set(F, "targets/0/paths/2", r#"".git/HEAD""#)]],
         refused: &[("ledger-link", P, r#"its target's path ".git/HEAD" is no file of the tree"#)], ..ON_F },
+    Case { name: "an unchecked property whose id gives a name the system refuses, with no directory of records",
+        falsifier: "an id passes while no record stands and is refused once one does",
+        head: &[&[Set(F, "properties/0/id", LONG_ID)]],
+        refused: &[("ledger-held", LONG, "which is no path the rule reads")], ..ON_F },
+    Case { name: "a property whose id holds a slash, with a file at the nested path",
+        falsifier: "an id names a record file in a directory below the records' own",
+        head: &[&[Set(F, "properties/0/id", r#""e/unlink""#), Write("formal/records/properties/e/unlink.json", "{}")]],
+        refused: &[("ledger-held", "e/unlink", "which is no path the rule reads")], ..ON_F },
     Case { name: "an entry whose id is empty",
         falsifier: "an entry no refusal can name is judged",
         head: &[&[Set(E, "rows/1/id", r#""""#)]], args: &["--ledger", E],

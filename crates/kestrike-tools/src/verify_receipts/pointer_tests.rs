@@ -9,11 +9,13 @@ use std::path::Path;
 use super::arguments::parse;
 use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
-use super::pointer::judgment;
+use super::pointer::{judgment, shown};
 use super::pointer_links::{JUDGE_FORM, check, judge, linked, names_catalog, words};
 use super::pointer_sides::{below, plain};
+use super::quint_cases::Runner;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
+use super::starts::Starts;
 use crate::args::Parsed;
 use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
@@ -202,6 +204,17 @@ fn a_path_below_the_top_has_one_spelling() {
     }
 }
 
+/// A refusal shows a path whole up to 256 characters and cut behind them, with the count of the
+/// bytes it leaves out.
+#[test]
+fn a_refusal_shows_a_long_path_cut() {
+    assert_eq!(shown("a/b c"), r#""a/b c""#);
+    assert_eq!(shown(&"a".repeat(256)), format!("{:?}", "a".repeat(256)));
+    let long = format!("{}{}", "a".repeat(256), "b".repeat(1000));
+    let cut = format!("{:?} and 1000 more bytes", "a".repeat(256));
+    assert_eq!(shown(&long), cut);
+}
+
 /// With `--ledger` in the option table, `--l` names two options and is refused, where it named
 /// `--lanes` before; every longer abbreviation reads as it did, and `--le` reads the new option,
 /// which keeps each of its values in order and belongs to `admit` alone.
@@ -254,7 +267,8 @@ const LINE: &str = "verification/e/ledger.json";
 /// `dropped` is what the rule says, with no ledger named, of a head whose list is empty where
 /// the list of the commit `base` names one path: each refusal as its code and its reason.
 fn dropped(top: &Path, environ: &Environ, base: &str) -> Result<Vec<String>, Fault> {
-    let pointed = judgment(top, environ, &Value::Null, &[], Some(base))?;
+    let quint = Runner::new(Starts::own(top));
+    let pointed = judgment(top, environ, &Value::Null, &quint, &[], Some(base))?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     Ok(pointed.refusals.iter().map(said).collect())
 }

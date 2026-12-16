@@ -405,12 +405,10 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
 }
 
 /// `Compared` holds the refusals of [`contract_command`], the report members `contract_base` and
-/// `contract_changes`, the merge base compared when the call had a base, and [`UNCOMPARED`] as the
-/// notice when it had none.
+/// `contract_changes`, and [`UNCOMPARED`] as the notice when the call had no base.
 pub struct Compared {
     pub refusals: Vec<Refusal>,
     pub extra: Object,
-    pub commit: Option<String>,
     pub notice: Option<&'static str>,
 }
 
@@ -439,7 +437,6 @@ pub fn contract_command(
         return Ok(Compared {
             refusals: Vec::new(),
             extra,
-            commit: None,
             notice: Some(UNCOMPARED),
         });
     };
@@ -457,12 +454,11 @@ pub fn contract_command(
             Value::Object(row)
         })
         .collect();
-    extra.insert("contract_base", Value::String(base.commit.clone()));
+    extra.insert("contract_base", Value::String(base.commit));
     extra.insert("contract_changes", Value::Array(changes));
     Ok(Compared {
         refusals,
         extra,
-        commit: Some(base.commit.to_string()),
         notice: None,
     })
 }
