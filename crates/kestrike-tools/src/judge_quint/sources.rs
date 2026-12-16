@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -388,28 +388,36 @@ impl<'a> Git<'a> {
         }
     }
 
-    /// An unborn HEAD names a ref that Git confirms is missing.
+    /// An unborn HEAD names a ref that `git show-ref --exists` reports as missing.
     fn unborn(&self) -> Result<bool, String> {
         let named = self.ran(&[], &["symbolic-ref", "--quiet", "HEAD"], &[])?;
-        let target = std::str::from_utf8(&named.stdout)
-            .ok()
-            .and_then(|printed| printed.strip_suffix('\n'))
-            .filter(|target| target.starts_with("refs/") && !target.contains('\n'));
+        let target = named
+            .stdout
+            .strip_suffix(b"\n")
+            .filter(|target| target.starts_with(b"refs/") && !target.contains(&b'\n'));
         let Some(target) = target.filter(|_| named.status.success() && named.stderr.is_empty())
         else {
             return Ok(false);
         };
-        let exists = self.ran(&[], &["show-ref", "--exists", target], &[])?;
+        let exists = self.about(&["show-ref", "--exists"], target)?;
         if exists.status.code() != Some(2) || !exists.stdout.is_empty() {
             return Ok(false);
         }
-        let listed = self.ran(&[], &["for-each-ref", "--format=%(refname)", target], &[])?;
+        let listed = self.about(&["for-each-ref", "--format=%(refname)"], target)?;
         Ok(listed.status.success()
             && listed.stderr.is_empty()
             && listed
                 .stdout
                 .split(|byte| *byte == b'\n')
-                .all(|name| name != target.as_bytes()))
+                .all(|name| name != target))
+    }
+
+    /// Git ref names can contain non-UTF-8 bytes; `about` preserves the bytes Git printed.
+    fn about(&self, words: &[&str], name: &[u8]) -> Result<Output, String> {
+        self.captured(|git| {
+            self.placed(git, &[], words, &[]);
+            git.arg(OsStr::from_bytes(name));
+        })
     }
 
     fn listed(&self, words: &[&str]) -> Result<Vec<u8>, Error> {

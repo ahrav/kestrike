@@ -503,6 +503,20 @@ fn a_head_whose_branch_git_does_not_report_absent_is_no_unborn_head() {
     assert_eq!(read(&unborn()), "read \"\"");
 }
 
+/// Git stores a ref's name as bytes, and `git symbolic-ref` prints the bytes of the name that HEAD
+/// holds.
+#[test]
+fn an_unborn_head_whose_branch_name_is_no_utf_8_passes_an_empty_revision() {
+    let checkout = unborn();
+    fs::write(checkout.top.join(".git/HEAD"), b"ref: refs/heads/m\xffn\n")
+        .expect("HEAD is rewritten");
+    let read = head(&checkout.top, &checkout.environ).expect("the unborn HEAD reads");
+    assert_eq!(read, "");
+    checkout
+        .checked("")
+        .expect("an unborn HEAD passes an empty revision");
+}
+
 /// Git's stat cache makes `git status` report `scripts/tool.sh` as clean despite its changed
 /// contents. The stand-in writes one line for each read of HEAD.
 #[test]
