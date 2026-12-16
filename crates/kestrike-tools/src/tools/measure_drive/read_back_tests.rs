@@ -1,4 +1,4 @@
-//! P3 READ-BACK: every acknowledged steady fill is read back once behind the steady phase and
+//! Every acknowledged steady fill is read back once behind the steady phase and
 //! compared as a hit, and the closing line's `read_back` is their count. A read-back whose bytes
 //! differ, that misses, is refused or fails ends the run with a failed line of the phase
 //! `read_back`, and a read-back the client answers `busy` is offered again in its place. The

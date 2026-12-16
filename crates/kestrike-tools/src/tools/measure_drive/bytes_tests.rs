@@ -1,5 +1,5 @@
-//! P2 VERIFIED-BYTES in the steady and the saturation phase: one wrong byte, a short body or a long
-//! body of a hit ends the run with the rows that had ended, the failed line that names the phase,
+//! In the steady and the saturation phase, one wrong byte, a short body or a long body of a hit
+//! ends the run with the rows that had ended, the failed line that names the phase,
 //! the key and the first differing offset, and no closing line, for a hit of each class of the
 //! plan, the class with no metadata among them. The control runs the driver
 //! compiled beside a comparison that is a constant false and shows the check fire.

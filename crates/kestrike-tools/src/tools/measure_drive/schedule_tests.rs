@@ -1,4 +1,4 @@
-//! P1 OPEN-LOOP: steady request `i` is intended at the phase's begin plus
+//! Steady request `i` is intended at the phase's begin plus
 //! `floor(i * 1,000,000 / rate)`, a request admitted late keeps that time, and a late completion
 //! delays no later send. Each of the two controls runs the driver compiled beside a planted steady
 //! phase and shows the check of its property fire.

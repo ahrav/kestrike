@@ -1,4 +1,4 @@
-//! P4 ONE-ROW on the stand-in: the file of a run holds the header, the three phases and the
+//! On the stand-in, the file of a run holds the header, the three phases and the
 //! closing line in the form of the samples file, one row for each request and fill with its stamps
 //! in order on a clock that reads 0 as the driver starts, and the outcome the client decided. The
 //! closed loops hold `concurrency` requests in flight and never more, and a saturation GET the
