@@ -4868,6 +4868,38 @@ fn a_binary_root_import_names_the_binary_item() {
     assert_ast_rules(ast_fixture(&[library, tool], false).scan(), &["actual"]);
 }
 
+#[test]
+fn a_receiver_call_reaches_its_typed_helper() {
+    let types = "struct A; struct B;\nimpl A { fn emit(&self, rule: &'static str) { Failure::Violation(0, rule); } pub fn own(&self) { self.emit(\"own\"); } }\nimpl B { fn emit(&self, _: &'static str) {} }\n";
+    for (body, rules) in [
+        (
+            "pub fn run(a: &A) { a.emit(\"typed\"); }",
+            &["own", "typed"][..],
+        ),
+        (
+            "pub fn run(a: &mut A) { let b: &A = a; b.emit(\"let\"); }",
+            &["own", "let"][..],
+        ),
+    ] {
+        assert_ast_rules(ast_scan(&format!("{types}{body}")), rules);
+    }
+    for body in [
+        "pub fn run() { B.emit(\"decoy\"); }",
+        "pub fn run(a: &A) { let a = pick(); a.emit(\"shadowed\"); }",
+        "pub fn run(a: &A) { for a in all() { a.emit(\"loop\"); } }",
+        "pub fn run() { let b: &B = &B; let b: &A = { b.emit(\"init\"); &A }; }",
+    ] {
+        let report = ast_scan(&format!("{types}{body}"));
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.ends_with("emit may name another type's method")),
+            "{body}: {report:?}"
+        );
+    }
+}
+
 /// The library's `stringify!` quotes its tokens, so a `mod` it writes
 /// counts as string content; the scan treats `wrap!(mod hidden)` as a
 /// possible route to `hidden.rs`.

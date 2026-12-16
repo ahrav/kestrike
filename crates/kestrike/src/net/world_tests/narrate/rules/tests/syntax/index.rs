@@ -183,6 +183,20 @@ fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     }
 }
 
+fn type_name(ty: &syn::Type) -> Option<String> {
+    match ty {
+        syn::Type::Paren(ty) => type_name(&ty.elem),
+        syn::Type::Group(ty) => type_name(&ty.elem),
+        syn::Type::Reference(ty) => type_name(&ty.elem),
+        syn::Type::Path(ty) if ty.qself.is_none() => ty
+            .path
+            .segments
+            .last()
+            .map(|seg| seg.ident.unraw().to_string()),
+        _ => None,
+    }
+}
+
 fn item_attrs(item: &Item) -> &[Attribute] {
     attrs!(
         item,
@@ -240,6 +254,8 @@ struct Scope {
     items: BTreeMap<String, Binding>,
     /// The identity of each inline module the block declares, by name.
     modules: BTreeMap<String, String>,
+    /// `types` maps bound names to type names.
+    types: BTreeMap<String, String>,
 }
 
 enum OpaqueSource {
@@ -405,6 +421,17 @@ fn macro_callables(tokens: &TokenStream) -> BTreeSet<String> {
         }
     }
     names
+}
+
+fn pat_names(pat: &Pat, out: &mut Vec<String>) {
+    struct Names<'a>(&'a mut Vec<String>);
+    impl<'ast> Visit<'ast> for Names<'_> {
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            self.0.push(name(&pat.ident));
+            visit::visit_pat_ident(self, pat);
+        }
+    }
+    Names(out).visit_pat(pat);
 }
 
 fn macro_glob(tokens: &TokenStream) -> bool {
@@ -804,6 +831,44 @@ impl Index {
             .find_map(|scope| scope.locals.get(name).or_else(|| scope.items.get(name)))
     }
 
+    /// The type a method call's receiver names: the impl's own type for
+    /// `self`, and for a plain name the type its nearest binding records.
+    /// `receiver_type` returns `None` when `peel(receiver)` yields anything
+    /// other than an unqualified identifier, or when the nearest binding
+    /// records no type.
+    fn receiver_type(&self, receiver: &Expr) -> Option<String> {
+        let Expr::Path(path) = peel(receiver) else {
+            return None;
+        };
+        let ident = path.path.get_ident().filter(|_| path.qself.is_none())?;
+        if ident == "self" {
+            return self.impl_owner.as_ref()?.last().cloned();
+        }
+        let key = name(ident);
+        let scope = self
+            .scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.locals.contains_key(&key) || scope.items.contains_key(&key))?;
+        scope.types.get(&key).cloned()
+    }
+
+    /// Records in the innermost scope the type that a `let` gives the names
+    /// it binds: `ty` for a typed single-name pattern, and an unknown type
+    /// for each other name, so each new binding shadows the earlier
+    /// binding's type along with its name.
+    fn retype(&mut self, names: &[String], ty: Option<String>) {
+        let Some(scope) = self.scopes.last_mut() else {
+            return;
+        };
+        for bound in names {
+            scope.types.remove(bound);
+        }
+        if let (Some(ty), [bound]) = (ty, names) {
+            scope.types.insert(bound.clone(), ty);
+        }
+    }
+
     /// `glob_over_binding` returns true when the first relevant scope
     /// outward contains a block glob. A local or item named `name` takes
     /// precedence over a glob in the same scope.
@@ -886,6 +951,15 @@ impl Index {
                 Some([]) => Value::Unknown("conditional rule parameter slot"),
                 _ => Value::Unknown("unsupported parameter pattern"),
             });
+        }
+        for input in &sig.inputs {
+            if let FnArg::Typed(input) = input
+                && let Some(ident) = single_name(&input.pat)
+                && let Some(ty) = type_name(&input.ty)
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.types.insert(name(ident), ty);
+            }
         }
         let inspect = super::super::FORWARDS.iter().any(|(path, _, _, how)| {
             *path == self.file.path && matches!(how, super::super::Forward::Returns(target) if *target == self.file.functions[id].name)
@@ -1543,6 +1617,7 @@ impl<'ast> Visit<'ast> for Index {
                         local,
                         shadowed,
                         undetermined,
+                        receiver: None,
                     }),
                 );
             }
@@ -1572,6 +1647,7 @@ impl<'ast> Visit<'ast> for Index {
                 local: None,
                 shadowed: false,
                 undetermined: None,
+                receiver: self.receiver_type(&call.receiver),
             }),
         );
         visit::visit_expr_method_call(self, call);
@@ -1636,6 +1712,12 @@ impl<'ast> Visit<'ast> for Index {
         let Some(attrs) = self.checked_attrs(&local.attrs) else {
             return;
         };
+        let typed = match &local.pat {
+            Pat::Type(pat) if !attrs.conditional => type_name(&pat.ty),
+            _ => None,
+        };
+        let mut names = Vec::new();
+        pat_names(&local.pat, &mut names);
         for attr in &local.attrs {
             self.visit_attribute(attr);
         }
@@ -1647,6 +1729,7 @@ impl<'ast> Visit<'ast> for Index {
                 && self.active(&closure.attrs)
             {
                 let id = self.named_closure(ident, closure);
+                self.retype(&names, typed);
                 self.bind(ident, Binding::Callable(id, false));
                 return;
             }
@@ -1654,9 +1737,11 @@ impl<'ast> Visit<'ast> for Index {
             if let Some((_, diverge)) = &init.diverge {
                 self.visit_expr(diverge);
             }
+            self.retype(&names, typed);
             self.bind_expr(&local.pat, &init.expr, attrs.conditional);
             return;
         }
+        self.retype(&names, typed);
         if attrs.conditional {
             self.bind_pattern(&local.pat, |_, _| {
                 Value::Unknown("conditional rule binding")

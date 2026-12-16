@@ -84,6 +84,8 @@ pub(super) struct Call {
     /// What can bind the called name in place of the callable `local`
     /// identifies or the scanned helper of that name.
     pub(super) undetermined: Option<Hiding>,
+    /// `receiver` holds the method receiver's type name when known.
+    pub(super) receiver: Option<String>,
 }
 
 /// A binding that can shadow a callable's name.

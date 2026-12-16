@@ -936,6 +936,30 @@ impl<'a> Solver<'a> {
                     })
             })
         });
+        let owner_type = function
+            .site
+            .impl_owner
+            .as_ref()
+            .and_then(|owner| owner.last());
+        let mut rival_method = false;
+        let mut rival_owner = false;
+        if function.method {
+            for (file, source) in self.corpus.files.iter().enumerate() {
+                for (other, candidate) in source.functions.iter().enumerate() {
+                    if (file, other) != (owner, id)
+                        && self.corpus.same_root(file, owner)
+                        && candidate.method
+                        && !candidate.local
+                        && !self.corpus.pruned[file][candidate.site.owner]
+                        && candidate.name == function.name
+                    {
+                        rival_method = true;
+                        rival_owner |=
+                            candidate.site.impl_owner.as_ref().and_then(|o| o.last()) == owner_type;
+                    }
+                }
+            }
+        }
         for (file, site, event) in self.corpus.events() {
             let base = &self.corpus.modules[&self.corpus.files[file].path];
             let in_group = self.corpus.same_root(file, owner)
@@ -996,6 +1020,17 @@ impl<'a> Solver<'a> {
                 false
             } else if prefix.is_empty() {
                 let method = call.is_some_and(|call| call.method);
+                let typed = owner_type.is_some()
+                    && call.and_then(|call| call.receiver.as_ref()) == owner_type
+                    && !rival_owner;
+                if method && in_group && rival_method && !typed {
+                    self.error(
+                        file,
+                        site,
+                        &format!("{last} may name another type's method"),
+                    );
+                    continue;
+                }
                 if !method && in_group && self.corpus.conditional_import(file, site, last) {
                     self.error(file, site, &format!("conditional import of {last}"));
                     continue;
