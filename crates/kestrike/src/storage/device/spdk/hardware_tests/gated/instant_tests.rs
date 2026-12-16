@@ -8,13 +8,21 @@ use super::super::cell::binding::{Binder, Host};
 use super::super::cell::commands::{opened_by, own_euid, submitted};
 use super::super::cell::exercise::{record_name, start_record, tenure_record};
 use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::measure::Stopped;
+use super::super::cell::owner::Opened;
+use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::commands::{Cased, armed, earlier, owner_under, recorded, start_under, worded};
+use super::commands::{Cased, armed, earlier, owner_under, recorded, start_worded, worded};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
-use super::hold::{Armed, Header, WRITES, Writes};
+use super::hold::{self, Armed, Header, WRITES, Writes};
 use super::instant::{ARM, INSTANT, Instant, WORDS, named};
+use super::owner_tests::{Doubled, Run, rig, shape};
+use super::reading::READING;
+use super::reading_tests::By;
+use crate::bind::authority_tests::owner_setup;
+use crate::storage::owner_fixture::TestPlatform;
 
 const NAMES: [&str; 9] = [
     "activation-write",
@@ -301,6 +309,87 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
     }
 }
 
+/// The start's own command runs through to a recorded tenure. The command is `start_worded` over the host's
+/// service manager and the cell's launch, and names no kind of its own; the rows of a gated start above run
+/// `start_worded` too. A start under the event arm with an instant hands its owner's unit the two words. An
+/// owner that reads those words arms the cycle's first tenure, begins the record and runs under
+/// `hold::tenured`: over the simulated disk the tenure opens and stops clean, its record states each write with
+/// its completion, and the composition returns no latch. Over a record that lost its name ahead of its first
+/// line, the same composition returns the latch beside a refused open.
+#[test]
+fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_latch() {
+    let source = include_str!("commands.rs");
+    let command = &source[source.find("\nfn start_command(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    assert_eq!(command.matches("start_worded(").count(), 1, "{command}");
+    for kind in ["start_under(", "ebs", "Kind"] {
+        assert!(!command.contains(kind), "{kind}: {command}");
+    }
+    let mut cycle = Cycle::new();
+    cycle.manifested();
+    worded_as(&mut cycle, Some("event"), Some("segment-write"));
+    let host = Host::system();
+    let handed = match host.in_initial_pid_namespace().ok() {
+        Some(true) => {
+            let (exit, handed) = started(&cycle, &host);
+            assert_eq!(exit, 7, "the start reached its launch");
+            handed.expect("a launch").0
+        }
+        _ => {
+            eprintln!("outside the host's PID namespace: the words come from the start's kind");
+            let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
+            worded(&cycle.var(), binder).unwrap().passed()
+        }
+    };
+    let held = Instant::SegmentWrite;
+    assert_eq!(handed, held.passed().to_vec());
+    let unit = |name: &str| {
+        let set = handed.iter().find(|(set, _)| set == name);
+        set.map(|(_, value)| OsString::from(value))
+    };
+    for lost in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let base = Base {
+            run: RUN.to_owned(),
+            cycle: CYCLE,
+            ..super::authority::based(setup.state.clone())
+        };
+        let armed = armed(&unit, &base.state, (&base.run, base.cycle)).unwrap();
+        assert_eq!(armed, Armed::First(held));
+        let arming = recorded(&base, 1, armed).unwrap();
+        assert!(arming.0.is_some() && arming.1.is_none());
+        if lost {
+            std::fs::rename(base.state.join(WRITES), base.state.join("moved")).unwrap();
+        }
+        let run = By(&setup, Run::of(1));
+        let (tenured, latched) = hold::tenured(&mut rig, Doubled::new(), arming, run);
+        assert_eq!(latched, lost, "{tenured:?}");
+        if lost {
+            assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+            continue;
+        }
+        assert_eq!(
+            (tenured.open, &tenured.stopped),
+            (Opened::Cold, &Stopped::Clean),
+            "{tenured:?}"
+        );
+        let text = std::fs::read_to_string(base.state.join(WRITES)).unwrap();
+        let lines: Vec<serde_json::Value> = (text.lines().skip(1))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let stated = |member: &str| {
+            lines
+                .iter()
+                .filter(|line| line.get(member).is_some())
+                .count()
+        };
+        assert!(stated("write") > 0, "the tenure's writes: {text}");
+        assert_eq!(stated("write"), stated("completed"), "{text}");
+    }
+}
+
 /// A start's preflight holds a standing writes record to a start that left its start record and its tenure
 /// record. It draws its ordinal behind its words' reading, so beside both records it passes the header whatever
 /// ordinal the header states; the owner of that start then refuses the header the preflight let pass.
@@ -320,19 +409,22 @@ fn a_start_s_preflight_holds_a_standing_writes_record_to_a_start_that_left_both_
 }
 
 /// Only the cycle's first tenure under an instant begins a writes record. With no instant and in a later tenure
-/// of the cycle the state directory gains no `cell-writes`. A creation beside a standing entry is refused as
-/// `writes` and leaves that entry.
+/// of the cycle the state directory gains no `cell-writes`, and with no instant the tenure owes no reading and
+/// the directory gains no `cell-reading`. A creation beside a standing entry is refused as `writes` and leaves
+/// that entry.
 #[test]
 fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
     let cycle = Cycle::new();
     let base = cycle.base();
     let stands = || cycle.state.join(WRITES).exists();
     for unrecorded in [Armed::Nothing, Armed::Later(Instant::SuffixWrite, 1)] {
-        assert!(recorded(&base, 2, unrecorded).unwrap().is_none());
+        let (writes, owed) = recorded(&base, 2, unrecorded).unwrap();
+        assert!(writes.is_none() && owed.is_none(), "{unrecorded:?}");
         assert!(!stands(), "{unrecorded:?}");
+        assert!(!cycle.state.join(READING).exists(), "{unrecorded:?}");
     }
     let first = Armed::First(Instant::SuffixWrite);
-    assert!(recorded(&base, 2, first).unwrap().is_some());
+    assert!(recorded(&base, 2, first).unwrap().0.is_some());
     assert!(stands());
     let text = std::fs::read_to_string(cycle.state.join(WRITES)).unwrap();
     let stated = Header {
@@ -374,10 +466,9 @@ type Handed = Option<(Vec<(String, String)>, Vec<String>)>;
 fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
     let handed = std::cell::RefCell::new(None);
     let var = cycle.var();
-    let exit = start_under(
+    let exit = start_worded(
         &var,
         (own_euid(), (0, host)),
-        &|binder, _| worded(&var, binder),
         |_| lingering(),
         |_, _, _, _, binder, _| {
             *handed.borrow_mut() = Some((binder.passed(), binder.read_names()));
@@ -461,7 +552,12 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
     let digest = sha256_of(custody::WORKLOAD);
     let held = Instant::SegmentLanded;
     for named in [None, Some(held)] {
-        let binder = Cased(Binder::new(cycle.host.clone(), cycle.state.clone()), named);
+        let armed = named.map_or(Armed::Nothing, Armed::First);
+        let binder = Cased(
+            Binder::new(cycle.host.clone(), cycle.state.clone()),
+            armed,
+            None,
+        );
         let mut units = lingering();
         let now = Cell::new(0_u64);
         let clock = || {

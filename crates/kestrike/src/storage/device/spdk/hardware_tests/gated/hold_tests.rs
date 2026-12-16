@@ -1110,7 +1110,7 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
         body.find(text).unwrap()
     };
     let begun = at("recorded(base, ordinal, armed)");
-    let ran = at("Some(writes) => super::hold::tenured(&mut rig, direct, writes, gated),");
+    let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
     assert!(begun < ran, "{body}");
     assert!(ran < at("parted && served && !latched"), "{body}");
 }

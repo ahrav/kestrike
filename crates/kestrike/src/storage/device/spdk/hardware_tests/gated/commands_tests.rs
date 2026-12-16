@@ -29,10 +29,10 @@ use crate::storage::owner_fixture::TestPlatform;
 const SPAN: Duration = Duration::from_secs(20);
 const KEYS: u64 = 12;
 const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
-const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
+pub(super) const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
-fn acts() -> Acts {
+pub(super) fn acts() -> Acts {
     Acts::new(SEED, KEYS, shape().classes.clone(), &[3, 1]).unwrap()
 }
 
@@ -237,7 +237,7 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     }
 }
 
-fn served<T: Send>(
+pub(super) fn served<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
@@ -265,9 +265,9 @@ fn served<T: Send>(
     })
 }
 
-type Judged = Result<(serde_json::Value, u64), String>;
+pub(super) type Judged = Result<(serde_json::Value, u64), String>;
 
-fn judge(
+pub(super) fn judge(
     dir: &std::path::Path,
     call: &mut dyn Call,
     open: &Opening,
@@ -302,7 +302,10 @@ fn ledger(dir: &std::path::Path) -> Ledger {
     Book::open(dir, &header()).unwrap().unwrap().0
 }
 
-fn rebooted<'a>(killed: &Sim<'_>, arena: &'a crate::storage::BufferArena<TestPlatform>) -> Sim<'a> {
+pub(super) fn rebooted<'a>(
+    killed: &Sim<'_>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+) -> Sim<'a> {
     let (mut rig, _) = rig(arena);
     rig.media = Rc::clone(&killed.media);
     rig
@@ -993,7 +996,7 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::owner::tenure(") < withdrawn, "{body}");
+    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -2173,6 +2176,7 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     let base = cycle.base();
     let binder = super::commands::Cased(
         super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone()),
+        super::hold::Armed::Nothing,
         None,
     );
     let unit = super::super::cell::units::unit_name(&base, 1);

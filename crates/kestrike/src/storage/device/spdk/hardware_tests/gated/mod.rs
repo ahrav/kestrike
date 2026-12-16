@@ -2,6 +2,8 @@
 
 mod authority;
 mod authority_tests;
+mod check;
+mod check_tests;
 pub(super) mod commands;
 mod commands_tests;
 mod hold;
@@ -12,6 +14,8 @@ mod ops;
 mod ops_tests;
 pub(super) mod owner;
 mod owner_tests;
+mod reading;
+mod reading_tests;
 mod relay;
 mod relay_tests;
 pub(super) mod sizing;

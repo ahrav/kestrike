@@ -7,8 +7,9 @@ states what the gated module adds. `prepare` prints its own inputs between its r
 
 ## What the cell must supply
 
-A cell starts the gated cases `prepare` and `start` with `env`, one `NAME=VALUE` word for each input, the test
-executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and `--nocapture`. The
+A cell starts the gated cases `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
+the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
+`--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
 none and exits 0, so a step counts as run by what its case prints beside its exit status.
 
@@ -18,8 +19,9 @@ steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`
 takes the same place, behind the wipe and ahead of the first `start`, in a cycle of any exercise that starts
 the cache's own owner.
 
-- **`wipe`** removes the state directory's entries: the host-local record `authority`, the record `cell-writes`,
-  the cell's own records and the soak store's directory. The state directory stands on the host's system disk.
+- **`wipe`** removes the state directory's entries: the host-local record `authority`, the records `cell-writes`
+  and `cell-reading`, the cell's own records and the soak store's directory. The state directory stands on the
+  host's system disk.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case is the one command that lays that record on a cell.
@@ -66,7 +68,10 @@ the cache's own owner.
   is laid all the same, and the first `start` then refuses the open as `local`. The attachment is compared
   with nothing: a gated open takes the laid record's own, so any word of the form passes.
 - **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text and, with an
-  instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below.
+  instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below. `!start`, the start behind the
+  interruption, makes the reading stated below ahead of its bind.
+- **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
+  both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
@@ -141,3 +146,73 @@ completion and reports the device lost, and the tenure does not count as served:
 the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
 open waits on, as the activation write's, the owner's table keeps that command, and the driver ends contained
 with an unproven stop.
+
+## The reading
+
+The cycle's second `start`, the one that finds the cycle's `cell-writes` under the same two words, reads the
+device before its owner writes to it. It replays `cell-writes` by the reader's rules above over pieces of 4096
+bytes. A piece is settled by the last write over it whose `completed` line has `ok` true. A write the device
+refused changes no piece. A piece is open, and is not read, where the last write over it was in flight or has a
+`completed` line whose `ok` is false. The reading then reads each settled piece from the device and compares
+its SHA-256 with the digest the write's line states. A short read counts as a piece the device does not hold.
+
+The reading takes one of two roads to the device, and its report states which:
+
+| Road | Where it runs | What it reads through |
+| --- | --- | --- |
+| `kernel` | in the `start` command, at its bind step, ahead of the driver bind | the kernel's block node of `KESTRIKE_CELL_DEVICE`, opened as the cell's own read of the node opens it: for reading, with direct I/O, following no link, and admitted only as a block device whose numbers are the namespace's and whose serial is the volume's. It reads one aligned unit of 4096 bytes a read, and the start waits a quarter of `KESTRIKE_CELL_LIMIT_S` for the node's reads. |
+| `attach` | in the start's owner, at the hand-over of its tenure's first driver to the cache | the driver the owner attached: one unit a read into a maintenance buffer of the tenure's arena, each read's completion picked ahead of the next read. |
+
+The start takes the first road. A reservation the first tenure left standing can refuse the kernel's read:
+every reservation of the cache is of the exclusive type, under which a registrant that does not hold has no
+access. Where the node does not open, is another device's, refuses a read or gives no answer in time, the
+start's report states the reason as `unread` and the start goes on; the reading never ends a `start`. The owner
+of that start then finds its own start's report with something unread, and takes the second road ahead of the
+cache's first command. A start that reuses a standing bind runs no bind step and reads nothing.
+
+On either road the reading precedes every write of the second start and passes through no serving owner. The
+first runs ahead of the bind that gives the owner its driver, and the second ahead of the cache's hold of that
+driver. The report is replaced in one synced act, the cell's own publish of a record: the report is written
+and synced under a staging name, renamed over `cell-reading`, and the directory is synced, each ahead of the
+cache's open. A reading whose report does not publish leaves the earlier report, or none.
+
+`cell-reading` is one line, a JSON object:
+
+| Member | Value |
+| --- | --- |
+| `record`, `form`, `run`, `cycle`, `authority`, `coverage` | `cell-reading`, 1, the run and the cycle, `gated`, `store` |
+| `ordinal` | the start that read |
+| `road` | `kernel` or `attach` |
+| `writes` | the start whose tenure `cell-writes` states; null where the record did not replay |
+| `settled` | the count of the settled pieces |
+| `read` | the count of the settled pieces the road gave a read of |
+| `failed` | null, or the first settled piece that read short or with other bytes: `write` (the write's number), `start` and `len` (bytes on the device) and `read` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes) |
+| `unread` | null, or the reason the reads ended ahead of the last piece or the record did not replay: no `cell-writes`, one of another run or cycle, or one with a whole line that is no line of its table |
+
+A record that settles no piece is read by neither road and leaves a report whose `settled` is 0.
+
+## The case check
+
+The case runs the cell's own check and prints:
+
+- one `RESULT` line: the object of the cell's check with its six members, `ok`, `open`, `reason_code`,
+  `format_version`, `first_hit_ms` and `refill_s`, with `format_version` as its decimal text;
+- the cell's `CLOCK` line as it stands;
+- under `event` with an instant, where a report stands, one `READING` line that states the report.
+
+A status other than 0 of the cell's check passes through, and the case then prints no line. A word the gated
+`start` refuses exits 2 ahead of the cell's check. The cell's report `cell-check.<ordinal>` keeps the cell's
+object.
+
+Under `event` with an instant, where the cell's `ok` is true, the case judges the reading for the start the cell
+judged, the last start of the state directory. Where a fact of it fails, the case prints `ok` false with that
+fact as `reason_code`:
+
+| Code | The fact that fails |
+| --- | --- |
+| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay; or neither road gave a read of a settled piece |
+| `check:completed-write` | a settled piece read short or with other bytes |
+
+A piece that failed is stated ahead of a piece that stayed unread. Where the cell's `ok` is false, the cell's
+`reason_code` stands. Under `control`, and with no instant, the case reads no report and prints the cell's
+verdict.

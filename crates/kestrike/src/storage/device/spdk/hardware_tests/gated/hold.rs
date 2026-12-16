@@ -36,6 +36,7 @@ use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::instant::Instant;
 use super::owner::{Gated, Inside, Tenured};
+use super::reading::{Attached, Owed};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::ROOT_UNITS;
@@ -533,6 +534,11 @@ impl<W> Recording<W> {
     pub(crate) fn latched(&self) -> bool {
         self.writes.borrow().latched()
     }
+
+    /// The inner adapter, for the cycle's next tenure.
+    pub(crate) fn into_inner(self) -> W {
+        self.inner
+    }
 }
 
 fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
@@ -572,19 +578,46 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
     }
 }
 
-/// `tenured` runs one gated tenure over `rig` with the wrapper inside the cap of each driver `inside` hands out.
-/// It returns the tenure's outcome and whether the record latched.
-pub(crate) fn tenured<'a, R, W>(
+/// What runs one gated tenure over a rig and the adapter [`tenured`] chose for it. A command's is the gated
+/// owner's own tenure, under the values it built.
+pub(crate) trait Tenure<'a, R: CellRig<'a>> {
+    fn over<W: Inside<'a, R>>(self, rig: &mut R, inside: &mut W) -> Tenured;
+}
+
+impl<'a, R: CellRig<'a>> Tenure<'a, R> for Gated<'_> {
+    fn over<W: Inside<'a, R>>(self, rig: &mut R, inside: &mut W) -> Tenured {
+        super::owner::tenure(rig, inside, self)
+    }
+}
+
+/// `tenured` runs one gated tenure over `rig` under the adapter its record and its reading call for. Where
+/// `writes` is the tenure's record, the wrapper stands inside the cap of each driver `inside` hands out. Where a
+/// reading is `owed`, the tenure's first driver is read ahead of its hand-over to the cache. Otherwise the
+/// tenure runs through `inside` alone. It returns the tenure's outcome and whether a record latched.
+pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
-    writes: Writes,
-    gated: Gated<'_>,
+    (writes, owed): (Option<Writes>, Option<Owed>),
+    tenure: T,
 ) -> (Tenured, bool)
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
+    T: Tenure<'a, R>,
 {
-    let mut recording = Recording::new(inside, writes);
-    let tenured = super::owner::tenure(rig, &mut recording, gated);
-    (tenured, recording.latched())
+    match (writes, owed) {
+        (Some(writes), _) => {
+            let mut recording = Recording::new(inside, writes);
+            let tenured = tenure.over(rig, &mut recording);
+            (tenured, recording.latched())
+        }
+        (None, Some(owed)) => {
+            let mut attached = Attached::new(inside, owed, rig.arena());
+            (tenure.over(rig, &mut attached), false)
+        }
+        (None, None) => {
+            let mut inside = inside;
+            (tenure.over(rig, &mut inside), false)
+        }
+    }
 }

@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::super::cell::binding::{
@@ -24,6 +25,7 @@ use super::super::cell::units::Systemd;
 use super::hold::{self, Armed, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
+use super::reading::{self, Owed, Prebind};
 use super::sizing::{self, Pattern};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
@@ -41,33 +43,50 @@ pub(super) fn usage(why: &str) -> i32 {
     2
 }
 
-/// The network-disk kind's owner object, with the instant a start hands to its owner's unit. The owner's own
-/// command builds it with none and reads its words in [`owner_under`].
-pub(crate) struct Cased(pub(crate) Binder, pub(crate) Option<Instant>);
+/// The network-disk kind's owner object, with what a start's words arm and, for a start that finds its cycle's
+/// writes record, what the reading ahead of its bind takes. The owner's own command builds it with neither and
+/// reads its words in [`owner_under`].
+pub(crate) struct Cased(
+    pub(crate) Binder,
+    pub(crate) Armed,
+    pub(crate) Option<Prebind>,
+);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
-    Ok(Box::new(Cased(binder, None)))
+    Ok(Box::new(Cased(binder, Armed::Nothing, None)))
 }
 
-/// `armed` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
-/// on the network-disk kind. `root-slot-landed` names the completion of a cold open's second write into the root
-/// area, the point of a kind with no activation record; this kind holds one, so its commands refuse the word.
+/// `named` reads the instant the words of `var` name for a command of the network-disk kind. `root-slot-landed`
+/// names the completion of a cold open's second write into the root area, the point of a kind with no
+/// activation record; this kind holds one, so its commands refuse the word.
 ///
 /// # Errors
 ///
-/// As [`instant::named`], and [`instant::refused`] for `root-slot-landed` and with the reason of [`hold::armed`].
-pub(super) fn armed(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<Armed, String> {
+/// As [`instant::named`], and [`instant::refused`] for `root-slot-landed`.
+pub(super) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
     let named = instant::named(var)?;
     if named == Some(Instant::RootSlotLanded) {
         let rule = "root-slot-landed is no point of the network-disk kind";
         return Err(instant::refused(rule));
     }
-    hold::armed(named, dir, scope).map_err(|why| instant::refused(&why))
+    Ok(named)
+}
+
+/// `armed` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
+/// on the network-disk kind.
+///
+/// # Errors
+///
+/// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
+pub(super) fn armed(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<Armed, String> {
+    hold::armed(named(var)?, dir, scope).map_err(|why| instant::refused(&why))
 }
 
 /// `worded` is [`ebs`] for a start: it refuses what [`armed`] and [`written`] refuse for the start's words and
-/// carries the instant they name. It reads the run and the cycle alone; the cell's readers of a start's and a
-/// tenure's record take a `Base` and read its run, cycle and state directory, so the other members stay empty.
+/// carries what they arm. It reads the run and the cycle; the cell's readers of a start's and a tenure's record
+/// take a `Base` and read its run, cycle and state directory, so the other members stay empty. A start that
+/// finds its cycle's writes record also reads the device's node name and the limit, for the reading ahead of
+/// its bind, which waits [`READING_SHARE`] of the limit for the node's reads.
 pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let reader = Reader(var);
     let base = Base {
@@ -77,8 +96,25 @@ pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, Str
     };
     let armed = armed(var, &base.state, (&base.run, base.cycle))?;
     let armed = written(armed, &base)?;
-    Ok(Box::new(Cased(binder, armed.instant())))
+    let ahead = match armed {
+        Armed::Later(..) => {
+            let device = reader.device()?;
+            let namespace = device.file_name().and_then(|name| name.to_str());
+            Some(Prebind {
+                run: base.run,
+                cycle: base.cycle,
+                namespace: namespace.ok_or("the device's name")?.to_owned(),
+                bound: Duration::from_secs(reader.limit_s()?) / READING_SHARE,
+                open: Arc::new(reading::direct),
+            })
+        }
+        Armed::Nothing | Armed::First(_) => None,
+    };
+    Ok(Box::new(Cased(binder, armed, ahead)))
 }
+
+/// The part of a start's limit its reading waits for the kernel node's reads: a quarter.
+const READING_SHARE: u32 = 4;
 
 /// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
 /// as: the gate fixture's own pair.
@@ -113,12 +149,18 @@ impl Steps for Cased {
         Steps::state_dir(&self.0)
     }
 
+    /// A start that finds its cycle's writes record reads the device through the kernel's node here, ahead of
+    /// the driver bind, which takes the node away. The reading's outcome stands in its report and never ends
+    /// the bind.
     fn bind(
         &self,
         serial: &str,
         manifest: &Manifest,
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
+        if let (Armed::Later(..), Some(ahead)) = (self.1, &self.2) {
+            ahead.read(Reads::host(&self.0), Steps::state_dir(&self.0), serial);
+        }
         Steps::bind(&self.0, serial, manifest, allow_no_iommu)
     }
 
@@ -159,7 +201,7 @@ impl Owner for Cased {
 
     fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Owner::passed(&self.0);
-        passed.extend(self.1.into_iter().flat_map(Instant::passed));
+        passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
         passed
     }
 
@@ -392,21 +434,31 @@ pub(crate) fn served(
     exit
 }
 
-/// `recorded` begins the writes record of the cycle's first tenure under an instant. Every other tenure has none
-/// and runs unrecorded; a later tenure of the cycle says so in one line. The record is one more entry of the
-/// state directory, inside the reserve the start confirms.
+/// `recorded` is what the tenure of the start `ordinal` runs under. The cycle's first tenure under an instant
+/// begins the writes record. A later tenure of the cycle says in one line that it runs unrecorded, and owes a
+/// reading through its driver where its start's reading through the kernel's node left something unread. The
+/// record is one more entry of the state directory, inside the reserve the start confirms.
 ///
 /// # Errors
 ///
 /// The refusal `writes` where the record's creation fails; the tenure then ends with a refused open of that code.
-pub(super) fn recorded(base: &Base, ordinal: u64, armed: Armed) -> Result<Option<Writes>, Refused> {
+pub(super) fn recorded(
+    base: &Base,
+    ordinal: u64,
+    armed: Armed,
+) -> Result<(Option<Writes>, Option<Owed>), Refused> {
     let instant = match armed {
         Armed::First(instant) => instant,
         Armed::Later(..) => {
             told(format_args!("{WRITES} stands: this tenure is unrecorded"));
-            return Ok(None);
+            let by = reading::Start {
+                run: base.run.clone(),
+                cycle: base.cycle,
+                ordinal,
+            };
+            return Ok((None, reading::owed(&base.state, &by)));
         }
-        Armed::Nothing => return Ok(None),
+        Armed::Nothing => return Ok((None, None)),
     };
     let header = Header {
         run: base.run.clone(),
@@ -415,7 +467,7 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: Armed) -> Result<Option
         instant,
     };
     Writes::begin(&base.state, &header)
-        .map(Some)
+        .map(|writes| (Some(writes), None))
         .map_err(|error| {
             told(format_args!("{WRITES}: {:?}", error.kind()));
             Refused::new("writes")
@@ -477,7 +529,7 @@ fn tenure(
     }
     // A refusal behind the arena's placement carries the arena, so the arm below releases it with the environment.
     let begun =
-        |limits| recorded(base, ordinal, armed).map(|writes| (Direct::new(limits), limits, writes));
+        |limits| recorded(base, ordinal, armed).map(|arming| (Direct::new(limits), limits, arming));
     let placed = match arena(shape, TestPlatform::linux()) {
         Ok(arena) => match limits().and_then(begun) {
             Ok(begun) => Ok((arena, begun)),
@@ -485,7 +537,7 @@ fn tenure(
         },
         Err(refused) => Err((refused, None)),
     };
-    let (arena, (mut direct, limits, writes)) = match placed {
+    let (arena, (direct, limits, arming)) = match placed {
         Ok(placed) => placed,
         Err((refused, placed)) => {
             noted(&refusal(&refused.code));
@@ -563,10 +615,7 @@ fn tenure(
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
-    let (tenured, latched) = match writes {
-        Some(writes) => super::hold::tenured(&mut rig, direct, writes, gated),
-        None => (super::owner::tenure(&mut rig, &mut direct, gated), false),
-    };
+    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
     }
@@ -765,11 +814,8 @@ pub(crate) fn tenure_served(
     ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
+/// The gated start's command: [`start_worded`] over the host's service manager and the cell's launch.
 fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &|binder, _| worded(var, binder))
-}
-
-pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -778,10 +824,9 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     );
     let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
     let host = Host::system();
-    start_under(
+    start_worded(
         var,
         (0, (own_euid(), &host)),
-        kind,
         |base| Systemd::new(base.limit_s),
         |exercise, held, manifest, units, binder, workload_sha256| {
             commands::launched(
@@ -795,6 +840,17 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
             )
         },
     )
+}
+
+/// `start_worded` is a gated start of the network-disk kind whose owner object reads the start's words: the
+/// one composition the command and its cases run, over the caller, the units and the launch each gives.
+pub(crate) fn start_worded<U: super::super::cell::units::Units>(
+    var: Var<'_>,
+    caller: (u32, (u32, &Host)),
+    units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
+    launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
+) -> i32 {
+    start_under(var, caller, &|binder, _| worded(var, binder), units, launch)
 }
 
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
@@ -835,4 +891,10 @@ fn start() {
 #[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; the exercise's step prepare runs it once a cycle, ahead of the first gated start"]
 fn prepare() {
     commands::run(super::authority::prepare_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
+fn check() {
+    commands::run(super::check::check_command);
 }
