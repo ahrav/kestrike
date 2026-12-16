@@ -53,7 +53,8 @@ nearest-rank quantile of sums: each counting row of the volume's open part that 
 latency plus the wire's median over the counting rows of the wire's open part with the same operation, a
 hit for a read and a fill for a write, and the same class, and low and high are the sums at the ranks of
 the 95 percent interval. A sum is taken whole, in 128 bits, 16 bytes for each counting row of a line while
-the line is ranked. The three hit quantiles count the reads, hit-latency-large-p99 the reads of the
+the line is ranked, in a list that can hold up to twice its rows while it grows. The three hit quantiles
+count the reads, hit-latency-large-p99 the reads of the
 large object and fill-latency-p99 the writes. The large object is one record size: where more than one
 class holds its body size, its line counts the reads of each such class and adds one median, over the hits
 of all of them. The two files come from two runs of one tape, and each file's
@@ -150,8 +151,8 @@ pub struct Output {
 
 /// Opens the samples file at `path`. The open is attempted only where `path` resolves to a regular file at
 /// the check, so a path that names a device then is refused unopened. The check and the open resolve the path
-/// apart: the type of the opened file is checked again, so an entry put in the path's place between the two is
-/// opened and then refused.
+/// apart: the type of the opened file is checked again, so an entry that is no regular file, put in the path's
+/// place between the two, is opened and then refused. A regular file put there is read as the samples file.
 fn samples(path: &Path) -> io::Result<File> {
     match std::fs::metadata(path)?.is_file() {
         true => input::open_regular(path),
