@@ -105,8 +105,8 @@
 //! either: it compiles its lab code only where the cfg is set and constructs no gate, whose field is private
 //! to its module. The `compile_fail` doctests on the gate
 //! types and in the three libraries' documentation hold the default build from outside the crate, and
-//! [`STANDING`] and [`LAB_BLOCKS`] hold those doctests to their text, and [`HOST_LAB`] holds the host gate's lab
-//! constructor to the value it gives a gate. The pinned stable toolchain's doc-test run
+//! [`STANDING`] and [`LAB_BLOCKS`] hold those doctests to their text, and [`HOST_VALUE`] and [`HOST_LAB`] hold the
+//! host gate's value type and its lab constructor to theirs. The pinned stable toolchain's doc-test run
 //! shows that each block fails to compile; the error code a block states is checked by a nightly toolchain's run
 //! alone. A `cfg` attribute on an enclosing `impl` or module only narrows the builds that compile a function, so
 //! the rule reads the function's own.
@@ -1643,7 +1643,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 80] = [
+    let plants: [(&str, &str, &str, &str); 82] = [
         (
             GATE,
             "    #[cfg(test)]\n    pub fn qualified",
@@ -1721,6 +1721,18 @@ fn each_planted_opening_fails_its_own_clause() {
             "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);",
             "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held, #[cfg(kestrike_lab)] pub ());",
             "clause 1: crates/kestrike/src/host/gate.rs declares HostGate with another field list than the rule lists",
+        ),
+        (
+            GATE,
+            "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);",
+            "pub struct HostGate(#[cfg(not(test))] bool, #[cfg(test)] Held);",
+            "clause 1: crates/kestrike/src/host/gate.rs declares HostGate with another field list than the rule lists",
+        ),
+        (
+            GATE,
+            "    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(\n",
+            "    pub fn lab(_qualification: &LabQualification) -> Self {\n        let _ = Self(());\n        Self(\n",
+            "clause 1: crates/kestrike/src/host/gate.rs holds 2 constructions of HostGate in HostGate::lab, where the rule lists one",
         ),
         (
             RECONCILE,
@@ -2351,15 +2363,41 @@ const HOST_LAB: &str = concat!(
     "    }\n",
 );
 
-/// The findings on the host gate's lab constructor in `files`: the constructor with its doc comment and
-/// attribute stands another count of times than once as [`HOST_LAB`] has it, or the gate's file names the
-/// fixture's value in another count of places than two.
-fn lab_gate_findings(files: &Files) -> Vec<String> {
+/// The host gate's private value type with its attribute and its two variants, as it stands in the gate's file
+/// between the gate's declaration and its `impl` block.
+const HOST_VALUE: &str = concat!(
+    "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);\n",
+    "\n",
+    "#[cfg(test)]\n",
+    "enum Held {\n",
+    "    Ebs,\n",
+    "    Fixture,\n",
+    "}\n",
+    "\n",
+    "impl HostGate {\n",
+);
+
+/// The findings on the values a host gate holds in `files`: the value type stands another count of times than
+/// once as [`HOST_VALUE`] has it; the lab constructor with its doc comment and attribute stands another count of
+/// times than once as [`HOST_LAB`] has it; the gate's file constructs the fixture's value in another count of
+/// places than one, or names it in another count than two.
+fn value_findings(files: &Files) -> Vec<String> {
     let gate = &files[GATE];
     let mut found = Vec::new();
+    if gate.matches(HOST_VALUE).count() != 1 {
+        found.push(format!(
+            "{GATE}: the host gate's value type stands with another text than the rule holds"
+        ));
+    }
     if gate.matches(HOST_LAB).count() != 1 {
         found.push(format!(
             "{GATE}: HostGate::lab stands with another text than the rule holds"
+        ));
+    }
+    let constructed = gate.matches("Self(Held::Fixture)").count();
+    if constructed != 1 {
+        found.push(format!(
+            "{GATE} constructs the fixture's value in {constructed} places, where the rule lists 1"
         ));
     }
     let named = gate.matches("Held::Fixture").count();
@@ -2373,33 +2411,55 @@ fn lab_gate_findings(files: &Files) -> Vec<String> {
 
 /// A lab gate holds the value of `HostGate::serving` in a test build and the unit in a build without `test`,
 /// never the value of `HostGate::qualified`, the one value for which `HostGate::admit` returns ahead of
-/// `AttachShape::EBS`. The case holds the lab constructor to its text, [`HOST_LAB`], which stands once in the
-/// gate's file, and holds that file to two places that name the fixture's value: its construction in
-/// `HostGate::qualified`, which [`STANDING`] pins, and the comparison in `HostGate::admit`. The control gives the
-/// lab gate the fixture's value: the text is gone and a third place names the value. The case reads text and
-/// builds no lab gate: no lane
-/// compiles the kernel crate's tests under the lab cfg. What each value admits is held by
+/// `AttachShape::EBS`. The case holds the value type and the lab constructor to their texts, [`HOST_VALUE`] and
+/// [`HOST_LAB`], each standing once in the gate's file, and holds that file to two places that name the
+/// fixture's value: its one construction, in `HostGate::qualified`, which [`STANDING`] pins, and the comparison
+/// in `HostGate::admit`. The controls: the lab gate given the fixture's value, `HostGate::serving` given it, a
+/// third variant of the value
+/// type, and the value type outside `#[cfg(test)]`. The test-build arm of the lab constructor is compiled by no
+/// command of the tree and is held by this text pin and by review alone. What each value admits is held by
 /// `host::gate::tests::a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses`.
 #[test]
 fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_fixture_s() {
-    const LAB_VALUE: &str = "            #[cfg(test)]\n            Held::Ebs,\n";
     let files = tree();
-    assert_eq!(lab_gate_findings(files), [""; 0]);
-    let fixture = |text: &str| {
-        text.replacen(
-            LAB_VALUE,
+    assert_eq!(value_findings(files), [""; 0]);
+    let plants = [
+        (
+            "            #[cfg(test)]\n            Held::Ebs,\n",
             "            #[cfg(test)]\n            Held::Fixture,\n",
-            1,
-        )
-    };
-    let planted = edited(files.clone(), GATE, fixture);
-    assert_eq!(
-        lab_gate_findings(&planted),
-        [
-            "crates/kestrike/src/host/gate.rs: HostGate::lab stands with another text than the rule holds",
-            "crates/kestrike/src/host/gate.rs names the fixture's value in 3 places, where the rule lists 2",
-        ]
-    );
+            &[
+                "crates/kestrike/src/host/gate.rs: HostGate::lab stands with another text than the rule holds",
+                "crates/kestrike/src/host/gate.rs names the fixture's value in 3 places, where the rule lists 2",
+            ][..],
+        ),
+        (
+            "        Self(Held::Ebs)\n",
+            "        Self(Held::Fixture)\n",
+            &[
+                "crates/kestrike/src/host/gate.rs constructs the fixture's value in 2 places, where the rule lists 1",
+                "crates/kestrike/src/host/gate.rs names the fixture's value in 3 places, where the rule lists 2",
+            ][..],
+        ),
+        (
+            "    Fixture,\n}\n",
+            "    Fixture,\n    Open,\n}\n",
+            &[
+                "crates/kestrike/src/host/gate.rs: the host gate's value type stands with another text than the rule holds",
+            ][..],
+        ),
+        (
+            "#[cfg(test)]\nenum Held {\n",
+            "enum Held {\n",
+            &[
+                "crates/kestrike/src/host/gate.rs: the host gate's value type stands with another text than the rule holds",
+            ][..],
+        ),
+    ];
+    for (stands, plant, findings) in plants {
+        let edit = |text: &str| text.replacen(stands, plant, 1);
+        let planted = edited(files.clone(), GATE, edit);
+        assert_eq!(value_findings(&planted), findings, "{stands}");
+    }
 }
 
 /// `StandbyGate::qualified` with its doc comment and attribute stands byte for byte, and so do the four
