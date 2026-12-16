@@ -38,7 +38,7 @@ const BLOCK: usize = 4096;
 pub(crate) const NODE_POLL: Duration = Duration::from_millis(50);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
-const UNSTOPPED: &str = "cell-unstopped";
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
@@ -1971,7 +1971,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
-fn owned(state: &Path, entry: &Path) -> bool {
+pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,
