@@ -8,7 +8,7 @@
 
 use super::fault::Fault;
 use super::pointer_frozen::frozen;
-use super::pointer_items::{Items, Registered, differing, property_items, row_items};
+use super::pointer_items::{Items, Registered, differing, member_item, property_items, row_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, held, refused};
 use super::pointer_links::{KEPT, UNCHECKED, linked, text};
 use super::report::Refusal;
@@ -60,11 +60,17 @@ fn released(kind: Kind, old: &Object, new: &Object) -> bool {
     }
 }
 
+/// `items` is what the comparison with the merge base holds of an entry: the items of its link,
+/// and behind them its own members that a credit rests on, a row's `witness` and `mutant` and a
+/// property's `bounds`. The comparison at the commit a `check` names holds the link's items
+/// alone.
 fn items(kind: Kind, side: &Registered, doc: &Value, entry: &Object) -> Result<Items, Fault> {
-    match kind {
-        Kind::Verification => row_items(side, entry),
-        Kind::Formal => property_items(side, doc, entry),
-    }
+    let (mut items, own): (_, &[&str]) = match kind {
+        Kind::Verification => (row_items(side, entry)?, &["witness", "mutant"]),
+        Kind::Formal => (property_items(side, doc, entry)?, &["bounds"]),
+    };
+    items.extend(own.iter().map(|name| member_item(entry, name)));
+    Ok(items)
 }
 
 /// `kept` refuses each entry that stands at the base and that the head lacks, or holds with

@@ -108,6 +108,11 @@ fn shown(value: Option<&Value>) -> Option<Vec<u8>> {
     value.map(|value| json::line_sorted(value).into_bytes())
 }
 
+/// `member_item` is the member `name` of `entry` as an item, under the name `its <name>`.
+pub(super) fn member_item(entry: &Object, name: &str) -> (String, Option<Vec<u8>>) {
+    (format!("its {name}"), shown(entry.get(name)))
+}
+
 /// `record_items` adds the record `id` names in the side's catalog, whole, and for a Quint
 /// record the expected outcome of each case it names: its tests, then the test of each control.
 fn record_items(side: &Registered, id: Option<&str>, items: &mut Items) -> Result<(), Fault> {
