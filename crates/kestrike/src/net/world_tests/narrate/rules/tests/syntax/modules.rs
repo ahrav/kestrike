@@ -136,17 +136,19 @@ pub(super) struct Map {
     pub(super) roots: BTreeMap<String, String>,
 }
 
-/// The one scanned file a known-false external declaration names, read
+/// Each scanned file a known-false external declaration can name, read
 /// with its source's final lookup mode.
 fn inactive_target<'a>(
     files: &BTreeMap<&'a str, &[Declaration]>,
     source: &str,
     declaration: &Declaration,
     mode: Modes,
-) -> Option<&'a str> {
-    let mut paths = candidates(source, declaration, mode.explicit)?;
+) -> Vec<&'a str> {
+    let Some(mut paths) = candidates(source, declaration, mode.explicit) else {
+        return Vec::new();
+    };
     if mode.explicit && mode.plain {
-        paths.extend(candidates(source, declaration, false)?);
+        paths.extend(candidates(source, declaration, false).unwrap_or_default());
     }
     let mut targets: Vec<_> = paths
         .iter()
@@ -154,10 +156,7 @@ fn inactive_target<'a>(
         .collect();
     targets.sort_unstable();
     targets.dedup();
-    match targets[..] {
-        [target] => Some(target),
-        _ => None,
-    }
+    targets
 }
 
 /// The routes of a module map: `dead` holds the files whose every route
@@ -309,11 +308,10 @@ pub(super) fn map<'a>(
                 && possible
                     .get(source)
                     .is_some_and(|labels| labels.contains(&declaration.label));
-            if let Some(target) = inactive_target(&files, source, declaration, mode)
-                && !edges.contains_key(target)
-                && !included.contains(target)
-                && !reachable
-            {
+            for target in inactive_target(&files, source, declaration, mode) {
+                if edges.contains_key(target) || included.contains(target) || reachable {
+                    continue;
+                }
                 let has_path = declaration.external.path.is_some();
                 let entry = inactive_modes.entry(target).or_default();
                 let before = *entry;

@@ -4986,3 +4986,22 @@ fn prefix_free_imports_macro_input_imports_and_removed_parameters_read_as_rust_d
         assert_ast_rules(ast_scan(source), &["actual"]);
     }
 }
+
+#[test]
+fn a_disabled_module_drops_each_file_layout_it_names() {
+    let root = ("lib.rs", "#[cfg(any())] mod off;");
+    let flat = (
+        "off.rs",
+        "pub fn run() { Failure::Violation(0, \"flat\"); }",
+    );
+    let nested = (
+        "off/mod.rs",
+        "pub fn run() { Failure::Violation(0, \"nested\"); }",
+    );
+    assert_ast_rules(ast_fixture(&[root, flat, nested], false).scan(), &[]);
+    let live = ("lib.rs", "mod off;");
+    assert_ast_refusal(
+        &ast_fixture(&[live, flat, nested], false).scan(),
+        "ambiguous module file",
+    );
+}
