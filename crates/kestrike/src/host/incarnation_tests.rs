@@ -2390,6 +2390,45 @@ fn a_report_of_the_open_that_unwinds_is_followed_by_the_stop_and_serves_nothing(
     assert_eq!(ending.stopped, Stopped::Custody(Ok(())));
 }
 
+#[test]
+fn a_stop_request_during_a_stalled_bootstrap_ends_the_bring_up_and_keeps_the_named_checkpoint() {
+    let (world, link) = (World::warm(false), Link::default());
+    let named = shard_now(&world.store).checkpoint;
+    assert!(named.is_some(), "the warm record names a checkpoint");
+    // Reading 1 dates the incarnation's start, and the bring-up reads from reading 2 on.
+    let stalled = |reading, device: &SimControl, stop: &AtomicBool| {
+        device.set_halted((2..=40).contains(&reading));
+        if reading == 40 {
+            stop.store(true, Ordering::Release);
+        }
+    };
+    let drive = Drive {
+        reading: Box::new(stalled),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(ending.exit, Exit::Held { .. }),
+        "{:?}",
+        ending.exit
+    );
+    assert!(
+        matches!(ending.open, Opening::Refused(_)),
+        "{:?}",
+        ending.open
+    );
+    assert_eq!(ran.events, ["short", "told", "stop"]);
+    assert_eq!(ending.stopped, Stopped::Custody(Ok(())));
+    let held = Fallback::Held(crate::host::fallback::Held::Outcome);
+    assert_eq!(ending.fallback, Some(Fell::Back(held)));
+    assert_eq!(
+        shard_now(&world.store).checkpoint,
+        named,
+        "the fallback leaves the named checkpoint in place"
+    );
+}
+
 /// A stop request ends a bring-up: with the flag set at the connect, the bring-up's readings of the turn clock
 /// withdraw the storage once it is issued, the owner never turns `Live`, the bring-up ends held as a withdrawn
 /// one does and is settled through its one fallback, and the caller's stop takes the driver with no serving turn
