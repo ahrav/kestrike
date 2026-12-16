@@ -257,7 +257,63 @@ struct Evidence {
     /// filed input: the file the key rests on last, so a removal a kill
     /// cut leaves the same key.
     files: Vec<OsString>,
-    read: Vec<(OsString, Identity)>,
+    /// The identity each name gave at its capture, or `None` for a name
+    /// found vacant.
+    read: Vec<(OsString, Option<Identity>)>,
+}
+
+impl Evidence {
+    fn capture(&mut self, name: &OsStr, identity: Option<Identity>) {
+        match self.read.iter_mut().find(|(read, _)| read == name) {
+            Some((_, captured)) => *captured = identity,
+            None => self.read.push((name.to_owned(), identity)),
+        }
+    }
+
+    fn captured(&self, name: &OsStr) -> Option<Identity> {
+        let read = self.read.iter().find(|(read, _)| read == name);
+        read.and_then(|(_, identity)| *identity)
+    }
+
+    /// # Errors
+    ///
+    /// `standing` returns [`Error::Held`] when a captured name refers to a
+    /// different file.
+    fn standing(&self, artifacts: &HeldDir) -> Result<(), Error> {
+        for (name, captured) in &self.read {
+            let standing = artifacts.opened(name);
+            let standing = standing.map_err(|error| unread(name, &error))?;
+            if standing.map(|opened| opened.identity()) != *captured {
+                return Err(changed(name));
+            }
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// `bundle` returns [`Error::Held`] when the captured bundle name
+    /// refers to a different file at read time.
+    fn bundle(&self, artifacts: &HeldDir) -> Result<Option<Bytes>, Error> {
+        let name = OsStr::new(KEPT[1]);
+        let (bytes, identity) = artifact(artifacts, name)?.unzip();
+        if identity != self.captured(name) {
+            return Err(changed(name));
+        }
+        Ok(bytes)
+    }
+}
+
+fn unread(file: &OsStr, error: &Unreadable) -> Error {
+    let name = file.to_string_lossy();
+    Error::Held(format!("the worker file {name}: {error}"))
+}
+
+fn changed(file: &OsStr) -> Error {
+    let name = file.to_string_lossy();
+    Error::Held(format!(
+        "the worker file {name} changed behind intake's read of it"
+    ))
 }
 
 /// `artifact` returns `None` when `dir` has no entry named `name`. It
@@ -335,23 +391,21 @@ const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
 fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence, Error> {
     let mut read = Vec::new();
     let bundle = OsStr::new(KEPT[1]);
-    if artifacts.regular(bundle).map_err(held)?
-        && let Some(opened) = artifacts.opened(bundle)?
-    {
-        read.push((bundle.to_owned(), opened.identity()));
-    }
-    let stated = OsStr::new(KEPT[2]);
-    let claim = match artifact(artifacts, stated)? {
-        Some((claim, identity)) => {
-            read.push((stated.to_owned(), identity));
-            Some(claim)
-        }
-        None => None,
+    let captured = match artifacts.regular(bundle).map_err(held)? {
+        true => artifacts.opened(bundle)?.map(|opened| opened.identity()),
+        false => None,
     };
+    read.push((bundle.to_owned(), captured));
+    let stated = OsStr::new(KEPT[2]);
+    let (claim, identity) = artifact(artifacts, stated)?.unzip();
+    read.push((stated.to_owned(), identity));
     let kept = artifacts
         .regular(OsStr::new(KEPT[0]))
         .map_err(held)?
         .then(|| OsString::from(KEPT[0]));
+    if kept.is_none() {
+        read.push((OsString::from(KEPT[0]), None));
+    }
     let kind = |name: &str| {
         KINDS
             .iter()
@@ -698,10 +752,9 @@ fn removed(artifacts: &HeldDir, file: &OsStr, read: Option<Identity>) -> Result<
     let Some(read) = read else {
         return Ok(());
     };
-    let standing = artifacts.opened(file).map_err(|error| {
-        let name = file.to_string_lossy();
-        Error::Held(format!("the worker file {name}: {error}"))
-    })?;
+    let standing = artifacts
+        .opened(file)
+        .map_err(|error| unread(file, &error))?;
     if standing.map(|opened| opened.identity()) != Some(read) {
         return Ok(());
     }
@@ -968,8 +1021,9 @@ impl Session<'_> {
             let vanished = || held(io::ErrorKind::NotFound.into());
             let (bytes, identity) = artifact(&failure.artifacts, &input)?.ok_or_else(vanished)?;
             found.bytes = Some(bytes);
-            found.read.push((input, identity));
+            found.capture(&input, Some(identity));
         }
+        found.standing(&failure.artifacts)?;
         let compared = owned(&failure.artifacts, &found, found.bytes.as_deref());
         let (owned, mut fault) = match compared {
             Ok(owned) => (owned, None),
@@ -1056,11 +1110,10 @@ impl Session<'_> {
             let discarding = self.discarding.lock();
             let mut discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut hold = Hold::under(base.dir, self.number, &mut discarding);
-            let read = |file: &OsString| found.read.iter().rev().find(|(name, _)| name == file);
             let owned: Vec<_> = owned
                 .into_iter()
                 .map(|(file, copy)| {
-                    let identity = copy.or(read(&file).map(|(_, identity)| *identity));
+                    let identity = copy.or(found.captured(&file));
                     (file, identity)
                 })
                 .collect();
@@ -1106,23 +1159,14 @@ impl Session<'_> {
             base.path.join("failures").join(stage.as_str()),
             base.path.join("failures").join(&id),
         );
+        let bundle = found.bundle(&failure.artifacts)?;
+        found.standing(&failure.artifacts)?;
         let failures = made(base.dir, "failures")?;
         let staged = failures
             .remove_tree(&stage)
             .and_then(|()| failures.make_dir(&stage))
             .map_err(held)?;
         staged.make_dir(&entry("rerun")).map_err(held)?;
-        let kept = OsString::from(KEPT[1]);
-        let bundle = match artifact(&failure.artifacts, &kept)? {
-            Some((bundle, identity)) => {
-                found.read.push((kept, identity));
-                Some(bundle)
-            }
-            None => {
-                found.read.retain(|(name, _)| *name != kept);
-                None
-            }
-        };
         let claim = found.claim.take();
         for (bytes, name) in [
             (found.bytes.as_deref(), "input"),
@@ -1214,16 +1258,15 @@ impl Session<'_> {
             return Ok("unreproduced");
         }
         let artifacts = entered(staged, OsStr::new("rerun"))?;
-        let Evidence { key, claim, .. } =
-            evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
-        let unclaimed = claim.is_none();
-        drop(claim);
-        if !first.claimed || key != first.key {
+        let mut again = evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
+        let unclaimed = again.claim.take().is_none();
+        if !first.claimed || again.key != first.key {
             let reproduced = !first.claimed && unclaimed;
             return Ok(if reproduced { "reproduced" } else { "diverged" });
         }
-        let again = artifact(&artifacts, OsStr::new(KEPT[1]))?.map(|(bytes, _)| semantic(&bytes));
-        let same = match (first.bundle, again) {
+        let second = again.bundle(&artifacts)?.map(|bytes| semantic(&bytes));
+        again.standing(&artifacts)?;
+        let same = match (first.bundle, second) {
             (Some(first), Some(second)) => first == second,
             _ => true,
         };

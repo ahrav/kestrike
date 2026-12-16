@@ -4367,29 +4367,160 @@ fn a_bundle_replaced_behind_staging_s_read_stays_in_the_worker_s_directory() {
     assert_eq!(left_bundle, b"another bundle of another length");
 }
 
+const SET_A: [(&str, &str); 3] = [
+    ("first-failure.bundle", "the bundle"),
+    ("first-failure.claim", "a claim\n"),
+    ("first-failure.input", "the input"),
+];
+
+const SET_B: [(&str, &str); 3] = [
+    ("first-failure.bundle", "another bundle of another length"),
+    ("first-failure.claim", "another claim\n"),
+    ("first-failure.input", "another input"),
+];
+
+fn replaced(dir: &Path, files: &[(&str, &str)]) {
+    for (file, bytes) in files {
+        std::fs::remove_file(dir.join(file)).unwrap();
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+}
+
+fn holds(dir: &Path, files: &[(&str, &str)]) {
+    let held: Vec<&str> = files.iter().map(|(file, _)| *file).collect();
+    assert_eq!(names(dir), held);
+    for (file, bytes) in files {
+        let read = std::fs::read(dir.join(file)).unwrap();
+        assert_eq!(read, bytes.as_bytes(), "{file}");
+    }
+}
+
+fn unfiled(session: &Session<'_>, keys: &[&str]) {
+    let root = &session.plan.root;
+    for key in keys {
+        let failures = root.join("failures");
+        assert!(!failures.join(id(key)).exists(), "{key}");
+        assert!(!failures.join(format!("{}.tmp", id(key))).exists(), "{key}");
+        assert_eq!(count(root, key), None, "{key}");
+    }
+    assert!(findings(root).is_empty());
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+}
+
+fn stored(root: &Path, key: &str, files: &[(&str, &str)]) {
+    let directory = root.join("failures").join(id(key));
+    for (file, bytes) in files {
+        let name = file.strip_prefix("first-failure.").unwrap();
+        let read = std::fs::read(directory.join(name)).unwrap();
+        assert_eq!(read, bytes.as_bytes(), "{file}");
+    }
+}
+
 #[test]
-fn a_bundle_replaced_ahead_of_staging_s_read_is_staged_and_removed() {
+fn a_claim_and_an_input_replaced_between_their_reads_are_held_and_stay_together() {
     use crate::step::Step;
     session!(case, plan, worker, session);
-    let files = [
-        ("first-failure.bundle", "the bundle"),
-        ("first-failure.claim", "a claim\n"),
-        ("first-failure.input", "the input"),
-    ];
-    let artifacts = left(&session, "w0", &files);
-    let (replaced, mut replace) = (artifacts.join("first-failure.bundle"), true);
+    let artifacts = left(&session, "w0", &SET_A[1..]);
+    let (dir, mut replace) = (artifacts.clone(), true);
     let observe = move |step| {
-        if step == Step::Mkdir && std::mem::take(&mut replace) {
-            std::fs::remove_file(&replaced).unwrap();
-            std::fs::write(&replaced, "another bundle of another length").unwrap();
+        if step == Step::List && std::mem::take(&mut replace) {
+            replaced(&dir, &SET_B[1..]);
         }
     };
-    let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
-    assert_eq!(filed.unwrap().key, "a claim");
-    let stored = plan.root.join("failures").join(id("a claim"));
-    let staged = std::fs::read(stored.join("bundle")).unwrap();
-    assert_eq!(staged, b"another bundle of another length");
-    assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
+    let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("first-failure.claim")),
+        "{held:?}"
+    );
+    unfiled(&session, &["a claim", "another claim"]);
+    holds(&artifacts, &SET_B[1..]);
+    let second = filed(&session, &artifacts).unwrap();
+    assert_eq!(second.key, "another claim");
+    stored(&plan.root, "another claim", &SET_B[1..]);
+    assert!(names(&artifacts).is_empty());
+    assert!(!plan.root.join("failures").join(id("a claim")).exists());
+}
+
+#[test]
+fn a_repeat_s_set_replaced_behind_the_bundle_s_capture_is_held_uncounted_with_its_bundle() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    filed(&session, &left(&session, "w0", &SET_B[1..])).unwrap();
+    assert_eq!(count(&plan.root, "another claim"), Some(1));
+    let artifacts = left(&session, "w1", &SET_A);
+    let (dir, mut stats, mut replace) = (artifacts.clone(), 0, true);
+    let observe = move |step| {
+        stats += usize::from(step == Step::Stat);
+        if step == Step::Open && stats == 2 && std::mem::take(&mut replace) {
+            replaced(&dir, &SET_B);
+        }
+    };
+    let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("first-failure.bundle")),
+        "{held:?}"
+    );
+    let counts = |root: &Path| (count(root, "a claim"), count(root, "another claim"));
+    assert_eq!(counts(&plan.root), (None, Some(1)));
+    holds(&artifacts, &SET_B);
+    let second = filed(&session, &artifacts).unwrap();
+    assert_eq!((second.key.as_str(), second.rerun), ("another claim", None));
+    assert_eq!(counts(&plan.root), (None, Some(2)));
+    assert!(names(&artifacts).is_empty());
+}
+
+fn staging_s_bundle_open() -> usize {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &SET_A);
+    let trace = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = trace.clone();
+    let observe = move |step| {
+        let held = HELD.with(|held| held.get());
+        seen.borrow_mut().push((step, held));
+    };
+    crate::store::fixture::observed(observe, || filed(&session, &artifacts)).unwrap();
+    let trace = trace.borrow();
+    let read = trace.iter().position(|(_, held)| *held == 3);
+    let read = read.expect("staging holds the bundle beside the claim and the input");
+    let reads = trace[..read].iter().rev();
+    let reads = reads.take_while(|(step, _)| *step == Step::Read).count();
+    let open = read - reads - 4;
+    let steps: Vec<Step> = trace[open..read - reads]
+        .iter()
+        .map(|(step, _)| *step)
+        .collect();
+    assert_eq!(steps, [Step::Open, Step::Stat, Step::Open, Step::Stat]);
+    open
+}
+
+#[test]
+fn a_bundle_or_a_set_replaced_ahead_of_staging_s_read_is_held_unstaged_with_its_files() {
+    let open = staging_s_bundle_open();
+    for replacement in [&SET_B[..1], &SET_B[..]] {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &SET_A);
+        let (dir, mut at) = (artifacts.clone(), 0);
+        let observe = move |_| {
+            if at == open {
+                replaced(&dir, replacement);
+            }
+            at += 1;
+        };
+        let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("first-failure.bundle")),
+            "{held:?}"
+        );
+        unfiled(&session, &["a claim", "another claim"]);
+        let standing = [replacement, &SET_A[replacement.len()..]].concat();
+        holds(&artifacts, &standing);
+        let key = standing[1].1.trim_end();
+        let second = filed(&session, &artifacts).unwrap();
+        assert_eq!(second.key, key);
+        stored(&plan.root, key, &standing);
+        assert!(names(&artifacts).is_empty());
+    }
 }
 
 #[test]
@@ -4517,6 +4648,60 @@ fn a_rerun_s_files_are_read_with_the_input_as_the_one_buffer_held() {
     drop(slot);
     let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
     pen.remove().unwrap();
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_rerun_s_bundle_replaced_behind_its_claim_s_read_is_held_with_no_verdict() {
+    use crate::step::Step;
+    let _processes = processes();
+    let host = Delegation::new("intake-rerun-set");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let kept = "printf 'the input' > \"$artifacts/first-failure.input\"\n\
+                printf one > \"$artifacts/first-failure.bundle\"\n\
+                printf '%s\\n' 'a claim' > \"$artifacts/first-failure.claim\"\n";
+    let single = format!("{kept}exit 1");
+    let worker = worker_with(&case, "worker.sh", PASSING, COPYING, &single);
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let files = [
+        ("first-failure.bundle", "one"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
+    let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
+    let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+    let staged = format!("{}.tmp/rerun", id("a claim"));
+    let rerun = plan.root.join("failures").join(staged);
+    let (dir, mut replace) = (rerun.clone(), true);
+    let observe = move |step| {
+        let read = step == Step::List && dir.join("first-failure.claim").exists();
+        if read && std::mem::take(&mut replace) {
+            replaced(&dir, &[("first-failure.bundle", "another bundle")]);
+        }
+    };
+    let slot = std::sync::Mutex::new(None);
+    let held = crate::store::fixture::observed(observe, || {
+        let (base, origin) = (session.base(), session.origin());
+        session.intake(&base, &origin, &failure, Some((&pen, &slot)))
+    });
+    drop(slot);
+    let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
+    pen.remove().unwrap();
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("first-failure.bundle")),
+        "{held:?}"
+    );
+    let standing = std::fs::read(rerun.join("first-failure.bundle")).unwrap();
+    assert_eq!(standing, b"another bundle");
+    assert!(!plan.root.join("failures").join(id("a claim")).exists());
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
 }
 
 /// A symlink at `corpus.intake` holds the intake that opens it. The
