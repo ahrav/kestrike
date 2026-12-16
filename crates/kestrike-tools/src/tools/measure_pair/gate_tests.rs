@@ -12,7 +12,8 @@ use crate::measure::workload::Workload;
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
 /// source, length, text or order of times, one line's first attempt and admission behind those
-/// of the line after it, the last line's line feed, and one line's admission
+/// of the line after it, one line's first attempt alone behind that of the line after it and
+/// one line's admission alone, the last line's line feed, and one line's admission
 /// where both of the header's slots hold a GET; and each point of a line's form has one: a
 /// line of eight members and of six, a stratum of no name, a record past the workload's
 /// classes, and a time that is no whole number or below 0. The command prints
@@ -83,7 +84,33 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     };
     let late = (2..base.len() - 1).find(|at| flying(&pushed(*at)[1..], 2, 3) <= 2);
     let late = late.expect("a sample whose delay crowds no slot");
-    let behind = format!("sample {late}: is first tried or admitted ahead of the sample before it");
+    let ahead = |sample: usize| {
+        format!("sample {sample}: is first tried or admitted ahead of the sample before it")
+    };
+    let behind = ahead(late);
+    // The two comparisons, each alone. A GET that waited for its slot past the first attempt
+    // of the GET behind it, first tried only as it was admitted: the first attempt of the
+    // sample behind it alone lies below its own, and every admission stands as it was. And of
+    // two GETs in flight together, the earlier admitted a microsecond behind the later: the
+    // later sample's admission alone lies below the earlier one's, the first attempts stand as
+    // they were, and the shorter flight crowds no slot.
+    let ordered = |lines: &[String], place: usize| {
+        let stamps: Vec<u64> = lines[1..]
+            .iter()
+            .map(|line| member(line, place).parse().expect("a stamp"))
+            .collect();
+        stamps.is_sorted()
+    };
+    let tried = (2..base.len()).find(|at| number(at - 1, 2) > number(*at, 1));
+    let tried = tried.expect("a GET waits past the first attempt of the one behind it");
+    let tried_late = lined(tried - 1, 1, number(tried - 1, 2));
+    assert!(!ordered(&tried_late, 1) && ordered(&tried_late, 2));
+    let met = (2..base.len()).find(|at| number(at - 1, 3) > number(*at, 2));
+    let met = met.expect("two GETs in flight together");
+    let admitted_late = lined(met - 1, 2, number(met, 2) + 1);
+    assert!(ordered(&admitted_late, 1) && !ordered(&admitted_late, 2));
+    assert!(flying(&admitted_late[1..], 2, 3) <= 2, "no slot is crowded");
+    let (tried_behind, admitted_behind) = (ahead(tried - 1), ahead(met - 1));
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
     let cases = [
         (
@@ -140,6 +167,8 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
         (pushed(late), behind.as_str()),
+        (tried_late, tried_behind.as_str()),
+        (admitted_late, admitted_behind.as_str()),
         (
             base[..base.len() - 1].to_vec(),
             "the file holds 3199 samples where its header plans 3200",
