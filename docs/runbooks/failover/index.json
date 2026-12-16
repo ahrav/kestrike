@@ -1066,6 +1066,16 @@
      "path": "crates/kestrike/src/failover/single_reach.rs",
      "symbol": "pub enum SingleReachCheck",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/acceptance.rs",
+     "symbol": "pub fn device_acceptance",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
+     "symbol": "pub(crate) fn hold",
+     "sha256": null
     }
    ],
    "alarms": [
