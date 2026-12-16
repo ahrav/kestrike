@@ -99,6 +99,22 @@ impl Opened {
         Ok(status.size() == self.identity.size && modified == self.identity.modified)
     }
 
+    /// `shared` takes the file's shared `flock`, which the handle keeps
+    /// until it drops.
+    ///
+    /// # Errors
+    ///
+    /// `ResourceBusy` when another open still holds the file's exclusive
+    /// `flock` after `wait` has elapsed. `shared` propagates other lock
+    /// errors.
+    pub(crate) fn shared(&self, wait: std::time::Duration) -> io::Result<()> {
+        if super::host::locked(wait, || self.file.try_lock_shared())? {
+            return Ok(());
+        }
+        let reason = "another open holds the file's exclusive lock";
+        Err(io::Error::new(io::ErrorKind::ResourceBusy, reason))
+    }
+
     /// The file's permission bits now, read from its descriptor.
     ///
     /// # Errors

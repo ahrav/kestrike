@@ -9,6 +9,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::Unreadable;
 use super::file::Opened;
@@ -1683,7 +1684,29 @@ pub struct ListFile<'a> {
 /// `InvalidData` for a file whose link count differs from 1, and
 /// `ResourceBusy` while another open of the list holds its `flock`.
 pub fn list_host(path: &Path) -> io::Result<ListFile<'static>> {
-    ListFile::open(path, true)
+    ListFile::open(path, true, Duration::ZERO)
+}
+
+/// [`trim_host`] and [`append_host`] return `ResourceBusy` when a lock
+/// attempt still finds the list's `flock` busy after `LIST_WAIT` has
+/// elapsed.
+pub const LIST_WAIT: Duration = Duration::from_secs(5);
+
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+pub(super) fn locked(
+    wait: Duration,
+    mut lock: impl FnMut() -> Result<(), fs::TryLockError>,
+) -> io::Result<bool> {
+    let started = Instant::now();
+    loop {
+        match lock() {
+            Ok(()) => return Ok(true),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() >= wait => return Ok(false),
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_POLL),
+        }
+    }
 }
 
 /// Applies [`ListFile::trim`] to the list at `path`, and returns `Ok` for
@@ -1697,7 +1720,7 @@ pub fn list_host(path: &Path) -> io::Result<ListFile<'static>> {
 /// A status query of the opened list that reports `NotFound` returns an
 /// error of kind `Other`, and the other errors of [`list_host`] apply.
 pub fn trim_host(path: &Path, bound: u64) -> io::Result<()> {
-    match ListFile::open(path, false) {
+    match ListFile::open(path, false, LIST_WAIT) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         opened => opened?.trim(bound),
     }
@@ -1711,11 +1734,11 @@ pub fn trim_host(path: &Path, bound: u64) -> io::Result<()> {
 /// `append_host` propagates the errors of [`list_host`] and of
 /// [`ListFile::append`].
 pub fn append_host(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    list_host(path)?.append(bytes)
+    ListFile::open(path, true, LIST_WAIT)?.append(bytes)
 }
 
 impl<'a> ListFile<'a> {
-    fn open(path: &Path, create: bool) -> io::Result<Self> {
+    fn open(path: &Path, create: bool, wait: Duration) -> io::Result<Self> {
         let file = step::call(Step::Open, || {
             OpenOptions::new()
                 .read(true)
@@ -1725,7 +1748,7 @@ impl<'a> ListFile<'a> {
                 .mode(0o600)
                 .open(path)
         })?;
-        Self::admitted(file, path.to_owned(), None)
+        Self::admitted(file, path.to_owned(), None, wait)
     }
 
     fn beneath(dir: &'a HeldDir, name: &super::Name, create: bool) -> io::Result<Self> {
@@ -1743,10 +1766,20 @@ impl<'a> ListFile<'a> {
         let file = step::call(Step::Open, || {
             sys::open_beneath(&dir.0, name.as_c_str(), flags, mode)
         })?;
-        Self::admitted(file, PathBuf::from(name.as_str()), Some(dir))
+        Self::admitted(
+            file,
+            PathBuf::from(name.as_str()),
+            Some(dir),
+            Duration::ZERO,
+        )
     }
 
-    fn admitted(file: fs::File, path: PathBuf, dir: Option<&'a HeldDir>) -> io::Result<Self> {
+    fn admitted(
+        file: fs::File,
+        path: PathBuf,
+        dir: Option<&'a HeldDir>,
+        wait: Duration,
+    ) -> io::Result<Self> {
         let status = match step::call(Step::Stat, || file.metadata()) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(io::Error::other(error));
@@ -1761,13 +1794,9 @@ impl<'a> ListFile<'a> {
         if links != 1 {
             return refused(format!("{} has {links} links", path.display()));
         }
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                let reason = format!("{} is open as a list elsewhere", path.display());
-                return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(error),
+        if !locked(wait, || file.try_lock())? {
+            let reason = format!("{} is open as a list elsewhere", path.display());
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
         }
         Ok(Self { file, path, dir })
     }
