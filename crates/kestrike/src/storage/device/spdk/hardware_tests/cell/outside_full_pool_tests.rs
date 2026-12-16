@@ -3,6 +3,8 @@
 //! A run may open the tenure's suffix log over a delta region of a set length. Each turn then advances the storage's clock by one, so the log's flush interval counts turns, and a stand-in for the store step certifies the durable prefix and reserves blocks past the head. Such a run also reports the delta blocks the log sealed for each fill, and ends when the log's head reaches the tenure's bound. It may seal the log's open block once retired units reach a share of the retired allowance.
 //!
 //! A run may place an admission control between a miss and its fill: a fill probability, a fill at a key's second miss, or an in-memory queue ahead of the device. Such a run counts its windows in requests and reports the hit share and the device bytes written per request.
+//!
+//! A run may plant sector faults in the payload ahead of a set request. Until a write command covers a planted sector, each read command that covers it returns an error status or reports success with damaged bytes. The run counts the failed gets of each planted sector. After a failed get, the run's `Mend` decides whether the object stays as the lookup left it, the key is filled again, or the key is invalidated.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -14,12 +16,12 @@ use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
 use crate::failover::records::Suffix;
-use crate::storage::device::sim::{Captured, SimControl};
+use crate::storage::device::sim::{Captured, Fault, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
-    DomainReport, IO_UNIT, Maintained, Operation, PoolLedger, Storage, WorkBudget,
+    DeviceStatus, DomainReport, IO_UNIT, Maintained, Operation, PoolLedger, Storage, WorkBudget,
 };
 
 struct Keys {
@@ -128,6 +130,62 @@ struct Admission {
     drift: u64,
     /// `once` sets the chance per draw, in thousandths, of issuing a single-use key.
     once: u64,
+    sectors: Option<Sectors>,
+}
+
+/// `Mend` selects the run's response to a get whose read failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mend {
+    /// `Leave` preserves the state left by the failed lookup.
+    Leave,
+    /// `Refill` fills the key under its next version.
+    Refill,
+    /// `Drop` invalidates the key after a failed read.
+    Drop,
+}
+
+/// `Sectors` plants `count` sectors of 512 bytes at places drawn uniformly over the payload from `seed`, ahead of request `at`. With `lying`, a read command that covers one reports success with damaged bytes; otherwise it returns an error status and moves no byte.
+#[derive(Debug, Clone, Copy)]
+struct Sectors {
+    count: u64,
+    at: u64,
+    lying: bool,
+    mend: Mend,
+    seed: u64,
+}
+
+impl Sectors {
+    fn parse(count: u64, at: u64, kind: &str, mend: &str, seed: u64) -> Option<Self> {
+        (count > 0).then(|| Self {
+            count,
+            at,
+            lying: match kind {
+                "status" => false,
+                "corrupt" => true,
+                other => panic!("sector kind: {other}"),
+            },
+            mend: match mend {
+                "leave" => Mend::Leave,
+                "refill" => Mend::Refill,
+                "drop" => Mend::Drop,
+                other => panic!("mend: {other}"),
+            },
+            seed,
+        })
+    }
+}
+
+/// For one planted sector, `start` is its device byte offset. `struck` counts affected reads; `failed` counts failed gets. `first` and `last` identify the first and last requests with failed gets. `key` holds the latest failing key; `keys` counts changes in that key. `healed` identifies the request whose write covered the sector.
+#[derive(Debug, Clone, Copy, Default)]
+struct Bad {
+    start: u64,
+    struck: u64,
+    failed: u64,
+    first: Option<u64>,
+    last: Option<u64>,
+    key: Option<u64>,
+    keys: u64,
+    healed: Option<u64>,
 }
 
 impl Default for Admission {
@@ -138,6 +196,7 @@ impl Default for Admission {
             window: 0,
             drift: 0,
             once: 0,
+            sectors: None,
         }
     }
 }
@@ -256,6 +315,9 @@ struct Window {
     delta_writes: u64,
     prefix_writes: u64,
     pressure_seals: u64,
+    /// `failed` counts gets whose read failed; `mended` counts the fills and invalidations issued after them.
+    failed: u64,
+    mended: u64,
 }
 
 /// The suffix log of a run: the layout's delta blocks, the flush interval in turns, and the stand-in for the store step, which every `every` turns certifies the durable prefix and reserves `reserve` blocks past the head. With `seal` above zero, a maintenance call that reports retired units at `seal` in a hundred of the retired allowance or more seals the log's open block, so the removals it holds reach the device ahead of the flush interval.
@@ -291,6 +353,70 @@ struct Run<'s> {
     exhausted: bool,
     /// The log's head at the last window's end.
     sealed: u64,
+    /// `bad` holds the planted sectors. `seen` counts the capture events `afflict` has read. `struck` indexes the planted sectors the current request's reads covered. `lying` selects damaged bytes reported as success. `drawn` counts the requests drawn.
+    bad: Vec<Bad>,
+    seen: usize,
+    struck: Vec<usize>,
+    lying: bool,
+    drawn: u64,
+}
+
+impl Run<'_> {
+    /// `afflict` attaches a fault to each read command accepted since its last call whose range covers an unhealed planted sector.
+    fn afflict(&mut self, control: &SimControl) {
+        if self.bad.is_empty() {
+            return;
+        }
+        let capture = control.capture();
+        assert!(!capture.overflow);
+        for event in capture.events.iter().skip(self.seen) {
+            let Captured::Submitted {
+                token,
+                operation: Operation::Read,
+                device,
+                ..
+            } = *event
+            else {
+                continue;
+            };
+            let mut covered = false;
+            for (at, bad) in self.bad.iter_mut().enumerate() {
+                if bad.healed.is_none() && device.start() <= bad.start && bad.start < device.end() {
+                    bad.struck += 1;
+                    self.struck.push(at);
+                    covered = true;
+                }
+            }
+            if covered {
+                let fault = match self.lying {
+                    true => Fault::CorruptSuccess,
+                    false => Fault::Status(DeviceStatus::Kernel(-5)),
+                };
+                control.fault(token, fault);
+            }
+        }
+        self.seen = capture.events.len();
+    }
+
+    /// `charge` adds a failed get of `key` to each planted sector its reads covered.
+    fn charge(&mut self, key: u64) {
+        let struck = std::mem::take(&mut self.struck);
+        assert!(
+            !struck.is_empty(),
+            "get {key}: a failed read away from every planted sector"
+        );
+        for at in struck {
+            let bad = &mut self.bad[at];
+            if bad.last == Some(self.drawn) {
+                continue;
+            }
+            bad.failed += 1;
+            bad.first = bad.first.or(Some(self.drawn));
+            bad.last = Some(self.drawn);
+            bad.keys += u64::from(bad.key != Some(key));
+            bad.key = Some(key);
+        }
+    }
 }
 
 impl Run<'_> {
@@ -361,14 +487,18 @@ impl Run<'_> {
     ) -> Outcome {
         let mut ended = Vec::new();
         self.maintain();
+        self.struck.clear();
         ended.extend(ops.start(id, request).map(|outcome| (id, outcome)));
+        self.afflict(control);
         let mut rounds = 0u32;
         while ended.is_empty() {
             rounds += 1;
             assert!(rounds < 65536, "{request:?}");
             self.maintain();
             ops.poll();
+            self.afflict(control);
             ops.settle(&mut ended);
+            self.afflict(control);
         }
         self.captured(control, Some(request.class * 4 / self.groups));
         ended[0].1
@@ -378,6 +508,7 @@ impl Run<'_> {
         let capture = control.capture();
         assert!(!capture.overflow);
         control.clear_capture();
+        self.seen = 0;
         for event in capture.events {
             let Captured::Submitted {
                 operation, device, ..
@@ -385,6 +516,16 @@ impl Run<'_> {
             else {
                 continue;
             };
+            if operation == Operation::Write {
+                for bad in &mut self.bad {
+                    if bad.healed.is_none()
+                        && device.start() <= bad.start
+                        && bad.start < device.end()
+                    {
+                        bad.healed = Some(self.drawn);
+                    }
+                }
+            }
             match operation {
                 Operation::Read => {
                     if let Some(group) = group {
@@ -548,6 +689,17 @@ impl Run<'_> {
             window.read_commands.iter().sum::<u64>() as f64 / asked,
             window.write_commands.iter().sum::<u64>() as f64 / asked,
         );
+        if !self.bad.is_empty() {
+            println!(
+                "FULL {name} bad requests={} failed_gets={} mended={} struck_sectors={} healed_sectors={} planted={}",
+                self.drawn,
+                window.failed,
+                window.mended,
+                self.bad.iter().filter(|bad| bad.failed > 0).count(),
+                self.bad.iter().filter(|bad| bad.healed.is_some()).count(),
+                self.bad.len(),
+            );
+        }
         if self.journal.is_some() {
             println!(
                 "FULL {name} journal turns={} delta_writes={} prefix_writes={} pressure_seals={} delta_per_fill={:.4} fills_per_block={:.3} head={} durable={} bound={} fills_total={}",
@@ -577,6 +729,7 @@ impl Run<'_> {
             evicted_per_fill: per(window.evicted, window.fills),
             adjacent_share: per(window.adjacent, window.writes),
             most_tries: window.most_tries,
+            failed: window.failed,
         }
     }
 }
@@ -602,6 +755,8 @@ struct Reading {
     evicted_per_fill: f64,
     adjacent_share: f64,
     most_tries: u32,
+    /// `failed` counts the window's gets whose read failed.
+    failed: u64,
 }
 
 struct Settings {
@@ -689,6 +844,13 @@ fn outside_probe_runs_a_full_pool() {
             window: setting("OUTSIDE_ADMIT_WINDOW", 0),
             drift: setting("OUTSIDE_ADMIT_DRIFT", 0),
             once: setting("OUTSIDE_ADMIT_ONCE", 0),
+            sectors: Sectors::parse(
+                setting("OUTSIDE_BAD_SECTORS", 0),
+                setting("OUTSIDE_BAD_AT", 0),
+                &setting("OUTSIDE_BAD_KIND", "status".to_owned()),
+                &setting("OUTSIDE_BAD_MEND", "leave".to_owned()),
+                setting("OUTSIDE_BAD_SEED", SEED),
+            ),
         },
     });
 }
@@ -848,6 +1010,7 @@ fn outside_probe_a_fill_at_the_second_miss_halves_the_bytes_and_costs_hits_under
                 window: 50_000,
                 drift,
                 once: 0,
+                sectors: None,
             },
         });
         let half = readings.get(2..).expect("four windows");
@@ -863,6 +1026,53 @@ fn outside_probe_a_fill_at_the_second_miss_halves_the_bytes_and_costs_hits_under
     let (hits, bytes) = last(Admit::Second(1.0), 10);
     assert!(bytes * 2 < all_bytes, "{bytes} of {all_bytes}");
     assert!(hits + 5_000 < all_hits, "{hits} of {all_hits}");
+}
+
+/// `Mend::Drop` invalidates the key after a failed get. With `Mend::Leave`, later gets for the same key can encounter the same sector fault.
+#[test]
+fn outside_probe_a_planted_sector_fails_gets_until_its_key_is_invalidated() {
+    let failed = |mend| {
+        let readings = full_pool(Settings {
+            mib: 256,
+            payloads: 0.0,
+            spread: 2.0,
+            exponent: 0.9,
+            wide: true,
+            waits: 64,
+            settle: 0,
+            trace: String::new(),
+            seed: SEED,
+            set: "four".to_owned(),
+            promises: 1,
+            allowance: 4,
+            flight: 1,
+            journal: None,
+            admission: Admission {
+                requests: 200_000,
+                window: 50_000,
+                sectors: Some(Sectors {
+                    count: 16,
+                    at: 100_001,
+                    lying: false,
+                    mend,
+                    seed: SEED,
+                }),
+                ..Admission::default()
+            },
+        });
+        let half = readings.get(2..).expect("four windows");
+        assert_eq!(
+            half.iter().map(|reading| reading.requests).sum::<u64>(),
+            100_000
+        );
+        let last = half.last().expect("a last window").failed;
+        (half.iter().map(|reading| reading.failed).sum::<u64>(), last)
+    };
+    let (dropped, _) = failed(Mend::Drop);
+    let (left, last) = failed(Mend::Leave);
+    assert!(dropped <= 16, "{dropped} failed gets with the invalidation");
+    assert!(left > 4 * dropped, "{left} of {dropped}");
+    assert!(last > 0, "the last window holds {last} failed gets");
 }
 
 fn full_pool(settings: Settings) -> Vec<Reading> {
@@ -889,7 +1099,9 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         window,
         drift,
         once,
+        sectors,
     } = admission;
+    assert!(sectors.is_none() || (flight == 1 && requests > 0));
     assert!(flight == 1 || (admit == Admit::All && requests == 0));
     let classes = class_set(&set);
     let groups = if set == "four" { 4 } else { classes.len() };
@@ -999,6 +1211,11 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         log: (0, 0, 0),
         exhausted: false,
         sealed: 0,
+        bad: Vec::new(),
+        seen: 0,
+        struck: Vec::new(),
+        lying: sectors.is_some_and(|sectors| sectors.lying),
+        drawn: 0,
     };
     let mut keys = Keys::new(universe, law, seed, (drift, once));
     let mut coin = SplitMix64::new(seed ^ 0x5eed_c017);
@@ -1120,6 +1337,26 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         let class = (key % classes.len() as u64) as usize;
         let group = class * 4 / groups;
         drawn += 1;
+        run.drawn = drawn;
+        if let Some(sectors) = sectors.filter(|sectors| sectors.at == drawn) {
+            let mut places = SplitMix64::new(sectors.seed ^ 0x0bad_5ec7);
+            let count = payload / 512;
+            while (run.bad.len() as u64) < sectors.count {
+                let start = prefix + places.next_u64() % count * 512;
+                if run.bad.iter().all(|bad| bad.start != start) {
+                    run.bad.push(Bad {
+                        start,
+                        ..Bad::default()
+                    });
+                }
+            }
+            println!(
+                "BADPLANT {name} request={drawn} sectors={} kind={} mend={:?}",
+                run.bad.len(),
+                if sectors.lying { "corrupt" } else { "status" },
+                sectors.mend,
+            );
+        }
         run.window.requests += 1;
         leave.clear();
         if front.as_mut().is_some_and(|front| front.asked(key)) {
@@ -1170,6 +1407,33 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                         leave.push(key);
                     } else if front.is_none() {
                         run.window.declined += 1;
+                    }
+                }
+                Outcome::Error if !run.bad.is_empty() => {
+                    run.window.failed += 1;
+                    run.charge(key);
+                    match sectors.map(|sectors| sectors.mend) {
+                        Some(Mend::Refill) => {
+                            if let Some(version) = versions.get_mut(key as usize) {
+                                *version += 1;
+                            }
+                            run.window.mended += 1;
+                            leave.push(key);
+                        }
+                        Some(Mend::Drop) => {
+                            id += 1;
+                            let drop = Request {
+                                op: Op::Invalidate,
+                                key,
+                                version: 1,
+                                class,
+                            };
+                            match run.one(&mut ops, &control, id, drop) {
+                                Outcome::Acked => run.window.mended += 1,
+                                other => panic!("invalidate {key}: {other:?}"),
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 other => panic!("get {key}: {other:?}"),
@@ -1227,6 +1491,32 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
             due += step;
             readings.push(run.print(&name, payload, total));
         }
+    }
+    for (at, bad) in run.bad.iter().enumerate() {
+        println!(
+            "BAD {name} sector={at} unit={} struck={} failed={} first={:?} last={:?} key={:?} keys={} healed={:?}",
+            (bad.start - prefix) / IO_UNIT as u64,
+            bad.struck,
+            bad.failed,
+            bad.first,
+            bad.last,
+            bad.key,
+            bad.keys,
+            bad.healed,
+        );
+    }
+    if !run.bad.is_empty() {
+        let failed: u64 = run.bad.iter().map(|bad| bad.failed).sum();
+        println!(
+            "BADSUM {name} planted={} struck_sectors={} healed_sectors={} failed_gets={} failed_per_planted={:.3} most_failed={} requests_after_planting={}",
+            run.bad.len(),
+            run.bad.iter().filter(|bad| bad.failed > 0).count(),
+            run.bad.iter().filter(|bad| bad.healed.is_some()).count(),
+            failed,
+            failed as f64 / run.bad.len() as f64,
+            run.bad.iter().map(|bad| bad.failed).max().unwrap_or(0),
+            drawn - sectors.map_or(0, |sectors| sectors.at) + 1,
+        );
     }
     if run.exhausted {
         readings.push(run.print(&name, payload, total));

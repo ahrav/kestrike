@@ -423,6 +423,18 @@ struct Clocked<'c, O> {
     cap: f64,
     burst: f64,
     free_us: f64,
+    /// When `learning` is set, `delay_new` records the next captured read's starting device offset in `slow.at` and clears `learning`.
+    slow: Option<Slow>,
+    learning: bool,
+}
+
+/// Each captured read whose device range holds byte `at` takes `us` microseconds of device time while `begun < most`. `begun` counts those reads.
+#[derive(Debug, Clone, Copy)]
+struct Slow {
+    at: Option<u64>,
+    us: u64,
+    most: u64,
+    begun: u64,
 }
 
 impl<O: Ops> Clocked<'_, O> {
@@ -453,7 +465,16 @@ impl<O: Ops> Clocked<'_, O> {
                 };
                 let bytes = (device.end() - device.start()) as f64;
                 let scale = self.draws.lognormal(term.sigma);
-                let took = (term.base_us + bytes / term.bytes_per_us) * scale;
+                let mut took = (term.base_us + bytes / term.bytes_per_us) * scale;
+                if let (Operation::Read, Some(slow)) = (operation, self.slow.as_mut()) {
+                    let held = |at: u64| device.start() <= at && at < device.end();
+                    if std::mem::take(&mut self.learning) {
+                        slow.at = Some(device.start());
+                    } else if slow.at.is_some_and(held) && slow.begun < slow.most {
+                        took = slow.us as f64;
+                        slow.begun += 1;
+                    }
+                }
                 let mut begin = now as f64;
                 if self.cap > 0.0 {
                     let gap = 1e6 / self.cap;
@@ -622,6 +643,8 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             cap: number("OUTSIDE_PROBE_CAP", 0) as f64,
             burst: number("OUTSIDE_PROBE_BURST", 1).max(1) as f64,
             free_us: 0.0,
+            slow: None,
+            learning: false,
         };
         let mut clock = || Some(control.now());
         let row = |op, key, offset_us| Row {
@@ -720,6 +743,162 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             ms(&mut hits, 0.99),
             ms(&mut large, 0.99),
             ms(&mut fills, 0.99),
+        );
+    }
+}
+
+/// The simulated device clock times the load and the open tape of gets. The tape requests key 1 every `max(1, OUTSIDE_SLOW_EVERY)` rows. When `OUTSIDE_SLOW_US` is positive, a pre-tape get of key 1 marks the starting device offset of its first captured read. The first `OUTSIDE_SLOW_MOST` later reads whose ranges contain that offset each take `OUTSIDE_SLOW_US` microseconds of device time. The case reports hit latency statistics for other keys, the number of completed gets of key 1, and the tape's cut status.
+#[test]
+fn outside_probe_runs_a_tape_over_a_slow_key() {
+    if !asked() {
+        return;
+    }
+    const SLOW_KEY: u64 = 1;
+    let population = number("OUTSIDE_PROBE_KEYS", 4000);
+    let rate = number("OUTSIDE_PROBE_RATE", 1200);
+    let steady_s = number("OUTSIDE_PROBE_STEADY_S", 20);
+    let slow_us = number("OUTSIDE_SLOW_US", 0);
+    let every = number("OUTSIDE_SLOW_EVERY", 1000).max(1);
+    let most = number("OUTSIDE_SLOW_MOST", u64::MAX);
+    let read = term(
+        "OUTSIDE_PROBE_READ",
+        Term {
+            base_us: 280.0,
+            bytes_per_us: 200.0,
+            sigma: 0.12,
+        },
+    );
+    let write = term(
+        "OUTSIDE_PROBE_WRITE",
+        Term {
+            base_us: 450.0,
+            bytes_per_us: 200.0,
+            sigma: 0.12,
+        },
+    );
+    let only = std::env::var("OUTSIDE_PROBE_SHAPE").ok();
+    for (name, record) in shapes() {
+        if only.as_deref().is_some_and(|only| only != name) {
+            continue;
+        }
+        let requests = rate * steady_s;
+        let shape = shaped(population, record);
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let control = rig.control().cloned().expect("an attached disk");
+        let classes = shape.classes.clone();
+        let local = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        control.clear_capture();
+        let mut ops = Clocked {
+            ops: local,
+            control: &control,
+            read,
+            write,
+            draws: Draws(SplitMix64::new(SEED)),
+            quantum_us: 1,
+            loop_ns: (0.0, 0.0, 0.0),
+            owed_ns: 0.0,
+            compare_ns: 0.0,
+            flying: Vec::new(),
+            cap: 0.0,
+            burst: 1.0,
+            free_us: 0.0,
+            slow: (slow_us > 0).then_some(Slow {
+                at: None,
+                us: slow_us,
+                most,
+                begun: 0,
+            }),
+            learning: false,
+        };
+        let mut clock = || Some(control.now());
+        let row = |op, key, offset_us| Row {
+            offset_us,
+            request: request(op, key),
+        };
+        let load: Vec<Row> = (0..population)
+            .map(|key| row(Op::Fill, key, None))
+            .collect();
+        run(
+            &mut ops,
+            &mut clock,
+            (&load, &classes),
+            Mode::Closed,
+            bounds("load", true),
+            &mut |sample: Sample| {
+                assert_eq!(sample.outcome, Outcome::Acked);
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        if ops.slow.is_some() {
+            ops.learning = true;
+            let mut ended = Vec::new();
+            ended.extend(
+                ops.start(u64::MAX, request(Op::Get, SLOW_KEY))
+                    .map(|outcome| (u64::MAX, outcome)),
+            );
+            while ended.is_empty() {
+                ops.step(&mut ended);
+            }
+            assert_eq!(ended[0].1, Outcome::Hit);
+            assert!(ops.slow.is_some_and(|slow| slow.at.is_some()));
+        }
+        let mut draws = SplitMix64::new(SEED + 1);
+        let tape: Vec<Row> = (0..requests)
+            .map(|at| {
+                let offset_us = Some(at * 1_000_000 / rate);
+                let drawn = (draws.next_u64() >> 8) % population;
+                let other = if drawn == SLOW_KEY {
+                    SLOW_KEY + 1
+                } else {
+                    drawn
+                };
+                let key = if at % every == every - 1 {
+                    SLOW_KEY
+                } else {
+                    other
+                };
+                row(Op::Get, key, offset_us)
+            })
+            .collect();
+        let (mut others, mut slowed) = (Vec::new(), Vec::new());
+        let begin_us = control.now();
+        let until_us = Some(begin_us + steady_s * 1_000_000);
+        let ended = run(
+            &mut ops,
+            &mut clock,
+            (&tape, &classes),
+            Mode::Open { begin_us, until_us },
+            bounds("steady", false),
+            &mut |sample: Sample| {
+                assert_eq!((sample.op, sample.outcome), (Op::Get, Outcome::Hit));
+                let took = sample.end_us - sample.intended_us;
+                match sample.key == SLOW_KEY {
+                    true => slowed.push(took),
+                    false => others.push(took),
+                }
+                Ok(())
+            },
+        );
+        let ms = |values: &mut [u64], share| quantile(values, share) / 1e3;
+        println!(
+            "SLOW shape={name} read={read:?} rate={rate} seconds={steady_s} slow_us={slow_us} every={every} most={most} tape={} others={} others_p50_ms={:.3} others_p90_ms={:.3} others_p99_ms={:.3} others_max_ms={:.3} slow_gets={} slow_p50_ms={:.3} span_s={:.3} cut={:?}",
+            tape.len(),
+            others.len(),
+            ms(&mut others, 0.5),
+            ms(&mut others, 0.9),
+            ms(&mut others, 0.99),
+            ms(&mut others, 1.0),
+            slowed.len(),
+            ms(&mut slowed, 0.5),
+            (control.now() - begin_us) as f64 / 1e6,
+            ended.err().map(|cut| cut.what),
         );
     }
 }
