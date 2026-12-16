@@ -4974,9 +4974,6 @@ fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
     let mut found = Vec::new();
     let mut expected = Vec::new();
     for (name, cited) in super::ITEM_MACROS {
-        if cited == "std" {
-            continue;
-        }
         let opening = format!("macro_rules! {name} ");
         let (mut files, mut quiet) = (Vec::new(), true);
         for path in &sources {
@@ -5001,11 +4998,83 @@ fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
                 }
             }
         }
-        found.push((name, files.contains(&cited.to_owned()), quiet));
-        expected.push((name, true, true));
+        files.sort();
+        files.dedup();
+        let cited: Vec<String> = cited.iter().map(|file| (*file).to_owned()).collect();
+        found.push((name, files, quiet));
+        expected.push((name, cited, true));
     }
     assert_eq!(found, expected);
-    assert_eq!(expected.len() + 1, super::ITEM_MACROS.len());
+    assert_eq!(expected.len(), super::ITEM_MACROS.len());
+}
+
+#[test]
+fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() {
+    let elsewhere = Some((
+        "../elsewhere.rs",
+        "macro_rules! drawn_group_shards { () => {}; }\n",
+    ));
+    let rows = [
+        (
+            "macro_rules! labels { () => { mod stale; }; }\nlabels! {}\n",
+            None,
+            Some("labels"),
+        ),
+        (
+            "use crate::mounts as labels;\nlabels! {}\n",
+            None,
+            Some("labels"),
+        ),
+        (
+            "macro_rules! thread_local { () => { mod stale; }; }\nthread_local! {}\n",
+            None,
+            Some("thread_local"),
+        ),
+        (
+            "drawn_group_shards! {}\n",
+            elsewhere,
+            Some("drawn_group_shards"),
+        ),
+        ("drawn_group_shards! {}\n", None, None),
+        (
+            "labels! { A => \"a\", }\nthread_local! { static A: u8 = const { 0 }; }\n",
+            None,
+            None,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (text, written, called) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("client.rs"), text);
+        if let Some((file, source)) = written {
+            fs::write(net.join(file), source).expect("the file is written");
+        }
+        let (missing, plant) = stale_keeper(&scratch, &net, "client/stale.rs", "c-stale");
+        found.push(((text, written), net_rules(&scratch.loaded())));
+        let problem = called.map(|called| {
+            let mut callers: Vec<String> = fs::read_dir(&net)
+                .expect("the directory lists")
+                .map(|entry| entry.expect("an entry").path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+                .filter(|path| {
+                    fs::read_to_string(path)
+                        .expect("the source reads")
+                        .lines()
+                        .any(|line| line.starts_with(&format!("{called}!")))
+                })
+                .map(|path| path.file_name().expect("a name").to_string_lossy().into_owned())
+                .collect();
+            callers.sort();
+            let caller = &callers[0];
+            format!(
+                "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper stale, whose expansion can declare a module this check does not read"
+            )
+        });
+        let cited = problem.into_iter().chain(missing).collect::<Vec<_>>();
+        expected.push(((text, written), (cited, plant)));
+    }
+    assert_eq!(found, expected);
 }
 
 fn nested_tests(depth: usize) -> String {
