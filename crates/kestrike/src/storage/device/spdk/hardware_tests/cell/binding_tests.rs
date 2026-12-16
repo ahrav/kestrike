@@ -9981,10 +9981,7 @@ fn re_pointed_at_a_failed_unlink() {
     let release = || freed(|| binder.release(SERIAL, None));
     let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
     let refused = released.unwrap_err();
-    assert!(
-        refused.starts_with("release: mappings failed: "),
-        "{refused}"
-    );
+    assert!(refused.starts_with(EIO_AT_MAPPINGS), "{refused}");
     let unlinked = (failed.0, Some(failed.1));
     assert!(
         reached.contains(&unlinked),
@@ -10067,17 +10064,16 @@ fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
         "the lookup of the copy in the closed handoff directory at the unlink"
     );
     let refused = released.unwrap_err();
-    assert!(
-        refused.starts_with("release: mappings failed: "),
-        "{refused}"
-    );
+    assert!(refused.starts_with(EIO_AT_MAPPINGS), "{refused}");
     let closed = "; the handoff directory behind the product's release: PermissionDenied";
     assert!(refused.ends_with(closed), "{refused}");
-    let unlinks = (reached.iter()).filter(|(step, _)| *step == RecordStep::Unlink);
+    let unlinks: Vec<_> = (reached.iter())
+        .filter(|(step, _)| *step == RecordStep::Unlink)
+        .collect();
     assert_eq!(
-        unlinks.count(),
-        1,
-        "the product's unlink alone: {reached:?}"
+        unlinks,
+        [&(failed.0, Some(failed.1))],
+        "the product's failed unlink alone: {reached:?}"
     );
     let locked_names = names(&["bind.lock", HANDOFF, "mappings"]);
     assert_eq!(listing(&aside), locked_names, "the locked directory");

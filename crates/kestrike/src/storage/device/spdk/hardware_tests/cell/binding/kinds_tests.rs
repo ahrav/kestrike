@@ -3827,27 +3827,34 @@ fn a_local_release_re_pointed_at_a_failed_unlink_keeps_its_record_by_the_copy_in
     let handed = Handed::new();
     let state = handed.cell.state.clone();
     let (aside, record) = (state.with_file_name("aside"), handed.cell.record());
-    let (path, moved_to) = (state.clone(), aside.clone());
+    let (path, moved_to, admitted) = (state.clone(), aside.clone(), record.clone());
     let at_the_unlink = move |step: RecordStep| {
         if step == RecordStep::Unlink && !moved_to.exists() {
             std::fs::rename(&path, &moved_to).unwrap();
             std::fs::create_dir(&path).unwrap();
+            let admitted = admitted.as_deref().expect("the admitted record");
+            std::fs::write(mappings_path(&path), admitted).unwrap();
         }
     };
-    let failed = vec![(RecordStep::Unlink, Scripted::Errno(libc::EIO))];
+    let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
     let release = || freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
-    let (released, _) = scripted(failed, Box::new(at_the_unlink), release);
+    let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
     let refused = released.unwrap_err();
+    let unlinked = "release: mappings failed: Input/output error (os error 5); device now ";
+    assert!(refused.starts_with(unlinked), "{refused}");
     assert!(
-        refused.starts_with("release: mappings failed: "),
-        "{refused}"
+        reached.contains(&(failed.0, Some(failed.1))),
+        "the failed unlink: {reached:?}"
     );
     assert!(aside.is_dir(), "the re-point at the unlink");
     let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
     let kept = names(&["bind.lock", "mappings"]);
     assert_eq!(listing(&aside), kept, "the locked directory");
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
-    assert_eq!(listing(&state), names(&[]), "the directory at the path");
+    let at_the_path = names(&["mappings"]);
+    assert_eq!(listing(&state), at_the_path, "the directory at the path");
+    let planted = std::fs::read(mappings_path(&state)).ok();
+    assert_eq!(planted, record, "the record planted at the path");
     assert_eq!(handed.device().2, "\n", "the saved override");
 }
 
