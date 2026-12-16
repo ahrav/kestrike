@@ -74,6 +74,8 @@ pub(super) struct Case {
     pub(super) successor: bool,
     /// When set, every sync also lists the record of a second shard that host C owns with host 21 as its standby.
     pub(super) second_shard: bool,
+    /// When set, the owner's agent sends displacements.
+    pub(super) displacing: bool,
     /// Every `jump.0` rounds after the flip the clock gains `jump.1` microseconds.
     pub(super) jump: (u64, u64),
     pub(super) horizon: u64,
@@ -104,6 +106,8 @@ pub(super) struct Row {
     pub(super) entries: usize,
     /// Set when a heartbeat marks the new generation's volume retired.
     pub(super) successor_retired: bool,
+    /// Set when the agent addresses a displacement to the process of the new generation.
+    pub(super) successor_displaced: bool,
     pub(super) refusals: usize,
 }
 
@@ -298,6 +302,7 @@ fn serving(shard: Shard, volume: VolumeId, pid: u32, tenure: (u64, u32), age: u6
 
 pub(super) fn paired(case: Case) -> Row {
     let row = RefCell::new(Row::default());
+    let earlier = crate::host::agent::tests::displace(case.displacing);
     staged(|mut stage| {
         let listing = Listing::new(&Events::default());
         let (duties, logged) = view_duties(&stage, Some(listing));
@@ -401,8 +406,10 @@ pub(super) fn paired(case: Case) -> Row {
                             Inbound::Peer { .. } => 0,
                             Inbound::Nominate(_) => 1,
                             Inbound::Request(_) => 2,
+                            Inbound::Displaced { .. } => 3,
                         };
                         row.messages[kind] += u64::from(*to == volume_id());
+                        row.successor_displaced |= kind == 3 && *to == spare();
                     }
                     if let Some(bytes) = from_a.last() {
                         let (_, entries) = beat::decode(bytes, c_host(), key).unwrap();
@@ -447,6 +454,7 @@ pub(super) fn paired(case: Case) -> Row {
         }
         assert_eq!(shard_now(&stage.store).generation.get(), generation + 1);
     });
+    crate::host::agent::tests::displace(earlier);
     row.into_inner()
 }
 
@@ -467,6 +475,7 @@ fn case(
         sync_lag,
         successor,
         second_shard,
+        displacing: false,
         jump: if long { (30, 400_000) } else { (0, 0) },
         horizon: if long { LONG } else { SHORT },
     }
@@ -474,15 +483,21 @@ fn case(
 
 /// The grid of the present form: both kinds of view, both kinds of peer, three sync lags, and the four zones a
 /// co-located successor's status and a second shard's record make.
-fn grid() -> Vec<(Case, Row)> {
+fn grid(displacing: bool) -> Vec<(Case, Row)> {
     let mut rows = Vec::new();
     for reads in [Reads::Answered, Reads::Unavailable] {
         for peers in [Peers::Silent, Peers::Reading] {
             for sync_lag in [Some(0), Some(10), None] {
                 for zone in [(false, false), (true, false), (false, true), (true, true)] {
-                    let case = case(reads, peers, sync_lag, zone);
+                    let case = Case {
+                        displacing,
+                        ..case(reads, peers, sync_lag, zone)
+                    };
                     let row = paired(case);
-                    println!("ROW {reads:?} {peers:?} lag={sync_lag:?} zone={zone:?} {row:?}");
+                    let form = if displacing { "DISPLACING" } else { "PRESENT" };
+                    println!(
+                        "ROW {form} {reads:?} {peers:?} lag={sync_lag:?} zone={zone:?} {row:?}"
+                    );
                     rows.push((case, row));
                 }
             }
@@ -498,10 +513,11 @@ fn grid() -> Vec<(Case, Row)> {
 /// the withhold, which needs a peer the agent still tracks after the sync.
 #[test]
 fn the_agent_of_a_displaced_tenures_host_reads_the_flip_and_tells_the_process_nothing() {
-    let rows = grid();
+    let rows = grid(false);
     assert_eq!(rows.len(), 48);
     for (case, row) in &rows {
         assert_eq!(row.messages[1..], [0, 0, 0], "{case:?}");
+        assert!(!row.successor_displaced, "{case:?}");
         // When only the flipped record names host C, syncing it on the flip turn ends peer tracking of C before
         // the first peer read.
         let cut = !case.second_shard && case.sync_lag == Some(0);
@@ -552,4 +568,52 @@ fn the_agent_of_a_displaced_tenures_host_reads_the_flip_and_tells_the_process_no
         };
         assert_eq!(of(a), of(b), "{alone:?}");
     }
+}
+
+/// With the agent's displacement armed, the displaced tenure ends `Deposed` on the owner turn after the agent's
+/// first sync of the flipped record, whatever its own views return and whatever peers the agent tracks. A sync that
+/// precedes the flip sends nothing, and each such row equals the present form's row. The process of the new
+/// generation is sent no displacement, also while the sync predates its activation.
+#[test]
+fn a_displacement_from_the_hosts_agent_ends_the_displaced_tenure_one_turn_behind_its_sync() {
+    let present = grid(false);
+    let rows = grid(true);
+    for ((case, row), (_, before)) in rows.iter().zip(&present) {
+        assert!(!row.successor_displaced, "{case:?}");
+        let Some(lag) = case.sync_lag else {
+            assert_eq!(row, before, "{case:?}");
+            continue;
+        };
+        assert_eq!(row.messages[3], 1, "{case:?}");
+        assert_eq!(
+            row.ended,
+            Some(((lag + 1) * ROUND_US, Exit::Deposed)),
+            "{case:?}"
+        );
+        assert_eq!(row.cause, Some(Cause::Flipped), "{case:?}");
+        assert_eq!((row.withheld, row.misses), (None, 0), "{case:?}");
+        assert!(
+            row.last_hit.is_none_or(|at| at <= (lag + 1) * ROUND_US),
+            "{case:?}"
+        );
+        assert!(row.hits <= before.hits, "{case:?}");
+    }
+}
+
+/// The control of the generation order: a rule that compares volumes alone sends a displacement to the process of
+/// the new generation in each row whose sync predates that process's status.
+#[test]
+fn a_displacement_rule_that_ignores_the_generation_order_displaces_the_successor_behind_a_lagging_sync()
+ {
+    let earlier = crate::host::agent::tests::displace_unordered(true);
+    let mut sent = Vec::new();
+    for sync_lag in [Some(0), Some(10), None] {
+        let case = Case {
+            displacing: true,
+            ..case(Reads::Answered, Peers::Silent, sync_lag, (true, true))
+        };
+        sent.push(paired(case).successor_displaced);
+    }
+    crate::host::agent::tests::displace_unordered(earlier);
+    assert_eq!(sent, [false, true, true]);
 }

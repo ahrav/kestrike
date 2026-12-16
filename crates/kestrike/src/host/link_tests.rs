@@ -1,8 +1,8 @@
 use std::cell::Cell;
 
 use super::{
-    INBOX, Inbound, Incarnation, Link, LinkError, Message, NOMINATE_LEN, PEER_LEN, REQUEST_MAX,
-    Request, Run, STATUS_LEN, Status, VERSION, decode, encode, encode_status,
+    DISPLACED_LEN, INBOX, Inbound, Incarnation, Link, LinkError, Message, NOMINATE_LEN, PEER_LEN,
+    REQUEST_MAX, Request, Run, STATUS_LEN, Status, VERSION, decode, encode, encode_status,
 };
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VolumeId};
@@ -104,6 +104,12 @@ fn messages() -> Vec<Inbound> {
         },
         Inbound::Request(Request::new(&[7]).unwrap()),
         Inbound::Request(Request::new(&[0xa5; REQUEST_MAX]).unwrap()),
+        Inbound::Displaced {
+            generation: ShardGeneration::new(1).unwrap(),
+        },
+        Inbound::Displaced {
+            generation: ShardGeneration::new(G_MAX).unwrap(),
+        },
     ]
 }
 
@@ -160,7 +166,13 @@ fn codec_rows() -> Result<(), String> {
 #[test]
 fn every_message_round_trips_at_its_bounds_and_refuses_short_long_and_wrong_version() {
     assert_eq!(codec_rows(), Ok(()));
-    let lens = [NOMINATE_LEN, PEER_LEN, 5 + 1, 5 + REQUEST_MAX];
+    let lens = [
+        NOMINATE_LEN,
+        PEER_LEN,
+        5 + 1,
+        5 + REQUEST_MAX,
+        DISPLACED_LEN,
+    ];
     let inbound: Vec<_> = messages()
         .iter()
         .map(|m| encoded(&Message::Inbound(*m)).len())
@@ -168,7 +180,7 @@ fn every_message_round_trips_at_its_bounds_and_refuses_short_long_and_wrong_vers
     assert_eq!(
         inbound,
         [
-            lens[0], lens[0], lens[1], lens[1], lens[1], lens[2], lens[3]
+            lens[0], lens[0], lens[1], lens[1], lens[1], lens[2], lens[3], lens[4], lens[4]
         ]
     );
 }
@@ -199,7 +211,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
         bytes[at] = value;
         decode(&bytes)
     };
-    assert_eq!(with(&status, 2, 5), Err(LinkError::Kind));
+    assert_eq!(with(&status, 2, 6), Err(LinkError::Kind));
     assert_eq!(with(&status, 2, 0), Err(LinkError::Kind));
     assert_eq!(with(&status, 3, 0), Err(LinkError::Field), "phase 0");
     assert_eq!(with(&status, 3, 9), Err(LinkError::Field), "phase 9");
@@ -252,6 +264,9 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     let mut nominate = encoded(&Message::Inbound(messages()[0]));
     nominate[3..7].fill(0);
     assert_eq!(decode(&nominate), Err(LinkError::Field), "zero shard");
+    let mut displaced = encoded(&Message::Inbound(messages()[7]));
+    displaced[3..].fill(0);
+    assert_eq!(decode(&displaced), Err(LinkError::Field), "zero generation");
     let mut request = encoded(&Message::Inbound(messages()[5]));
     request[3..5].copy_from_slice(&0u16.to_be_bytes());
     assert_eq!(decode(&request[..5]), Err(LinkError::Field), "no bytes");
@@ -533,9 +548,11 @@ fn each_message_kind_writes_its_kind_byte_after_version_2() {
     seen.dedup();
     assert_eq!(
         seen,
-        [1, 2, 3, 4],
-        "status 1, nominate 2, peer 3, request 4"
+        [1, 2, 3, 4, 5],
+        "status 1, nominate 2, peer 3, request 4, displaced 5"
     );
+    let displaced = Message::Inbound(messages()[7]);
+    assert_eq!(encoded(&displaced)[2], 5);
     let status = (every_message().into_iter())
         .find(|message| matches!(message, Message::Status(_)))
         .unwrap();

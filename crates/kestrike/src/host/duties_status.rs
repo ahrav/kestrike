@@ -14,7 +14,7 @@
 use super::super::link::{Inbound, Link, Request, Run, Status};
 use super::Duties;
 use crate::failover::report::{Observed, Phase, RecoveryStatus};
-use crate::failover::serving::{Event, State};
+use crate::failover::serving::{Cause, Event, State};
 use crate::net::{Datagrams, Owner};
 use crate::storage::store::{Store, WatermarkLog};
 use crate::storage::{Disk, Platform};
@@ -148,14 +148,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.linking.as_mut()?.unpublished.take()
     }
 
+    /// Drains the inbox and returns whether a displacement withdrew the tenure. DISPLACED-WITHDRAWS: a
+    /// [`Displaced`](Inbound::Displaced) that names a generation above the tenure's withdraws the serving machine
+    /// with `Cause::Flipped`, the cause of a record view that shows a later tenure. The message licenses no step:
+    /// the next incarnation derives its role from its own record reads.
     pub(super) fn inbound<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-    ) {
+    ) -> bool {
         let Some(linking) = self.linking.as_ref() else {
-            return;
+            return false;
         };
+        let mut later = None::<u64>;
         let keyed = (self.rolling.as_deref()).is_some_and(super::roll::Roll::takes_requests);
         let (request, delivered) = (&mut self.request, &mut self.delivered);
         linking.linked.link.inbox.drain(|message| match message {
@@ -170,7 +175,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Inbound::Request(bytes) => *request = Some(bytes),
             // The serving tenure retains its shard on nomination.
             Inbound::Nominate(_) => {}
+            Inbound::Displaced { generation } => later = later.max(Some(generation.get())),
         });
+        let displaced = later.is_some_and(|g| g > owner.tenure().target().generation.get());
+        if displaced {
+            owner.authority_event(Event::Withdraw(Cause::Flipped), now);
+        }
+        displaced
     }
 
     /// Publishes the owner's status when the status period passed or the phase changed, and on the turn that ends

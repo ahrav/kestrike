@@ -588,7 +588,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.publish(owner, now, true);
             return Some(exit);
         }
-        self.inbound(owner, now);
+        if self.inbound(owner, now) {
+            self.open = Open::Stopped;
+            self.publish(owner, now, true);
+            return Some(Exit::Deposed);
+        }
         self.intake(owner, now);
         self.acknowledged.clear();
         self.reclaimed = None;

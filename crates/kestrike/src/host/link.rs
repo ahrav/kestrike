@@ -1,10 +1,10 @@
 //! The link between an owner process and its host's agent: a fixed-layout, versioned codec for the four messages
 //! they exchange, the [`StatusCell`] the owner thread fills, and the [`Inbox`] it drains. An owner publishes a
-//! [`Status`]; the agent sends it a [`Nominate`](Inbound::Nominate), a [`Peer`](Inbound::Peer) or a
-//! [`Request`](Inbound::Request).
+//! [`Status`]; the agent sends it a [`Nominate`](Inbound::Nominate), a [`Peer`](Inbound::Peer), a
+//! [`Request`](Inbound::Request) or a [`Displaced`](Inbound::Displaced).
 //!
 //! Layout, big-endian at fixed offsets: the link [`VERSION`] `u16` at 0 and the kind `u8` at 2 (1 status,
-//! 2 nominate, 3 peer, 4 request), then the kind's body.
+//! 2 nominate, 3 peer, 4 request, 5 displaced), then the kind's body.
 //!
 //! - Status, [`STATUS_LEN`] bytes: the phase label at 3, a presence byte at 4 (bit 0 tenure, bit 1 target, bit 2
 //!   Report age, bit 3 read age, bit 4 entry), the exit label at 5 (0 none), the shard `u32` at 6, the pid `u32`
@@ -15,6 +15,7 @@
 //!   `until_us` `u64`.
 //! - Peer, [`PEER_LEN`] bytes: a presence byte at 3 and `read_at` `u64` at 4.
 //! - Request: the byte count `u16` at 3, from 1 to [`REQUEST_MAX`], and that many opaque bytes at 5.
+//! - Displaced, [`DISPLACED_LEN`] bytes: the later generation `u64` at 3.
 //!
 //! The phase and exit labels use the host report's tables: code 0 names no exit, and code `i + 1` the `i`-th label
 //! of [`Phase`] or [`Ended`] in declaration order.
@@ -77,6 +78,7 @@ const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + ENTRY_LEN;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
+pub const DISPLACED_LEN: usize = HEADER + 8;
 
 const _: () = assert!(HEADER + 2 + REQUEST_MAX < STATUS_LEN);
 
@@ -87,6 +89,7 @@ enum Kind {
     Nominate = 2,
     Peer = 3,
     Request = 4,
+    Displaced = 5,
 }
 
 const PHASES: [Phase; 8] = [
@@ -296,8 +299,16 @@ impl Request {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inbound {
     Nominate(Revalidated),
-    Peer { read_at: Option<u64> },
+    Peer {
+        read_at: Option<u64>,
+    },
     Request(Request),
+    /// The host's last record sync lists `generation`, a generation of the process's shard above its tenure's, on
+    /// another volume. The serving tenure withdraws on it, and its next incarnation derives its role from the
+    /// records.
+    Displaced {
+        generation: ShardGeneration,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -470,6 +481,11 @@ pub fn encode(message: &Inbound, out: &mut [u8]) -> Result<usize, LinkError> {
             out.put(bytes);
             Ok(len)
         }
+        Inbound::Displaced { generation } => {
+            let mut out = header(out, DISPLACED_LEN, Kind::Displaced)?;
+            out.put(&generation.get().to_be_bytes());
+            Ok(DISPLACED_LEN)
+        }
     }
 }
 
@@ -485,12 +501,14 @@ fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
         2 => Kind::Nominate,
         3 => Kind::Peer,
         4 => Kind::Request,
+        5 => Kind::Displaced,
         _ => return Err(LinkError::Kind),
     };
     let len = match kind {
         Kind::Status => STATUS_LEN,
         Kind::Nominate => NOMINATE_LEN,
         Kind::Peer => PEER_LEN,
+        Kind::Displaced => DISPLACED_LEN,
         Kind::Request => {
             let count = bytes.get(HEADER..HEADER + 2).ok_or(LinkError::Length)?;
             let count = usize::from(u16::from_be_bytes([count[0], count[1]]));
@@ -544,6 +562,9 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
         }
         Kind::Request => Request::new(&bytes[HEADER + 2..])
             .map(|request| Message::Inbound(Inbound::Request(request)))
+            .ok_or(LinkError::Field),
+        Kind::Displaced => ShardGeneration::new(body.u64())
+            .map(|generation| Message::Inbound(Inbound::Displaced { generation }))
             .ok_or(LinkError::Field),
     }
 }

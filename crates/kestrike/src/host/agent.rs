@@ -373,6 +373,10 @@ pub struct Agent {
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
     synced: Option<Vec<Listed>>,
+    /// The shard, generation and active volume of each record of the last sync.
+    listed: Vec<(Shard, ShardGeneration, VolumeId)>,
+    /// The serving processes sent a displacement, each by its volume, incarnation and tenure.
+    displaced: Vec<Peered>,
 }
 
 /// One synced record as [`Agent::stands`] reads it.
@@ -445,6 +449,8 @@ impl Agent {
             latched: Vec::new(),
             newest: Vec::new(),
             synced: None,
+            listed: Vec::new(),
+            displaced: Vec::new(),
         })
     }
 
@@ -502,6 +508,13 @@ impl Agent {
         }
         self.request(&mut out.probes);
         self.peer(now, &mut out.messages);
+        #[cfg(test)]
+        let displacing = tests::displacing();
+        #[cfg(not(test))]
+        let displacing = false;
+        if displacing {
+            self.displace(now, &mut out.messages);
+        }
         if now >= self.writer.due_at() {
             self.seal(now, &inputs, healthy, &mut out);
         }
@@ -896,6 +909,8 @@ impl Agent {
         self.roles.clear();
         let held = |r: &&ShardRecord| r.owner == own || r.standby == Some(own);
         (self.roles).extend(sync.records.iter().filter(held).map(role));
+        self.listed.clear();
+        (self.listed).extend((sync.records.iter()).map(|r| (r.shard, r.generation, r.active)));
         // HELD-RESTART-LATCH: a latch stands while a record of the sync supports it, and the agent keeps the sync's
         // records in that reading for a final status that arrives later. A sync with no record of the shard keeps no
         // latch for it.
@@ -1191,6 +1206,44 @@ impl Agent {
             out.refused.push(refusal);
         }
         self.beat_at = now.saturating_add(self.h);
+    }
+
+    /// DISPLACED-ONCE: sends one [`Inbound::Displaced`] to each fresh serving process whose tenure's generation is
+    /// below the generation the last sync lists for its shard on another volume. A process is its status's volume,
+    /// incarnation and tenure. The generation order keeps the message from a process whose activation the last
+    /// sync predates.
+    fn displace(&mut self, now: u64, messages: &mut Vec<(VolumeId, Inbound)>) {
+        let serving = |kept: &&Received| kept.fresh_at(now) && kept.status.phase == Phase::Serving;
+        #[cfg(test)]
+        let unordered = tests::displacing_unordered();
+        #[cfg(not(test))]
+        let unordered = false;
+        let statuses = &self.statuses;
+        (self.displaced).retain(|&(volume, incarnation, tenure)| {
+            (statuses.iter().filter(serving)).any(|kept| {
+                let status = &kept.status;
+                (status.volume, status.incarnation, status.tenure) == (volume, incarnation, tenure)
+            })
+        });
+        for kept in self.statuses.iter().filter(serving) {
+            let status = &kept.status;
+            let Some((tenure, _)) = status.tenure else {
+                continue;
+            };
+            let later = (self.listed.iter())
+                .find(|&&(shard, generation, active)| {
+                    let later = generation > tenure || unordered;
+                    shard == status.shard && later && active != status.volume
+                })
+                .map(|&(_, generation, _)| generation);
+            let process = (status.volume, status.incarnation, status.tenure);
+            if let Some(generation) = later
+                && !self.displaced.contains(&process)
+            {
+                messages.push((status.volume, Inbound::Displaced { generation }));
+                self.displaced.push(process);
+            }
+        }
     }
 
     /// Sends the detector's peer read time to each fresh serving process not yet sent it, and to every one when the

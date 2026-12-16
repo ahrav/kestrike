@@ -44,6 +44,29 @@ thread_local! {
     static FRESH_LATCH: Cell<bool> = const { Cell::new(false) };
     static UNORDERED: Cell<bool> = const { Cell::new(false) };
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
+    static DISPLACING: Cell<bool> = const { Cell::new(false) };
+    static DISPLACING_UNORDERED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Planted: a displacement goes to every serving process whose volume differs from its shard's synced active
+/// volume, whatever the two generations.
+pub(super) fn displacing_unordered() -> bool {
+    DISPLACING_UNORDERED.with(Cell::get)
+}
+
+/// Sets the planted displacement rule and returns the earlier setting.
+pub(crate) fn displace_unordered(planted: bool) -> bool {
+    DISPLACING_UNORDERED.with(|cell| cell.replace(planted))
+}
+
+/// Whether the thread's agents send a displacement to a displaced local process.
+pub(super) fn displacing() -> bool {
+    DISPLACING.with(Cell::get)
+}
+
+/// Sets whether the thread's agents send displacements, and returns the earlier setting.
+pub(crate) fn displace(armed: bool) -> bool {
+    DISPLACING.with(|cell| cell.replace(armed))
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
