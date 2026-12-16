@@ -15,7 +15,10 @@
 //! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0;
 //! line `i`'s record is the judge's seeded draw for `i`; each line's `source` is the
 //! header's, the label of the run's one routed owner, which the cell writes on every line,
-//! where the judge takes a line of another source and pools the header's alone; line `i` is
+//! where the judge takes a line of another source and pools the header's alone; line 0 is
+//! admitted at its first attempt, since the cell's client starts the run with no request in
+//! flight, so the pass that first tries the run's first GET admits it, and a client that
+//! refused that GET would refuse it at every pass and its cell would write no file; line `i` is
 //! first tried and admitted at or behind line `i - 1`, since the cell tries its requests and
 //! admits them in request order; no earlier line is first tried or admitted at or behind line
 //! `i`'s intended send and ahead of its first attempt, since the cell reads its clock once a
@@ -212,9 +215,9 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         requests,
     };
     let mut first = None;
-    // The first attempt and the admission of the line before, and the row of the first
-    // admission at or behind the line's intended send: the rows' admissions stand in order, as
-    // the intended sends do, so that place only moves forward.
+    // The first attempt and the admission of the line before, none ahead of line 0, and the
+    // row of the first admission at or behind the line's intended send: the rows' admissions
+    // stand in order, as the intended sends do, so that place only moves forward.
     let (mut before, mut passed) = (None::<(u64, u64)>, 0);
     for (i, line) in lines.enumerate() {
         let refuse = |what: &str| format!("sample {i}: {what}");
@@ -243,10 +246,18 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
             return Err(refuse("names another source than the header's"));
         }
         let order = (sample.attempted(), sample.admitted());
-        if before.is_some_and(|before| order.0 < before.0 || order.1 < before.1) {
-            return Err(refuse(
-                "is first tried or admitted ahead of the sample before it",
-            ));
+        match before {
+            None if order.0 != order.1 => {
+                return Err(refuse(
+                    "is the first GET and is admitted behind its first attempt",
+                ));
+            }
+            Some(before) if order.0 < before.0 || order.1 < before.1 => {
+                return Err(refuse(
+                    "is first tried or admitted ahead of the sample before it",
+                ));
+            }
+            _ => {}
         }
         // The instants at which the GET was due and not yet tried. The earlier first attempts
         // stand in order, so the line before's is the last of them, and where another lies

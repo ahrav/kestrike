@@ -1,7 +1,7 @@
 //! The same-schedule property for the hit gate's form: each point the workload file and the
 //! header's seed fix, changed alone in the fixture, refuses the file. And the stamps of a file
 //! the cell's loop does not write refuse it: a first attempt behind a pass at which its GET
-//! was due.
+//! was due, and a first GET admitted behind its first attempt.
 
 use std::fs;
 
@@ -380,6 +380,37 @@ fn a_first_attempt_behind_a_pass_at_which_its_get_was_due_refuses_the_file() {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
     }
+}
+
+/// The cell's client starts a run with no request in flight, so the pass that first tries the
+/// run's first GET admits it: line 0 holds one stamp as its first attempt and its admission,
+/// as the fixture's does. The fixture with its first GET admitted a microsecond behind its
+/// first attempt, ahead of its end, is refused at sample 0, with no line; with `--record` the
+/// ending is the same and no entry stands at the record's path. The control is taken: the
+/// first GET first tried a pass behind its intended send and admitted in that pass.
+#[test]
+fn a_first_get_admitted_behind_its_first_attempt_refuses_the_file() {
+    let base = gate();
+    let number = |place: usize| fixtures::number(&base[1], place);
+    let (tried, ended) = (number(1), number(3));
+    assert_eq!(number(2), tried, "the first GET is admitted in its pass");
+    assert!(tried + 3 < ended, "a later pass stands ahead of its end");
+    let first = |line: String| {
+        let mut lines = base.clone();
+        lines[1] = line;
+        lines
+    };
+    let desk = Desk::new();
+    let waited = first(with(&base[1], 2, tried + 1));
+    let refused = desk.lines(&waited, &[]);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    let reason = "sample 0: is the first GET and is admitted behind its first attempt";
+    assert!(refused.err[0].ends_with(reason), "{:?}", refused.err);
+    desk.unrecorded(&text(&waited), &refused);
+
+    let late = first(with(&with(&base[1], 1, tried + 3), 2, tried + 3));
+    let taken = desk.lines(&late, &[]);
+    assert_eq!(taken.code, 0, "{:?}", taken.err);
 }
 
 /// Line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0 where the rate
