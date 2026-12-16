@@ -897,14 +897,16 @@ where
             sink,
         };
         // A stop request during the bring-up withdraws the attachment's storage once, which is how [`bring_up`]
-        // is stopped; every other phase reads the bare clock.
+        // is stopped; every other phase reads the bare clock. The flag is read behind the caller's clock, so a
+        // request set inside a reading, the bring-up's last one included, is seen by that reading's turn.
         let (storage, mut withdrawn) = (attachment.storage, false);
         let rising = || {
+            let at = now_us();
             if !withdrawn && stopping.load(Ordering::Acquire) && storage.is_issued() {
                 storage.withdraw();
                 withdrawn = true;
             }
-            now_us()
+            at
         };
         let brought = bring_up(
             gate, *tenure, attachment, endpoint, budget, None, rising, handover,

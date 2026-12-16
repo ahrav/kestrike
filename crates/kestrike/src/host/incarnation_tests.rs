@@ -2889,6 +2889,53 @@ fn a_stop_request_during_the_bring_up_ends_it_short_of_live_with_no_serving_turn
     assert!(ending.fallback.is_some());
 }
 
+/// A stop request set inside the bring-up's last reading of the turn clock ends the bring-up as one set
+/// earlier does: the wrapper reads the flag behind the caller's clock, so that reading's turn withdraws the
+/// storage, the owner never turns `Live`, and no open is accepted and no turn served. The first run counts the
+/// readings a served tenure takes ahead of its lane's start; the last of them is the reading that turned the
+/// owner `Live`.
+#[test]
+fn a_stop_request_set_inside_the_bring_up_s_last_reading_ends_it_short_of_live() {
+    let counted = Rc::new(Cell::new((0_u32, 0_u32)));
+    let (reads, starts) = (Rc::clone(&counted), Rc::clone(&counted));
+    let drive = Drive {
+        reading: Box::new(move |count, _, _| reads.set((count, reads.get().1))),
+        started: Box::new(move || starts.set((starts.get().0, starts.get().0))),
+        ..Drive::plain()
+    };
+    let served = incarnation(&World::warm(false), &Link::default(), drive);
+    assert!(
+        served.events.contains(&"turn"),
+        "premise: {:?}",
+        served.events
+    );
+    let last = counted.get().1;
+    assert!(
+        last > 1,
+        "premise: the bring-up's readings ahead of the lane's start"
+    );
+
+    let (world, link) = (World::warm(false), Link::default());
+    let drive = Drive {
+        reading: Box::new(move |count, _, stop| {
+            if count == last {
+                stop.store(true, Ordering::Release);
+            }
+        }),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(ending.open, Opening::Refused(_)),
+        "{:?}",
+        ending.open
+    );
+    assert_eq!(ran.events, ["short", "told", "stop"]);
+    assert_eq!(ending.stopped, Stopped::Custody(Ok(())));
+    assert!(ending.fallback.is_some());
+}
+
 /// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
 /// placement its turns sync over.
 fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
