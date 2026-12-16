@@ -20,6 +20,7 @@ use std::vec::Vec;
 
 use crate::metadata::{
     Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_spdk_version, link_plan,
+    modules_link_from,
 };
 use crate::select::{digest_words, include_root};
 
@@ -577,7 +578,10 @@ fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
 /// with a space behind it stays as printed, so the flags, which name the root
 /// without the space, are refused, as `record` refuses them. A libdir printed
 /// with a space on each side stays as printed, which is another path than the
-/// one the modules' search paths name. The flags are the words of the
+/// one the modules' search paths name: `modules_link_from` refuses that
+/// install by its first module and the libdir as printed. It takes the plain
+/// answers, and refuses by the second module a pair of search paths of which
+/// the second names another directory alone. The flags are the words of the
 /// answer's first line, split at space and tab and at no other white space,
 /// as the shell reads them for `record`: a no-break space in the include
 /// root, and a no-break space, a form feed and a carriage return in a
@@ -646,7 +650,22 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
     );
     let mut given = printed("/opt/spdk/include\n", "/opt/spdk\n");
     given[0] = Ok(b" /opt/spdk/lib \n\n".to_vec());
-    assert_eq!(answers(given).unwrap().libdir, " /opt/spdk/lib ");
+    let padded = answers(given).unwrap();
+    assert_eq!(padded.libdir, " /opt/spdk/lib ");
+    assert_eq!(
+        modules_link_from(Path::new(&padded.libdir), &padded.module_dirs),
+        Err("spdk_nvme does not link from libdpdk's libdir  /opt/spdk/lib ".to_string())
+    );
+    assert_eq!(
+        modules_link_from(Path::new(&plain.libdir), &plain.module_dirs),
+        Ok(())
+    );
+    let elsewhere =
+        ["-L/opt/spdk/lib", "-L/opt/spdk/lib64 -lspdk_env_dpdk"].map(ToString::to_string);
+    assert_eq!(
+        modules_link_from(Path::new(&plain.libdir), &elsewhere),
+        Err("spdk_env_dpdk does not link from libdpdk's libdir /opt/spdk/lib".to_string())
+    );
     let mut given = printed("/opt/sp\u{a0}dk/include\n", "/opt/sp\u{a0}dk\n");
     let spaced = "-I/opt/sp\u{a0}dk/include \t-DNOTE=a\u{a0}b\u{c}c\r\n-mcpu=neoverse-v2\n";
     given[3] = Ok(spaced.as_bytes().to_vec());

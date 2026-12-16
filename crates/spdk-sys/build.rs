@@ -90,17 +90,7 @@ fn main() {
         module_dirs,
     } = metadata::answers(pc.answers(metadata::QUERIES)).unwrap_or_else(|reason| fail(&reason));
     let libdir = PathBuf::from(libdir);
-    for (module, dirs) in metadata::SPDK_MODULES.iter().zip(module_dirs) {
-        if !dirs
-            .split_whitespace()
-            .any(|dir| dir.strip_prefix("-L").map(Path::new) == Some(libdir.as_path()))
-        {
-            fail(&format!(
-                "{module} does not link from libdpdk's libdir {}",
-                libdir.display()
-            ));
-        }
-    }
+    metadata::modules_link_from(&libdir, &module_dirs).unwrap_or_else(|reason| fail(&reason));
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));

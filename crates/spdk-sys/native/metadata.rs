@@ -131,6 +131,34 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
     })
 }
 
+/// Refuses an install one of whose [`SPDK_MODULES`] does not name `libdir`,
+/// libdpdk's, among its library search paths `module_dirs`: the plan links
+/// every archive from that one directory. A search path is a word that opens
+/// with `-L`, compared with `libdir` as a path, so a libdir printed with a
+/// space around it is another directory than the path without the space.
+///
+/// # Errors
+///
+/// The first module, in the order of [`SPDK_MODULES`], whose search paths do
+/// not name `libdir`.
+pub fn modules_link_from(
+    libdir: &Path,
+    module_dirs: &[String; SPDK_MODULES.len()],
+) -> Result<(), String> {
+    for (module, dirs) in SPDK_MODULES.iter().zip(module_dirs) {
+        if !dirs
+            .split_whitespace()
+            .any(|dir| dir.strip_prefix("-L").map(Path::new) == Some(libdir))
+        {
+            return Err(std::format!(
+                "{module} does not link from libdpdk's libdir {}",
+                libdir.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The archives and system libraries of the final link, in reported order.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LinkPlan {
