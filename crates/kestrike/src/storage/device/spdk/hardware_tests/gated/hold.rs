@@ -43,8 +43,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::ROOT_UNITS;
 use crate::storage::{
     AttachFacts, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry,
-    DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT, QuiesceStatus, RefusalReason,
-    ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT, LossWord, QuiesceStatus,
+    RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// The name of the writes record in the state directory.
@@ -537,6 +537,12 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
 
     fn lost(&self) -> bool {
         self.disk.lost() || self.writes.borrow().latched()
+    }
+
+    /// The inner driver's word. The record's latch is no part of it: the latch shows in [`Disk::lost`] and
+    /// refuses every later submit ahead of the inner driver.
+    fn loss_word(&self) -> Option<LossWord> {
+        self.disk.loss_word()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

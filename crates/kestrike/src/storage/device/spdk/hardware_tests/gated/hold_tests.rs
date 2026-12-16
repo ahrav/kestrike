@@ -19,6 +19,7 @@ use super::hold::{Header, HoldAt, Journal, PIECE, Recording, WRITES, Writes, sta
 use super::instant::Instant;
 use super::owner::Inside;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
+use super::relay::Relayed;
 use crate::bind::authority_tests::owner_setup;
 use crate::failover::records::ROOT_UNITS;
 use crate::storage::device::disk_contract::meets_the_disk_contract;
@@ -1100,6 +1101,32 @@ fn the_wrapper_forwards_the_defaulted_methods_and_the_inner_driver_s_loss() {
     assert!(!held.lost());
     control.set_gone();
     assert!(held.lost() && !writes.borrow().latched());
+}
+
+/// PASS-THROUGH of the loss word: the wrapper hands on the inner driver's own word, so a holder that took it
+/// ahead of a device loss reads the loss with no further call through the wrapper. The relay over the adapter's
+/// driver therefore holds a word under a recorded tenure, as it does over the plain adapter's driver.
+#[test]
+fn the_wrapper_hands_on_the_inner_driver_s_loss_word() {
+    let Wrapped { held, control, .. } = wrapped(config_for(43));
+    let word = held.loss_word().expect("the inner driver's word");
+    assert!(!word.is_lost());
+    control.set_gone();
+    assert!(word.is_lost(), "a word taken ahead of the loss reads it");
+
+    let (disk, control) = attached(config_for(44));
+    let cap = disk.geometry().capacity;
+    let capped = Capped::new(disk, cap).unwrap_or_else(|_| panic!("a cap"));
+    let writes = Writes::over(Box::new(Journaled(Rc::default())));
+    let mut recording = Recording::new(Doubled::new(), writes);
+    let pair = Run::of(1).pair;
+    let handed =
+        <Recording<Doubled> as Inside<'_, Simulated<'_>>>::wrap(&mut recording, capped, pair);
+    let relayed = Relayed::over(handed);
+    let word = relayed.loss_word().expect("the relay's word");
+    assert!(!word.is_lost());
+    control.set_gone();
+    assert!(word.is_lost(), "the relay's word reads the driver's loss");
 }
 
 type Simulated<'a> = super::super::cell::sim::Sim<'a>;
