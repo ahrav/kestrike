@@ -819,6 +819,28 @@ impl Drop for Swapped {
     }
 }
 
+/// A connection that passes each call through and runs `behind` at its drop. The standing check drops its
+/// connection as it returns, behind its report and its lines, so `behind` runs between that check and the
+/// judgment of the cycle.
+struct Behind<'b, C> {
+    call: C,
+    behind: Option<Box<dyn FnOnce() + 'b>>,
+}
+
+impl<C: Call> Call for Behind<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.call.call(request)
+    }
+}
+
+impl<C> Drop for Behind<'_, C> {
+    fn drop(&mut self) {
+        if let Some(behind) = self.behind.take() {
+            behind();
+        }
+    }
+}
+
 /// `behind_a_kill` runs the first tenure of `cycle` to the end of a fill with no instant, kills it, and runs
 /// `commands` in the second tenure, which ends in a clean stop. It returns what `commands` returned.
 fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) -> T {
@@ -881,6 +903,92 @@ fn a_reuse_publishes_its_record_in_the_directory_it_holds_whatever_the_state_pat
         (tally.read, tally.exact + tally.missed.len() as u64),
         (keys, keys),
         "{tally:?}"
+    );
+}
+
+/// `check_behind` runs `check` over a connection that runs `behind` between the standing check and the judgment.
+fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let behind: Box<dyn FnOnce() + '_> = Box::new(behind);
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Behind {
+            call,
+            behind: Some(behind),
+        })
+    };
+    let mut out = Vec::new();
+    let seams = (commands::answering, connect);
+    let held = exercise.clone();
+    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn a_check_judges_in_the_directory_it_holds_where_another_takes_the_state_path_behind_the_standing_check()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let ((exit, out), planted, report) = behind_a_kill(&cycle, || {
+        let swapped = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            *swapped.borrow_mut() = Some(Swapped::of(dir));
+        });
+        let swapped = swapped.into_inner().expect("the standing check connected");
+        let report = state::read(&swapped.aside, &record_name("check", 2)).unwrap();
+        (checked, swapped.planted(), report)
+    });
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!((exit, result["ok"].as_bool()), (0, Some(true)), "{out}");
+    assert_eq!(
+        planted,
+        Vec::<String>::new(),
+        "the judgment reads and writes nothing in the directory that took the state path's name"
+    );
+    let report: Value = serde_json::from_str(report.expect("the report").trim_end()).unwrap();
+    assert_eq!(
+        (&report["interrupted"], &report["result"]),
+        (&json!(1), &result),
+        "the report in the held directory holds the crash's members: {report}"
+    );
+}
+
+#[test]
+fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_and_of_no_other() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let later = record_name("check", 3);
+    let standing = "{\"result\":{\"ok\":true}}\n";
+    let ((exit, out), kept) = behind_a_kill(&cycle, || {
+        let checked = check_behind(exercise, || {
+            let start = start_record(base, 3, FIRST_BOOT, (1_000_000, None, None), true);
+            state::publish(dir, &record_name("start", 3), start.as_bytes()).unwrap();
+            state::publish(dir, &later, standing.as_bytes()).unwrap();
+        });
+        let kept = state::read(dir, &later).unwrap();
+        for name in [&later, &record_name("start", 3)] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (checked, kept)
+    });
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "a start that began behind the standing check is no start that check judged"
+    );
+    let report = cycle.report(2);
+    assert_eq!(
+        (&report["result"], report["no_result"].is_string()),
+        (&Value::Null, true),
+        "the report of the start the standing check judged is void: {report}"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(standing),
+        "the report of the later start, which this check never judged, stays as it stood"
     );
 }
 

@@ -842,8 +842,44 @@ pub(super) fn misses(
 /// no result, which its report holds already.
 type Verdict = Result<(Value, String), String>;
 
+/// `read_start` names the start the standing check judged: the latest start from `start` on, the start that
+/// stood last ahead of that check, whose open record names `session`, the session of the check's first reply. A
+/// check that read no reply judged `start` where no start has begun since.
+///
+/// # Errors
+///
+/// `read_start` returns the refusal of the start history or of an open record, and an error where the start
+/// that check judged is unknown: no start's open names `session`, or the check read no reply and a later start
+/// has begun.
+fn read_start(exercise: &Exercise, start: u64, session: Option<u64>) -> Result<u64, String> {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    let Some(session) = session else {
+        return match last == start {
+            true => Ok(start),
+            false => Err(format!(
+                "start {last} began while the standing check ran, and that check read no reply that names \
+                 its start"
+            )),
+        };
+    };
+    let any_launch = Base {
+        launch: None,
+        ..base.clone()
+    };
+    for ordinal in (start..=last).rev() {
+        let open = opened(dir, ordinal, &any_launch)?;
+        if open.is_some_and(|(opening, _)| opening.session == Some(session)) {
+            return Ok(ordinal);
+        }
+    }
+    Err(format!(
+        "no start from start {start} on opened under session {session}, which the standing check read under"
+    ))
+}
+
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
-/// it, with `missed`, the keys whose first read by that check missed.
+/// it, for `read`, the start that check judged, with `missed`, the keys whose first read by that check missed.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
 /// one whose tenure ended in a clean stop) and was given no instant. Else it reads the records of every
@@ -854,11 +890,11 @@ type Verdict = Result<(Value, String), String>;
 /// # Errors
 ///
 /// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report; that the
-/// last start was given an instant and stands behind no interrupted start; or the refusal of a record, the
-/// ledger or the report's publication.
+/// last start was given an instant and stands behind no interrupted start; that the cycle's last start is
+/// another than `read`; or the refusal of a record, the ledger or the report's publication.
 fn judged(
     exercise: &Exercise,
-    start: u64,
+    read: u64,
     reads: &Reads,
     printed: &str,
 ) -> Result<Option<Verdict>, String> {
@@ -867,10 +903,10 @@ fn judged(
     let workload = exercise.snapshot()?;
     let (pattern, _) = exercise.shaped(&workload)?;
     let (last, opening) = last_open(exercise, &workload)?;
-    let another = start != last || (reads.session.is_some() && reads.session != opening.session);
+    let another = read != last || (reads.session.is_some() && reads.session != opening.session);
     if another {
         return Err(format!(
-            "start {last} is another start than the one the standing check read"
+            "start {last} is another start than start {read}, which the standing check read"
         ));
     }
     let interrupted = Interrupted::all(dir, base, (last, &opening))?;
@@ -1035,9 +1071,11 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 
 /// `checking` runs the standing check under its own hold of the state directory, with its connection inside a
 /// [`Tap`] and its lines held back, and then judges the cycle as [`judged`] does, in the directory that hold pins
-/// and for the start that stood last ahead of the standing check. It exits as the standing check where that exits above 0, and passes that
-/// check's lines through. It exits 1 and prints no `RESULT` for a cycle that is no result, and else exits 0
-/// behind `RESULT` and `CLOCK`.
+/// and for the start that [`read_start`] names: the one the standing check judged. Where [`judged`] refuses the
+/// cycle ahead of its rules, `checking` voids the report of that start and of no other; where the start that the
+/// standing check judged is unknown, it voids none. It exits as the standing check where that exits above 0,
+/// and passes that check's lines through. It exits 1 and prints no `RESULT` for a cycle that is no result, and
+/// else exits 0 behind `RESULT` and `CLOCK`.
 pub(crate) fn checking<C: Call>(
     mut exercise: Exercise,
     owner: u32,
@@ -1079,7 +1117,15 @@ pub(crate) fn checking<C: Call>(
     let standing = commands::checked(&exercise, seen, seams, clock, &mut printed);
     let printed = String::from_utf8_lossy(&printed);
     let verdict = match standing {
-        0 => judged(&exercise, start, &reads.borrow(), &printed),
+        0 => {
+            let reads = reads.borrow();
+            match read_start(&exercise, start, reads.session) {
+                Ok(read) => {
+                    judged(&exercise, read, &reads, &printed).map_err(|why| (Some(read), why))
+                }
+                Err(why) => Err((None, why)),
+            }
+        }
         _ => Ok(None),
     };
     let lines = match verdict {
@@ -1088,11 +1134,9 @@ pub(crate) fn checking<C: Call>(
             tagged(out, "RESULT", &result.to_string()).and_then(|()| tagged(out, "CLOCK", &clock))
         }
         Ok(Some(Err(why))) => return failed(&why),
-        Err(why) => {
-            let dir = exercise.base.state.as_path();
-            let later = last_start(dir).ok().filter(|later| *later != start);
-            for ordinal in [Some(start), later].into_iter().flatten() {
-                void(dir, ordinal, &why);
+        Err((read, why)) => {
+            if let Some(read) = read {
+                void(exercise.base.state.as_path(), read, &why);
             }
             return failed(&why);
         }
