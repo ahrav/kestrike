@@ -1237,8 +1237,7 @@ fn a_start_that_fails_or_that_a_signal_ends_writes_nothing_under_an_unchecked_ev
         command.env("EVIDENCE", &held);
         let row = format!("{arm} {words:?}");
         let said = if arm == "unread" {
-            let lock = root.join("Cargo.lock");
-            fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).expect("the mode");
+            executable(&lane.bin().join("sha256sum"), "#!/bin/sh\nexit 1\n");
             let step = lane.run(command);
             assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
             Some(step)
