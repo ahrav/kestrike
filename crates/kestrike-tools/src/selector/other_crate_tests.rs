@@ -64,6 +64,17 @@ pub(crate) fn inventory(kernel: &str, unit: &str, others: &str) -> String {
         .replace("OTHERS", others)
 }
 
+/// [`inventory`] with the target `unit` ahead of the target `kernel` in the crate's required map.
+fn unit_first(kernel: &str, unit: &str, others: &str) -> String {
+    let order = r#""required": {"kernel": KERNEL, "unit": UNIT}"#;
+    let swapped = TEMPLATE.replace(order, r#""required": {"unit": UNIT, "kernel": KERNEL}"#);
+    assert_ne!(swapped, TEMPLATE);
+    swapped
+        .replace("KERNEL", kernel)
+        .replace("UNIT", unit)
+        .replace("OTHERS", others)
+}
+
 /// A record of the `workspace` job that cites `tests` and, through a control each, `controls`.
 pub(crate) fn record(id: &str, tests: &[&str], controls: &[&str]) -> String {
     let tests: Vec<String> = tests.iter().map(|test| format!("\"{test}\"")).collect();
@@ -299,6 +310,48 @@ fn a_cited_id_that_a_second_required_target_lists_is_refused() {
         let shape = "malformed catalog record 1 with id 'lacking': needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
         let refused = Error::Refused(Refusal::new(TOOL_FAILURE, Text::from(shape)));
         assert_eq!(loaded(&inventory, &[], &records), Err(refused));
+    }
+}
+
+/// A second target of the holder's crate that holds another job gains a cited test the tools
+/// crate lists, since the rule serves the `workspace` job alone. A test such a target gained from
+/// the catalog is no list of the inventory: where that target stands ahead of the `workspace`
+/// holder, the holder still leaves the test to the tools crate's target, and the declaration
+/// holds the same lists in either order of the two targets. Where the second target's committed
+/// list holds the test, the citation is refused in either order.
+#[test]
+fn the_order_of_two_holders_of_one_crate_decides_no_second_listing() {
+    let unit = UNIT.replace(r#"["u::listed"]"#, r#"["u::listed"], "catalog": "other""#);
+    let of_other = |record: String| record.replace(r#""job": "workspace""#, r#""job": "other""#);
+    let records = [
+        record("first", &["words::holds"], &[]),
+        of_other(record("second", &["words::holds", "k::shared"], &[])),
+    ];
+    let orders = [
+        inventory(KERNEL, &unit, TOOLS),
+        unit_first(KERNEL, &unit, TOOLS),
+    ];
+    for inventory in &orders {
+        let declared = loaded(inventory, &[], &records).unwrap();
+        assert_eq!(tests(&declared, "kernel", "kernel"), ["k::control"]);
+        assert_eq!(
+            tests(&declared, "kernel", "unit"),
+            ["u::listed", "words::holds", "k::shared"]
+        );
+        assert_eq!(tests(&declared, "tools", "cases"), ["words::holds"]);
+    }
+    let listing = unit.replace(r#"["u::listed"]"#, r#"["u::listed", "words::holds"]"#);
+    let records = [
+        record("first", &["words::holds"], &[]),
+        of_other(record("second", &["k::shared"], &[])),
+    ];
+    let reason = "the required targets cases of crate tools and unit of crate kernel both list \
+                  words::holds, which a catalog workspace record cites";
+    for inventory in [
+        inventory(KERNEL, &listing, TOOLS),
+        unit_first(KERNEL, &listing, TOOLS),
+    ] {
+        assert_eq!(loaded(&inventory, &[], &records), Err(mismatch(reason)));
     }
 }
 

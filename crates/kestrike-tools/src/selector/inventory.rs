@@ -828,12 +828,14 @@ fn records_of(catalog: &Value) -> Result<&[Value], Error> {
 }
 
 /// `Witnessed` tracks one `required` target's witnesses and tests, including tests added from the
-/// catalog.
+/// catalog. The first `committed` of `tests` are the ones the committed inventory lists, and the
+/// catalog added the rest.
 struct Witnessed<'a> {
     target: &'a Text,
     witnesses: &'a Value,
     object: &'a Object,
     tests: Vec<Text>,
+    committed: usize,
     derived: bool,
 }
 
@@ -904,7 +906,7 @@ fn listers<'a>(crates: &[Crate<'a>]) -> Vec<Lister<'a>> {
 
 /// `abroad` returns each test of `named`, the tests a job's records cite, that one target of
 /// `outside` and no second required target lists, with that target. `local` names the target of the
-/// job's own crate that lists a test.
+/// job's own crate whose committed list holds a test.
 ///
 /// # Errors
 ///
@@ -1035,11 +1037,16 @@ fn derived(
         ));
     }
     let mut others: HashMap<&Text, usize> = HashMap::new();
+    // A second listing is a committed one: a test an earlier holder of the crate gained from
+    // the catalog is no list of the inventory, so the order of the targets decides nothing here.
+    let mut committed: HashMap<&Text, usize> = HashMap::new();
     for (other, witnessed) in held.iter().enumerate().filter(|(other, _)| *other != at) {
         others.extend(witnessed.tests.iter().map(|name| (name, other)));
+        let listed = &witnessed.tests[..witnessed.committed];
+        committed.extend(listed.iter().map(|name| (name, other)));
     }
     let local = |test: &Text| {
-        let other = others.get(test)?;
+        let other = committed.get(test)?;
         Some(text!(held[*other].target, " of ", scope))
     };
     let abroad = if *job == WORKSPACE {
@@ -1159,11 +1166,13 @@ fn derive_witnesses(
         )?;
         let place = text!("the tests of ", target, " in ", scope);
         let tests = strings(object.get("tests"), place)?;
+        let tests: Vec<Text> = tests.into_iter().cloned().collect();
         held.push(Witnessed {
             target,
             witnesses,
             object,
-            tests: tests.into_iter().cloned().collect(),
+            committed: tests.len(),
+            tests,
             derived: false,
         });
     }
