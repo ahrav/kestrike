@@ -547,6 +547,14 @@ pub(super) fn turned<'t>(turn: impl FnOnce() -> Turn<'t>) {
     });
 }
 
+/// `given_late` reads whether the tenure that runs on the calling thread was given `late`: the thread's watch
+/// holds that instant. It reads `false` beside every other instant, beside none and with no watch installed.
+pub(super) fn given_late() -> bool {
+    WATCH.with_borrow(|watch| {
+        (watch.as_ref()).is_some_and(|watch| watch.instant == Some(Instant::Late))
+    })
+}
+
 /// `parked` is the hold of an owner that runs as a unit: it returns only with the process's end.
 pub(crate) fn parked() -> Box<dyn FnMut()> {
     Box::new(|| {

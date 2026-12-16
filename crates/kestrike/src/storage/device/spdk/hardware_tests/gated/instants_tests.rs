@@ -14,7 +14,9 @@ use super::commands_tests::{
     Clocked, Held, KEYS, Raised, SPAN, acts, asked, based, delta_region, header, ledger, opening,
     remote, unhooked,
 };
-use super::instants::{ASKED, Armed, Given, Instant, Record, Watch, ask, earlier, watching};
+use super::instants::{
+    ASKED, Armed, Given, Instant, Record, Watch, ask, earlier, given_late, watching,
+};
 use super::ops::{Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
@@ -376,6 +378,27 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
         "the watch is read directly behind the serving turn"
     );
     assert!(behind.contains("report: owner.volume_report(),"));
+}
+
+#[test]
+fn the_thread_s_watch_tells_a_tenure_that_was_given_late_and_no_other() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    assert!(!given_late(), "no watch is installed on this thread");
+    let instants = [
+        None,
+        Some(Instant::PayloadWrite),
+        Some(Instant::SuffixWrite),
+        Some(Instant::Streaming),
+        Some(Instant::Late),
+    ];
+    for instant in instants {
+        let watch = Watch::of(&dir, &base, (1, KEYS), instant, Box::new(|| ())).unwrap();
+        let watching = watching(watch);
+        assert_eq!(given_late(), instant == Some(Instant::Late), "{instant:?}");
+        drop(watching);
+        assert!(!given_late(), "the watch leaves the thread with its guard");
+    }
 }
 
 #[test]
