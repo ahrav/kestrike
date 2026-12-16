@@ -205,6 +205,22 @@ pub(crate) fn wide_storage() -> Storage<TestPlatform> {
     )
 }
 
+/// [`wide_storage`] whose configuration `change` edits before construction.
+pub(crate) fn wide_storage_changed(
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
+    storage_shaped(
+        1,
+        None,
+        None,
+        (SEQUENCE_UNITS as usize, [32, 32]),
+        |config| {
+            config.body_cap = super::super::super::EXTENT_PAYLOAD as usize + IO_UNIT;
+            change(config);
+        },
+    )
+}
+
 /// [`storage_with`] over `payload_units` payload units and two index shards that hold `shards` keys, under the
 /// recovery I/O share `io`, or the test volume's own share when `None`, its configuration changed by `shape`.
 fn storage_shaped(

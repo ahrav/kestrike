@@ -214,6 +214,24 @@ pub(crate) fn incarnation<R>(
     incarnation_failing(world, None, then)
 }
 
+/// [`incarnation`] whose volume runs under the storage `make` builds.
+pub(crate) fn incarnation_made<R>(
+    world: (&Shared, &Control, &Media),
+    make: fn() -> Storage<TestPlatform>,
+    then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,
+) -> R {
+    let run = Run {
+        make,
+        ..Run::owner()
+    };
+    incarnation_through(
+        world,
+        &mut client(world.0),
+        run,
+        |brought, read, cold, _| then(brought, read, cold),
+    )
+}
+
 pub(super) fn incarnation_failing<R>(
     world: (&Shared, &Control, &Media),
     failing: Option<u32>,
@@ -257,6 +275,8 @@ struct Run<'f> {
     gone_behind: Option<Behind>,
     latch: Option<(usize, &'f std::rc::Rc<std::cell::Cell<usize>>)>,
     health_at_reading: Option<(usize, &'f std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
+    /// The storage the incarnation's volume runs under.
+    make: fn() -> Storage<TestPlatform>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +338,7 @@ impl Run<'_> {
             gone_behind: None,
             latch: None,
             health_at_reading: None,
+            make: || storage(1),
         }
     }
 }
@@ -360,6 +381,7 @@ fn incarnation_through<S: Store, R>(
         gone_behind,
         latch,
         health_at_reading,
+        make,
     } = run;
     let own = crate::host::link::Link::default();
     let link = link.unwrap_or(&own);
@@ -389,7 +411,7 @@ fn incarnation_through<S: Store, R>(
     ));
     armed.set(latch.map(|(at, _)| (0, at)));
     let named = tenure.named().cloned();
-    let volume_storage = storage(1);
+    let volume_storage = make();
     let physical = match health_at_reading {
         None => physical,
         Some((at, readings)) => {
