@@ -548,6 +548,7 @@ const J_ROW: &str = r#""scripts/tool.sh verify-receipts row --ledger verificatio
 const J_LEDGER: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/b/ledger.json --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_FORM: &str = r#""scripts/tool.sh verify-receipts row --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_UNREAD: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job ledger --record ledger-one""#;
+const J_DASH: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row -1 --job workspace --record unit-one""#;
 const J_OWN: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one""#;
 
 /// The table: each falsifier of PT1 to PT3 and of the readings beside them (what a named file
@@ -997,6 +998,32 @@ const CASES: &[Case] = &[
         falsifier: "PT2: the bound of a record file's name counts its characters, or leaves out its extension",
         head: &[&[Set(F, "properties/0/id", ID_PAST_SET)]],
         refused: &[("ledger-held", ID_PAST, "which is no path the rule reads")], ..ON_F },
+    Case { name: "a held status on a record that names a case the Quint runner does not list",
+        falsifier: "PT2: a held status stands on a record with a stale case",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/tests/3", r#""binder-no-such-case""#)]],
+        refused: &[("nonexistent-test", RECORD, "binder-no-such-case is not in the inventory"),
+            ("ledger-link", P, r#"its record names the case "binder-no-such-case", which the Quint runner does not list"#)], ..ON_F },
+    Case { name: "a record whose tests hold a value that is no text",
+        falsifier: "PT2: a list of tests the rule cannot read counts as a list of no test, and the record's other cases pass",
+        head: &[&[Set(CATALOG, "records/4/tests/3", "7")]],
+        refused: &[("malformed-record", RECORD, ""), ("uncovered-lane", "quint", ""),
+            ("ledger-link", P, "its record's tests, or the test of one of its controls, are no texts")], ..ON_F },
+    Case { name: "a held status on a record with a control whose test is no text",
+        falsifier: "PT2: a control the rule cannot read is dropped, and the record's other cases pass",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/controls/0/test", "7")]],
+        refused: &[("malformed-record", RECORD, ""), ("uncovered-lane", "quint", ""),
+            ("ledger-link", P, "its record's tests, or the test of one of its controls, are no texts")], ..ON_F },
+    Case { name: "a property whose intent.ref names a backup of the catalog",
+        falsifier: "a text that names another file, the catalog's path with ~ behind it, is refused as a link to the catalog",
+        head: &[&[Set(F, REF, r#""verification/obligations.json~, record binder-unlink-only-after-restores-model""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a property whose intent.ref names a file whose name goes on with a plus sign",
+        falsifier: "a text that names another file, the catalog's path with + behind it, is refused as a link to the catalog",
+        head: &[&[Set(F, REF, r#""verification/obligations.json+old, record binder-unlink-only-after-restores-model""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a row whose own id opens with a dash and is a value to the command's reader",
+        falsifier: "PT1: a judge that names its row's own id is refused for the id's first character",
+        head: &[&[Set(E, "rows/1/id", r#""-1""#), Set(E, JUDGE, J_DASH)]], ..ON_E },
     Case { name: "an unchecked property whose target holds a file past the read limit",
         falsifier: "a file's presence is judged by reading it whole, and a large file ends the judgment with no report",
         head: &[&[Sparse("formal/large.bin", PAST_LIMIT), Set(F, "targets/0/paths/2", r#""formal/large.bin""#)]], ..ON_F },
