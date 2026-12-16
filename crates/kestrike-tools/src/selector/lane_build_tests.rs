@@ -164,6 +164,9 @@ fn views(source: &str) -> (String, String) {
     (code, masked)
 }
 
+/// Whether as many `{` as `}` stand ahead of `at` in the masked code. Parentheses and brackets
+/// count toward no depth, so an item inside a macro call's parentheses or brackets is outside
+/// every block.
 fn outside_blocks(masked: &str, at: usize) -> bool {
     masked[..at].matches('{').count() == masked[..at].matches('}').count()
 }
