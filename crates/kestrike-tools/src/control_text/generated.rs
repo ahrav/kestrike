@@ -42,7 +42,7 @@ pub(super) struct Module {
 
 /// The strict and reserved keywords of edition 2024 that match `[a-z][a-z0-9_]*`, which the build
 /// script refuses as module names.
-const KEYWORDS: &[&str] = &[
+pub(super) const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
     "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
     "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",

@@ -321,3 +321,16 @@ fn a_header_opens_with_an_attribute_line_pub_async_or_fn_behind_spaces_and_tabs(
         ]
     );
 }
+
+#[test]
+fn an_attribute_of_a_placed_read_ends_its_line_at_a_carriage_return_and_a_line_feed() {
+    use super::declarations::nested;
+    use super::items::placed_items;
+
+    let source = "#[test]\r\n#[should_panic(\r\n    expected = \"x\"\r\n)] \t\r\nfn t() {}\r\n";
+    let code = rust_text::code(source);
+    let items = placed_items(source, &code, &inline_spans(&code), &nested(&code), "t");
+    assert_eq!(items.len(), 1);
+    assert!(items[0].test);
+    assert_eq!(&source[items[0].span.clone()], source.trim_end());
+}

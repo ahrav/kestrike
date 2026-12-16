@@ -517,3 +517,195 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
     );
     assert!(reader.declares_test("own", OsStr::new("absent")).unwrap());
 }
+
+/// `placed_read` expects identical source in crate `k`'s library root and integration target
+/// `cases`. It returns whether `id` names a test there and the control text for `id`, and
+/// asserts that both starts and a repeated lookup through one reader agree.
+fn placed_read(top: &std::path::Path, id: &str) -> (bool, String) {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(top);
+    let mut read = |start| {
+        let declared = reader.declares_test_from(id, k, start).unwrap();
+        (declared, reader.control_text_from(id, k, start).unwrap())
+    };
+    let library = read(Start::Library);
+    assert_eq!(read(Start::Target("cases")), library, "{id}");
+    assert_eq!(read(Start::Library), library, "{id}");
+    library
+}
+
+fn placed_sources(name: &str, source: &str) -> crate::paths::tests::Scratch {
+    planted(
+        name,
+        &[
+            ("crates/k/src/lib.rs", source),
+            ("crates/k/tests/cases.rs", source),
+        ],
+    )
+}
+
+const RUNS: &str = concat!(
+    "#[test]\n#[should_panic(\n    expected = \"lacks a file\"\n)] // reason\n",
+    "fn refuses() {\n    panic!()\n}\n\n",
+    "#[test]\n#[doc = stringify!([x]\n)]\nfn nested() {\n    inner_close()\n}\n\n",
+    "#[test]\n#[allow(dead_code)] fn actual() {} #[allow(dead_code)]\n",
+    "fn helper() {\n    helped()\n}\n\n",
+    "#[allow(unused_macros)] macro_rules! unused { () => { #[allow(dead_code)]\n",
+    "#[test]\nfn phantom() {\n    in_macro()\n}\n} }\n\n",
+    "#[test]\n#[doc = stringify!(x\nfn unclosed() {\n    never()\n}\n",
+);
+
+/// `Reader` matches each `#[` to the attribute's outer closing bracket. A trailing comment
+/// preserves the attribute run and appears in the returned control text. A token after the
+/// outer bracket ends the attribute run: `Reader` skips the inline `actual` and returns
+/// `helper` as a non-test function, and returns an empty text for `phantom` inside the
+/// `unused` macro definition. `Reader` returns an empty text for `unclosed`, below an
+/// attribute that never closes. `Reader` returns the same declaration status and
+/// LF-normalized control text for LF and CRLF input.
+#[test]
+fn a_read_from_one_root_reads_each_attribute_to_its_own_closing_bracket() {
+    let folded = RUNS.replace('\n', "\r\n");
+    for (name, source) in [("reader-runs", RUNS), ("reader-runs-crlf", &folded)] {
+        let top = placed_sources(name, source);
+        let read = |id| placed_read(&top.0, id);
+        let refuses = concat!(
+            "#[test]\n#[should_panic(\n    expected = \"lacks a file\"\n)] // reason\n",
+            "fn refuses() {\n    panic!()\n}",
+        );
+        assert_eq!(read("refuses"), (true, refuses.to_owned()), "{name}");
+        let nested = "#[test]\n#[doc = stringify!([x]\n)]\nfn nested() {\n    inner_close()\n}";
+        assert_eq!(read("nested"), (true, nested.to_owned()), "{name}");
+        let helper = "fn helper() {\n    helped()\n}";
+        assert_eq!(read("helper"), (false, helper.to_owned()), "{name}");
+        for id in ["actual", "phantom", "unclosed"] {
+            assert_eq!(read(id), (false, String::new()), "{name} {id}");
+        }
+    }
+}
+
+const NAMES: &str = concat!(
+    "mod keyword {\n    #[test]\n    fn r#type() {\n        raw_keyword()\n    }\n}\n\n",
+    "mod word {\n    #[test]\n    fn r#probe() {\n        raw_word()\n    }\n}\n\n",
+    "mod marked {\n    #[test]\n    fn e\u{301}() {\n        combined()\n    }\n}\n\n",
+    "mod dotted {\n    #[test]\n    fn x\u{b7}y() {\n        middle_dot()\n    }\n}\n",
+);
+
+/// Single-root lookup uses libtest's spelling. Libtest retains `r#` for keywords and lists
+/// non-keywords by their bare names, in NFC.
+#[test]
+fn a_read_from_one_root_selects_a_function_by_its_whole_listed_name() {
+    use std::ffi::OsStr;
+
+    use super::Reader;
+
+    let top = placed_sources("reader-names", NAMES);
+    for (id, body) in [
+        ("keyword::r#type", "raw_keyword()"),
+        ("word::probe", "raw_word()"),
+        ("marked::\u{e9}", "combined()"),
+        ("dotted::x\u{b7}y", "middle_dot()"),
+    ] {
+        let (declared, text) = placed_read(&top.0, id);
+        assert!(declared, "{id}");
+        assert!(text.starts_with("    #[test]\n    fn "), "{id}: {text}");
+        assert!(text.contains(body), "{id}: {text}");
+    }
+    for id in [
+        "keyword::r",
+        "keyword::type",
+        "word::r",
+        "word::r#probe",
+        "marked::e",
+        "marked::e\u{301}",
+        "dotted::x",
+    ] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let mut reader = Reader::new(&top.0);
+    for id in ["keyword::r", "marked::e"] {
+        assert!(reader.declares_test(id, OsStr::new("k")).unwrap(), "{id}");
+    }
+}
+
+const SIGNATURES: &str = concat!(
+    "#[test]\nfn sized() -> Result<(), [u8; { 2 }]> {\n    violation()\n}\n\n",
+    "#[test]\nfn bounded<const N: usize>() -> u8\nwhere\n    [(); { N }]: Sized,\n",
+    "{\n    bounded_violation()\n}\n\n",
+    "#[test]\nfn shifted() -> [u8; 1 << 3] {\n    shifted_violation()\n}\n\n",
+    "#[test]\nfn called() -> Shape<fn() -> u8, { 2 }> {\n    called_violation()\n}\n\n",
+    "fn declared();\n\n",
+    "#[test]\nfn neighbour() {\n    other()\n}\n",
+);
+
+/// A single-root lookup includes the whole function body when the return type contains
+/// `Shape<fn() -> u8, { 2 }>`. A
+/// declaration that ends at `;` has an empty control text, and the next function keeps its
+/// own body.
+#[test]
+fn a_read_from_one_root_takes_the_body_at_the_signature_s_depth() {
+    let top = placed_sources("reader-signatures", SIGNATURES);
+    for (id, text) in [
+        (
+            "sized",
+            "#[test]\nfn sized() -> Result<(), [u8; { 2 }]> {\n    violation()\n}",
+        ),
+        (
+            "bounded",
+            concat!(
+                "#[test]\nfn bounded<const N: usize>() -> u8\nwhere\n    [(); { N }]: Sized,\n",
+                "{\n    bounded_violation()\n}",
+            ),
+        ),
+        (
+            "shifted",
+            "#[test]\nfn shifted() -> [u8; 1 << 3] {\n    shifted_violation()\n}",
+        ),
+        (
+            "called",
+            "#[test]\nfn called() -> Shape<fn() -> u8, { 2 }> {\n    called_violation()\n}",
+        ),
+        ("neighbour", "#[test]\nfn neighbour() {\n    other()\n}"),
+    ] {
+        assert_eq!(placed_read(&top.0, id), (true, text.to_owned()), "{id}");
+    }
+    assert_eq!(placed_read(&top.0, "declared"), (false, String::new()));
+}
+
+const GATED: &str = concat!(
+    "#[cfg(any())]\n#[test]\nfn never() {\n    disabled()\n}\n\n",
+    "#[test]\n#[cfg ( false )]\nfn unbuilt() {\n    disabled()\n}\n\n",
+    "#[cfg(any())]\n// a note between two attributes\n#[test]\nfn parted() {\n",
+    "    disabled()\n}\n\n",
+    "// #[cfg(any())]\n#[doc = \"#[cfg(any())]\"]\n#[test]\n// #[cfg(false)]\n",
+    "fn live() {\n    enabled()\n}\n\n",
+    "#[cfg(target_arch = \"aarch64\")]\n#[test]\nfn arch() {\n    enabled()\n}\n\n",
+    "#[cfg(feature = \"extra\")]\n#[test]\nfn featured() {\n    enabled()\n}\n",
+);
+
+/// `#[cfg(any())]` and `#[cfg(false)]` always evaluate to false. A single-root lookup returns
+/// an empty control text and `false` for a function under either, also with a comment line
+/// between the attribute and `#[test]`. The lookup treats `cfg` syntax in comments and
+/// string literals as source text, and keeps a function under an architecture or a feature
+/// condition a test.
+#[test]
+fn a_read_from_one_root_passes_over_a_function_that_no_build_holds() {
+    let top = placed_sources("reader-gated", GATED);
+    for id in ["never", "unbuilt", "parted"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    for id in ["live", "arch", "featured"] {
+        let (declared, text) = placed_read(&top.0, id);
+        assert!(declared, "{id}");
+        assert!(text.contains("enabled()"), "{id}: {text}");
+    }
+    let (_, live) = placed_read(&top.0, "live");
+    assert!(live.starts_with("#[doc = "), "{live}");
+    assert!(
+        live.contains("#[test]\n// #[cfg(false)]\nfn live()"),
+        "{live}"
+    );
+}

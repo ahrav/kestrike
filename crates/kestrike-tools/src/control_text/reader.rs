@@ -7,9 +7,12 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::ownership::PathError;
+use unicode_normalization::is_nfc;
 
-use super::declarations::{inline_spans, nested, outermost};
-use super::items::{attributes, coded_spans, direct_items, header_behind};
+use super::declarations::{inline_spans, nested};
+use super::items::{
+    attributes, coded_spans, direct_items, header_behind, identifier, placed_items,
+};
 use super::module_scopes;
 use super::walk::{Declared, Start, scopes_from};
 use crate::classes::is_word;
@@ -25,11 +28,24 @@ struct Prepared {
 
 impl Prepared {
     fn items(&self, name: &str) -> Vec<&str> {
-        let mut spans = coded_spans(&self.text, &self.code, &self.modules, name);
-        if let Some(groups) = &self.groups {
-            spans.retain(|span| outermost(groups, span.start));
-        }
+        let (text, code, modules) = (&self.text, &self.code, &self.modules);
+        let spans = match &self.groups {
+            Some(groups) => placed_items(text, code, modules, groups, name)
+                .into_iter()
+                .map(|item| item.span)
+                .collect(),
+            None => coded_spans(text, code, modules, name),
+        };
         spans.into_iter().map(|span| &self.text[span]).collect()
+    }
+
+    fn declares(&self, name: &str) -> bool {
+        match &self.groups {
+            Some(groups) => placed_items(&self.text, &self.code, &self.modules, groups, name)
+                .iter()
+                .any(|item| item.test),
+            None => self.items(name).iter().any(|item| is_test(item, name)),
+        }
     }
 }
 
@@ -65,11 +81,17 @@ fn leaf(test: &str) -> Option<&str> {
 /// A lookup starts at a package's `lib.rs` and `main.rs`, at the first of those two alone, at
 /// its `main.rs`, or at the root of an integration target, `tests/<target>.rs` of the one
 /// package named. A lookup from one root is the read of a test that a list places in one
-/// target, and reads more strictly than the lookup over a package's roots, whose recorded
-/// answers stand: each segment of its id is a Rust identifier; a module it follows and the
-/// function it selects are declared at their module's outer depth, not inside a function's body
-/// or a macro's definition; and a source with a carriage return that no line feed follows is
-/// refused.
+/// target. Single-root lookups apply these rules:
+///
+/// - Each segment of the id matches `(r#)? (XID_Start | _) XID_Continue*`, is in NFC and is
+///   more than a lone `_`.
+/// - The lookup reads module and function declarations at their module's outer depth,
+///   outside each function body and macro definition.
+/// - The lookup selects the function whose whole name, normalized to NFC, equals the id's
+///   last segment. The segment carries `r#` exactly where the source writes `r#` ahead of a
+///   keyword, as libtest lists the name.
+/// - `#[cfg(any())]` and `#[cfg(false)]` disable the annotated function in every build. The
+///   lookup answers for such a function as for an absent one.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
@@ -210,9 +232,7 @@ impl<'a> Reader<'a> {
         let Some(name) = leaf(test).filter(|_| start == Start::Roots || identifiers(test)) else {
             return Ok(false);
         };
-        Ok(scopes
-            .iter()
-            .any(|scope| scope.items(name).iter().any(|item| is_test(item, name))))
+        Ok(scopes.iter().any(|scope| scope.declares(name)))
     }
 }
 
@@ -229,16 +249,16 @@ fn is_test(item: &str, name: &str) -> bool {
     header_behind(item, item, &mask, name, word).is_some() && attributes(&mask).iter().any(marked)
 }
 
-/// Whether each segment of `test` is a Rust identifier: a letter or `_`, then letters, digits
-/// and `_`. A read from one root takes no other id, so the name of a macro's template, such as
-/// `$case`, names no function there.
+/// `identifiers` checks whether every segment of `test` is a Rust identifier: an optional
+/// `r#`, one character of XID_Start or `_`, then characters of XID_Continue, other than a
+/// lone `_`, and in NFC. When a segment fails the identifier check, `control_text_from`
+/// returns an empty string for a lookup from one root. Empty segments and macro
+/// metavariables such as `$case` fail the identifier check.
 fn identifiers(test: &str) -> bool {
     test.split("::").all(|segment| {
-        let mut letters = segment.chars();
-        letters
-            .next()
-            .is_some_and(|first| first == '_' || first.is_alphabetic())
-            && letters.all(|letter| letter == '_' || letter.is_alphanumeric())
+        identifier(segment).is_some_and(|(raw, word)| {
+            2 * usize::from(raw) + word.len() == segment.len() && word != "_" && is_nfc(word)
+        })
     })
 }
 
