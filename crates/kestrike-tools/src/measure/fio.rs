@@ -25,6 +25,7 @@ const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);
 const QUANTILES: [&str; 3] = ["50.000000", "90.000000", "99.000000"];
 const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 const RELEASE: &str = "fio-3.32";
+const RATES: [&str; 5] = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
 const TABLE_MAX: u128 = 4_194_304;
 const MEAN_SCALE: u128 = 1_000_000;
 const MEAN_DECIMALS: usize = 6;
@@ -247,8 +248,8 @@ fn jobs(workload: &Workload) -> Vec<Job> {
                     *value = "1".to_owned();
                 }
             }
-            options.push(("fsync", "1".to_owned()));
-            options.push(("end_fsync", "1".to_owned()));
+            let flush = flushed(&options);
+            options.extend(flush);
         }
         let name = name.to_owned();
         Job { name, options }
@@ -295,6 +296,13 @@ pub fn job_file(workload: &Workload) -> Result<String, Refusal> {
 }
 
 type Pairs = Vec<(&'static str, String)>;
+
+fn flushed(options: &[(&'static str, String)]) -> Pairs {
+    match options.iter().any(|(key, _)| RATES.contains(key)) {
+        true => vec![("sync", "dsync".to_owned())],
+        false => vec![("fsync", "1".to_owned()), ("end_fsync", "1".to_owned())],
+    }
+}
 
 fn framed(stonewall: bool, digest: &str, seconds: Option<u64>, rest: Pairs) -> Pairs {
     let mut options = Vec::new();
@@ -807,7 +815,7 @@ fn mean<'v>(latency: &'v Members, path: &str) -> Result<(&'v str, Option<u128>),
 
 fn allowed(max: u128, count: u128, mean: Option<u128>, min: u128) -> bool {
     let Some(others) = count.checked_sub(1) else {
-        return max == 0;
+        return max == 0 && min == 0 && mean == Some(0);
     };
     let within = || {
         let raised = mean?.checked_add(MEAN_SCALE)?;
@@ -854,6 +862,10 @@ fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
         .count();
     let notices = UNALIGNED_NOTICE.repeat(unaligned);
     output.strip_prefix(notices.as_bytes()).unwrap_or(output)
+}
+
+fn syncing(job: &Job) -> bool {
+    job.options.iter().any(|(key, _)| *key == "fsync")
 }
 
 fn judged(
@@ -976,10 +988,9 @@ fn judged(
             }
         }
         let (sync, path) = side(&job.name, "sync")?;
-        let flushed = job.options.iter().any(|(key, _)| *key == "fsync");
         let (latency, at) = child(sync, "lat_ns", &path)?;
         let synced = integer(sync, "total_ios", &path)? + integer(latency, "N", &at)?;
-        if !flushed && synced != 0 {
+        if !syncing(job) && synced != 0 {
             return Err(Refusal::Idle(job.name.clone()));
         }
     }
@@ -1056,7 +1067,7 @@ fn judged(
             }
         };
         let mut grace = longest(driven(job))? + seconds * 10_000_000;
-        if option("fsync").is_some() {
+        if syncing(job) {
             grace += longest("sync")?;
         }
         if total * 1_000_000 > seconds * 1_000_000_000 + grace {
@@ -1068,7 +1079,7 @@ fn judged(
         if requests == 0 {
             return Err(Refusal::NoBytes(job.name.clone()));
         }
-        if option("fsync").is_some() {
+        if syncing(job) {
             let (sync, path) = side(&job.name, "sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
             let (latency, path) = child(sync, "lat_ns", &path)?;
