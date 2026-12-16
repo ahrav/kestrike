@@ -23,7 +23,7 @@ use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
 
-/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. `unstopped` is set once a stretch left a registration or an unproven driver stop behind; the stand then refuses every further stretch and draw, and the cell's bench does the same.
+/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. The stand owns its rig's construction and its stop state: [`rigged`](Self::rigged) builds each rig and keeps what it left, and `unstopped` is set once a rig or the bench left a registration or an unproven driver stop behind. The state is only ever set: the stand then refuses every further rig and draw, and the cell's bench does the same. The three members that carry that rule, `unstopped`, `started` and `drawn`, are the module's own; a caller outside it reads the stop state through [`unstopped`](Self::unstopped) and runs over a rig through `rigged`.
 pub(crate) struct Volume<'a, 'l> {
     pub(crate) lock: &'l mut OwnerLock,
     pub(crate) env: &'a Environment,
@@ -33,10 +33,10 @@ pub(crate) struct Volume<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
-    pub(crate) unstopped: bool,
+    pub(super) unstopped: bool,
     pub(crate) io: Option<Value>,
-    pub(crate) started: Vec<DmaReport>,
-    pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
+    pub(super) started: Vec<DmaReport>,
+    pub(super) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
 impl<'a> Volume<'a, '_> {
@@ -45,6 +45,50 @@ impl<'a> Volume<'a, '_> {
             true => Err(Cut::unproven("a driver's stop is unproven")),
             false => Ok(()),
         }
+    }
+
+    /// Whether a rig or the bench of this stand left a registration or an unproven driver stop behind. Once it reads true it reads true to the stand's end.
+    pub(crate) fn unstopped(&self) -> bool {
+        self.unstopped
+    }
+
+    /// Runs `run` over a fresh rig of this volume, whose drivers borrow the stand's owner lock shared, and keeps what the rig left: the sessions drawn and not taken, the reports of the drivers it started, its io figures and its stop state. A stand that an unproven stop left builds no rig and does not call `run`: it refuses with that cut, so no driver starts and no device is handed back over this volume again. The stop state is set where the rig ends with a registration or an unproven stop, and no rig clears it, whatever `run` wrote into the rig it was handed.
+    pub(crate) fn rigged<T>(&mut self, run: impl FnOnce(&mut Spdk<'a, '_>) -> T) -> Result<T, Cut> {
+        self.stopped()?;
+        let mut rig = Spdk {
+            lock: &*self.lock,
+            host: Host::system(),
+            env: self.env,
+            arena: self.arena,
+            registration: None,
+            authorities: std::mem::take(&mut self.drawn),
+            pair: crate::storage::gate_fixture::own(),
+            records: None,
+            failed: None,
+            closed: 0,
+            serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
+            bytes: self.bytes,
+            depth: self.depth,
+            unstopped: false,
+            io: None,
+            started: std::mem::take(&mut self.started),
+            limits: None,
+        };
+        let ran = run(&mut rig);
+        let Spdk {
+            registration,
+            authorities,
+            unstopped,
+            io,
+            started,
+            ..
+        } = rig;
+        self.unstopped |= unstopped || registration.is_some();
+        self.io = io.or(self.io.take());
+        (self.drawn, self.started) = (authorities, started);
+        Ok(ran)
     }
 
     /// Runs `run` over the cell's bench of this volume, handed over as a [`Held`] bench of the lock's directory, and keeps what the bench left of its drivers.
@@ -72,7 +116,9 @@ impl<'a> Volume<'a, '_> {
             started,
             ..
         } = bench.bench;
-        (self.unstopped, self.io, self.started) = (unstopped, io, started);
+        // The bench starts from the stand's stop state and can only set it; the stand keeps a state that is set whatever the bench's caller wrote.
+        self.unstopped |= unstopped;
+        (self.io, self.started) = (io, started);
         ran
     }
 }
@@ -119,41 +165,7 @@ impl<'a> Stand<'a> for Volume<'a, '_> {
         arm: &mut Arm<'_, C>,
         stretch: Stretch,
     ) -> Result<(), Cut> {
-        self.stopped()?;
-        let mut rig = Spdk {
-            lock: &*self.lock,
-            host: Host::system(),
-            env: self.env,
-            arena: self.arena,
-            registration: None,
-            authorities: std::mem::take(&mut self.drawn),
-            pair: crate::storage::gate_fixture::own(),
-            records: None,
-            failed: None,
-            closed: 0,
-            serial: self.serial.clone(),
-            run: self.run.clone(),
-            cycle: self.cycle,
-            bytes: self.bytes,
-            depth: self.depth,
-            unstopped: false,
-            io: None,
-            started: std::mem::take(&mut self.started),
-            limits: None,
-        };
-        let ended = arm.stretch(&mut rig, stretch);
-        let Spdk {
-            registration,
-            authorities,
-            unstopped,
-            io,
-            started,
-            ..
-        } = rig;
-        self.unstopped = unstopped || registration.is_some();
-        self.io = io.or(self.io.take());
-        (self.drawn, self.started) = (authorities, started);
-        ended
+        self.rigged(|rig| arm.stretch(rig, stretch))?
     }
 
     fn draw(&mut self) -> Result<(), Cut> {
