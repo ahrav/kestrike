@@ -1194,13 +1194,14 @@ fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
 }
 
 /// A prefix is replaced as the bytes it holds, and only behind a double quote and ahead of a
-/// slash. The first install's prefix holds `.` and `+`. Its `rte_build_config.h` also holds three
+/// slash. The first install's prefix holds `.` and `+`. Its `rte_build_config.h` also holds four
 /// quoted paths that a wider reading of the prefix would match, one with another byte in the
-/// place of `.`, one with the byte ahead of `+` repeated and one with the prefix as the leading
-/// part of a longer name, and the prefix with no quote ahead of it. A twin at another prefix
-/// holds those four lines byte for byte and names its own prefix on `RTE_EAL_PMD_PATH`.
+/// place of `.`, one with the byte ahead of `+` repeated, one with the prefix as the leading
+/// part of a longer name and one that is the prefix in upper case, and the prefix with no quote
+/// ahead of it. A twin at another prefix
+/// holds those five lines byte for byte and names its own prefix on `RTE_EAL_PMD_PATH`.
 /// Digested with the twin's prefix as the record's, the first has the twin's raw digest, so the
-/// four lines stayed as they were. The second row puts every byte that `sed` reads as syntax into
+/// five lines stayed as they were. The second row puts every byte that `sed` reads as syntax into
 /// both prefixes, and the script prints the digest computed here. The third row's prefixes hold a
 /// space, and the install's a tab, at which an unquoted word of the shell falls apart, and the
 /// record's is `/* `, whose lead matches the install's where one is read as a pattern for the
@@ -1223,8 +1224,10 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
     let decoys = format!(
         "#define AS_ANY_BYTE \"{0}/optXd/spdk+dpdk/lib\"\n\
          #define AS_A_REPEAT \"{0}/opt.d/spdkkdpdk/lib\"\n\
-         #define AS_A_LEADING_PART \"{prefix}-asan/lib\"\n/* {prefix}/include */\n",
-        lane.dir().display()
+         #define AS_A_LEADING_PART \"{prefix}-asan/lib\"\n\
+         #define AS_ANOTHER_CASE \"{1}/lib\"\n/* {prefix}/include */\n",
+        lane.dir().display(),
+        prefix.to_uppercase()
     );
     for install in [&dotted, &twin] {
         let config = build_config(&shown(install), &decoys);
