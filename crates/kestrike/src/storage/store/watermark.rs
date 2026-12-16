@@ -554,14 +554,27 @@ impl FileLog {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a path with no file name or a name ending in `.tmp`: the writer stages a log at its path
-    /// with `.tmp` appended, so no log's path is another log's staging name.
+    /// `new` returns `InvalidInput` if `path` lacks a file name or continues past it, as `watermark/` and
+    /// `watermark/.` do, or if that name ends in `.tmp` in any ASCII case once its bytes outside ASCII and then its
+    /// trailing periods are dropped, as `watermark.TMP` and `watermark.tmp.` do.
+    /// The record writer appends `.tmp` to each record path for staging.
+    /// Reserving that suffix keeps record paths distinct from staging paths.
+    /// `new` returns `InvalidInput` for a `path` of `PATH_MAX` bytes or more, because the kernel rejects a path of
+    /// that length with `ENAMETOOLONG`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
-        let name = path.file_name().map(|name| name.as_encoded_bytes());
-        let staging = name.is_none_or(|name| name.ends_with(b".tmp"));
-        (!staging)
-            .then_some(Self { path, table: None })
-            .ok_or(io::ErrorKind::InvalidInput.into())
+        let (_, name) = crate::bind::HeldDirectory::split(&path)?;
+        crate::bind::check_record_name(name)?;
+        let bytes = path.as_os_str().len();
+        if bytes >= libc::PATH_MAX as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the log's path holds {bytes} bytes, and an open by path takes fewer than {}",
+                    libc::PATH_MAX
+                ),
+            ));
+        }
+        Ok(Self { path, table: None })
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
