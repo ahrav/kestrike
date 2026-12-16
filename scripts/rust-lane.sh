@@ -430,7 +430,7 @@ native_identity() {
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   installs=(crates/spdk-sys/src/generated/installs/*)
   for record in "${installs[@]}"; do
-    targets+=("$(grep -m1 '^Target: ' "$record" || true)")
+    targets+=("$(grep -a -m1 '^Target: ' "$record" || true)")
   done
   normalized=$(crates/spdk-sys/native/install.sh normalize "$line" "${targets[@]}") \
     || fail "normalizing the install records' target lines failed"
@@ -448,13 +448,13 @@ native_identity() {
   configure_sha=$(sed -n 's/^Configure: //p' <<<"$measured")
   archives=$(sha256sum < "$EVIDENCE/native-archives.txt" | cut -c1-64)
   linked=$(sed -n '/^Archive: /p' <<<"$measured" | sha256sum | cut -c1-64)
-  grep -qE $'(^|\r)(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
+  grep -qaE $'(^|\r)(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
   case $status in
     0) fail "${records[0]} holds a Build inputs, Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;
     1) ;;
     *) fail "reading ${records[0]} failed" ;;
   esac
-  lineage=$(grep -oE $'(^|\r)(Source|Patches): [^\r]*' "${records[0]}") || found=$?
+  lineage=$(grep -aoE $'(^|\r)(Source|Patches): [^\r]*' "${records[0]}") || found=$?
   case $found in
     0|1) ;;
     *) fail "reading ${records[0]} failed" ;;

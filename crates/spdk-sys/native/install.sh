@@ -107,7 +107,8 @@ absolute() {
 publish() {
   local file=$1 beside=$2 written
   written=$(mktemp "$beside/.written.XXXXXX") || die "making a file in $beside"
-  cat > "$written" && chmod "$(printf '%o' $((0666 & ~$(umask))))" "$written" && mv -fT -- "$written" "$file" \
+  cat > "$written" && chmod "$(printf '%o' $((0666 & ~$(umask))))" "$written" \
+    && { [ ! -e "$file" ] || chmod --reference="$file" -- "$written"; } && mv -fT -- "$written" "$file" \
     || { rm -f -- "$written"; die "writing $file"; }
 }
 
@@ -197,7 +198,7 @@ record() (
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
-  recorded=$(grep -m1 '^Target: ' "$install")
+  recorded=$(grep -a -m1 '^Target: ' "$install")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record
@@ -218,21 +219,26 @@ record() (
   patchset=${BASH_REMATCH[1]}
   [[ ${BASH_REMATCH[2]} != unrecorded && ${BASH_REMATCH[2]} != stale ]] \
     || die "$prefix holds no build-inputs.txt naming every input this script names"
-  grep -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$install" > "$scratch/record" \
-    || [ $? -eq 1 ] || die "reading $install"
-  grep -qE $'\r(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/record" || status=$?
+  cp -- "$install" "$scratch/read" || die "reading $install"
+  grep -qaE $'\r(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" || status=$?
   case $status in
     0) die "$install holds a Source, Patches, Build inputs, Compilers, Configure or Archive field behind a carriage return, where its readers start a line; run regenerate.sh against this install, then install.sh record $prefix" ;;
     1) ;;
-    *) die "reading the record assembled from $install" ;;
+    *) die "reading the copy of $install" ;;
   esac
+  grep -a -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" > "$scratch/record" \
+    || [ $? -eq 1 ] || die "reading the copy of $install"
   printf '%s\n' "$source" "$patchset" >> "$scratch/record"
-  if cmp -s "$scratch/record" "$install"; then
-    echo "install.sh: $install holds the lineage of $prefix"
-  else
-    publish "$install" src/generated < "$scratch/record"
-    echo "install.sh: wrote the lineage of $prefix to $install"
-  fi
+  status=0
+  cmp -s "$scratch/record" "$scratch/read" || status=$?
+  case $status in
+    0) echo "install.sh: $install holds the lineage of $prefix" ;;
+    1)
+      publish "$install" src/generated < "$scratch/record"
+      echo "install.sh: wrote the lineage of $prefix to $install"
+      ;;
+    *) die "comparing the lineage of $prefix with the copy of $install" ;;
+  esac
 )
 
 build() (

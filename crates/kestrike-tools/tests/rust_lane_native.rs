@@ -580,6 +580,24 @@ fn preflight_starts_a_record_s_line_behind_a_lone_carriage_return() {
 }
 
 #[test]
+fn preflight_reads_the_lineage_of_a_record_that_holds_a_nul_byte() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let notes = format!("{}Note: \0\n", "Note: n\n".repeat(16 * 1024));
+    let stale = lineage.replacen("Source: SPDK ", "Source: SPDK old", 1);
+    assert_ne!(&stale, lineage, "{lineage}");
+    let (step, _, evidence) = preflight_in(lane, machine, &format!("{notes}{stale}"), None);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let failure = kept(&evidence.join("failure.txt"), &step, "a stale lineage");
+    let reason = "records a lineage this install does not measure";
+    assert!(failure.contains(reason), "{failure}");
+    let (step, record, evidence) = preflight_in(lane, machine, &format!("{notes}{lineage}"), None);
+    let native = kept(&evidence.join("native.txt"), &step, "the measured lineage");
+    let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+    assert!(native.contains(&line), "{native}");
+}
+
+#[test]
 fn preflight_ends_at_a_read_of_the_record_s_lineage_that_fails() {
     let set = measured_install(&ARCHIVES);
     let failing = concat!(
@@ -623,7 +641,7 @@ const FAILING_MKTEMP: &str = concat!(
 
 const CUT_CAT: &str = concat!(
     "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
-    "case \"${1:-}\" in */lineage|*/record|'') head -c 20 \"$@\"; exit 1 ;; esac\n",
+    "[ $# -ne 0 ] || { head -c 20; exit 1; }\n",
     "exec cat \"$@\"\n",
 );
 
@@ -1093,6 +1111,8 @@ fn the_controlled_build_leaves_no_receipt_behind_a_copy_that_fails_midway() {
     let step = rig.build(&lane, &[("PATH", cut.as_os_str())]);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let share = rig.install.join("share/spdk-sys");
+    let reason = format!("install.sh: writing {}", share.join("build.txt").display());
+    assert!(step.stderr.contains(&reason), "{}", step.stderr);
     assert_eq!(
         entries(&share),
         [OsString::from("build-inputs.txt")],
@@ -1306,9 +1326,37 @@ fn record_refuses_a_receipt_whose_source_line_is_other_than_the_pinned_commits()
 fn record_refuses_a_record_that_holds_a_field_behind_a_carriage_return() {
     let recorder = Recorder::new();
     recorder.receipt();
-    let kept = format!("{}Note: n\r{}", recorder.head, Recorder::gone());
-    written(&recorder.record, kept);
-    recorder.refused_keeping("field behind a carriage return, where its readers start a line");
+    for ahead in ["Note: n", "Source: SPDK old DPDK old", "Patches: old"] {
+        let kept = format!("{}{ahead}\r{}", recorder.head, Recorder::gone());
+        written(&recorder.record, kept);
+        recorder.refused_keeping("field behind a carriage return, where its readers start a line");
+    }
+}
+
+#[test]
+fn record_keeps_each_line_of_a_record_that_holds_a_nul_byte() {
+    let recorder = Recorder::new();
+    let measure = recorder.receipt();
+    let patches = measure
+        .lines()
+        .next()
+        .expect("the measurement holds a line");
+    let notes = format!(
+        "{}Note: \0\n{}",
+        "Note: n\n".repeat(16 * 1024),
+        "Note: m\n".repeat(1024)
+    );
+    written(
+        &recorder.record,
+        format!("{}{notes}{OLD}{}", recorder.head, Recorder::gone()),
+    );
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let expected = format!("{}{notes}{}\n{patches}\n", recorder.head, recorder.source());
+    assert!(
+        bytes(&recorder.record) == expected.as_bytes(),
+        "the record lost a line behind its NUL byte"
+    );
 }
 
 #[test]
@@ -1320,6 +1368,8 @@ fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
     let before = bytes(&recorder.record);
     let step = recorder.run(Some(&cut));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let reason = "install.sh: writing src/generated/installs/";
+    assert!(step.stderr.contains(reason), "{}", step.stderr);
     let after = bytes(&recorder.record);
     assert!(
         after == before,
@@ -1331,6 +1381,21 @@ fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
         [OsString::from("installs")],
         "the failed write left a file"
     );
+}
+
+#[test]
+fn record_gives_the_record_it_writes_the_mode_of_the_record_it_replaces() {
+    use std::os::unix::fs::PermissionsExt;
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let record = &recorder.record;
+    let replaced = fs::Permissions::from_mode(0o640);
+    fs::set_permissions(record, replaced).expect("the record takes a mode");
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.contains("wrote the lineage"), "{}", step.stdout);
+    let written = fs::metadata(record).expect("the record stands");
+    assert_eq!(written.permissions().mode() & 0o7777, 0o640);
 }
 
 #[test]
