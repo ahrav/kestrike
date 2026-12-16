@@ -2771,11 +2771,7 @@ impl std::io::Write for Blocked {
     }
 }
 
-type Blocking = (
-    Threaded<Blocked>,
-    std::sync::mpsc::Sender<()>,
-    Arc<Mutex<Vec<u8>>>,
-);
+type Blocking = (Threaded, std::sync::mpsc::Sender<()>, Arc<Mutex<Vec<u8>>>);
 
 fn blocking(bound: Duration, limit: Duration) -> Blocking {
     let (release, held) = std::sync::mpsc::channel();
@@ -2785,11 +2781,135 @@ fn blocking(bound: Duration, limit: Duration) -> Blocking {
         limit,
         taken: Arc::clone(&taken),
     };
-    (Threaded::new(blocked, bound), release, taken)
+    (Threaded::new(blocked, bound).unwrap(), release, taken)
 }
 
 const BOUND: Duration = Duration::from_millis(100);
 const LATE: &str = "standard output: the write did not end within 100ms";
+
+struct Lingering {
+    write_for: Duration,
+    gate: std::sync::mpsc::Receiver<()>,
+    closing: Arc<Mutex<Option<String>>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl std::io::Write for Lingering {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        std::thread::sleep(self.write_for);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Lingering {
+    fn drop(&mut self) {
+        let thread = std::thread::current();
+        *self.closing.lock().unwrap() = Some(thread.name().unwrap_or("unnamed").to_owned());
+        let _ = self.gate.recv_timeout(Duration::from_secs(10));
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+type Lingered = (
+    Threaded,
+    std::sync::mpsc::Sender<()>,
+    Arc<Mutex<Option<String>>>,
+    Arc<AtomicBool>,
+);
+
+fn lingering(write_for: Duration) -> Lingered {
+    let (release, gate) = std::sync::mpsc::channel();
+    let closing = Arc::new(Mutex::new(None));
+    let closed = Arc::new(AtomicBool::new(false));
+    let writer = Lingering {
+        write_for,
+        gate,
+        closing: Arc::clone(&closing),
+        closed: Arc::clone(&closed),
+    };
+    (
+        Threaded::new(writer, BOUND).unwrap(),
+        release,
+        closing,
+        closed,
+    )
+}
+
+fn until(what: &str, reached: impl Fn() -> bool) {
+    let waiting = Instant::now();
+    while !reached() {
+        assert!(waiting.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_close_of_the_output_that_blocks_runs_on_the_writer_thread_and_the_step_still_stops_and_tears_down()
+ {
+    child(
+        "a_close_of_the_output_that_blocks_runs_on_the_writer_thread_and_the_step_still_stops_and_tears_down",
+        || {
+            let writer = Some("acceptance-output".to_owned());
+            let (mut out, release, closing, closed) = lingering(BOUND * 3);
+            let (began, ended) = (Arc::clone(&closing), Arc::clone(&closed));
+            let late = hooked(0, Live::Recorded, "0000:5c:1c.0", &mut out, || {
+                on_detach(Box::new(move || {
+                    until("the close never began", || began.lock().unwrap().is_some());
+                    assert!(
+                        !ended.load(Ordering::SeqCst),
+                        "the close ended ahead of the detach"
+                    );
+                }));
+            });
+            assert_eq!(late.printed, undelivered(LATE));
+            assert_eq!(late.calls.last(), Some(&Call::Detach), "{:?}", late.calls);
+            assert_eq!(late.log, TORN);
+            assert_eq!(
+                exit_status(late.outcome),
+                (3, Some(format!("kestrike-soak: {LATE}")))
+            );
+            assert_eq!(*closing.lock().unwrap(), writer);
+            assert!(
+                !closed.load(Ordering::SeqCst),
+                "the stop and the teardown ran while the close was held"
+            );
+            drop(release);
+            until("the close never ended", || closed.load(Ordering::SeqCst));
+            drop(out);
+
+            let (mut out, release, closing, closed) = lingering(Duration::ZERO);
+            let delivered = run(0, Live::Recorded, "0000:5c:1c.1", &mut out);
+            assert_eq!(delivered.printed, Ok(()));
+            assert_eq!(
+                delivered.calls.last(),
+                Some(&Call::Detach),
+                "{:?}",
+                delivered.calls
+            );
+            assert_eq!(delivered.log, TORN);
+            assert_eq!(exit_status(delivered.outcome), (0, None));
+            assert_eq!(*closing.lock().unwrap(), None);
+            let dropping = Instant::now();
+            drop(out);
+            until("the close never began", || {
+                closing.lock().unwrap().is_some()
+            });
+            assert!(
+                dropping.elapsed() < Duration::from_secs(5),
+                "the sink's drop waited for the close: {:?}",
+                dropping.elapsed()
+            );
+            assert_eq!(*closing.lock().unwrap(), writer);
+            assert!(!closed.load(Ordering::SeqCst));
+            drop(release);
+            until("the close never ended", || closed.load(Ordering::SeqCst));
+        },
+    );
+}
 
 #[test]
 fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still_stops() {
@@ -2879,12 +2999,12 @@ fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
     );
     releasing.join().unwrap();
     assert_eq!(*taken.lock().unwrap(), record.as_bytes());
-    let mut closed = Threaded::new(Closed, Duration::from_secs(20));
+    let mut closed = Threaded::new(Closed, Duration::from_secs(20)).unwrap();
     assert_eq!(
         closed.print(record.clone()).map_err(|error| error.kind()),
         Err(std::io::ErrorKind::BrokenPipe)
     );
-    let mut unflushed = Threaded::new(Unflushed(Vec::new()), Duration::from_secs(20));
+    let mut unflushed = Threaded::new(Unflushed(Vec::new()), Duration::from_secs(20)).unwrap();
     assert_eq!(
         unflushed.print(record).map_err(|error| error.kind()),
         Err(std::io::ErrorKind::StorageFull)
@@ -2931,7 +3051,8 @@ fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_
                 taken: None,
             },
             Duration::from_secs(20),
-        );
+        )
+        .unwrap();
         assert_eq!(
             exit_status(concluding(
                 Judged::Refused,
@@ -2951,7 +3072,8 @@ fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_
             taken: Some(Arc::clone(&taken)),
         },
         Duration::from_secs(20),
-    );
+    )
+    .unwrap();
     assert_eq!(printed(&mut whole, &record), Ok(()));
     assert_eq!(*taken.lock().unwrap(), format!("{record}\n").as_bytes());
 }

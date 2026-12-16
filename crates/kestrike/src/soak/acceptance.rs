@@ -117,14 +117,12 @@ pub fn limits_as_errors() -> std::io::Result<()> {
     }
 }
 
-pub(super) fn output() -> Result<Threaded<impl Write + Send + 'static>, Unjudged> {
+pub(super) fn output() -> Result<Threaded, Unjudged> {
     use std::os::fd::AsFd;
-    let descriptor = (std::io::stdout().as_fd().try_clone_to_owned())
-        .map_err(|error| Unjudged::Undelivered(format!("standard output: {error}")))?;
-    Ok(Threaded::new(
-        std::fs::File::from(descriptor),
-        SMOKE.patience,
-    ))
+    let undelivered =
+        |error: std::io::Error| Unjudged::Undelivered(format!("standard output: {error}"));
+    let descriptor = (std::io::stdout().as_fd().try_clone_to_owned()).map_err(undelivered)?;
+    Threaded::new(std::fs::File::from(descriptor), SMOKE.patience).map_err(undelivered)
 }
 
 pub(super) fn accepted<L: std::borrow::Borrow<OwnerLock>>(
@@ -382,51 +380,60 @@ pub(super) trait Sink {
     fn print(&mut self, record: String) -> std::io::Result<()>;
 }
 
-/// `Threaded` writes each record on a thread of its own and waits `patience` for the write to end. A write that
-/// outlasts `patience` keeps its thread, and the record can reach the writer after `print` has returned its error.
-pub(super) struct Threaded<W> {
-    writer: Option<W>,
+/// `Threaded` writes its records on one thread, which owns the writer and drops it, and waits `patience` for each
+/// write to end. A write that outlasts `patience` keeps that thread, and the record can reach the writer after
+/// `print` has returned its error.
+pub(super) struct Threaded {
+    records: Option<std::sync::mpsc::Sender<String>>,
+    written: std::sync::mpsc::Receiver<std::io::Result<()>>,
     patience: Duration,
 }
 
-impl<W> Threaded<W> {
-    pub(super) fn new(writer: W, patience: Duration) -> Self {
-        Self {
-            writer: Some(writer),
+impl Threaded {
+    pub(super) fn new<W: Write + Send + 'static>(
+        mut writer: W,
+        patience: Duration,
+    ) -> std::io::Result<Self> {
+        let (records, queued) = std::sync::mpsc::channel::<String>();
+        let (ended, written) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("acceptance-output".to_owned())
+            .spawn(move || {
+                for record in queued {
+                    let result = writer
+                        .write_all(record.as_bytes())
+                        .and_then(|()| writer.flush());
+                    if ended.send(result).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            records: Some(records),
+            written,
             patience,
-        }
+        })
     }
 }
 
-impl<W: Write + Send + 'static> Sink for Threaded<W> {
+impl Sink for Threaded {
     fn print(&mut self, record: String) -> std::io::Result<()> {
-        let mut writer = (self.writer.take())
+        let unheard = || std::io::Error::other("the writer ended with no result");
+        let records = (self.records.as_ref())
             .ok_or_else(|| std::io::Error::other("an earlier write is still in flight"))?;
-        let (ended, end) = std::sync::mpsc::channel();
-        let writing = std::thread::Builder::new()
-            .name("acceptance-output".to_owned())
-            .spawn(move || {
-                let written = writer
-                    .write_all(record.as_bytes())
-                    .and_then(|()| writer.flush());
-                let _ = ended.send((written, writer));
-            })?;
-        match end.recv_timeout(self.patience) {
-            Ok((written, writer)) => {
-                self.writer = Some(writer);
-                let _ = writing.join();
-                written
-            }
+        records.send(record).map_err(|_| unheard())?;
+        match self.written.recv_timeout(self.patience) {
+            Ok(written) => written,
             Err(RecvTimeoutError::Timeout) => {
-                std::mem::forget(writing);
+                self.records = None;
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!("the write did not end within {:?}", self.patience),
                 ))
             }
             Err(RecvTimeoutError::Disconnected) => {
-                let _ = writing.join();
-                Err(std::io::Error::other("the writer ended with no result"))
+                self.records = None;
+                Err(unheard())
             }
         }
     }
