@@ -627,7 +627,10 @@ certified suffix's insert). The target also judges each entry's expiry at its ow
 withdrawal: an entry that was eligible at the withdrawal is omitted where its deadline lies at or below the
 earliest bound of the load's reading, less one second on a stepped scale. Where the load's reading or sample
 alone judges the entry expired, the expiry check does not omit it: it installs as a member that reads expired
-where no other rule of the conversion omits it and the conversion does not refuse the load, as the loss of an
+where no other rule of the conversion omits it and the load refuses neither ahead of the conversion nor in it
+(`crates/kestrike/src/storage/volume/warm.rs`, `stage_warm`:
+"The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a"
+suffix block went unread), as the loss of an
 entry that the load's conversion omits states
 (`crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the field `omitted`:
 "Entries the conversion omitted: a portable pair whose deadline lies at or below the earliest bound of the load's"
