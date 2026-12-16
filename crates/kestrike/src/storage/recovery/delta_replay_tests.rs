@@ -1727,6 +1727,8 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
 /// Under `Plant::NoExclusion` the suffix entry stays live and supersedes the checkpoint's.
 #[test]
 fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes() {
+    const UNEXCLUDED: &str =
+        "the suffix entry a rejected REPLACE names is not among the exclusions";
     let (a, mut b) = (owner(0, &[(2, 1)]), owner(1, &[(4, 1)]));
     b.key[9] = 1;
     let mut rejected = owner(2, &[(1 << 30, 1)]);
@@ -1750,11 +1752,30 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
         let load = medium.replay(std::slice::from_ref(&a), 0, &history);
         (load, medium.patch(0, &history))
     };
+    // The arm's judgments in order: the judge returns the first that fails, and the two ahead of the exclusion's hold
+    // under `Plant::NoExclusion` as well.
+    let judged = |load: &SuffixLoad| {
+        let report = &load.report;
+        if report.damage != hole(0) {
+            Err("the record leaves no content hole in the damage")
+        } else if load.installable() {
+            Err("the report is installable")
+        } else if report.excluded != ids(std::slice::from_ref(&n)) {
+            Err(UNEXCLUDED)
+        } else if load.entries != [a.clone()] {
+            Err("the checkpoint entry is not the replay's one entry")
+        } else if !report.superseded.is_empty() {
+            Err("the report names a superseded entry")
+        } else {
+            Ok(())
+        }
+    };
     let (load, (live, report, patch)) = both();
     // The reverse direction of the exclusion order, held at the replay: N leaves the cut and supersedes nothing, so
     // the checkpoint's A returns to the entries of a load that holds the hole and installs nothing. A later change of
     // what a load installs has to change this case knowingly. What a load that installs around a hole would do with
     // an entry that returns this way is not decided here.
+    assert_eq!(judged(&load), Ok(()), "the rejected REPLACE of N");
     assert_eq!(load.entries, vec![a.clone()], "N leaves and A stays");
     let gone = ids(std::slice::from_ref(&n));
     assert_eq!(load.report.excluded, gone, "the suffix entry is excluded");
@@ -1764,6 +1785,11 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
     assert_eq!((live, &report), (vec![], &load.report));
     assert_eq!(patch.fate_of(&a), Fate::Kept);
     let (kept, (live, _, patch)) = planted(Plant::NoExclusion, both);
+    assert_eq!(
+        judged(&kept),
+        Err(UNEXCLUDED),
+        "NoExclusion fails the exclusion judgment and no judgment before it"
+    );
     assert_eq!(
         kept.entries,
         vec![n.clone()],
