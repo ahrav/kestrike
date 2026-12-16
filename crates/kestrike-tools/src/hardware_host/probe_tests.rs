@@ -105,6 +105,10 @@ pub(crate) fn answer(case: &str, path: &Path) -> String {
     stderr
 }
 
+/// `holder`'s pre-exec hook returns `UNEXEMPT` if `parent_process_death_signal()` reports an
+/// existing signal; the hook propagates read errors.
+const UNEXEMPT: libc::c_int = libc::EALREADY;
+
 /// `holder` starts the role `case` on `path` and returns the guard after reading `"held\n"` from
 /// the child's standard error under [`within`]. On drop, the guard calls `kill` and then `wait`.
 /// Before its `exec`, the child asks the kernel for `SIGKILL` at the end of the thread that called
@@ -112,8 +116,9 @@ pub(crate) fn answer(case: &str, path: &Path) -> String {
 ///
 /// # Panics
 ///
-/// `holder` panics with the child's standard output where the line is another one, and where
-/// [`within`] does.
+/// `holder` includes the child's standard output in the panic message if the stderr read fails
+/// or yields a line other than `"held\n"`. It also panics where [`within`] does, where the role's
+/// hook returns `UNEXEMPT`, and where the role does not start.
 pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::process::CommandExt;
@@ -122,10 +127,15 @@ pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
     let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
     // `prctl` reads its four variadic operands as `unsigned long` values.
     let (death, unused) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
-    // SAFETY: the hook runs in the forked child before `exec`. Its libc calls are `prctl` and
-    // `getppid`, which are async-signal-safe, and it allocates nothing.
+    // SAFETY: the hook runs in the forked child before `exec`. Its calls are `prctl`, directly and
+    // through rustix, and `getppid`, which are async-signal-safe, and it allocates nothing.
     unsafe {
         command.pre_exec(move || {
+            match rustix::process::parent_process_death_signal() {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err(io::Error::from_raw_os_error(UNEXEMPT)),
+                Err(error) => return Err(error.into()),
+            }
             if libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) != 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -135,7 +145,14 @@ pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
             Ok(())
         });
     }
-    let mut child = crate::restart::exempt(|| command.spawn()).expect("the role starts");
+    let started = crate::restart::exempt(|| command.spawn());
+    assert_ne!(
+        started.as_ref().err().and_then(io::Error::raw_os_error),
+        Some(UNEXEMPT),
+        "the role starts under crate::restart::exempt, so no fork handler requests SIGKILL for it \
+         ahead of its hook"
+    );
+    let mut child = started.expect("the role starts");
     let stderr = child.stderr.take().expect("a pipe");
     let mut holder = Reaped(child);
     let line = within("the holder's line", move || {
