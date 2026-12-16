@@ -1260,9 +1260,6 @@ fn differences(row: &Row, given: &Given) -> Vec<String> {
     found
 }
 
-/// The script credited each reach twin's four-state log in the evidence of these rows, and the tool
-/// refuses the first such log it judges with a sentence of [`SHORT_REACH`]. In the rows of a connect
-/// replay and of an average, the script refused the evidence at a case the tool judges behind that twin.
 const DEPARTED: [(&str, &str); 19] = [
     ("judge", "complete_evidence_credits_every_case"),
     ("judge", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
@@ -1782,6 +1779,8 @@ fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
 }
 
 fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
+    static HEADER: OnceLock<regex::Regex> = OnceLock::new();
+    let header = HEADER.get_or_init(|| regex::Regex::new(r"^State \d+: ").expect("a pattern"));
     let cases = DISPATCH
         .cases(&top().join("quint"))
         .expect("the runner lists its cases");
@@ -1799,13 +1798,11 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
             .expect("the fixture holds the twin");
         let log = fixture.logs[fixture.cases[at].log].clone();
         let tail = fixture.tails[fixture.cases[at].tail].clone();
-        let held = log.lines().filter(|l| l.starts_with("State ")).count();
+        let held = log.lines().filter(|l| header.is_match(l)).count();
         if held == declared {
             continue;
         }
-        let head = log
-            .split_inclusive('\n')
-            .filter(|l| !l.starts_with("State "));
+        let head = log.split_inclusive('\n').filter(|l| !header.is_match(l));
         let states = (1..=declared).map(|at| format!("State {at}: fixture\n"));
         let count = format!("\"trace\": {held}");
         assert!(tail.contains(&count), "{}: {tail}", f.name);
@@ -1914,9 +1911,22 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
             let (document, moved) = at_declared_length(&frozen);
             assert_eq!(moved.len(), 145, "{moved:?}");
             for (name, held, declared) in &moved {
-                let twin = name.ends_with("-reached") && *held == 4 && *declared != 4;
+                let twin = name.ends_with("-reached") && *held == 4;
                 assert!(twin, "{name}: {held} and {declared}");
             }
+            let mut shortened: Vec<_> = moved
+                .iter()
+                .filter(|(_, held, declared)| declared < held)
+                .map(|(name, _, declared)| (name.as_str(), *declared))
+                .collect();
+            shortened.sort_unstable();
+            assert_eq!(
+                shortened,
+                [
+                    ("settle-run-rowless-settle-reached", 3),
+                    ("window-run-startHoldingNothing-reached", 2),
+                ]
+            );
             for (first, declared) in [
                 ("allowance-run-mass-invalidation-reached", 11),
                 ("board-run-later-generation-reached", 9),

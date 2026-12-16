@@ -286,6 +286,20 @@ fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
         let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
         assert_eq!(actual, digest, "{name}");
     }
+    let twin = "fill-run-replacement-reached";
+    let eight = Value::Integer(8usize.into());
+    let among = fields
+        .iter()
+        .find(|case| text(member(case, "name")) == twin);
+    assert_eq!(among.map(|case| member(case, "trace")), Some(&eight));
+    let alone = listed(&cases(&tree(), &["--case", twin]));
+    let [case] = alone.as_slice() else {
+        panic!("one named case lists alone: {alone:?}")
+    };
+    assert_eq!(member(case, "trace"), &eight);
+    let frozen = recorded.iter().map(pair).find(|(name, _)| *name == twin);
+    let digest = untraced(case).map(|text| format!("sha256:{}", hexdigest(text.as_bytes())));
+    assert_eq!(digest.as_deref(), frozen.map(|(_, digest)| digest));
 }
 
 /// The fields and a listing of named cases read the input texts of no case they leave out: in a
