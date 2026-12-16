@@ -16,8 +16,8 @@
 //! - NO-RESULT: `check` prints `RESULT` only for a cycle whose interrupted start reached its instant and whose
 //!   reuse covered the recorded ranges or ended at a hit with other bytes; it then leaves the standing verdict as
 //!   it reads unless a rule of its own fails. A cycle that was given an instant and has no interrupted start is
-//!   no result, and so is a cycle behind `late` that [`late::unreached`] names or whose last `reuse` had no
-//!   refill acknowledged and named no hit with other bytes.
+//!   no result, and so is a cycle behind `late` that [`late::unreached`] names, or whose last `reuse` had no
+//!   refill acknowledged while no judgment of the cycle fails: a no-result rule hides no failure the cycle read.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -659,7 +659,8 @@ impl<C: Call> Call for Tap<'_, C> {
 }
 
 /// `unfilled` names a cycle behind `late` no result where its last `reuse` had no refill acknowledged: no refill
-/// of such a cycle is known to have filled over the space the late or the held writes name. A refill that the
+/// of such a cycle is known to have filled over the space the late or the held writes name. [`ruled`] asks it
+/// only where no judgment of the cycle fails, so the rule hides no failure that the cycle read. A refill that the
 /// owner answered with an error may have been published or not, and the record counts it with the refused ones.
 /// `unfilled` names the cycle so as well where no `reuse` ran behind the last start, and where one ran that
 /// counted no refill because that start was not armed with `late`. A `reuse` that ended at a hit with other
@@ -685,7 +686,8 @@ fn unfilled(reused: Option<&Reused>) -> Option<String> {
 /// device operations of the instant's kind; the reuse record covers fewer ranges than the record names and names
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
 /// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
-/// no refill. Behind `late` the reasons are those of [`late::unreached`] and of [`unfilled`]. A start with no
+/// no refill. Behind `late` the reasons are those of [`late::unreached`]; the rule on the cycle's last `reuse`,
+/// [`unfilled`], is [`ruled`]'s to apply, since it yields to a failing judgment. A start with no
 /// armed record whose owner's record holds the counts that only a start with `late` has its owner keep is no
 /// result either: the cycle's records do not agree on what it was armed with.
 pub(super) fn unreached(
@@ -708,8 +710,7 @@ pub(super) fn unreached(
         ));
     };
     if instant == Instant::Late {
-        return late::unreached(start, record, interrupted.settled.as_ref())
-            .or_else(|| unfilled(reused));
+        return late::unreached(start, record, interrupted.settled.as_ref());
     }
     if instant.held() && record.instant != word {
         return Some(format!(
@@ -833,7 +834,9 @@ fn judged(
 /// `ruled` applies the crash's rules to the standing check's `result` and `report` and returns the report with
 /// the crash's members beside the verdict: the `RESULT` object, or the reason the cycle is no result.
 ///
-/// The cycle is no result where [`unreached`] names a reason, and where the count of filled keys among `missed`
+/// The cycle is no result where [`unreached`] names a reason; behind `late`, where [`unfilled`] names one and no
+/// judgment of the cycle fails (the standing verdict holds, no owed fill missed and the reuse record names no
+/// hit with other bytes); and where the count of filled keys among `missed`
 /// is another than the report's `missed_fills`: the two are one count taken twice, so a difference is a fault of
 /// the harness's own account. The result reads `check:1` where the reuse record names a hit with other bytes,
 /// whatever the standing verdict reads; where the standing verdict holds and [`misses`] counts a miss that
@@ -853,13 +856,21 @@ pub(super) fn ruled(
     let owed = (interrupted.record.as_ref()).map_or(0, |record| record.owed);
     let (failing, passing) = misses(ledger, interrupted.session, owed, missed);
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
-    let cut = unreached(interrupted, reused, stream, ledger).or_else(|| {
-        (counted != Some(noted)).then(|| {
-            format!("the standing check counts {counted:?} missed fills and its reads show {noted}")
-        })
-    });
     let other = reused.is_some_and(|reused| !reused.other.is_empty());
     let holds = result["ok"].as_bool() == Some(true);
+    let late = interrupted.instant() == Some(Instant::Late);
+    // The rule on the last reuse yields wherever a judgment fails: no no-result rule hides a failure that the
+    // cycle read.
+    let fails = other || !holds || failing > 0;
+    let cut = unreached(interrupted, reused, stream, ledger)
+        .or_else(|| (late && !fails).then(|| unfilled(reused)).flatten())
+        .or_else(|| {
+            (counted != Some(noted)).then(|| {
+                format!(
+                    "the standing check counts {counted:?} missed fills and its reads show {noted}"
+                )
+            })
+        });
     let rule = match (other, holds && failing > 0) {
         (true, _) => Some("check:1"),
         (false, true) => Some("check:missed-fill"),
@@ -886,7 +897,6 @@ pub(super) fn ruled(
     for (member, value) in members.as_object().into_iter().flatten() {
         report[member.as_str()] = value.clone();
     }
-    let late = interrupted.instant() == Some(Instant::Late);
     let record = interrupted.record.as_ref().filter(|_| late);
     if let Some((record, kept)) = record.and_then(|record| Some((record, record.late?))) {
         let settle = interrupted.settled.as_ref().map(|settled| settled.settle);

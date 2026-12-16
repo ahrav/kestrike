@@ -1,6 +1,7 @@
 //! The form of one cycle of the exercise, the record that states it, and the rules that name a cycle of either
 //! form no result by its owner's record. The rule on the cycle's last `reuse` stands in `crash.rs` beside the
-//! reuse record it reads, so [`unreached`] returning `None` is no whole verdict: `crash::unreached` asks both.
+//! reuse record it reads, so [`unreached`] returning `None` is no whole verdict: `crash::ruled` asks that rule
+//! behind it, where no judgment of the cycle fails.
 //!
 //! Invariants:
 //!

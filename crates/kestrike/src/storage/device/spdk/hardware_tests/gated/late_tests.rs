@@ -1628,8 +1628,9 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     let idle = held(0, 0, 0);
     assert!(idle.contains(wanted), "{idle}");
 
-    // Either form: a cycle whose last reuse had no refill acknowledged is no result, and one refill of several
-    // makes it one.
+    // Either form: a cycle whose last reuse had no refill acknowledged is no result where no judgment of it
+    // fails, and one refill of several makes it a result. The rule is `ruled`'s, behind the rules on the
+    // owner's record.
     let reached = [
         (record(0, counted_late(1, 1, false)), settled),
         (record(1, counted_late(0, 0, false)), killed),
@@ -1637,8 +1638,12 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     for (record, form) in reached {
         let interrupted = interrupted(record, form);
         let judged = |reused: Option<&Reused>| {
-            let why = unreached(&interrupted, reused, (10, 3), &ledger);
-            why.unwrap_or_default()
+            let result = json!({"ok": true, "reason_code": "opened warm"});
+            let report = json!({"missed_fills": 0, "result": result});
+            let missed = std::collections::BTreeSet::new();
+            let standing = (result, report);
+            let (_, verdict) = ruled(&interrupted, reused, (&ledger, (10, 3)), &missed, standing);
+            verdict.err().unwrap_or_default()
         };
         let wanted = "last reuse had no refill acknowledged";
         let none = judged(Some(&reuse_record(3, &[4, 5, 6])));
@@ -1775,9 +1780,56 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
     assert_eq!(
         (&report["result"], report["no_result"].is_string()),
         (&Value::Null, true),
-        "a cycle whose last reuse had no refill acknowledged is no result"
+        "a cycle whose last reuse had no refill acknowledged, and of which no judgment fails, is no result"
     );
     assert_eq!(refills(&report), [json!(0), json!(0), json!(3)]);
+    // The same round where a judgment fails: the rule yields, and the cycle prints its failing result. First
+    // an owed fill that missed (a fill of the interrupted session inside its owed rows), then a standing
+    // verdict that fails.
+    let none = reuse_record(0, &[]);
+    let lost = super::super::cell::ledger::Ledger {
+        lines: vec![super::super::cell::ledger::Line {
+            seq: 0,
+            op: Op::Fill,
+            key: 4,
+            version: 1,
+            session: SESSION,
+        }],
+        ..no_rows()
+    };
+    let passing = json!({"ok": true, "reason_code": "opened warm"});
+    let standing = (
+        passing.clone(),
+        json!({"missed_fills": 1, "result": passing}),
+    );
+    let missed_fill = std::collections::BTreeSet::from([4]);
+    let (report, verdict) = ruled(
+        &whole,
+        Some(&none),
+        (&lost, (10, 3)),
+        &missed_fill,
+        standing,
+    );
+    assert_eq!(
+        verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone())),
+        Ok((json!(false), json!("check:missed-fill"))),
+        "no refill acknowledged and an owed fill that missed is judged and fails"
+    );
+    assert_eq!(
+        (&report["no_result"], &report["missed_failing"]),
+        (&Value::Null, &json!(1))
+    );
+    let failing = json!({"ok": false, "reason_code": "check:2"});
+    let standing = (
+        failing.clone(),
+        json!({"missed_fills": 0, "result": failing}),
+    );
+    let (_, verdict) = ruled(&whole, Some(&none), (&ledger, (10, 3)), &missed, standing);
+    assert_eq!(
+        verdict,
+        Ok(failing),
+        "no refill acknowledged behind a standing verdict that fails is judged as that verdict reads"
+    );
     let mut changed = reuse_record(2, &[]);
     (changed.acked, changed.other) = (Some(0), vec![9]);
     let (_, verdict) = rule(&whole, Some(&changed));
@@ -2154,19 +2206,16 @@ fn waited(command: impl FnOnce(&mut Waiting<'_>, &mut Vec<u8>) -> i32) -> (i32, 
     (exit, String::from_utf8(out).unwrap())
 }
 
-/// `check` through a connection that hands back other bytes in each hit of `other`.
-fn check_other(exercise: &Exercise, other: u64) -> (i32, Value) {
+/// `check` through a connection that answers the read of `miss` as a miss and hands back other bytes in each
+/// hit of `other`.
+fn check_changed(exercise: &Exercise, (miss, other): (Option<u64>, Option<u64>)) -> (i32, Value) {
     let seen = Seen {
         boot: None,
         host_time: false,
     };
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
         let call = commands::remote(exercise, acts, opening)?;
-        Ok(super::crash_tests::Changing {
-            call,
-            miss: None,
-            other: Some(other),
-        })
+        Ok(super::crash_tests::Changing { call, miss, other })
     };
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
@@ -2247,16 +2296,21 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
     let mut rig = rebooted(&rig, &fresh);
     let next = started(2, Some(NEXT_BOOT));
     let (key, _) = filled(&cycle.ledger())[0];
-    let (second, (reused, quiet, checked, changed, round, restated)) =
+    let (second, (reused, quiet, checked, changed, round, (lost, restated))) =
         tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
             let reused = reusing(exercise, commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, waiting, out));
             let checked = check(exercise);
-            let changed = check_other(exercise, key);
-            // The same cycle with the record of its last reuse restated: no refill acknowledged, then none
-            // and a hit with other bytes, then one refill.
+            let changed = check_changed(exercise, (None, Some(key)));
+            // The same cycle with the record of its last reuse restated: no refill acknowledged and an owed
+            // fill that misses; then no refill acknowledged, then none and a hit with other bytes, then one
+            // refill.
             let round: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let name = record_name("reuse", 2);
+            let mut unfilled = round.clone();
+            unfilled.acked = Some(0);
+            state::publish(dir, &name, line(&unfilled).as_bytes()).unwrap();
+            let lost = check_changed(exercise, (Some(key), None));
             let states = [(Some(0), vec![]), (Some(0), vec![key]), (Some(1), vec![])];
             let restated = states.map(|(acked, other)| {
                 let mut restated = round.clone();
@@ -2264,9 +2318,14 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
                 state::publish(dir, &name, line(&restated).as_bytes()).unwrap();
                 check(exercise)
             });
-            (reused, quiet, checked, changed, round, restated)
+            (reused, quiet, checked, changed, round, (lost, restated))
         });
     let [unfilled, other, one] = restated;
+    assert_eq!(
+        (lost.0, lost.1["ok"].as_bool(), &lost.1["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "no refill acknowledged and an owed fill that misses: the cycle is judged and fails"
+    );
     assert_eq!(
         (second.open, &second.stopped),
         (Opened::Warm, &Stopped::Clean),
@@ -2419,7 +2478,7 @@ fn a_killed_cycle_takes_its_record_inside_the_delay_and_its_check_reads_behind_t
             let reused = reusing(exercise, commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, waiting, out));
             let behind = wall_us() >= quiet_us;
-            let changed = check_other(exercise, key);
+            let changed = check_changed(exercise, (None, Some(key)));
             (reused, quiet, behind, check(exercise), changed)
         });
     assert_eq!(
@@ -2520,6 +2579,8 @@ enum Twist {
     Foreign,
     /// The start was given no instant, and an armed record of another instant than `late` stands for it.
     Armed,
+    /// The second key's hit comes back with other bytes than the pattern's.
+    Changed,
 }
 
 #[test]
@@ -2529,7 +2590,8 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
     // first one: at an unanswered read, and with every read answered at a refill answered with either word;
     // so it does behind a start whose armed record names another instant. Behind `late` too, a refill that
     // the connection fails ends the pass, and its record counts no refill; and so does a refill answered
-    // under another session, whatever the answer reads.
+    // under another session, whatever the answer reads. A round under the delay that reads a hit with other
+    // bytes ends there with exit 1 at its own step and names the key; the tolerant run is its counterpart.
     let words = [Replied::Refused, Replied::Error];
     let exchanged = [Replied::Error, Replied::Refused];
     let runs = [
@@ -2539,6 +2601,7 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
         (Given::default(), false, exchanged, Twist::Plain),
         (Given::default(), true, words.clone(), Twist::Armed),
         (late(TIMEOUT_US), false, words.clone(), Twist::Failing),
+        (late(TIMEOUT_US), false, words.clone(), Twist::Changed),
         (late(TIMEOUT_US), false, words, Twist::Foreign),
     ];
     for (given, unread, [second, third], twist) in runs {
@@ -2572,7 +2635,11 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                     assert_eq!(armed, 0, "the armed record of another instant");
                 }
                 let erring = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                    let call = commands::remote(exercise, acts, opening)?;
+                    let call = super::crash_tests::Changing {
+                        call: commands::remote(exercise, acts, opening)?,
+                        miss: None,
+                        other: (twist == Twist::Changed).then_some(keys[1].0),
+                    };
                     Ok(Erring {
                         call,
                         session: opening.session.unwrap(),
@@ -2591,6 +2658,20 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
         let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
         let grown = cycle.ledger().lines.len() as u64 - rows;
         let line = state::read(dir, &record_name("reuse", 1)).unwrap().unwrap();
+        if twist == Twist::Changed {
+            assert_eq!(
+                (reused, tally.read, tally.exact, tally.acked, grown),
+                (1, 2, 1, Some(1), 1),
+                "a round behind late that reads a hit with other bytes ends at it with exit 1, behind the \
+                 refill of the key ahead of it: {tally:?}"
+            );
+            assert_eq!(tally.other, vec![keys[1].0], "its record names the key");
+            assert!(
+                tally.unanswered.is_empty() && tally.unacked.is_empty(),
+                "a hit with other bytes is no tolerated answer: {tally:?}"
+            );
+            continue;
+        }
         if matches!(twist, Twist::Failing | Twist::Foreign) {
             assert_eq!(
                 (reused, tally.read, tally.exact, tally.acked, grown),
