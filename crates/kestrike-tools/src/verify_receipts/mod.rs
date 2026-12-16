@@ -76,6 +76,8 @@ mod results;
 #[cfg(target_os = "linux")]
 mod row;
 #[cfg(target_os = "linux")]
+mod row_copy;
+#[cfg(target_os = "linux")]
 mod row_receipt;
 #[cfg(target_os = "linux")]
 mod row_workspace;
@@ -231,6 +233,8 @@ mod register_tests;
 mod regression_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod replay_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod row_copy_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod row_receipt_tests;
 #[cfg(test)]

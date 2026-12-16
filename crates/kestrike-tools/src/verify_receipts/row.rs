@@ -1,16 +1,18 @@
 //! [`row_command`] serves `row`, the tree's one row judge: it gives the verdict of a lane's own
-//! judge on one row of a verification ledger as an exit and a receipt. It takes the ledger and
-//! the project file as arguments, parses no log and writes no status.
+//! judge on one row of a verification ledger as an exit and a receipt, live and with the row's
+//! one-line mutant. It takes the ledger and the project file as arguments, parses no log and
+//! writes no status.
 //!
 //! A run reads the row from the named ledger and holds the row's `judge` to the command's own
-//! words. It reads one lane run's evidence from the directory `EVIDENCE` names, through the
-//! read-only path of `credit` with the receipt the lane's receipt step saved there, and decides
-//! from `credit`'s refusals alone.
+//! words. It reads one lane run's evidence, from the directory `EVIDENCE` names or from a run of
+//! the lane's own recipe in a clean scratch copy of `HEAD`, through the read-only path of
+//! `credit` with the receipt the lane's receipt step saved there, and decides from `credit`'s
+//! refusals alone. With `--mutant` it then hands the row's mutant to the lane's arm.
 //!
 //! Invariants: exit 0 rests on a run that judged the selection with no refusal standing; the
-//! head and the evidence name one commit, and the checkout holds no tracked change; the one
-//! write of a run is the receipt at the place `--receipt` names, and a run that read its words
-//! and ends at exit 2 leaves no file there.
+//! head, the evidence and each scratch copy name one commit, and the checkout holds no tracked
+//! change; the one write of a run is the receipt at the place `--receipt` names, and a run that
+//! read its words and ends at exit 2 leaves no file there.
 //!
 //! An [`Arm`] is the interface a lane fills. A further lane is added as one arm in a file of
 //! its own and one item of [`ARMS`], with no change of a standing arm.
@@ -30,6 +32,7 @@ use super::pointer_ledgers::{Kind, entry, held};
 use super::pointer_links::{Judge, REF_FORM, judge, record, text, texts};
 use super::pointer_sides::{Tree, plain};
 use super::report::{Output, TOOL};
+use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, placed, refusal, written};
 use super::row_workspace::Workspace;
 use super::values::{members, said};
@@ -47,11 +50,24 @@ const MISSING: &str = "missing-result";
 /// The refusals of a run that stopped ahead of a verdict.
 const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 
-/// One run of the command: the checkout with its committed inputs, the judge's words and the
-/// judged commit in 40 lower-case hexadecimal digits.
+/// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
+/// in a scratch copy, and `expect` is the text the row's own check prints when the change
+/// breaks it.
+pub(super) struct Mutant<'a> {
+    pub path: &'a str,
+    pub old: &'a str,
+    pub new: &'a str,
+    pub expect: &'a str,
+}
+
+/// One run of the command, as an arm reads it: the checkout with its committed inputs, the
+/// judge's words, the row's mutant and the judged commit in 40 lower-case hexadecimal digits.
 pub(super) struct Run<'a> {
+    pub top: &'a Path,
+    pub environ: &'a Environ,
     pub checkout: &'a Checkout<'a>,
     pub judge: &'a Judge<'a>,
+    pub mutant: Mutant<'a>,
     pub commit: &'a str,
 }
 
@@ -71,6 +87,20 @@ pub(super) trait Arm {
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
     /// line.
     fn entry(&self, checkout: &Checkout<'_>, name: &str) -> Result<String, Fault>;
+
+    /// `recipe` runs the lane's own recipe and its receipt step in the worktree of `copy`, into
+    /// the new evidence directory `evidence`. It returns a verdict where the run stopped ahead
+    /// of its evidence, and `None` for a run whose evidence the command judges.
+    fn recipe(
+        &self,
+        run: &Run<'_>,
+        copy: &Scratch<'_>,
+        evidence: &Path,
+    ) -> Result<Option<Verdict>, Fault>;
+
+    /// `mutant` judges the row's mutant behind a credited live judgment: a mismatch where the
+    /// row's own check rejects it with the row's expected text, credited where it survives.
+    fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault>;
 }
 
 /// The arms, one a lane.
@@ -228,10 +258,56 @@ fn verdict(
     })
 }
 
+/// `closing` is the end of a run in a scratch copy behind the copy's removal: the run's own
+/// where the removal passed, and a refusal where it failed.
+pub(super) fn closing(
+    ran: Result<Verdict, Fault>,
+    closed: Result<(), Fault>,
+) -> Result<Verdict, Fault> {
+    match (ran, closed) {
+        (ran, Ok(())) => ran,
+        (Ok(_), Err(left)) => Err(left),
+        (Err(fault), Err(left)) => Err(refusal(format!("{}; {}", fault.reason(), left.reason()))),
+    }
+}
+
+/// `live` judges the row on one lane run, through the read-only path of `credit` with the
+/// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
+/// `stored` names, or a run of the lane's own recipe in a clean scratch copy of the judged
+/// commit, which is removed behind the judgment.
+fn live(
+    run: &Run<'_>,
+    arm: &dyn Arm,
+    stored: Option<&Path>,
+    assumed: &[&str],
+) -> Result<Verdict, Fault> {
+    let judged_from = |evidence: &Path| {
+        let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
+        let saved = named(evidence, "receipt.json");
+        let saved = Some(saved.as_os_str());
+        let lane = ("credit", &job, None, evidence, saved, true);
+        let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
+        verdict(run, arm, &lane, assumed)
+    };
+    if let Some(evidence) = stored {
+        return judged_from(evidence);
+    }
+    let copy = Scratch::new(run.top, run.environ, run.commit)?;
+    let evidence = copy.beside("evidence");
+    let ran = match arm.recipe(run, &copy, &evidence) {
+        Ok(None) => judged_from(&evidence),
+        Ok(Some(stopped)) => Ok(stopped),
+        Err(fault) => Err(fault),
+    };
+    closing(ran, copy.close())
+}
+
 /// `ran` runs the steps of one row's judgment in this order: the command's words, the receipt's
 /// place, the row of the named ledger, the one commit, the digests of the row's two files, the
-/// catalog's admission, the judgment of the lane run and the receipt. The place comes first,
-/// so a run that ends at a later step leaves no file there.
+/// catalog's admission, the live judgment, the mutant where `--mutant` asks for it, and the
+/// receipt. The place comes first, so a run that ends at a later step leaves no file there.
+/// Under `--mutant` a live mismatch is a tool failure, and a live tool failure or incomplete
+/// run stands as it is.
 ///
 /// # Errors
 ///
@@ -240,7 +316,7 @@ fn verdict(
 /// differs from the command's words, a row without a statement path below the top and a mutant
 /// of such a path, an old, a new and an expected text, or one that assumes a record and is not
 /// of strength `sampled`; a job no arm serves; a head that names no one commit; a catalog the
-/// admission refuses or that lacks an assumed record; and no evidence of a lane run.
+/// admission refuses or that lacks an assumed record; and the refusals of the arm's runs.
 fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> {
     let (started, clock) = (stamp_now(), Instant::now());
     let asked = asked(values)?;
@@ -316,32 +392,41 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             )));
         }
     }
-    let Some(evidence) = stored.as_deref() else {
-        return Err(refusal(
-            "EVIDENCE names no evidence directory of a lane run",
-        ));
+    let [old, new, expect] = texts_of.map(Option::unwrap_or_default);
+    let mutant = Mutant {
+        path: target,
+        old,
+        new,
+        expect,
     };
     let run = Run {
+        top,
+        environ,
         checkout: &checkout,
         judge: &asked,
+        mutant,
         commit: &commit,
     };
-    let (lane, revision) = (Text::from(job), Text::from(commit.as_str()));
-    let saved = named(evidence, "receipt.json");
-    let lane = (
-        "credit",
-        &lane,
-        None,
-        evidence,
-        Some(saved.as_os_str()),
-        true,
-    );
-    let lane = judged(&checkout, lane, Vec::new(), &revision, environ)?;
-    let Verdict { outcome, detail } = verdict(&run, arm, &lane, &assumed)?;
+    let mode = match values.flag("--mutant") {
+        true => "mutant",
+        false => "live",
+    };
+    let mut judged = live(&run, arm, stored.as_deref(), &assumed)?;
+    if mode == "mutant" {
+        judged = match judged.outcome {
+            Outcome::Credited => arm.mutant(&run)?,
+            Outcome::Mismatch => Verdict {
+                outcome: Outcome::Failure,
+                ..judged
+            },
+            _ => judged,
+        };
+    }
+    let Verdict { outcome, detail } = judged;
     let place = place.filter(|_| outcome != Outcome::Failure);
     if let Some(place) = &place {
         let seconds = (clock.elapsed().as_secs_f64() * 1000.0).round() / 1000.0;
-        let texts = [id, "live", &detail, &commit, &started];
+        let texts = [id, mode, &detail, &commit, &started];
         written(place, texts, &asked.words(), &inputs, outcome, seconds)?;
     }
     let string = |text: &str| Value::String(Text::from(text));
@@ -354,7 +439,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     doc.insert("credited", Value::Bool(outcome == Outcome::Credited));
     for (name, text) in [
         ("row", id),
-        ("mode", "live"),
+        ("mode", mode),
         ("outcome", outcome.word()),
         ("detail", &detail),
     ] {

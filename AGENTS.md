@@ -92,11 +92,17 @@ block device.
   `workspace` lane, `--package <package> --target <target>` with
   `--test <test id>` once or more. It reads the lane run whose evidence
   directory `EVIDENCE` names, with the receipt the lane's receipt step saved
-  there, through the read-only path of `credit`, and exits 0 for a credited
-  row, 1 for a mismatch, 3 for an incomplete run and 2 for a tool failure.
-  `--receipt FILE` names the one file it writes, outside the tree. The head
-  and the evidence name one commit, and the checkout holds no tracked
-  change. `bash scripts/tool.sh verify-receipts -h` states the command.
+  there, through the read-only path of `credit`; with no `EVIDENCE` it runs
+  the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
+  lane's whole time. It exits 0 for a credited row, 1 for a mismatch, 3 for
+  an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
+  file it writes, outside the tree, and `--mutant` applies the row's
+  one-line mutant in a scratch copy and reruns the selection's tests through
+  `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
+  with the row's expected text, and exit 0 a surviving mutant. The head, the
+  evidence and each scratch copy name one commit, and the checkout holds no
+  tracked change. `bash scripts/tool.sh verify-receipts -h` states the
+  command.
 - Before pushing changes to `verification/verus/inventory.json` or any source
   file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the

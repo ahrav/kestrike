@@ -12,7 +12,8 @@ const USAGE: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggr
 const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\n\n\
     Admit obligation records and credit them from lane receipts.\n\n\
     options: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n\
-    --receipt --read-only --base --ledger --project --row --record --package --target --test\n\n\
+    --receipt --read-only --base --ledger --project --row --record --package --target --test\n\
+    --mutant\n\n\
     admit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\n\
     checkout's top, and refuses an entry whose link to a record of verification/obligations.json\n\
     does not resolve. A verification ledger holds rows, each with the judge that names its record;\n\
@@ -25,14 +26,17 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     NAME --target TARGET and --test ID once or more, judges one row of a verification ledger\n\
     through its lane's own judge; the row's judge is scripts/tool.sh verify-receipts row and\n\
     these words in this order. It reads the lane run whose evidence directory EVIDENCE names,\n\
-    with the receipt the lane's receipt step saved there. --receipt FILE names the row's\n\
-    receipt, outside the tree. Exit 0 is credited, 1 a mismatch, 3 an incomplete run and 2 a\n\
-    tool failure, which leaves no receipt.\n";
+    with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
+    own recipe in a clean scratch copy of HEAD. --receipt FILE names the row's receipt, outside\n\
+    the tree. --mutant applies the row's one-line mutant in a scratch copy, where an item of\n\
+    frozen_paths of the project file covers its target, and reruns the selection's tests through\n\
+    reproduce-test. Exit 0 is credited, or a surviving mutant, 1 a mismatch, or a mutant the\n\
+    row's own check rejected, 3 an incomplete run and 2 a tool failure, which leaves no receipt.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 
 /// The options `row` takes: three it shares with another command, then its own.
-const ROW: [&str; 9] = [
+const ROW: [&str; 10] = [
     "--ledger",
     "--job",
     "--receipt",
@@ -42,6 +46,7 @@ const ROW: [&str; 9] = [
     "--package",
     "--target",
     "--test",
+    "--mutant",
 ];
 
 const fn value(names: &'static [&'static str]) -> Opt {
@@ -90,6 +95,10 @@ const OPTIONS: &[Opt] = &[
     Opt {
         names: &["--test"],
         kind: Kind::Repeated { check: any },
+    },
+    Opt {
+        names: &["--mutant"],
+        kind: Kind::Flag,
     },
 ];
 
