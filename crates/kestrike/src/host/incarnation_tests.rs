@@ -16,7 +16,7 @@ use crate::failover::fresh::{self, Refusals};
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    EXECUTION, Execution, Namespace, Reach, ShardRecord, VolumeRecord, VolumeState,
+    EXECUTION, Execution, Host, Namespace, Reach, ShardRecord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus};
 use crate::failover::restart;
@@ -26,7 +26,7 @@ use crate::failover::sim::host;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
 use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
-use crate::host::agent::{Agent, Inputs as Turn, STALE_US, Synced};
+use crate::host::agent::{Agent, Inputs as Turn, RESTART_GRACE_US, STALE_US, Synced};
 use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
 use crate::host::duties::{Open, Periods, Records, STATUS_US};
@@ -2349,14 +2349,20 @@ fn a_tenure_hands_the_status_of_its_last_turn_over_to_a_cell_that_is_free_again(
 
 /// A tenure whose last status the held cell refused returns it unpublished, unless the cell takes the parked
 /// status of its park, which is built on that status. The link side holds the cell from the lane's start, and
-/// lets it go in the caller's stop or never.
+/// lets it go in the caller's stop, in the park's first period, or never. Taken or returned, the parked status
+/// carries the refused last turn's entry with its flip flag.
 #[test]
 fn a_parked_status_the_cell_takes_leaves_no_final_status_unpublished() {
-    for released in [true, false] {
+    for released in [Some("stop"), Some("park"), None] {
         let world = World::warm(false);
         let link: &'static Link = Box::leak(Box::default());
         let held: Rc<RefCell<Option<Hold>>> = Rc::default();
-        let (holding, releasing) = (Rc::clone(&held), Rc::clone(&held));
+        let (holding, at_stop, at_park) = (Rc::clone(&held), Rc::clone(&held), Rc::clone(&held));
+        let mut park = move || {
+            if released == Some("park") {
+                drop(at_park.borrow_mut().take());
+            }
+        };
         let drive = Drive {
             hooked: Some(Box::new(|_| None)),
             serving: retiring(),
@@ -2364,10 +2370,11 @@ fn a_parked_status_the_cell_takes_leaves_no_final_status_unpublished() {
                 *holding.borrow_mut() = Some(Box::new(link.status.hold()));
             }),
             stopping: Box::new(move || {
-                if released {
-                    drop(releasing.borrow_mut().take());
+                if released == Some("stop") {
+                    drop(at_stop.borrow_mut().take());
                 }
             }),
+            park: &mut park,
             ..Drive::plain()
         };
         let ran = incarnation(&world, link, drive);
@@ -2375,14 +2382,64 @@ fn a_parked_status_the_cell_takes_leaves_no_final_status_unpublished() {
         let ending = ran.ending.expect("a restart role runs its sequence");
         assert!(
             matches!(ending.exit, Exit::Retire(_)),
-            "{released}: {:?}",
+            "{released:?}: {:?}",
             ending.exit
         );
-        let parked = (link.status.take()).is_some_and(|status| status.phase == Phase::Parked);
+        let parked = (link.status.take()).filter(|status| status.phase == Phase::Parked);
         assert_eq!(
-            (ending.unpublished.is_none(), parked),
-            (released, released),
-            "{released}"
+            (ending.unpublished.is_none(), parked.is_some()),
+            (released.is_some(), released.is_some()),
+            "{released:?}"
+        );
+        let status = parked
+            .or(ending.unpublished.map(|status| *status))
+            .expect("the parked status is in the cell or returns unpublished");
+        let entry = (status.entry).expect("the parked status keeps its last turn's entry");
+        assert_eq!(
+            (status.phase, entry.serving, entry.flip),
+            (Phase::Parked, Some(State::Withdrawn), true),
+            "{released:?}"
+        );
+    }
+}
+
+/// A park whose first role read ends it passes no period. The caller's stop moves the shard record, so the
+/// park's first read raises the watermark: with a log whose write unwinds the park ends [`Rerun::Unwound`], and
+/// with a log whose write fails the client is withdrawn and the park ends [`Rerun::Records`]. Neither issues a
+/// store request behind that read.
+#[test]
+fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no_period() {
+    for unwinds in [true, false] {
+        let (world, link, log) = (World::retired(), Link::default(), MemLog::default());
+        let (armed, store) = (log.clone(), world.store.clone());
+        let drive = Drive {
+            log,
+            stopping: Box::new(move || {
+                rewrite(&store, |record| record);
+                armed.unwind.set(unwinds);
+                armed.fail.set(!unwinds);
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a retired role ends its incarnation");
+        let left = match unwinds {
+            true => Rerun::Unwound,
+            false => Rerun::Records,
+        };
+        assert_eq!(
+            (ending.exit, ending.left),
+            (Exit::Retired, Some(Exit::Rerun(left))),
+            "{unwinds}"
+        );
+        assert_eq!(ran.events, ["told", "stop"], "{unwinds}: no period passed");
+        let requests = ran.recorder.take();
+        assert!(
+            matches!(
+                requests[..],
+                [Request::Read(Key::Volume(_)), Request::Read(Key::Shard(_))]
+            ),
+            "{unwinds}: the one role read behind the stop: {requests:?}"
         );
     }
 }
@@ -2692,6 +2749,82 @@ fn a_stop_request_during_the_bring_up_ends_it_short_of_live_with_no_serving_turn
     assert!(ending.fallback.is_some());
 }
 
+/// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
+/// placement its turns sync over.
+fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
+    let own = shard_now(&world.store).owner;
+    let peers = [c_host(), host(21), host(22)];
+    let agent = Agent::new(
+        &HostGate::qualified(),
+        (own, boot_of(own), 1_000),
+        watch_bounds(),
+        keys(own, &peers),
+        reporting(own, STATUS_US),
+    )
+    .unwrap();
+    let placement = [own, c_host(), host(21), host(22)].map(|host| (host, Partition(1)));
+    (agent, placement)
+}
+
+/// A park with no served tenure publishes nothing behind its `Starting` status, so the host's agent reads the
+/// process as it reads one that holds no tenure. The restart is refused here with a standby named on another
+/// host, and the agent turns in each call of `park`, half a restart grace apart, over the status the link's cell
+/// holds: it takes the `Starting` status at its first turn and no status after it, reads the host healthy inside
+/// the grace and unhealthy once the silence passes it. A parked status would keep the host healthy for as long
+/// as the park lasts.
+#[test]
+fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace() {
+    let mut world = World::warm(false);
+    let link: &'static Link = Box::leak(Box::default());
+    let unheld = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
+    world.registry = shared_table(unheld);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let (mut agent, placement) = agent_of(&world);
+    let store = world.store.clone();
+    let read = Rc::new(RefCell::new(Vec::new()));
+    let (reading, mut now) = (Rc::clone(&read), 0);
+    let mut turn = move || {
+        now += RESTART_GRACE_US / 2;
+        let statuses: Vec<Status> = link.status.take().into_iter().collect();
+        let synced = Synced {
+            records: &[shard_now(&store)],
+            placement: &placement,
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        drop(agent.turn(now, inputs));
+        let phases: Vec<_> = statuses.iter().map(|status| status.phase).collect();
+        reading.borrow_mut().push((phases, agent.healthy(now)));
+    };
+    let drive = Drive {
+        park: &mut turn,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let check = restart::Check::Unheld;
+    assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+    assert_eq!(ending.left, Some(Exit::Stopped));
+    let read = read.take();
+    let took: Vec<_> = read.iter().map(|(phases, _)| phases.clone()).collect();
+    let silent = [vec![Phase::Starting], vec![], vec![], vec![]];
+    assert_eq!(took, silent, "the agent took the Starting status alone");
+    let healthy: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+    assert_eq!(
+        (healthy.first(), healthy.last()),
+        (Some(&true), Some(&false)),
+        "healthy inside the grace, unhealthy past it: {healthy:?}"
+    );
+}
+
 /// A park keeps its parked status in the host's reports under a view period longer than the agent's staleness
 /// bound. The caller's view period is five status periods here. The host's agent turns once in each call of
 /// `park`, a status period apart, over the status the link's cell holds, and seals a report a status period:
@@ -2702,17 +2835,8 @@ fn a_stop_request_during_the_bring_up_ends_it_short_of_live_with_no_serving_turn
 fn a_park_keeps_its_parked_status_in_the_agent_s_reports_across_the_staleness_bound() {
     let world = World::warm(false);
     let link: &'static Link = Box::leak(Box::default());
-    let (own, shard) = (shard_now(&world.store).owner, inputs().shard());
-    let peers = [c_host(), host(21), host(22)];
-    let mut agent = Agent::new(
-        &HostGate::qualified(),
-        (own, boot_of(own), 1_000),
-        watch_bounds(),
-        keys(own, &peers),
-        reporting(own, STATUS_US),
-    )
-    .unwrap();
-    let placement = [own, c_host(), host(21), host(22)].map(|host| (host, Partition(1)));
+    let shard = inputs().shard();
+    let (mut agent, placement) = agent_of(&world);
     let store = world.store.clone();
     let sealed = Rc::new(RefCell::new(Vec::new()));
     let (reports, mut now) = (Rc::clone(&sealed), 0);
