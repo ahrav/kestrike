@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::bind::fixture::Live;
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
@@ -51,8 +52,83 @@ pub(in crate::soak) fn shard_record(state: &Path) -> ShardRecord {
     ShardRecord::decode(&item.value).unwrap()
 }
 
-fn lock(state: &Path) -> OwnerLock {
-    OwnerLock::acquire(state).unwrap()
+/// Field drop order keeps the [`Live`] membership active through the release of `lock`.
+pub(in crate::soak) struct Held {
+    lock: OwnerLock,
+    _live: Live,
+}
+
+impl Held {
+    /// The [`Live`] membership covers the entire owner-lock acquisition attempt.
+    ///
+    /// # Errors
+    ///
+    /// If `OwnerLock::acquire` fails, `acquire` drops the [`Live`] membership before returning the error.
+    pub(in crate::soak) fn acquire(state: &Path) -> std::io::Result<Self> {
+        let live = Live::enter();
+        Ok(Self {
+            lock: OwnerLock::acquire(state)?,
+            _live: live,
+        })
+    }
+}
+
+impl std::ops::Deref for Held {
+    type Target = OwnerLock;
+
+    fn deref(&self) -> &OwnerLock {
+        &self.lock
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut OwnerLock {
+        &mut self.lock
+    }
+}
+
+fn lock(state: &Path) -> Held {
+    Held::acquire(state).unwrap()
+}
+
+#[test]
+fn the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life() {
+    let id = "soak::store::tests::the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        use crate::bind::fixture::{EDGES, Edge, memberships};
+        let state = state("held-membership");
+        let edges = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (noted, probed) = (std::rc::Rc::clone(&edges), state.clone());
+        EDGES.set(Some(Box::new(move |edge| {
+            let free = OwnerLock::acquire(&probed).map(drop);
+            let free = free.map_err(|error| error.kind());
+            noted.borrow_mut().push((edge, memberships(), free));
+        })));
+        let before = memberships();
+        let held = lock(&state);
+        let holding = memberships();
+        let refused = Held::acquire(&state).err().map(|error| error.kind());
+        let beside = memberships();
+        drop(held);
+        let after = memberships();
+        drop(EDGES.take());
+        remove(&state);
+        let would_block = std::io::ErrorKind::WouldBlock;
+        assert_eq!(
+            (before, holding, refused, beside, after),
+            (0, 1, Some(would_block), 1, 0)
+        );
+        assert_eq!(
+            edges.take(),
+            [
+                (Edge::Start, 0, Ok(())),
+                (Edge::Start, 1, Err(would_block)),
+                (Edge::End, 2, Err(would_block)),
+                (Edge::End, 1, Ok(())),
+            ],
+            "the owner lock is free where its membership starts and where it ends"
+        );
+    });
 }
 
 fn owner() -> u32 {
