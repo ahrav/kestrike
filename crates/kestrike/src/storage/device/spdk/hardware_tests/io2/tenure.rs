@@ -6,6 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use super::super::cell::binding::{self, OwnerLock};
+use super::super::cell::device::held_dir;
 use super::super::cell::ops::{Local, Op, Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, OpenRecord, Storages, Tenure, open, stop, zero};
 use super::super::cell::phases::Plan;
@@ -31,7 +33,7 @@ pub(crate) enum Stretch {
 
 /// What the capture tenure runs over: a rig for each stretch and the draw of the open's sessions between the two.
 pub(crate) trait Stand<'a> {
-    /// The directory the tenure zeroes and opens in, for the state directory `dir`.
+    /// The directory the tenure zeroes and opens in, for the state directory `dir`. The zeroing and the open go by the path this returns and resolve it again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. A stand that holds the state directory's owner lock returns [`held_form`] of that lock, so each of those steps acts in the directory the lock holds, whatever that directory's name leads to by then. A stand with no lock returns a name that leads to one directory through both stretches.
     fn admits(&self, dir: &Path) -> Result<PathBuf, Cut>;
 
     /// Runs `stretch` of `arm` over a rig of this stand through [`Arm::stretch`].
@@ -43,6 +45,18 @@ pub(crate) trait Stand<'a> {
 
     /// Draws the sessions the tenure's one open can take, directly behind the zeroing.
     fn draw(&mut self) -> Result<(), Cut>;
+}
+
+/// The directory that a stand holding the owner lock `lock` admits for the state directory `dir`, in the held form: a path through the lock's own descriptor of that directory, closed by `.`.
+///
+/// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The path returned leads through the descriptor and not through the name, so every step that resolves it acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
+///
+/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number. Where the cell's `held_state` is the lock's state path, as in the binding file's start form, the directory admitted is that path, and the steps go by name as every act of that form does.
+pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
+    let named = held_dir(lock, dir)?;
+    binding::state_held(Some(lock), &named).map_err(Cut::new)?;
+    let held = binding::held_state(lock);
+    Ok(if held == named { named } else { held.join(".") })
 }
 
 /// One capture span as the tenure closed it.
