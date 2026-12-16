@@ -1347,7 +1347,8 @@ const BEHIND_TEST: &str = " stands behind a test of its module";
 const OTHER_BUILD: &str =
     " stands in a module of another build than the one that compiles its tests";
 const UNREAD_LINE: &str = " under attributes outside the forms this check reads";
-const RAW_MOD: &str = " in the directory of an inline module that declares mod r#mod, whose file this check does not follow";
+const RAW_MOD: &str =
+    " as the file of a mod r#mod that an inline module declares, a mount this check does not read";
 const MACRO_CALL: &str =
     " below its unit_test!, which can declare a module this check does not read";
 
@@ -1589,20 +1590,27 @@ fn plain_names(path: &Path, text: &str, lines: &[Line]) -> Result<(), Error> {
     }
     match first {
         None => Ok(()),
-        Some(line) => Err(fault(format!(
-            "{}: line {}: the module name {} holds a character outside ASCII, and this check compares no normalized names",
-            path.display(),
-            1 + text[..line.start].matches('\n').count(),
-            line.name
-        ))),
+        Some(line) => Err(outside_ascii(path, text, line.start, &line.name)),
     }
+}
+
+/// `outside_ascii` is the fault for the module `name` whose `mod` token stands at byte `at` of
+/// `text`, the source of `path`.
+fn outside_ascii(path: &Path, text: &str, at: usize, name: &str) -> Error {
+    fault(format!(
+        "{}: line {}: the module name {name} holds a character outside ASCII, and this check compares no normalized names",
+        path.display(),
+        1 + text[..at].matches('\n').count()
+    ))
 }
 
 /// `calls_macro` is true where the token at `place` of `entries`, the tokens of one scope, names a
 /// macro call that stands as an item: a name, `!` and a group, where the name's path opens the
 /// scope or follows `;`, a braced group, an attribute or a doc comment. Such a call expands to
 /// items this check does not read, a test or a `mod` item among them. The definition of a macro,
-/// `macro_rules! name { .. }`, has a name in the group's place and is no call.
+/// `macro_rules! name { .. }`, has a name in the group's place and is no call. A reserved word
+/// other than `crate`, `self`, `super` and `Self` is no segment of the path, so the type macro of
+/// a cast, `as ::a::ty!()`, is no call.
 fn calls_macro(text: &str, entries: &[(usize, &Entry)], place: usize) -> bool {
     let named = |at: usize| matches!(entries[at].1.kind(), Token::Ident { .. });
     let is = |at: usize, expected: &str| word(text, entries[at].1) == expected;
@@ -1613,8 +1621,9 @@ fn calls_macro(text: &str, entries: &[(usize, &Entry)], place: usize) -> bool {
     {
         return false;
     }
+    let segment = |at: usize| named(at) && !RESERVED.contains(&word(text, entries[at].1));
     let mut start = place;
-    while start >= 2 && is(start - 1, "::") && named(start - 2) {
+    while start >= 2 && is(start - 1, "::") && segment(start - 2) {
         start -= 2;
     }
     if start >= 1 && is(start - 1, "::") {
@@ -1835,7 +1844,12 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
                                 ["cfg(all(test,loom))"] => Ok(Build::Loom),
                                 _ => Err(OTHER_MODULE),
                             };
-                            Place::Module(listed_name(word(text, name)).into(), build)
+                            let listed = listed_name(word(text, name));
+                            if !listed.is_ascii() {
+                                let at = entry.range().start;
+                                return Err(outside_ascii(path, text, at, &listed));
+                            }
+                            Place::Module(listed.into(), build)
                         }
                         _ => Place::Nested,
                     };
@@ -2315,32 +2329,24 @@ fn may_keep(path: &Path) -> bool {
     read(path).map_or(true, |text| names_unit_test(&text))
 }
 
-/// `raw_mod_directories` returns, for each inline module among `lines` and below them whose body
-/// declares `mod r#mod;`, that module's directory: `above` and the names of the inline modules
-/// down to it. The compiler loads the module `r#mod` from that directory's `mod.rs`, and the
-/// modules that file declares from the files beside it.
-fn raw_mod_directories(lines: &[Line], above: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut pending: Vec<(&[Line], String)> = vec![(lines, above.to_owned())];
-    while let Some((lines, above)) = pending.pop() {
-        for line in lines.iter().filter(|line| !line.file) {
-            let name = unraw(&line.name);
-            let directory = if above.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{above}/{name}")
-            };
-            if line
-                .inner
-                .iter()
-                .any(|inner| inner.file && inner.name == "r#mod")
-            {
-                found.push(directory.clone());
-            }
-            pending.push((&line.inner, directory));
-        }
+/// `declares_raw_mod` is true where the inline modules of `lines` that `below` names, module
+/// names with `/` between them, lead to a body that declares `mod r#mod;`. The compiler loads
+/// that module from the `mod.rs` of the inline modules' directory, and the modules it declares
+/// from the directory `mod` beside that file.
+fn declares_raw_mod(lines: &[Line], below: &str) -> bool {
+    let mut scopes: Vec<&[Line]> = vec![lines];
+    for name in below.split('/') {
+        scopes = scopes
+            .iter()
+            .copied()
+            .flat_map(|lines| lines.iter())
+            .filter(|line| !line.file && unraw(&line.name) == name)
+            .map(|line| &line.inner[..])
+            .collect();
     }
-    found
+    scopes
+        .iter()
+        .any(|lines| lines.iter().any(|line| line.file && line.name == "r#mod"))
 }
 
 /// `path_mounted` reads the files of `unreached`, the files below `directory` that [`chain`]
@@ -2349,8 +2355,8 @@ fn raw_mod_directories(lines: &[Line], above: &str) -> Vec<String> {
 /// definitions and the problem:
 ///
 /// - a top-level file `mod` item of a reached file names it in `path`;
-/// - it lies in the directory of an inline module of a reached file that declares `mod r#mod;`
-///   ([`raw_mod_directories`]), as that directory's `mod.rs` or below it;
+/// - it is the `mod.rs` in the directory of an inline module of a reached file whose body
+///   declares `mod r#mod;` ([`declares_raw_mod`]): the compiler loads the module `r#mod` from it;
 /// - a top-level file `mod` item of a reached file carries a `path` the check cannot resolve.
 ///
 /// With no candidate among `unreached` it reads no file.
@@ -2369,13 +2375,22 @@ fn path_mounted(
     }
     reached.sort();
     let (mut mounts, mut unread) = (BTreeMap::new(), None);
-    let mut shadowed = Vec::new();
+    let mut raw_mods: BTreeMap<&str, &str> = BTreeMap::new();
     for file in reached.iter() {
         let beside = file.rsplit_once('/').map_or("", |(above, _)| above);
         let lines = &cached(directory, Path::new(file), parents)?.lines;
         let module = if file == "mod.rs" { "" } else { stem(file) };
-        for below in raw_mod_directories(lines, module) {
-            shadowed.push((format!("{below}/"), file.as_str()));
+        for keeper in &keepers {
+            let below = keeper.strip_suffix("/mod.rs").and_then(|inline| {
+                if module.is_empty() {
+                    Some(inline)
+                } else {
+                    inline.strip_prefix(module)?.strip_prefix('/')
+                }
+            });
+            if below.is_some_and(|below| declares_raw_mod(lines, below)) {
+                raw_mods.entry(keeper.as_str()).or_insert(file.as_str());
+            }
         }
         for line in lines {
             for path in line.paths.iter().filter(|_| line.file) {
@@ -2391,26 +2406,21 @@ fn path_mounted(
         }
     }
     let mut found = Vec::new();
-    for file in keepers {
-        let name = stem(&file).rsplit('/').next().unwrap_or_default();
-        let shadow = shadowed
-            .iter()
-            .find(|(below, _)| file.starts_with(below.as_str()));
-        let problem = match (mounts.get(&file), shadow, unread) {
+    for file in &keepers {
+        let name = stem(file).rsplit('/').next().unwrap_or_default();
+        let problem = match (mounts.get(file), raw_mods.get(file.as_str()), unread) {
             (Some(parent), ..) => {
                 let words = " under another name through #[path]";
                 declares_keeper(&format!("{NET}{parent}"), name, words)
             }
-            (None, Some((_, parent)), _) => {
-                declares_keeper(&format!("{NET}{parent}"), name, RAW_MOD)
-            }
+            (None, Some(parent), _) => declares_keeper(&format!("{NET}{parent}"), name, RAW_MOD),
             (None, None, Some(parent)) => unread_path(&format!("{NET}{parent}"), name),
             (None, None, None) => continue,
         };
-        let path = directory.join(&file);
+        let path = directory.join(file);
         let items = unit_tests(&path, &rust_source(&path)?)?;
         if !items.is_empty() {
-            found.push((file, items, problem));
+            found.push((file.clone(), items, problem));
         }
     }
     Ok(found)
@@ -2951,26 +2961,41 @@ static STORAGE_TEST: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `test_path` is true where `attribute`, the tokens of one attribute, is a path alone that names
-/// `test`: `test`, a path that ends in `::test`, and each with `r#` on a segment. An attribute
-/// with arguments or a value is none: the compiler refuses `#[test()]`.
+/// `TEST_PATHS` lists the attribute paths that make a `fn` of the cache crate a test: the crate's
+/// own `test` attribute, which its sources name bare, and the built-in one by its two full paths.
+const TEST_PATHS: [&str; 3] = ["test", "core::prelude::v1::test", "std::prelude::v1::test"];
+
+/// `test_path` is true where `attribute`, the tokens of one attribute, is a path alone that
+/// `TEST_PATHS` lists: names with `::` between them, with or without a leading `::` and with or
+/// without `r#` on a name. An attribute with arguments or a value is a form this reader leaves
+/// unread, and a path of another crate or tool that ends in `test` is no test attribute.
 fn test_path(text: &str, attribute: &[(usize, &Entry)]) -> bool {
-    let path: String = attribute
+    let segments = match attribute {
+        [(_, first), rest @ ..] if word(text, first) == "::" => rest,
+        all => all,
+    };
+    let shaped = segments.len() % 2 == 1
+        && segments.iter().enumerate().all(|(at, (_, entry))| {
+            if at % 2 == 0 {
+                matches!(entry.kind(), Token::Ident { .. })
+            } else {
+                word(text, entry) == "::"
+            }
+        });
+    let path: String = segments
         .iter()
         .map(|(_, entry)| unraw(word(text, entry)))
         .collect();
-    attribute
-        .iter()
-        .all(|(_, entry)| !matches!(entry.kind(), Token::Group { .. }))
-        && (path == "test" || path.ends_with("::test"))
+    shaped && TEST_PATHS.contains(&path.as_str())
 }
 
 /// `keeper_test` is true where `caller` names a test fn of a storage keeper: a prefix of
-/// `STORAGE_LIBRARY` and the name, as libtest lists it, of a `fn` that stands under a test
-/// attribute ([`test_path`]) at the top level of the keeper's file or, for a prefix that ends in
-/// a module of that file, in the body of the file's one `mod` item of that name. Where the file
-/// holds a second item of the name, their attributes decide which one builds, and this reader
-/// evaluates none, so the caller is no test.
+/// `STORAGE_LIBRARY` and the name, as libtest lists it, of the one `fn` of that name at the top
+/// level of the keeper's file or, for a prefix that ends in a module of that file, in the body of
+/// the file's one `mod` item of that name. The `fn` stands under a test attribute
+/// ([`test_path`]) and under no attribute whose name starts with `cfg`. Where the scope holds a
+/// second `fn` of the name, the file a second `mod` item of the name, or the `fn` a `cfg`, the
+/// attributes decide what builds, and this reader evaluates none, so the caller is no test.
 fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
     let Some(caller) = caller.to_str() else {
         return Ok(false);
@@ -3019,15 +3044,17 @@ fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
             .get(place)
             .is_some_and(|(_, entry)| word(&text, entry) == expected)
     };
-    Ok((0..entries.len()).any(|place| {
-        if !(is(place, "fn")
+    let mut named = (0..entries.len()).filter(|place| {
+        is(*place, "fn")
             && entries
                 .get(place + 1)
-                .is_some_and(|(_, entry)| listed_name(word(&text, entry)) == name))
-        {
-            return false;
-        }
-        let mut start = place;
+                .is_some_and(|(_, entry)| listed_name(word(&text, entry)) == name)
+    });
+    let (Some(place), None) = (named.next(), named.next()) else {
+        return Ok(false);
+    };
+    let mut start = place;
+    {
         while start > 0 {
             let before = entries[start - 1].1;
             let qualifier = matches!(
@@ -3042,10 +3069,20 @@ fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
             }
             start -= 1;
         }
-        outer_groups(&text, &entries, start)
-            .into_iter()
-            .any(|group| test_path(&text, &siblings(&tokens, Some(group))))
-    }))
+    }
+    let attributes: Vec<Vec<(usize, &Entry)>> = outer_groups(&text, &entries, start)
+        .into_iter()
+        .map(|group| siblings(&tokens, Some(group)))
+        .collect();
+    let gated = attributes.iter().any(|attribute| {
+        attribute
+            .first()
+            .is_some_and(|(_, first)| unraw(word(&text, first)).starts_with("cfg"))
+    });
+    Ok(!gated
+        && attributes
+            .iter()
+            .any(|attribute| test_path(&text, attribute)))
 }
 
 fn script_names(top: &Path) -> Result<Vec<Text>, Error> {

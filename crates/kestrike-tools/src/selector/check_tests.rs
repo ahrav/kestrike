@@ -3739,6 +3739,10 @@ fn a_macro_call_above_a_unit_test_is_a_test_ahead_of_it() {
         ("const EARLY: &str = concat!(\"a\", \"b\");\n", true),
         ("static EARLY: usize = 1 + size!(u8);\n", true),
         ("fn helper() {\n    emits_a_test!();\n}\n", true),
+        ("const _: u8 = { 1u16 } as ::a::ty!();\n", true),
+        ("r#as::emits_a_test!();\n", false),
+        ("self::emits_a_test!();\n", false),
+        ("fn helper() {}\n::a::emits_a_test!();\n", false),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (above, leads) in rows {
@@ -3850,6 +3854,13 @@ fn a_macro_call_below_the_root_s_unit_test_of_net_is_a_problem() {
         expected.push((call, (vec![problem], Vec::new())));
     }
     assert_eq!(found, expected);
+    let scratch = Top::new();
+    above_the_root(&scratch, "mod client;\n", true);
+    let root = scratch.scratch.0.join("crates/kestrike/src/net/mod.rs");
+    let source = fs::read_to_string(&root).expect("the source reads");
+    let cast = "const _: u8 = { 1u16 } as ::a::ty!();\n";
+    fs::write(&root, format!("{source}{cast}")).expect("the file is written");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
 }
 
 /// The compiler compares module names in Normalization Form C, so `cafe\u{301}` above the root's
@@ -3909,18 +3920,21 @@ fn a_module_name_outside_ascii_is_the_fault_of_each_rule() {
     assert!(found.iter().all(|(_, _, same, _)| *same), "{found:#?}");
 }
 
-/// An inline module that declares `mod r#mod;` gives its directory's `mod.rs` to the module
-/// `r#mod`, and the files beside it to the modules that file declares. A keeper in either keeps
-/// no test and is a problem.
+/// An inline module that declares `mod r#mod;` loads that module from its directory's `mod.rs`,
+/// and the modules that file declares from the directory `mod` beside it. A keeper in the
+/// `mod.rs` keeps no test and is a problem; a file beside it that no `mod` item mounts is no
+/// problem; and a keeper the `mod.rs` declares keeps its own module's tests.
 #[test]
-fn a_keeper_in_the_directory_of_an_inline_module_that_declares_mod_r_mod_is_a_problem() {
+fn a_keeper_in_the_mod_rs_of_an_inline_module_that_declares_mod_r_mod_is_a_problem() {
+    const KEPT: &str = "net::client::inner::r#mod::kept::";
     let kept = format!("#[cfg(test)]\n{KEEPER}");
     let rows = [
-        ("client/inner/mod.rs", "inner"),
-        ("client/inner/kept.rs", "kept"),
+        ("client/inner/mod.rs", Some("inner"), false),
+        ("client/inner/kept.rs", None, false),
+        ("client/inner/mod/kept.rs", None, true),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (file, name) in rows {
+    for (file, refused, keeps) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
         replace_in(&net.join("client.rs"), &kept, "");
@@ -3929,19 +3943,83 @@ fn a_keeper_in_the_directory_of_an_inline_module_that_declares_mod_r_mod_is_a_pr
             "pub mod route;\n",
             "pub mod route;\n#[cfg(test)]\nmod inner {\n    mod r#mod;\n}\n",
         );
-        fs::create_dir_all(net.join("client/inner")).expect("the directory is made");
+        fs::create_dir_all(net.join("client/inner/mod")).expect("the directory is made");
         fs::write(net.join("client/inner/mod.rs"), "mod kept;\n").expect("the file is written");
         let source = format!("{kept}#[test]\nfn a_case() {{}}\n");
         fs::write(net.join(file), source).expect("the file is written");
+        let case = format!("{KEPT}a_case");
+        cite(&scratch, &case);
+        add_plant(&scratch, "c-raw", &case);
         let loaded = scratch.loaded();
         found.push((file, net_rules(&loaded)));
-        let problem = format!(
-            "crates/kestrike/src/net/client.rs declares the keeper {name} in the directory of an inline module that declares mod r#mod, whose file this check does not follow"
-        );
-        let cited = [vec![problem], client_moved(&loaded)].concat();
-        expected.push((file, (cited, vec![CLIENT_PLANT.to_owned()])));
+        let problem = refused.map(|name| {
+            format!(
+                "crates/kestrike/src/net/client.rs declares the keeper {name} as the file of a mod r#mod that an inline module declares, a mount this check does not read"
+            )
+        });
+        let under: &[&str] = if keeps { &[KEPT] } else { &[] };
+        let moved = moved(&loaded, &["net::client::"], under);
+        let cited = [
+            problem.into_iter().collect(),
+            vec![LEFT_OUT.to_owned()],
+            moved,
+        ]
+        .concat();
+        let plants = if keeps {
+            vec![CLIENT_PLANT.to_owned()]
+        } else {
+            vec![CLIENT_PLANT.to_owned(), plant_problem("c-raw", &case)]
+        };
+        expected.push((file, (cited, plants)));
     }
     assert_eq!(found, expected);
+}
+
+#[test]
+fn declares_raw_mod_follows_the_named_inline_modules_alone() {
+    let text = "mod outer {\n    #[cfg(any())]\n    mod inner {}\n    mod inner {\n        mod r#mod;\n    }\n    mod other {\n        mod r#mod {}\n    }\n}\nmod r#mod;\n";
+    let lines = super::declared(Path::new("a.rs"), text).expect("the text reads");
+    let rows = [
+        ("outer/inner", true),
+        ("outer/other", false),
+        ("outer", false),
+        ("outer/inner/deeper", false),
+        ("inner", false),
+    ];
+    let found: Vec<(&str, bool)> = rows
+        .iter()
+        .map(|(below, _)| (*below, super::declares_raw_mod(&lines, below)))
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// A keeper's inline module is no `mod` item of a file on a chain, so its name is read where the
+/// keeper's file is: a leaf keeper of `net` in a module named outside ASCII is the rule's fault.
+#[test]
+fn a_keeper_s_inline_module_named_outside_ascii_is_the_fault_of_each_rule() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let path = net.join("client.rs");
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let inside = format!("#[cfg(test)]\nmod cafe\u{301} {{\n{KEEPER}}}\n");
+    replace_in(&path, &kept, &inside);
+    let source = fs::read_to_string(&path).expect("the source reads");
+    let (head, _) = source
+        .split_once("mod cafe\u{301}")
+        .expect("the source holds the item");
+    let expected = format!(
+        "unexpected {}: line {}: the module name cafe\u{301} holds a character outside ASCII, and this check compares no normalized names",
+        path.display(),
+        1 + head.matches('\n').count()
+    );
+    let rules: [super::Rule; 2] = [super::net_unit_cited, super::plant_targets];
+    let loaded = scratch.loaded();
+    for read in rules {
+        let fault = read(&loaded)
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        assert_eq!(fault.as_deref(), Some(expected.as_str()));
+    }
 }
 
 const NO_KEEPER_TEST: &str =
@@ -3954,9 +4032,10 @@ fn barrier_caller(scratch: &Top, caller: &str) -> Vec<String> {
     rule(scratch, super::storage_unit_cited)
 }
 
-/// A barrier caller is a test where its `fn` stands under an attribute whose path names `test`,
-/// also with `r#` on a segment. The compiler refuses `#[test()]`, and an attribute with arguments
-/// is no path alone.
+/// A barrier caller is a test where its one `fn` stands under no `cfg` and under an attribute
+/// that is a path alone and names the crate's `test` attribute or the built-in one, also with
+/// `r#` on a segment. An attribute with arguments or a value is a form the reader leaves unread,
+/// and a path of another crate or tool that ends in `test` is no test attribute.
 #[test]
 fn a_barrier_caller_s_test_attribute_is_read_from_its_tokens() {
     const KEEPER: &str = "storage::barrier_tests::";
@@ -3970,6 +4049,18 @@ fn a_barrier_caller_s_test_attribute_is_read_from_its_tokens() {
         ("#[tokio::test(flavor = \"current_thread\")]", false),
         ("#[cfg_attr(test, test)]", false),
         ("#[attest]", false),
+        ("#[rustfmt::r#test]", false),
+        ("#[rustfmt::test]", false),
+        ("#[doc = a::test]", false),
+        ("#[te st]", false),
+        ("#[cfg(any())]\n#[test]", false),
+        ("#[cfg(any())]\n#[r#test]", false),
+        ("#[cfg_attr(test, cfg(any()))]\n#[test]", false),
+        (
+            "#[cfg(any())]\n#[test]\nfn a_case() {}\n#[allow(dead_code)]",
+            false,
+        ),
+        ("#[test]\n#[ignore = \"a reason\"]", true),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (attribute, test) in rows {
