@@ -2348,21 +2348,25 @@ fn a_tenure_its_hook_ends_parks_on_the_status_of_that_turn_behind_the_hook() {
 }
 
 /// A tenure that ends on its stop request publishes the status of the turn that read the request set, behind
-/// the hook: where the link side holds the cell from the lane's start, that status comes back unpublished with
-/// the turn's entry, for the supervisor's hand-over; where the cell is free it takes the status and none comes
-/// back. The exit is `Stopped`, and nothing parks.
+/// the hook. The link side holds the cell from the lane's start, so the cell takes no status of the tenure's
+/// turns. Where the hold lasts, that turn's status comes back unpublished with the turn's entry, for the
+/// supervisor's hand-over; where the hold ends at the teardown's first reading, the hand-over puts that status
+/// into the cell and none comes back. The exit is `Stopped`, and nothing parks.
 #[test]
 fn a_tenure_that_ends_on_its_stop_request_keeps_the_status_of_that_turn_for_the_hand_over() {
     for held in [true, false] {
         let world = World::warm(false);
         let link: &'static Link = Box::leak(Box::default());
         let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
-        let holding = Rc::clone(&hold);
+        let (holding, freeing) = (Rc::clone(&hold), Rc::clone(&hold));
         let drive = Drive {
             entered: true,
             started: Box::new(move || {
-                if held {
-                    *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+                *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+            }),
+            closing: Box::new(move || {
+                if !held {
+                    drop(freeing.borrow_mut().take());
                 }
             }),
             ..Drive::plain()
@@ -2381,7 +2385,7 @@ fn a_tenure_that_ends_on_its_stop_request_keeps_the_status_of_that_turn_for_the_
                 assert!(ending.unpublished.is_none());
                 link.status
                     .take()
-                    .expect("the cell took the stop turn's status")
+                    .expect("the hand-over put the stop turn's status into the cell")
             }
         };
         let entry = (last.entry).expect("the status of the turn that read the stop request");
