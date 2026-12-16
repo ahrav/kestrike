@@ -349,6 +349,7 @@ pub(super) fn streamed<C: Call>(
 
 /// `settled` asks for the owner's record, at most once in `ASK_AGAIN`, until it counts each of the `acked` acts
 /// as owed. It waits by its `pause` alone: one of `ASK_AGAIN` between two asks, beside those of [`answer`].
+/// `settled` retries only if the clock still reads below `limit_us` after `pause(ASK_AGAIN)`.
 pub(super) fn settled(
     at: At<'_>,
     (acked, session): (u64, u64),
@@ -360,13 +361,17 @@ pub(super) fn settled(
         if (record.acked, record.owed) == (acked, acked) {
             return Ok(());
         }
-        if !inside(clock(), limit_us) {
+        let mut ahead = inside(clock(), limit_us);
+        if ahead {
+            pause(ASK_AGAIN);
+            ahead = inside(clock(), limit_us);
+        }
+        if !ahead {
             return Err(format!(
                 "the owner's record counts {} of {acked} acknowledged acts as owed at the limit",
                 record.owed
             ));
         }
-        pause(ASK_AGAIN);
     }
 }
 
