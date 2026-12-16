@@ -4871,3 +4871,22 @@ fn control_a_dropped_coverage_write_with_the_replay_s_exclusion_off_serves_the_e
         format!("object {INVALIDATED}: served Some({earlier:?}), held None")
     );
 }
+
+/// The cells' judge takes an answer of missing only where it surfaced no byte. The cells get their answers from the
+/// client, which ends a request that handed out bytes as incomplete and not as missing, so no cell feeds the judge
+/// this answer: for a key the expected set holds no object for, an answer of missing with no byte passes, and one
+/// that surfaced two bytes fails by the object and the count of those bytes.
+#[test]
+fn an_answer_of_missing_that_surfaced_bytes_fails_the_judge_by_the_count_of_its_bytes() {
+    use crate::net::Outcome;
+    let expected = warm_after_the_invalidate();
+    let judged =
+        |bytes| super::step_tests::judged(&expected, (INVALIDATED, Outcome::Missing, bytes));
+    assert_eq!(judged(Vec::new()), Ok(()));
+    assert_eq!(
+        judged(vec![INVALIDATED, 0]),
+        Err(format!(
+            "object {INVALIDATED}: answered missing after 2 bytes"
+        ))
+    );
+}
