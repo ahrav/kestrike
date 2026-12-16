@@ -7,6 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "../../kestrike/src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "this target makes its state directories under the system temporary directory with `own_dir` alone"
+)]
 mod scratch;
 
 /// The refusing build's whole standard error.
