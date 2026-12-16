@@ -305,10 +305,10 @@ impl Owner for Binder {
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
-        _: Left<'_>,
+        left: Left<'_>,
         _: Ahead<'_>,
     ) -> Result<Recorded, String> {
-        Binder::release_under(self, lock, serial, whole)
+        Binder::release_under(self, lock, serial, whole, left)
     }
 
     fn waits_behind_its_bind(&self) -> bool {

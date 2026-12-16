@@ -1653,7 +1653,9 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
             "{code}: the lock is free"
         );
         if !early {
-            let released = bound.binder().release(SERIAL, None);
+            let released = bound
+                .binder()
+                .release(SERIAL, None, &|| std::time::Duration::from_secs(10));
             assert!(
                 released.is_ok(),
                 "{code}: the control releases: {released:?}"

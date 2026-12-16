@@ -5531,7 +5531,7 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
     let forwards = [
         "->Result<Option<Recorded>,Unbound>{Binder::bind(self,serial,manifest,allow_no_iommu)}",
         "->Result<(OwnerLock,Environment),Untenured>{bound(state,binding,boot,cpus)}",
-        "->Result<Recorded,String>{Binder::release(self,serial,whole)}",
+        "->Result<Recorded,String>{Binder::release(self,serial,whole,left)}",
         "->Result<(),String>{binding::attached(kind)}",
     ];
     for forward in forwards {
