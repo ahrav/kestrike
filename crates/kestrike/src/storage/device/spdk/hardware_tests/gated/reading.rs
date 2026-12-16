@@ -202,7 +202,8 @@ fn profiled(profile: &Value) -> Option<Value> {
     let stated = profile.as_object()?;
     let positive = |name: &str| stated.get(name)?.as_u64().filter(|count| *count > 0);
     u32::try_from(positive("sector")?).ok()?;
-    (positive("unit")?, positive("granularity")?);
+    positive("unit")?;
+    positive("granularity")?;
     bounded(stated.get("boundary")?)?;
     bounded(stated.get("vendor_boundary")?)?;
     u32::try_from(stated.get("stripe")?.as_u64()?).ok()?;
