@@ -1031,8 +1031,8 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": counted, "result": result});
         let read = (&ledger, (1, 1), None);
-        let cut = std::slice::from_ref(&interrupted);
-        let (report, verdict) = ruled(cut, &WARM, reused, read, &missed, (result, report));
+        let starts = std::slice::from_ref(&interrupted);
+        let (report, verdict) = ruled(starts, &WARM, reused, read, &missed, (result, report));
         let reason = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
         (reason, report)
     };

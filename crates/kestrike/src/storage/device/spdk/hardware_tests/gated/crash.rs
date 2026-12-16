@@ -50,7 +50,7 @@ use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units};
 use super::commands::usage;
 use super::instants::{self, Armed, Checkpoint, Given, Instant, Loaded, Record, Want, recorded};
-use super::passes::Removal;
+use super::passes::{Passing, Removal};
 
 /// The period at which a command reads the state directory for the owner's record.
 pub(super) const WATCH: Duration = Duration::from_millis(10);
@@ -207,12 +207,13 @@ pub(super) fn shown(
     }
 }
 
-/// `relayed` prints `HELD` with `record` and then `INSTANT` with the word of `instant` on a line of its own.
+/// `printed_hold` prints `HELD` with `record` and then `INSTANT` with the word of `instant` on a line of its
+/// own.
 ///
 /// # Errors
 ///
-/// `relayed` returns the failure of a line's write.
-pub(super) fn relayed(
+/// `printed_hold` returns the failure of a line's write.
+pub(super) fn printed_hold(
     out: &mut impl Write,
     record: &Record,
     instant: Instant,
@@ -302,7 +303,7 @@ fn watched(
             false => record.ask == Some(asked.load(Ordering::Acquire)),
         };
         if let Some(record) = Record::read(dir, base, ordinal)?.filter(fits) {
-            return relayed(out, &record, instant).map(|()| true);
+            return printed_hold(out, &record, instant).map(|()| true);
         }
         if last {
             return Ok(false);
@@ -848,8 +849,8 @@ fn covered(interrupted: &Interrupted, reused: Option<&Reused>) -> u64 {
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
 /// device operations of the instant's kind; the instant is a pass instant and the record does not show the pass
-/// held at its stage, or shows it released with no Publish committed, behind which a recovery may load either
-/// checkpoint; the reuse record covers fewer ranges than the record names and names
+/// held at its stage, or shows it no longer held there with no Publish committed, behind which a recovery may
+/// load either checkpoint; the reuse record covers fewer ranges than the record names and names
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
 /// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
 /// no refill.
@@ -885,7 +886,11 @@ pub(super) fn unreached(
             "the record of start {start} does not show the pass held at {word}"
         ));
     }
-    if instant.pass() && pass.is_some_and(|pass| !pass.held && pass.committed.is_none()) {
+    let unsettled = |pass: &Passing| {
+        let at_stage = pass.held && pass.stage == word;
+        !at_stage && pass.committed.is_none()
+    };
+    if instant.pass() && pass.is_some_and(unsettled) {
         return Some(format!(
             "the record of start {start} shows the pass released at {word} with no Publish committed"
         ));
@@ -1109,11 +1114,11 @@ fn passed(
 /// the one the judged start stands behind, whose instant and reuse [`unreached`] judges. The cycle is no result
 /// where `unreached` names a reason; where the interrupted start was armed with a pass instant and the judged
 /// start left no record of the checkpoint it loaded; where an interrupted session holds ledger rows and its
-/// owner left no
-/// record, so what that session owes is unknown; where an interrupted session's rows number fewer than its
-/// record's acknowledged acts less one, since a kill can cost the ledger the row of the last acknowledgment and
-/// no other, so the rows of a shorter ledger cannot be placed; and where the count of filled keys among `missed`
-/// is another than the report's `missed_fills`: the two are one count taken twice, so a difference is a fault of
+/// owner left no record, so what that session owes is unknown; where an interrupted session's rows number fewer
+/// than its record's acknowledged acts less one, since a kill can cost the ledger the row of the last
+/// acknowledgment and no other, so the rows of a shorter ledger cannot be placed; and where the count of filled
+/// keys among `missed` is another than the report's `missed_fills`: the two are one count taken twice, so a
+/// difference is a fault of
 /// the harness's own account. The result reads `check:1` where the reuse record names a hit with other bytes,
 /// whatever the standing verdict reads. Where the standing verdict holds, the first of three rules that fails
 /// names the result. `check:checkpoint`: behind a pass instant the last start did not open warm, or loaded
@@ -1146,10 +1151,8 @@ pub(super) fn ruled(
     let judged: BTreeSet<u64> = (missed.iter().copied())
         .filter(|key| Some(*key) != taken)
         .collect();
-    // A kill cuts a fill behind a held instant and beside `streaming` alone: elsewhere the fill ended ahead of
-    // the kill, and the pattern's first act with no row was never sent or is the one the record names.
-    let cut_fill = latest.instant().is_some_and(|instant| !instant.pass());
-    let flight = flight.filter(|_| cut_fill);
+    let mid_fill = latest.instant().is_some_and(|instant| !instant.pass());
+    let flight = flight.filter(|_| mid_fill);
     let (failing, passing) = misses(ledger, &sessions, &judged, flight);
     // The key the record judges counts with the standing check's missed fills where it is filled and missed.
     let excused = stood.is_some_and(|stood| {
@@ -1158,7 +1161,7 @@ pub(super) fn ruled(
     });
     let noted = failing + passing + u64::from(excused);
     let counted = report["missed_fills"].as_u64();
-    let unloaded = (passed.is_some() && recovered.loaded.is_none())
+    let load_unrecorded = (passed.is_some() && recovered.loaded.is_none())
         .then(|| "the judged start left no record of the checkpoint it loaded".to_owned());
     let unrecorded = interrupted.iter().find(|start| {
         let acted = |line: &Line| Some(line.session) == start.session;
@@ -1184,7 +1187,7 @@ pub(super) fn ruled(
         })
     });
     let cut = unreached(latest, reused, stream, ledger)
-        .or(unloaded)
+        .or(load_unrecorded)
         .or(unrecorded)
         .or(short)
         .or(differ);

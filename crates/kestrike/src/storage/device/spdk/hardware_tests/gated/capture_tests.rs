@@ -14,7 +14,7 @@ use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
-use super::capture::{Form, Mutation, capturing, held_at, mutating, mutation, settling};
+use super::capture::{Form, Mutation, capturing, held_at, mutating, mutation, removed, settling};
 use super::commands_tests::rebooted;
 use super::crash::{Interrupted, Recovered, Timing, filling, leaves, ruled, unreached};
 use super::crash_tests::{Cycle, KEYS, SESSION, armed, check, rows_of, tagged, tenure};
@@ -546,9 +546,9 @@ fn verdict_beside(
     let missed: BTreeSet<u64> = missed.iter().copied().collect();
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": missed.len(), "result": result});
-    let cut = std::slice::from_ref(&interrupted);
+    let starts = std::slice::from_ref(&interrupted);
     let read = (&ledger, (2, 2), flight);
-    let (report, verdict) = ruled(cut, &recovered, None, read, &missed, (result, report));
+    let (report, verdict) = ruled(starts, &recovered, None, read, &missed, (result, report));
     let reason = |result: Value| result["reason_code"].as_str().unwrap().to_owned();
     (verdict.map(reason), report)
 }
@@ -622,6 +622,13 @@ fn a_recovery_from_another_checkpoint_than_the_record_names_or_with_no_warm_open
             "{word}"
         );
     }
+    let mut published = committed("walk-done");
+    published.pass.as_mut().unwrap().held = false;
+    assert_eq!(
+        reason(published, warm(Some(Some(new)))),
+        passes,
+        "a released pass whose Publish committed is judged by the new checkpoint"
+    );
     let (_, report) = verdict(
         ("walk-done", Some(held("walk-done"))),
         warm(Some(Some(new))),
@@ -659,6 +666,16 @@ fn a_recovery_from_another_checkpoint_than_the_record_names_or_with_no_warm_open
     assert!(
         why.contains("released at walk-done with no Publish committed"),
         "a recovery behind a released pass that committed nothing may load either checkpoint: {why}"
+    );
+    let back_idle = pass_record(("idle", true), (Some(earlier), None), None);
+    let (unsettled, _) = verdict(
+        ("walk-done", Some(back_idle)),
+        warm(Some(Some(earlier))),
+        &[],
+    );
+    assert!(
+        unsettled.is_err_and(|why| why.contains("released at walk-done")),
+        "a released pass that came back idle with no commit is held again as the idle pass, and is no result"
     );
     // The rules in their order: a strayed load is named ahead of a served removal and of a missed fill.
     let removal = Removal {
@@ -769,13 +786,34 @@ fn a_key_whose_invalidation_stood_taken_is_judged_by_the_record_and_left_out_of_
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": 1, "result": result});
     let read = (&ledger, (2, 2), Some((2, 1)));
-    let cut = std::slice::from_ref(&no_instant);
+    let starts = std::slice::from_ref(&no_instant);
     let missed = BTreeSet::from([1]);
-    let (_, verdict) = ruled(cut, &warm(None), None, read, &missed, (result, report));
+    let (_, verdict) = ruled(starts, &warm(None), None, read, &missed, (result, report));
     assert_eq!(
         verdict.map(|result| result["reason_code"].clone()),
         Ok(json!("check:missed-fill")),
         "with no instant the fill ended ahead of the kill, so no invalidation was in flight"
+    );
+    // Behind a held instant the kill cuts the fill, and the invalidation it had sent binds behind the rows.
+    let payload = "payload-write-outstanding";
+    let mut parked = pass_record((payload, true), (None, None), None);
+    (parked.instant, parked.ask, parked.pass) = (payload.to_owned(), None, None);
+    parked.outstanding.payload_writes = 1;
+    let cut = Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed(payload, None)),
+        record: Some(parked),
+    };
+    let result = json!({"ok": true, "reason_code": "opened warm"});
+    let report = json!({"missed_fills": 1, "result": result});
+    let read = (&ledger, (2, 2), Some((2, 1)));
+    let starts = std::slice::from_ref(&cut);
+    let (report, verdict) = ruled(starts, &warm(None), None, read, &missed, (result, report));
+    assert_eq!(
+        verdict.map(|result| result["reason_code"].clone()),
+        Ok(json!("opened warm")),
+        "an invalidation in flight at a held instant may have taken the owed fill: {report}"
     );
     let (reason, report) = rule(taken(1, false), &[0, 1]);
     assert_eq!(
@@ -889,31 +927,39 @@ fn a_mutation_under_a_held_lane_ends_once_the_record_names_its_invalidation_insi
             removal,
         )
     };
-    let left = |removal: Option<(u64, bool)>, at_limit: bool| {
-        super::capture::left(&record(removal), gone, at_limit).map(|ended| ended.is_ok())
+    let waited = |record: &Record, at_limit: bool| {
+        removed(record, gone, at_limit).map(|ended| ended.is_ok())
     };
+    let ends = |removal: Option<(u64, bool)>, at_limit: bool| waited(&record(removal), at_limit);
     assert_eq!(
-        left(Some((4, true)), false),
+        ends(Some((4, true)), false),
         Some(true),
         "inside the prefix"
     );
-    assert_eq!(left(Some((4, true)), true), Some(true));
-    assert_eq!(left(Some((4, false)), false), None, "the command waits on");
+    assert_eq!(ends(Some((4, true)), true), Some(true));
+    assert_eq!(ends(Some((4, false)), false), None, "the command waits on");
     assert_eq!(
-        left(Some((4, false)), true),
+        ends(Some((4, false)), true),
         Some(true),
         "at the limit the record names the act as taken, above the prefix"
     );
-    assert_eq!(left(None, false), None);
+    assert_eq!(ends(None, false), None);
     assert_eq!(
-        left(None, true),
+        ends(None, true),
         Some(false),
         "at the limit the owner took no invalidation"
     );
     assert_eq!(
-        [left(Some((5, true)), false), left(Some((5, true)), true)],
+        [ends(Some((5, true)), false), ends(Some((5, true)), true)],
         [None, Some(false)],
         "another key's removal is not the act's"
+    );
+    let mut later = record(Some((4, true)));
+    later.removal.as_mut().unwrap().version = 2;
+    assert_eq!(
+        [waited(&later, false), waited(&later, true)],
+        [None, Some(false)],
+        "the key's removal at another version is not the act's"
     );
 }
 
