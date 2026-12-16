@@ -10,7 +10,8 @@
 //!   cause is `null` when its `ShardStatus` holds none. Its states, blockers and closed causes are `ZoneStatus`'s
 //!   own values under their variant names; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
-//!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it.
+//!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it. The
+//!   `status.json` member `part` is the contract view of the zone part the same tick seals ([`part::view`]).
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
 //!   sealed by the status writer, in the encoding `failover::report::status` defines.
 
@@ -21,15 +22,16 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::report::status::StoreAlarm;
+use kestrike::failover::report::status::{StoreAlarm, ZonePart};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
 use serde_json::{Map, Value, json};
 
+use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -176,8 +178,8 @@ impl Context {
     }
 }
 
-/// The `status.json` document of `status` in `context`.
-pub fn document(status: &ZoneStatus, context: &Context) -> Value {
+/// The caller must supply `status` and `part` from the same tick.
+pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Value {
     let alarm = context.alarm;
     let complete = status.complete;
     let verdicts = status.verdicts.map(|verdicts| {
@@ -227,6 +229,7 @@ pub fn document(status: &ZoneStatus, context: &Context) -> Value {
             })
         }),
         "shards": status.shards.iter().map(shard).collect::<Vec<_>>(),
+        "part": part::view(part),
     })
 }
 

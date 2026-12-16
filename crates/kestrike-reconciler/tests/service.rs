@@ -29,7 +29,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
-use kestrike_reconciler::{config, run, signal};
+use kestrike_reconciler::{config, part, run, signal};
 use serde_json::{Value, json};
 
 /// Names the scratch directory of the case that runs this binary as its child.
@@ -565,7 +565,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(3));
+            assert_eq!(document["format"], json!(4));
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));
@@ -611,6 +611,7 @@ mod runs {
             };
             assert_eq!(part.zone, Zone(1));
             assert_eq!(part.tick, tick as u64);
+            assert_eq!(document["part"], part::view(part), "{document}");
             assert_eq!(part.classes.iter().sum::<u32>() as usize, shards.len());
             assert_eq!(
                 document["unnamed_volumes"],

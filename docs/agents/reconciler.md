@@ -336,7 +336,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 3`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 4`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -369,6 +369,21 @@ The files:
   `crates/kestrike/src/failover/zone_loop/status.rs`, whose module
   documentation gives their precedence, and the closed causes are the
   names of `Closed` in `crates/kestrike/src/failover/standbys.rs`.
+  The member `part` holds the zone part the same tick seals, under the
+  field names and labels of
+  `crates/kestrike/src/failover/report/status_contract.json`: a field the
+  contract names `zones.<path>` stands at `part.<path>`, each count table
+  holds one member per label, and a label reads in kebab case. The alarm
+  catalog names a status signal by its contract path, so the signal
+  `zones.blockers.census-full` of a row reads
+  `jq '.part.blockers["census-full"]'` and `zones.stale_serving` reads
+  `jq .part.stale_serving`. `part.rows` names at most 32 shards outside
+  the served class or served with no standby past their target, oldest
+  first, each with its `class`, `standby` and `age_us`, and
+  `part.omitted` counts the shards the rows leave out. `part` carries no
+  tag: it is a copy for a person who reads `status.json`, a verifier
+  accepts `status.sealed` alone, and on a tick whose seal failed `part`
+  holds the part the tick built and `status.sealed` is absent.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`

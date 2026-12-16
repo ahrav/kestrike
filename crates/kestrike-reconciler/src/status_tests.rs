@@ -4,9 +4,9 @@ use std::path::Path;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, VolumeId};
-use kestrike::failover::report::status::StoreAlarm;
+use kestrike::failover::report::status::{StoreAlarm, ZonePart};
 use kestrike::failover::retire::Target;
-use kestrike::failover::standbys::{Closed, Need};
+use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Completeness, Source};
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::{Context, JSON, SEALED, document, line, name, publish};
 use crate::fixture::Scratch;
+use crate::part::view;
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     ShardStatus {
@@ -29,6 +30,14 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
         closed: None,
         exposure_us: None,
         overdue: false,
+    }
+}
+
+fn part() -> ZonePart {
+    ZonePart {
+        tick: 5,
+        stale_serving: 3,
+        ..ZonePart::blank(Zone(1))
     }
 }
 
@@ -121,7 +130,7 @@ fn status() -> ZoneStatus {
 #[test]
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
-    let rendered = document(&status, &context(StoreAlarm::Clear));
+    let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
     let empty = |shard: u32, state: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false });
     let mut no_candidate = empty(1, "NoCandidate");
     no_candidate["blocker"] = json!("CensusFull");
@@ -145,7 +154,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 3, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 4, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
@@ -155,9 +164,10 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
             "unnamed_volumes": null,
             "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
+            "part": view(&part()),
         })
     );
-    let withdrawn = document(&status, &context(StoreAlarm::Regression));
+    let withdrawn = document(&status, &part(), &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
 }
@@ -169,12 +179,12 @@ fn absent_inflight_and_verdicts_are_null_and_zero_counts_are_counts() {
     let mut status = status();
     status.inflight = None;
     status.verdicts = None;
-    let absent = document(&status, &context(StoreAlarm::Clear));
+    let absent = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(absent["inflight"], Value::Null);
     assert_eq!(absent["verdicts"], Value::Null);
     status.inflight = Some(0);
     status.verdicts = Some(VerdictCounts::default());
-    let zero = document(&status, &context(StoreAlarm::Clear));
+    let zero = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(zero["inflight"], json!(0));
     assert_eq!(
         zero["verdicts"],
@@ -198,7 +208,7 @@ fn a_closed_shard_names_its_cause_and_a_shard_without_one_writes_null() {
         let mut closed = row(1, ShardState::Closed, Some(Blocker::AttachClosed));
         closed.closed = Some(cause);
         status.shards = vec![closed, row(2, ShardState::Protected, None)];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
         let shards = &rendered["shards"];
         assert_eq!(
             (&shards[0]["state"], &shards[0]["closed"]),
@@ -219,7 +229,7 @@ fn the_unnamed_count_is_a_count_and_null_when_the_tick_holds_none() {
         (Some(2), json!(2)),
     ] {
         status.unnamed = unnamed;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["unnamed_volumes"], rendered, "{unnamed:?}");
     }
 }
@@ -243,7 +253,7 @@ fn a_succession_shard_names_its_refusal_as_its_error() {
             ShardState::Unobserved(Source::Succession(refusal)),
             None,
         )];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["source"], &shard["error"]),
@@ -268,7 +278,7 @@ fn a_replacing_shard_names_its_phase_and_a_null_volume_before_one_is_created() {
     for (phase, label, volume) in phases {
         let mut status = status();
         status.shards = vec![row(1, ShardState::Replacing { phase }, None)];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["phase"], &shard["volume"]),
@@ -287,7 +297,7 @@ fn overran_is_true_only_past_the_tick_period() {
             ended_us,
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         assert_eq!(rendered["ended_us"], json!(ended_us));
         assert_eq!(rendered["overran"], json!(overran), "ended at {ended_us}");
         assert_eq!(context.duration_us(), ended_us - 90);
@@ -498,7 +508,7 @@ fn the_gate_renders_its_state_and_reason_and_null_without_one() {
         ),
     ] {
         status.gate = gate;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["gate"], rendered, "{gate:?}");
     }
 }
