@@ -2319,6 +2319,83 @@ fn a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_
 }
 
 #[test]
+fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call() {
+    child(
+        "an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_native_call",
+        || {
+            for (bdf, (how, late)) in ["0000:5d:08.0", "0000:5d:08.1"].into_iter().zip(LATENESS) {
+                let supervisor = Arc::new(Contained::default());
+                let containing = supervisor.clone();
+                let (holding, held) = std::sync::mpsc::channel();
+                let (locating, located) = std::sync::mpsc::channel();
+                let attaching = std::thread::spawn(move || {
+                    let setup = recorded_attach(0, Live::Recorded, bdf);
+                    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                    locating.send(locks).unwrap();
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        holding.send((why.to_owned(), calls())).unwrap();
+                    })));
+                    let mappings = setup.lock.mappings().unwrap();
+                    let provenance = Provenance {
+                        instance: &mappings.instance,
+                        boot: &mappings.boot,
+                    };
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let (mut registration, _) =
+                        registration_tests::registered_counted(&env, &arena);
+                    let (reserved, clock) = reserved_for(PHASE, containing);
+                    let deadline = reserved.begin();
+                    late(&clock);
+                    let mut claim = None;
+                    let within = Within {
+                        deadline: &deadline,
+                        claim: &mut claim,
+                    };
+                    let nvme = mappings.nvme.as_ref().unwrap();
+                    let (host, lock, limits) = (setup.host(), &setup.lock, limits().unwrap());
+                    let registration = &mut registration;
+                    drop(attach::<Scripted>(
+                        host,
+                        lock,
+                        registration,
+                        provenance,
+                        nvme,
+                        limits,
+                        within,
+                    ));
+                });
+                let locks = located
+                    .recv_timeout(SETTLED)
+                    .expect("the attach's thread set up its script");
+                let (why, log) = held
+                    .recv_timeout(SETTLED)
+                    .expect("the attach's thread parked in `hold`");
+                assert_eq!(
+                    why, "the attach outlived its deadline ahead of its device lock",
+                    "{how}"
+                );
+                assert_eq!(log, [], "{how}: the owner made no native call");
+                let containing = Instant::now();
+                while supervisor.0.load(Ordering::SeqCst) == 0 {
+                    assert!(
+                        containing.elapsed() < SETTLED,
+                        "{how}: the expiry asked for no containment"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{how}");
+                assert!(!scripted_attached(bdf), "{how}: no address is attached");
+                assert!(
+                    !claimed(&locks, bdf),
+                    "{how}: the device lock is free for a second acquisition"
+                );
+                assert!(!attaching.is_finished(), "{how}: the owner stays parked");
+            }
+        },
+    );
+}
+
+#[test]
 fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage() {
     child(
         "a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage",

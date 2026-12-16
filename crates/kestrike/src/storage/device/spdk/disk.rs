@@ -778,6 +778,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
+        if let Some(within) = &within {
+            super::connect::admit(
+                within.deadline,
+                "the attach outlived its deadline ahead of its device lock",
+            );
+        }
         let device = match claim {
             None => DeviceClaim::acquire(host, binding)?.lock,
             Some(claim)
