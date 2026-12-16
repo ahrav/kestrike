@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use super::properties;
 use super::result::RunnerView;
-use super::roster::roster;
 use super::view::NativeView;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
@@ -66,12 +65,13 @@ fn the_native_view_matches_recorded_commands_inputs_constants_and_verdicts() {
     }
     let rows = array(doc.get("cases").unwrap());
     assert_eq!(rows.len(), 6);
-    let roster = roster(&top()).expect("the frozen roster loads");
     let mut verdicts = 0;
     for row in rows {
         let row = object(row);
         let name = string(row.get("name").unwrap());
-        let case = roster
+        let case = view
+            .cases()
+            .expect("the frozen roster loads")
             .iter()
             .find(|case| case.fields().name == name)
             .unwrap();
@@ -149,7 +149,7 @@ fn the_native_properties_match_all_recorded_models() {
     for (model, expected) in rows.iter() {
         let model = model.to_str().unwrap();
         assert_eq!(
-            json::line_sorted(&properties::read(&top(), model).unwrap()),
+            json::line_sorted(&properties::read(&top(), &|_| true, model).unwrap()),
             json::line_sorted(expected),
             "{model}"
         );

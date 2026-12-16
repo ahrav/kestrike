@@ -139,30 +139,40 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         top,
         args,
         &environ,
-        Declared::new(&roster, top),
+        Declared::checkout(top),
         &mut Unbuffered(stdout.as_fd()),
         &mut Unbuffered(stderr.as_fd()),
     )
 }
 
-/// A judgment checks evidence against the declarations in `Declared`: `roster` gives the runner's
-/// cases for the checkout at a top, and `registry` is the base directory of [`REGISTRY`].
+/// A judgment checks evidence against the declarations in `Declared`: `admits` selects the runner's
+/// cases by name, and `registry` is the base directory of [`REGISTRY`].
 #[derive(Clone, Copy)]
 pub struct Declared<'a> {
-    roster: &'a dyn Fn(&Path) -> Result<Vec<Case>, Error>,
+    admits: &'a dyn Fn(&str) -> bool,
     registry: &'a Path,
 }
 
+fn every(_: &str) -> bool {
+    true
+}
+
 impl<'a> Declared<'a> {
-    pub const fn new(
-        roster: &'a dyn Fn(&Path) -> Result<Vec<Case>, Error>,
-        registry: &'a Path,
-    ) -> Self {
-        Self { roster, registry }
+    pub const fn new(admits: &'a dyn Fn(&str) -> bool, registry: &'a Path) -> Self {
+        Self { admits, registry }
     }
 
-    fn cases(&self, top: &Path) -> Result<Vec<Case>, Error> {
-        (self.roster)(top)
+    /// `checkout` admits every runner case and uses `top` as the base directory for [`REGISTRY`].
+    pub const fn checkout(top: &'a Path) -> Self {
+        Self::new(&every, top)
+    }
+
+    fn picked<'c>(&self, cases: impl IntoIterator<Item = &'c Case>) -> Vec<Case> {
+        cases
+            .into_iter()
+            .filter(|case| (self.admits)(&case.fields().name))
+            .cloned()
+            .collect()
     }
 }
 
@@ -247,7 +257,7 @@ pub fn run_declared(
         b"model-files" => model_files(top, environ),
         b"blocked-cases" => blocked(declared.registry),
         b"outcomes" => outcomes(top, declared),
-        b"properties" => properties(top, &model),
+        b"properties" => properties(top, declared, &model),
         b"sources" => sources(top, given("--revision"), environ).map(|()| Done::Quiet),
         _ => unreachable!("parse admits the thirteen words of WORDS alone"),
     };
@@ -376,9 +386,9 @@ fn artifact(index: usize, environ: &Environ) -> Result<Done, Error> {
 
 fn shard(top: &Path, declared: Declared<'_>, index: usize) -> Result<Done, Error> {
     let (registry, _) = read_json(declared.registry, Path::new(REGISTRY))?;
-    let cases = declared.cases(top)?;
-    let declared = declared_cases(&registry, &cases, Pinned::Checked)?;
-    let names: Vec<&str> = shard_cases(&declared, index as u64)?
+    let cases = declared.picked(&roster(top)?);
+    let checked = declared_cases(&registry, &cases, Pinned::Checked)?;
+    let names: Vec<&str> = shard_cases(&checked, index as u64)?
         .into_iter()
         .map(|case| case.fields().name.as_str())
         .collect();
@@ -531,7 +541,10 @@ fn pinned(
 ) -> Result<Done, Error> {
     let revision = revision(top, given, environ)?;
     let view = loaded(top, NativeView::load(top))?;
-    let listed = declared.cases(top).map_err(|error| unloaded(top, error));
+    let listed = view
+        .cases()
+        .map(|cases| declared.picked(cases))
+        .map_err(|error| unloaded(top, error));
     let runner = match &listed {
         Ok(cases) => Runner::new(cases, view.runner_constants()),
         Err(refusal) => Runner::unlisted(refusal, view.runner_constants()),
@@ -589,7 +602,10 @@ fn report_of(
     let registry = declared.registry;
     let pair = match NativeView::load(top) {
         Ok(view) => {
-            let listed = declared.cases(top).map_err(|error| unloaded(top, error));
+            let listed = view
+                .cases()
+                .map(|cases| declared.picked(cases))
+                .map_err(|error| unloaded(top, error));
             let runner = match &listed {
                 Ok(cases) => Runner::new(cases, view.runner_constants()),
                 Err(refusal) => Runner::unlisted(refusal, view.runner_constants()),
@@ -721,7 +737,7 @@ fn blocked(registry: &Path) -> Result<Done, Error> {
 
 fn outcomes(top: &Path, declared: Declared<'_>) -> Result<Done, Error> {
     let mut document = Object::new();
-    let cases = loaded(top, declared.cases(top))?;
+    let cases = loaded(top, roster(top).map(|cases| declared.picked(&cases)))?;
     runner_cases(&cases)?;
     for case in &cases {
         let fields = case.fields();
@@ -746,8 +762,8 @@ fn outcomes(top: &Path, declared: Declared<'_>) -> Result<Done, Error> {
     )))))
 }
 
-fn properties(top: &Path, model: &str) -> Result<Done, Error> {
-    let answer = loaded(top, super::properties::read(top, model))?;
+fn properties(top: &Path, declared: Declared<'_>, model: &str) -> Result<Done, Error> {
+    let answer = loaded(top, super::properties::read(top, declared.admits, model))?;
     Ok(Done::Printed(line_of(json::line_sorted(&answer))))
 }
 

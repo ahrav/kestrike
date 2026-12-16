@@ -21,7 +21,7 @@
 //!
 //! The replay strictly compares all remaining rows. Adding a runner case preserves those
 //! comparisons. Removing a recorded runner case causes every row that reaches the declaration check
-//! to fail. [`RETIRED`] lists the rows that depend on each removed case.
+//! to fail.
 //!
 //! Stream and changed-file comparisons use normalized text decoded as UTF-8 with replacement.
 //! For inline records, [`incidental`] also normalizes usage blocks, program prefixes and OS-error
@@ -49,10 +49,9 @@ use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::judge_quint::{
-    Declared, model_digests, model_files, roster, run_declared, with_judge,
-};
+use kestrike_tools::judge_quint::{Declared, model_digests, model_files, run_declared, with_judge};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::stream::catch_file_size_signal;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::restart::bounded;
@@ -124,7 +123,9 @@ const REGISTRY_BLOB: &str = "ba357cd2905c02b64a19e141ae2648803a669b4d";
 
 const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
 
-const PANICKED: i32 = 101;
+const PREAMBLE: &str = "\nrunning 1 test\n";
+
+const STACK: usize = 8 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -178,7 +179,6 @@ struct Fixture {
 
 #[derive(Clone, Debug)]
 struct Document {
-    /// The SHA-256 of the registry at the recorded commit.
     registry: String,
     fixture: Fixture,
     /// The files of a row's directory, by the row's name.
@@ -485,11 +485,18 @@ fn declaration() -> &'static Declaration {
     DECLARATION.get_or_init(|| {
         let registry = git(&["cat-file", "blob", REGISTRY_BLOB]);
         let at = git(&["show", &format!("{COMMIT}:{REGISTRY}")]);
-        let of = "the registry at the recording's commit";
-        let names = json::parse_unique(&at)
-            .map_err(|error| format!("{of} is no JSON: {error:?}"))
-            .and_then(|parsed| texts_of(member(object_of(&parsed, of)?, "tests", of)?, of))
-            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let tests = |text: &str, of: &str| {
+            json::parse_unique(text)
+                .map_err(|error| format!("{of} is no JSON: {error:?}"))
+                .and_then(|parsed| texts_of(member(object_of(&parsed, of)?, "tests", of)?, of))
+                .unwrap_or_else(|refusal| panic!("{refusal}"))
+        };
+        let names = tests(&at, "the registry at the recording's commit");
+        assert_eq!(
+            tests(&registry, "the registry of the blob"),
+            names,
+            "the blob {REGISTRY_BLOB} names other tests than {REGISTRY} at {COMMIT}"
+        );
         Declaration {
             digest: hexdigest(registry.as_bytes()),
             registry,
@@ -588,12 +595,13 @@ fn judge_command(
     streams: &Path,
     arguments: &[String],
 ) -> Command {
+    let _: fn() = a_start_under_the_laid_declaration;
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
     command
         .arg("--exact")
         .arg(crate::case_id(
             module_path!(),
-            "a_start_under_the_laid_declaration",
+            stringify!(a_start_under_the_laid_declaration),
         ))
         .args(["--nocapture", "--quiet", "--test-threads=1"])
         .current_dir(directory.unwrap_or(top()))
@@ -638,14 +646,7 @@ fn a_start_under_the_laid_declaration() {
     let environ: Environ = std::env::vars_os()
         .filter(|(name, _)| !name.as_encoded_bytes().starts_with(START.as_bytes()))
         .collect();
-    let listed = |top: &Path| {
-        roster(top).map(|cases| {
-            cases
-                .into_iter()
-                .filter(|case| names.contains(&case.fields().name))
-                .collect()
-        })
-    };
+    let admits = |name: &str| names.contains(name);
     let open = |name: &str| {
         OpenOptions::new()
             .write(true)
@@ -653,14 +654,24 @@ fn a_start_under_the_laid_declaration() {
             .unwrap_or_else(|error| panic!("{name}: {error}"))
     };
     let (mut out, mut err) = (open("stdout"), open("stderr"));
-    let code = run_declared(
-        top(),
-        &arguments,
-        &environ,
-        Declared::new(&listed, &laid),
-        &mut out,
-        &mut err,
-    );
+    catch_file_size_signal().expect("SIGXFSZ is caught");
+    let code = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(scope, || {
+                run_declared(
+                    top(),
+                    &arguments,
+                    &environ,
+                    Declared::new(&admits, &laid),
+                    &mut out,
+                    &mut err,
+                )
+            })
+            .expect("the judge's thread starts")
+            .join()
+            .expect("the judge's thread ends")
+    });
     std::process::exit(i32::from(code));
 }
 
@@ -1299,10 +1310,11 @@ fn started(row: &Row, document: &Document, laid: &Laid) -> Given {
             .filter(|path| !after.contains_key(*path))
             .map(|path| format!("{path} is removed")),
     );
-    if ended.status.code() == Some(PANICKED) {
+    if ended.stdout != PREAMBLE.as_bytes() || !ended.stderr.is_empty() {
         other.push(format!(
-            "the start panicked: {}",
-            String::from_utf8_lossy(&ended.stderr)
+            "the start wrote {:?} to its own standard output and {:?} to its own standard error",
+            shown(&String::from_utf8_lossy(&ended.stdout)),
+            shown(&String::from_utf8_lossy(&ended.stderr))
         ));
     }
     Given {
@@ -1489,9 +1501,9 @@ fn replayed(
     word: &str,
     chosen: &dyn Fn(&Row) -> bool,
 ) -> Result<Replayed, String> {
-    let rows = chosen_rows(document, word, chosen)?;
     let declared = declaration();
     held_registry(&declared.registry, &document.registry)?;
+    let rows = chosen_rows(document, word, chosen)?;
     let laid = Laid::new(&declared.registry, &declared.names);
     Ok(started_rows(document, &rows, &laid))
 }
@@ -1563,9 +1575,6 @@ fn started_rows(document: &Document, rows: &[&Row], laid: &Laid) -> Replayed {
     }
 }
 
-/// `settled` replays every row of `word` and fails with each difference. The failure also says
-/// whether the checkout's registry differs from the recorded one, since every row but an argument
-/// fault rests on the registry's cases.
 fn settled(word: &str) {
     let document = recorded();
     let replayed =
@@ -1840,7 +1849,13 @@ fn a_laid_registry_of_another_digest_is_refused_ahead_of_any_start() {
         "{refusal}"
     );
     let recorded = std::mem::replace(&mut document.registry, found.clone());
-    let refusal = replayed(&document, "shard", &|_| true).expect_err("another registry");
+    let refusal = replayed(&document, "shard", &|row| {
+        panic!(
+            "the replay chose {} behind a registry of another digest",
+            row.name
+        )
+    })
+    .expect_err("another registry");
     assert!(
         refusal.contains(&declared.digest) && refusal.contains(&found),
         "{refusal}"
@@ -1896,6 +1911,18 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
                     .any(|found| found.contains(&sentence)),
                 "{:?}",
                 omitted.differences
+            );
+            let unlisted = Laid::new(&declared.registry, &declared.names);
+            fs::remove_file(unlisted.path().join("roster")).expect("the roster is removed");
+            let broken =
+                replayed_under(&document, "judge", &only, &unlisted).expect("the row runs");
+            assert!(
+                broken
+                    .differences
+                    .iter()
+                    .any(|found| found.contains("the start wrote")),
+                "{:?}",
+                broken.differences
             );
         },
     );

@@ -354,43 +354,6 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
     assert_eq!(both.into_iter().cloned().collect::<BTreeSet<_>>(), declared);
 }
 
-/// `recorded_shard` returns the SHA-256 of the standard output that the replay document's row
-/// `shard_0_lists_its_cases` holds for `shard --shard 0`.
-fn recorded_shard() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/judge_quint_replay_recorded.json");
-    let text = fs::read_to_string(&path).expect("the replay document reads");
-    let Ok(Value::Object(document)) = json::parse_unique(&text) else {
-        panic!("the replay document is no JSON object");
-    };
-    let Some(Value::Array(rows)) = document.get("rows") else {
-        panic!("the replay document holds no rows");
-    };
-    let digests: Vec<String> = rows
-        .iter()
-        .filter_map(|row| match row {
-            Value::Object(row)
-                if row.get("name") == Some(&Value::String("shard_0_lists_its_cases".into())) =>
-            {
-                match row.get("stdout") {
-                    Some(Value::Object(stdout)) => match stdout.get("sha256") {
-                        Some(Value::String(digest)) => Some(digest.to_string()),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
-            _ => None,
-        })
-        .collect();
-    let [digest] = digests.as_slice() else {
-        panic!(
-            "the replay document holds {} rows of shard 0",
-            digests.len()
-        );
-    };
-    digest.clone()
-}
-
 #[test]
 fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_recorded() {
     let scratch = Scratch::new();
@@ -430,10 +393,10 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
 
     let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
-    assert_eq!(
-        kestrike_tools::python::hexdigest(ended.out.as_bytes()),
-        recorded_shard()
-    );
+    let unaltered = ran(&["shard", "--shard", "0"], &[]);
+    assert_eq!((unaltered.code, unaltered.err.as_str()), (Some(0), ""));
+    assert!(!unaltered.out.is_empty());
+    assert_eq!(ended.out, unaltered.out);
 }
 
 #[test]

@@ -44,6 +44,10 @@ impl NativeView {
         })
     }
 
+    pub(super) fn cases(&self) -> Result<&[Case], Error> {
+        Ok(self.listed()?.cases())
+    }
+
     fn listed(&self) -> Result<&LoadedCases<'static>, Error> {
         self.loaded
             .as_ref()
