@@ -65,6 +65,7 @@
 //!   ([`Moving::current`]): a tick sets the flag from its own observation, and a tick with an unread store, no
 //!   inventory or the store client's alarm, and a tick with no observation, each clear it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
@@ -823,7 +824,7 @@ impl Progress {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Admitted {
     action: Action,
     /// The admission time the controller's log holds for the action: `action.admitted_us` for an action this gate
@@ -889,6 +890,45 @@ impl Admitted {
             Progress::Superseded | Progress::Abandoned { past: true }
         );
         !ended && self.action.release() == Some(release)
+    }
+
+    /// A healthy grade on `observation` verifies a restart, and verifies a transfer once both of its latched facts
+    /// hold ([`Latched`]), whichever readings set them. A verified restart is graded until it reads full evidence,
+    /// which it then keeps. Verification ends grading for a transfer, even when `full` is false. A row that stays
+    /// unverified takes `observation.now_us` as its resume time when it holds none and the observation shows it
+    /// resumed in place.
+    fn read(&self, observation: &Observation<'_>, bounds: &Bounds) -> Self {
+        let mut row = self.clone();
+        let restart = target(&row.action).is_none();
+        let settled = match row.progress {
+            Progress::Unverified => false,
+            Progress::Verified { full } => full || !restart,
+            Progress::Abandoned { .. } | Progress::Replaced | Progress::Superseded => true,
+        };
+        if settled {
+            return row;
+        }
+        let graded = match restart {
+            true => grade(&row.action, observation, bounds),
+            false => (row.latched).read(&row.action, observation, bounds),
+        };
+        if let Grade::Healthy { full } = graded
+            && (restart || row.latched == Latched::Both)
+        {
+            let kept = row.progress == Progress::Verified { full: true };
+            row.progress = Progress::Verified { full: full || kept };
+        }
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::TimeoutFreesSlot) {
+            let age = observation.now_us.saturating_sub(row.action.admitted_us);
+            if row.progress == Progress::Unverified && age > bounds.progress_us {
+                row.progress = Progress::Abandoned { past: false };
+            }
+        }
+        if row.progress == Progress::Unverified && resumed(&row.action, observation) {
+            row.resumed_us.get_or_insert(observation.now_us);
+        }
+        row
     }
 }
 
@@ -1549,40 +1589,13 @@ impl Gate {
     fn grade_all(&mut self, observation: &Observation<'_>) {
         let mut verified = Vec::new();
         for admitted in &mut self.actions {
-            let restart = target(&admitted.action).is_none();
-            let settled = match admitted.progress {
-                Progress::Unverified => false,
-                Progress::Verified { full } => full || !restart,
-                Progress::Abandoned { .. } | Progress::Replaced | Progress::Superseded => true,
-            };
-            if settled {
-                continue;
+            let read = admitted.read(observation, &self.bounds);
+            let released = admitted.progress == Progress::Unverified
+                && matches!(read.progress, Progress::Verified { .. });
+            if released && target(&read.action).is_some() {
+                verified.push(read.action.shard.0);
             }
-            let graded = match restart {
-                true => grade(&admitted.action, observation, &self.bounds),
-                false => (admitted.latched).read(&admitted.action, observation, &self.bounds),
-            };
-            if let Grade::Healthy { full } = graded
-                && (restart || admitted.latched == Latched::Both)
-            {
-                let kept = admitted.progress == Progress::Verified { full: true };
-                admitted.progress = Progress::Verified { full: full || kept };
-                if !restart {
-                    verified.push(admitted.action.shard.0);
-                }
-            }
-            #[cfg(test)]
-            if super::tests::planted(super::tests::Plant::TimeoutFreesSlot) {
-                let age = observation
-                    .now_us
-                    .saturating_sub(admitted.action.admitted_us);
-                if admitted.progress == Progress::Unverified && age > self.bounds.progress_us {
-                    admitted.progress = Progress::Abandoned { past: false };
-                }
-            }
-            if admitted.progress == Progress::Unverified && resumed(&admitted.action, observation) {
-                admitted.resumed_us.get_or_insert(observation.now_us);
-            }
+            *admitted = read;
         }
         for shard in verified {
             let record = observation.shard(shard).and_then(|fact| fact.record);
@@ -1992,10 +2005,12 @@ impl Gate {
         if let Some(reason) = self.hold(observation) {
             return Err(reason);
         }
-        let standing = self
-            .action_halt(observation)
-            .or_else(|| self.halt_input(observation).1);
-        standing.map_or(Ok(()), Err)
+        self.standing(observation).map_or(Ok(()), Err)
+    }
+
+    fn standing(&self, observation: &Observation<'_>) -> Option<Reason> {
+        self.action_halt(observation)
+            .or_else(|| self.halt_input(observation).1)
     }
 
     fn start(
@@ -2220,12 +2235,14 @@ impl Gate {
     /// later color is deliverable under the release's earlier color, where the release's first restored row stands as
     /// the canary ahead of every new candidate.
     ///
-    /// A reason from [`Gate::host_halt`] on `observation` blocks delivery. A zone hold takes precedence when both
-    /// checks return a reason.
+    /// A standing halt input on the graded rows ([`Gate::graded`]) blocks delivery. The gate retains its halt state
+    /// and row values.
     ///
     /// # Errors
     ///
-    /// [`Reason::Unknown`] when `id` names no unreleased action, else the first refusal in the order above.
+    /// [`Reason::Unknown`] when `id` names no unreleased action, then [`Reason::Rebuilding`], then
+    /// [`Reason::Halted`]. A zone hold takes precedence over a standing halt input when both block delivery, and
+    /// both take precedence over [`Reason::Moved`] and the refusals behind it.
     pub fn deliverable(
         &self,
         id: ExitOperation,
@@ -2244,16 +2261,30 @@ impl Gate {
         if let Some(reason) = self.hold(observation) {
             return Err(reason);
         }
-        if let Some(reason) = self.host_halt(observation) {
+        if let Some(reason) = self.graded(observation).standing(observation) {
             return Err(reason);
         }
+        self.delivers(&action, observation)
+    }
+
+    fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
+        let read = |row: &Admitted| row.read(observation, &self.bounds) == *row;
+        if self.actions.iter().all(read) {
+            return Cow::Borrowed(self);
+        }
+        let mut gate = self.clone();
+        gate.grade_all(observation);
+        Cow::Owned(gate)
+    }
+
+    fn delivers(&self, action: &Action, observation: &Observation<'_>) -> Result<(), Reason> {
         let (shard, generation, attempts) = action.shard;
         let record = observation.shard(shard).and_then(|fact| fact.record);
         let standing = record.is_some_and(|record| {
             record.owner == action.host
                 && record.generation == generation
                 && record.attempts == attempts
-                && target(&action).is_none_or(|to| record.standby == Some(to))
+                && target(action).is_none_or(|to| record.standby == Some(to))
         });
         if !standing {
             return Err(Reason::Moved);
@@ -2265,12 +2296,12 @@ impl Gate {
             if !authorized {
                 return Err(Reason::Authorization);
             }
-            if let Some(reason) = self.unknown_build(observation, Some(id)) {
+            if let Some(reason) = self.unknown_build(observation, Some(action.id)) {
                 return Err(reason);
             }
         }
-        let flight = self.flight_without(observation, Some(id));
-        self.check(&action, observation, &flight, &observation.pairs())
+        let flight = self.flight_without(observation, Some(action.id));
+        self.check(action, observation, &flight, &observation.pairs())
     }
 
     /// [`Reason::Stale`] when a zone host's build is unknown: the host has no fresh report that names a build and
@@ -2420,7 +2451,7 @@ impl Gate {
     fn withholds(&self, observation: &Observation<'_>) -> bool {
         let store = Err(Reason::Store);
         self.unpaired(observation)
-            && (self.unreleased()).any(|action| self.deliverable(action.id, observation) == store)
+            && (self.unreleased()).any(|action| self.delivers(action, observation) == store)
     }
 
     /// Admits the one retry of the resumed action at `at` once its backoff has passed, through the admission checks
