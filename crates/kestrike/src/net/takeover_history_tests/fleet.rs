@@ -2254,7 +2254,7 @@ impl From<Refusal> for Stopped {
 /// The run's verdicts over its evidence, its reconcilers' log, its volume faults, its configuration and its crash
 /// count, as [`Report::judged`] judges them: the settle verdict by F5 when reconcilers ran, which reads `faults`,
 /// the volume log beside the faults the script and the receipts hold in force at the run's end
-/// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
+/// ([`Report::end_faults`]), by the withdrawn rule when zero reconcilers ran in a host scenario, and by the restart bound
 /// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
 /// when a repairing scenario records a `recon.incarnations` entry. `Fleet::report` writes one entry per
 /// reconciler actor.
