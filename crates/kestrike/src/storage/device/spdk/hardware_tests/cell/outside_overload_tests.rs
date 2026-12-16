@@ -738,19 +738,25 @@ struct Spans {
 fn closed_load(
     name: &str,
     (fills_of, mixed, slots): (u64, &[usize], usize),
-    (keep_order, jitter): (bool, u64),
+    order: (bool, u64),
 ) -> Spans {
+    let rows = fills(0..fills_of, mixed, None);
+    let named = format!("{name} classes={mixed:?}");
+    closed_rows(&named, &rows, slots, order)
+}
+
+fn closed_rows(name: &str, rows: &[Row], slots: usize, (keep_order, jitter): (bool, u64)) -> Spans {
     let classes = ebs_classes();
-    let held: u64 = (0..fills_of)
-        .map(|key| charged(&classes[mixed[key as usize % mixed.len()]]))
+    let fills_of = rows.len() as u64;
+    let held: u64 = (rows.iter())
+        .map(|row| charged(&classes[row.request.class]))
         .sum();
     let mean = classes.iter().map(charged).sum::<u64>() / classes.len() as u64;
     let shape = shaped(classes, fills_of + 1, held / mean + 1, 4096);
     with_owner(&shape, None, |watched| {
         watched.ops.keep_order = keep_order;
         watched.jitter = (jitter > 1).then(|| (SplitMix64::new(SEED), jitter));
-        let rows = fills(0..fills_of, mixed, None);
-        let load = loaded(watched, name, &rows, false, slots);
+        let load = loaded(watched, name, rows, false, slots);
         assert_eq!(load.tally.count(Op::Fill, Outcome::Acked), fills_of);
         let polls = |span_us: &u64| span_us / TICK_US;
         let past = |bound: u64| {
@@ -764,7 +770,7 @@ fn closed_load(
             past_512: past(512),
         };
         println!(
-            "FLOOD case={name} keep_order={keep_order} most_command_ticks={jitter} fills={fills_of} classes={mixed:?} slots={slots} load_polls={} longest_fill_polls={} fills_past_64_polls={} fills_past_512_polls={} table_full_waits={}",
+            "FLOOD case={name} keep_order={keep_order} most_command_ticks={jitter} fills={fills_of} slots={slots} load_polls={} longest_fill_polls={} fills_past_64_polls={} fills_past_512_polls={} table_full_waits={}",
             spans.polls, spans.most, spans.past_64, spans.past_512, watched.ops.waits
         );
         spans
@@ -808,6 +814,24 @@ fn outside_flood_times_each_fill_of_a_closed_load_in_both_orders() {
                     (keep_order, jitter),
                 );
             }
+        }
+    }
+}
+
+/// `OUTSIDE_FLOOD_TAPE` names a tape that `measure-tape` wrote; the case runs the first rows of its load section at the sealed concurrency.
+#[test]
+fn outside_flood_times_the_fills_of_a_tapes_load_in_both_orders() {
+    let Some(path) = std::env::var_os("OUTSIDE_FLOOD_TAPE") else {
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("the tape's text");
+    let tape = super::tape::Tape::parse(&text).expect("a tape");
+    let seed = tape.header().seed;
+    for rows_of in [2000usize, 20_000, 100_000] {
+        let rows = &tape.load()[..rows_of];
+        for order in [(false, 1), (true, 1), (false, 3), (true, 3)] {
+            let name = format!("tape-load seed={seed}");
+            closed_rows(&name, rows, SEALED_CONCURRENCY as usize, order);
         }
     }
 }
