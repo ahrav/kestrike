@@ -586,9 +586,9 @@ impl<P: Platform> Storage<P> {
     }
 
     /// Whether `layout` is the layout this storage's attached volume writes its checkpoint units and suffix blocks
-    /// under, as the volume's `admits_layout`: the layout of the attach's warm source, equal in every field, and
-    /// after a cold attach a layout over the storage's metadata prefix. `false` during finalization and until an
-    /// attach stored its block-write verdict.
+    /// under, as the volume's `admits_layout`: the layout the attach bound, equal in every field, over the
+    /// storage's metadata prefix. `false` during finalization, until an attach stored its block-write verdict, and
+    /// after an attach that bound no layout.
     pub(crate) fn admits_layout(&self, layout: &crate::failover::records::Layout) -> bool {
         self.live_pool().is_some_and(|pool| {
             let units = pool.descriptor().geometry.metadata_units();
@@ -596,14 +596,16 @@ impl<P: Platform> Storage<P> {
         })
     }
 
-    /// Records `layout` as the layout of a warm attach's source, as the attach does ahead of its verdict.
+    /// Records `layout` as the layout an attach bound, for a case whose storage has no attached volume or whose
+    /// fixture authority carries no layout. The attach stores its layout ahead of its verdict; a case that calls
+    /// this behind a verdict runs on one thread.
     #[cfg(test)]
-    pub(crate) fn set_loaded_layout(
+    pub(crate) fn set_attached_layout(
         &self,
         layout: crate::failover::records::Layout,
     ) -> Result<(), CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        pool.journal_words().set_loaded(layout);
+        pool.journal_words().set_layout(layout);
         Ok(())
     }
 

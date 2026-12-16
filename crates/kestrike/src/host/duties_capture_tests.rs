@@ -3586,7 +3586,7 @@ fn open_under(refusing: Option<WriteRefused>) -> (Open, bool, Vec<(Open, usize)>
                     && !relaid
                 {
                     assert!(duties.layout.is_some(), "premise: the duty built its set");
-                    storage.set_loaded_layout(other_entry_cap()).unwrap();
+                    storage.set_attached_layout(other_entry_cap()).unwrap();
                     relaid = true;
                 }
                 let exit = duties.turn(owner, now);

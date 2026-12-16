@@ -41,7 +41,7 @@ fn two_checkpoints(unit: u32) -> (Media, u64) {
     let held = session.get();
     let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
     let arena = arena(16);
-    let authority = ServingAuthority::fixture_under(session);
+    let authority = ServingAuthority::fixture_under(session).laid_out(LAYOUT);
     let (mut volume, control) =
         attach_under(&storage, &arena, &store, authority).expect("the tenure attaches");
     bootstrap(&mut volume, &control);

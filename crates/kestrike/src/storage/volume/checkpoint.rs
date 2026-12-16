@@ -14,9 +14,10 @@
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
 //! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`). A unit command and a
-//! suffix block take their address only from a layout [`Volume::admits_layout`] admits: the one layout of a warm
-//! attach, and after a cold attach every layout over the metadata prefix, where the capture duty's one set holds
-//! the tenure to one layout.
+//! suffix block take their address only from the layout [`Volume::admits_layout`] admits: the one layout the
+//! attach bound, which is the layout of the volume record the tenure's restart, takeover or fresh activation
+//! judged, and the layout a warm load reads under. A volume whose attach bound no layout stages no unit command
+//! and drains no suffix block.
 //!
 //! A capture's whole-cut encode runs as one recovery-helper job ([`Volume::encode`]). The owner thread reserves the
 //! stage's slot in the tenure's possibly-named set before the dispatch, and the job carries that reservation and
@@ -144,8 +145,8 @@ pub(crate) enum UnitRefused {
     Encoding,
     /// The stage and the volume's attached authority differ in shard, session, or both.
     Tenure,
-    /// The set's layout is not a layout the volume admits ([`Volume::admits_layout`]): after a warm attach, the
-    /// layout the load reads under, and after a cold attach, a layout of the volume's metadata units.
+    /// The set's layout is not the layout the volume admits ([`Volume::admits_layout`]), the layout its attach
+    /// bound over the volume's metadata units; a volume whose attach bound no layout refuses every set so.
     Layout,
 }
 
@@ -323,12 +324,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Whether `layout` is the layout the volume's checkpoint and suffix writes use: after a warm attach, the layout
-    /// its warm source reads the named slot and the suffix blocks under, equal in every field; after a cold attach,
-    /// every layout over the attached metadata prefix. The cold rule pins the prefix's width alone: the capture duty
-    /// builds one set a tenure and stops on a view of another layout, which holds a cold tenure to one layout.
+    /// Whether `layout` is the layout the volume's checkpoint and suffix writes use: the layout its attach bound,
+    /// equal in every field, where that layout spans the attached metadata prefix. The attach binds the layout of
+    /// the volume record its restart, takeover or fresh activation judged, which is the layout a warm source reads
+    /// the named slot and the suffix blocks under and the layout a later recovery reads this tenure's writes
+    /// under. A volume whose attach bound no layout admits none.
     ///
-    /// Every checkpoint-unit command and every suffix block write lands at an address of a layout this admits. A
+    /// Every checkpoint-unit command and every suffix block write lands at an address of the layout this admits. A
     /// unit's address comes from a layout alone, and a reservation holds a slot number, so a write under another
     /// layout can land on a unit of the named checkpoint or of a suffix block a replay still reads. The staging of
     /// a unit command, the suffix log's open ([`open_suffix`](super::super::checkpoint::open_suffix)) and the delta

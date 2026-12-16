@@ -69,13 +69,24 @@ pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits 
     uncertified: 16,
 };
 
-/// A cold tenure of the predecessor's session over fresh media whose suffix never opened.
+/// A cold tenure of the predecessor's session over fresh media whose suffix never opened, attached under an
+/// authority that carries [`layout`], which the attach binds.
 pub(in crate::storage::volume) fn cold<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
 ) -> Device<'s, 'a> {
+    cold_under(storage, buffers, layout())
+}
+
+/// [`cold`] whose attach binds `bound` in place of [`layout`].
+pub(in crate::storage::volume) fn cold_under<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    bound: Layout,
+) -> Device<'s, 'a> {
     let store = media(MEDIA);
-    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
+    let authority =
+        crate::storage::ServingAuthority::fixture_under(predecessor_session()).laid_out(bound);
     let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
     bootstrap(&mut volume, &control);
     Device { volume, control }
@@ -342,7 +353,7 @@ fn tenure_on(
     let storage = storage(1);
     let buffers = super::super::super::volume_fixture::arena_with(4, 9);
     let wrote = session.get();
-    let authority = crate::storage::ServingAuthority::fixture_under(session);
+    let authority = crate::storage::ServingAuthority::fixture_under(session).laid_out(layout());
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, &store, authority)
             .expect("attach");
@@ -1824,7 +1835,8 @@ pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
     storage.platform.ticks(&[Some(1)]);
     let buffers = arena_with(4, 9);
     let store = media(MEDIA);
-    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
+    let authority =
+        crate::storage::ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
     let (disk, control) = crate::storage::device::sim::sim_attached(
         config_for(7),
         std::rc::Rc::clone(&store),

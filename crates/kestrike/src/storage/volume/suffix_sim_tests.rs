@@ -34,7 +34,8 @@ use super::super::bootstrap_tests::submitted;
 use super::super::checkpoint::{UnitDone, UnitRefused};
 use super::super::metadata::{JOURNAL, Target};
 use super::sim_tests::{
-    PREFIX, SUFFIX_LIMITS, cold, layout, load, predecessor_session, storage, takeover, tenure,
+    PREFIX, SUFFIX_LIMITS, cold, cold_under, layout, load, predecessor_session, storage, takeover,
+    tenure,
 };
 use super::tests::{live, tick, units};
 use crate::failover::records::{
@@ -244,11 +245,14 @@ fn suffix_store(own: Suffix) -> Shared {
     restart_tests::store(shard, volume)
 }
 
+/// `storage` with the words an attach of the predecessor's session publishes: its pair, [`layout`] as the layout
+/// the attach bound, and the `Atomic` verdict behind both.
 fn atomic(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
     let verdict = super::super::super::device::BlockWrite::Atomic;
     storage
         .set_attached_pair((shard(), predecessor_session().get()))
         .unwrap();
+    storage.set_attached_layout(layout()).unwrap();
     storage.set_block_write(verdict).unwrap();
     storage
 }
@@ -2322,6 +2326,7 @@ fn open_below_the_cut(
 ) -> (Storage<TestPlatform>, Shared) {
     let storage = storage(1);
     storage.set_attached_pair(attached).unwrap();
+    storage.set_attached_layout(layout()).unwrap();
     storage.set_block_write(write).unwrap();
     let chain = Vec::from_iter(earlier.into_iter().chain([mine]));
     let records = restart_tests::store(
@@ -3287,17 +3292,17 @@ fn a_taken_delta_block_the_area_qualifies_no_write_of_ends_the_metadata_whatever
     let storage = storage_at(UNIT);
     storage.platform.ticks(&[Some(1)]);
     let buffers = arena_with(4, 9);
-    let mut dev = cold(&storage, &buffers);
-    dev.volume.metadata.retries = u32::MAX;
     let admitted = Layout {
         units: prefix_units_at(UNIT),
         slots: 3,
         slot_units: 2,
         entries: crate::failover::records::UNIT_ENTRIES as u32,
     };
+    let mut dev = cold_under(&storage, &buffers, admitted);
+    dev.volume.metadata.retries = u32::MAX;
     assert!(
         dev.volume.admits_layout(&admitted),
-        "premise: the layout lies over the volume's metadata units"
+        "premise: the attach bound the layout over the volume's metadata units"
     );
     let region =
         admitted.units - crate::storage::recovery::delta::blocks(&admitted)..admitted.units;

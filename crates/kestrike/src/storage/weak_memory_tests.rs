@@ -1,6 +1,7 @@
 //! Weak-memory kernels that drive the production sequence bracket, the
 //! publication anchor, the parked-credit steps and the journal's attachment
-//! words (`JournalWords::attachment`) on real threads. They are
+//! words (`JournalWords::attachment`, and `JournalWords::publish` against
+//! `JournalWords::admits`) on real threads. They are
 //! sized for a Miri many-seed sweep, and the ordinary suite runs them too.
 //!
 //! Each kernel races one bounded attempt per participant on shared atomics.
@@ -175,5 +176,37 @@ fn miri_weak_memory_attachment_verdict_carries_the_pair() {
             );
         }
     });
+    assert_eq!(words.attachment(), Some((BlockWrite::Sealed, Some(pair))));
+}
+
+/// The attach's publication stores the bound layout ahead of the verdict, so a reader that observes the verdict
+/// admits the bound layout: it reads every word of it. The writer runs the production publication,
+/// `JournalWords::publish`, and the reader loads the verdict and then asks for the layout.
+#[test]
+fn miri_weak_memory_attach_verdict_carries_the_bound_layout() {
+    use crate::failover::records::Layout;
+    let words = JournalWords::default();
+    let pair = (Shard::new(7).expect("a nonzero shard"), SESSION);
+    let bound = Layout {
+        units: 40,
+        slots: 3,
+        slot_units: 4,
+        entries: 123,
+    };
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            words.publish(pair, Some(bound), BlockWrite::Sealed);
+        });
+        start.wait();
+        if words.block_write().is_some() {
+            assert!(
+                words.admits(&bound, bound.units),
+                "a verdict read ahead of the layout stored before it"
+            );
+        }
+    });
+    assert!(words.admits(&bound, bound.units));
     assert_eq!(words.attachment(), Some((BlockWrite::Sealed, Some(pair))));
 }

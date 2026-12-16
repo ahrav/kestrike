@@ -1146,13 +1146,28 @@ impl<'s, 'a> Device<'s, 'a> {
         Self { volume, control }
     }
 
-    pub(crate) fn under(
+    /// [`new`](Self::new) under the fixture authority carrying `layout`, which the attach binds: the layout the
+    /// case's set stages its checkpoint units under and its suffix log opens over.
+    pub(crate) fn laid_out(
         storage: &'s Storage<TestPlatform>,
         arena: &'a BufferArena<TestPlatform>,
-        session: super::recovery::Session,
+        layout: crate::failover::records::Layout,
     ) -> Self {
-        let (disk, control) = device_with(7, BUFFER);
-        let authority = crate::storage::ServingAuthority::fixture_under(session);
+        let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
+        Self::attached(storage, arena, media(MEDIA), authority)
+    }
+
+    /// `storage`'s volume, bootstrapped under `authority`, over a fresh simulated disk whose commands move bytes
+    /// in `media`. A case that stages a checkpoint unit or opens a suffix passes an authority that carries its
+    /// layout ([`ServingAuthority::laid_out`](crate::storage::ServingAuthority::laid_out)), which the attach
+    /// binds.
+    pub(crate) fn attached(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        media: Media,
+        authority: crate::storage::ServingAuthority,
+    ) -> Self {
+        let (disk, control) = sim_attached(config(7, BUFFER), media, facts(BUFFER));
         let clock = ScriptedClock::trusted();
         let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
         Self { volume, control }
@@ -1172,9 +1187,8 @@ impl<'s, 'a> Device<'s, 'a> {
         arena: &'a BufferArena<TestPlatform>,
         media: Media,
     ) -> Self {
-        let (disk, control) = sim_attached(config(7, BUFFER), media, facts(BUFFER));
-        let volume = attach_disk(storage, arena, disk, &control);
-        Self { volume, control }
+        let authority = crate::storage::ServingAuthority::fixture();
+        Self::attached(storage, arena, media, authority)
     }
 
     /// `storage`'s volume, bootstrapped, reading `clock`.

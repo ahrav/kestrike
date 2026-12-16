@@ -153,7 +153,7 @@ fn judge_nothing_staged(
 fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (mut possible, mut stage) = reserved(dev.pair());
@@ -199,7 +199,7 @@ fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
 fn a_withdrawn_tenure_refuses_the_unit_write_unadmitted() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, mut stage) = reserved(dev.pair());
@@ -222,7 +222,7 @@ fn a_withdrawn_tenure_refuses_the_unit_write_unadmitted() {
 fn a_withdrawn_tenure_refuses_the_unit_read_unadmitted() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, stage) = reserved(dev.pair());
@@ -246,7 +246,7 @@ fn a_withdrawn_tenure_refuses_the_unit_read_unadmitted() {
 fn a_withdrawal_between_the_write_and_the_read_back_refuses_the_read_back() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, mut stage) = reserved(dev.pair());

@@ -3353,15 +3353,27 @@ fn suffix_set(attempts: u32) -> PossiblyNamed {
     )
 }
 
-/// A storage of four slots whose metadata prefix holds the units of [`suffix_set`]'s layout, so a storage attached
-/// cold admits that layout for its suffix.
+/// A storage of four slots whose metadata prefix holds the units of [`suffix_set`]'s layout and whose shared words
+/// hold that layout as the one an attach bound, so the storage admits it for its suffix once a case stores the
+/// block-write verdict.
 fn suffix_storage() -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
+    suffix_storage_binding(Some(*suffix_set(1).layout()))
+}
+
+/// [`suffix_storage`] whose shared words hold `bound` as the layout an attach bound, or none.
+fn suffix_storage_binding(
+    bound: Option<Layout>,
+) -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
     use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_from};
     let mut config = storage_config(4);
     let units = suffix_set(1).layout().units;
     crate::storage::owner_fixture::grow_prefix(&mut config.volume, units);
     let platform = crate::storage::test_platform::TestPlatform::heap(PAGE);
-    storage_from(&config, &index_config(&[4], (1, 1), 2), platform)
+    let storage = storage_from(&config, &index_config(&[4], (1, 1), 2), platform);
+    if let Some(layout) = bound {
+        storage.set_attached_layout(layout).unwrap();
+    }
+    storage
 }
 
 /// The checkpoint a [`tenure`] record names at slot 0, below every capture a test stages.
@@ -5749,9 +5761,13 @@ fn an_opening_over_a_checkpoint_whose_coordinates_do_not_fit_the_layout_reserves
     }
 }
 
-/// The log maps each block to a prefix unit by the set's layout, so it opens only over a layout that passes its
-/// floor and that the storage's attached volume admits: the recorded layout of a warm attach, and a layout over the
-/// metadata prefix of a cold one.
+/// The log maps each block to a prefix unit by the set's layout, so it opens only over the layout the storage's
+/// attach bound, equal in every field, and only where that layout passes its floor. Each row binds one layout, or
+/// none, and opens under another: three four-unit slots bound and three two-unit slots over the same metadata
+/// units offered, whose delta region starts six units lower; the same with one more metadata unit offered; a
+/// layout that fails its floor bound and offered, which the floor check alone refuses; and no layout bound, under
+/// which the storage admits no suffix work, the layout over its own metadata units included. The named
+/// checkpoint's slot and unit count fit every offered layout, so the layout alone decides.
 #[test]
 fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_before_any_request() {
     let loaded = *suffix_set(1).layout();
@@ -5768,19 +5784,31 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
         (narrow.check_floor(), wider.check_floor()),
         (Ok(()), Ok(()))
     );
+    assert_eq!(
+        (narrow.units, narrow.slots),
+        (loaded.units, loaded.slots),
+        "premise: the narrow layout keeps the metadata units and the slot count"
+    );
     // One entry more than the slots hold: the layout keeps the storage's units and fails its floor.
     let unfloored = Layout {
         entries: loaded.entries + 1,
         ..loaded
     };
     assert!(unfloored.check_floor().is_err());
+    for layout in [loaded, narrow, wider, unfloored] {
+        let fits = named_slot(&layout, &prior());
+        assert!(fits.is_some(), "premise: slot 0 fits {layout:?}");
+    }
+    let rows = [
+        ("another slot width", Some(loaded), narrow),
+        ("another unit count", Some(loaded), wider),
+        ("below its floor", Some(unfloored), unfloored),
+        ("none bound", None, loaded),
+    ];
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        for (warm, refused) in [(true, narrow), (false, wider), (false, unfloored)] {
-            let attached = suffix_storage();
+        for (row, bound, refused) in rows {
+            let attached = suffix_storage_binding(bound);
             attached.set_attached_pair((shard(), SESSION)).unwrap();
-            if warm {
-                attached.set_loaded_layout(loaded).unwrap();
-            }
             attached.set_block_write(write).unwrap();
             let store = opened_record(shard(), 1);
             let mut host = client(&store);
@@ -5795,24 +5823,28 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
                 open_bounds(),
             );
             let opened = opened.map(|(_, opened)| opened);
-            assert_eq!(opened, Err(WriteRefused::Layout), "{write:?} {warm}");
+            assert_eq!(opened, Err(WriteRefused::Layout), "{write:?} {row}");
             let after = (record_state(&store, shard()), log_state(&attached));
             let unopened = (false, suffix(0, 0, 0, 0));
             assert_eq!(
                 after,
                 (before, unopened),
-                "{write:?} {warm}: no request, no log"
+                "{write:?} {row}: no request, no log"
             );
+            // The same record opens on a storage whose attach bound the layout the set offers.
+            let admitting = suffix_storage_binding(Some(loaded));
+            admitting.set_attached_pair((shard(), SESSION)).unwrap();
+            admitting.set_block_write(write).unwrap();
             let mut possible = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
             let control = open_suffix(
                 &mut host,
                 &mut possible,
                 (current, own()),
-                (&attached, &[]),
+                (&admitting, &[]),
                 open_bounds(),
             );
             let control = control.map(|(_, opened)| opened);
-            assert_eq!(control, Ok(true), "{write:?} {warm}: the control opens");
+            assert_eq!(control, Ok(true), "{write:?} {row}: the control opens");
         }
     }
 }

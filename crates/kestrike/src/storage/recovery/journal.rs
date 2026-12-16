@@ -1,6 +1,6 @@
 //! Each slot's position word and the words service shares without the pool gate: the durable prefix it judges a retired slot's position against, the retirement-epoch word, the applied feed position and the volume's halt.
 //!
-//! The words also carry what an attach publishes for the volume and for the storage's suffix opening on the lane's thread: the attached shard and session and, for a warm source, its layout. The attach stores those relaxed and then stores the block-write verdict with release, and each reader acquires the verdict before it reads them. [`JournalWords::admits`] is the one rule for the layout a checkpoint unit or a suffix block takes its address from: after a warm attach the recorded layout, equal in every field, and after a cold attach each layout of the storage's metadata units.
+//! The words also carry what an attach publishes for the volume and for the storage's suffix opening on the lane's thread: the attached shard and session and the layout the attach bound, which is the layout of the volume record its restart, takeover or fresh activation validated, the layout a warm source reads under. The attach stores those relaxed and then stores the block-write verdict with release, and each reader acquires the verdict before it reads them. [`JournalWords::admits`] is the one rule for the layout a checkpoint unit or a suffix block takes its address from: the bound layout, equal in every field, over the storage's metadata units, after a warm attach and a cold attach alike. Words whose attach bound no layout admit none.
 //!
 //! A position word holds [`NO_RECORD`] for a retired slot that waits on no block, the position of the suffix block a retired resident waits for, or a parked retirement's epoch marker ([`PARKED_EPOCH`]) until the service hold that retires the slot or converts the park ends that registration; a retirement that loses the capture mutex leaves the marker for a later pass. Every marker lies above every position [`reusable`](super::reusable) admits while admission is open, so a slot whose word holds one stays held.
 
@@ -43,10 +43,10 @@ pub(crate) struct JournalWords {
     attached_shard: std::sync::atomic::AtomicU32,
     /// The session of the attached authority; zero reads as absent.
     attached_session: AtomicU64,
-    /// The metadata units `M` of the layout a warm attach's source reads under; zero reads as absent, and an attach admits a warm source only under the storage's own metadata units, which hold the root area.
-    loaded_units: AtomicU64,
+    /// The metadata units `M` of the layout the attach bound; zero reads as absent, and a layout that passes `Layout::check_floor` holds the root area and its slots, so its units are nonzero.
+    layout_units: AtomicU64,
     /// That layout's slot count `K`, slot units `S` and entry cap `N_max`.
-    loaded_shape: [std::sync::atomic::AtomicU32; 3],
+    layout_shape: [std::sync::atomic::AtomicU32; 3],
 }
 
 const ATOMIC: u8 = 1;
@@ -81,40 +81,51 @@ impl JournalWords {
         (session != 0).then_some((shard, session))
     }
 
+    /// Publishes what an attach binds, in the order every reader relies on: the attached shard and session, then `layout` where the attach carries one, then the block-write verdict, whose release store orders the stores before it ahead of a reader's acquire load of that verdict. A reader that reads a verdict therefore reads the whole pair and the whole bound layout. The attach calls it once, behind its single-attach election, so no second publication changes a word a reader holds.
+    pub(crate) fn publish(
+        &self,
+        attached: (Shard, u64),
+        layout: Option<Layout>,
+        write: BlockWrite,
+    ) {
+        self.set_attached(attached);
+        if let Some(layout) = layout {
+            self.set_layout(layout);
+        }
+        self.set_block_write(write);
+    }
+
     /// A write verdict remains available when the shard or session is unset.
-    /// The attach calls `set_attached` and, for a warm source, `set_loaded`, then `set_block_write`, whose release store orders those stores ahead of a reader's acquire load of that verdict.
+    /// [`publish`](Self::publish) stores the pair and the bound layout ahead of the verdict.
     /// `attachment` returns `None` until `set_block_write` stores a verdict.
     pub(crate) fn attachment(&self) -> Option<(BlockWrite, Option<(Shard, u64)>)> {
         let write = self.block_write()?;
         Some((write, self.attached()))
     }
 
-    /// Records `layout`, the layout a warm attach's source reads the named slot and the suffix blocks under.
-    pub(crate) fn set_loaded(&self, layout: Layout) {
+    /// Records `layout` as the layout the attach bound: the one layout the attached volume writes its checkpoint units and suffix blocks under, and the layout a warm source reads the named slot and the suffix blocks under. [`publish`](Self::publish) calls it ahead of `set_block_write`.
+    pub(crate) fn set_layout(&self, layout: Layout) {
         let shape = [layout.slots, layout.slot_units, layout.entries];
-        for (word, field) in self.loaded_shape.iter().zip(shape) {
+        for (word, field) in self.layout_shape.iter().zip(shape) {
             word.store(field, Ordering::Relaxed);
         }
-        self.loaded_units.store(layout.units, Ordering::Relaxed);
+        self.layout_units.store(layout.units, Ordering::Relaxed);
     }
 
-    /// Whether `layout` is the layout the attached volume writes its checkpoint units and suffix blocks under: the layout `set_loaded` recorded, equal in every field, and with none recorded a layout of `units` metadata units, the storage's own. `false` until `set_block_write` stores a verdict, whose acquire load orders the layout's loads after the attach's stores.
+    /// Whether `layout` is the layout the attached volume writes its checkpoint units and suffix blocks under: the layout `set_layout` recorded, equal in every field, where it spans `units` metadata units, the storage's own. `false` where the attach recorded no layout, and until `set_block_write` stores a verdict, whose acquire load orders the layout's loads after the attach's stores.
     pub(crate) fn admits(&self, layout: &Layout, units: u64) -> bool {
         if self.block_write().is_none() {
             return false;
         }
         let [slots, slot_units, entries] =
-            (self.loaded_shape.each_ref()).map(|word| word.load(Ordering::Relaxed));
-        let loaded = Layout {
-            units: self.loaded_units.load(Ordering::Relaxed),
+            (self.layout_shape.each_ref()).map(|word| word.load(Ordering::Relaxed));
+        let bound = Layout {
+            units: self.layout_units.load(Ordering::Relaxed),
             slots,
             slot_units,
             entries,
         };
-        match loaded.units {
-            0 => layout.units == units,
-            _ => loaded == *layout,
-        }
+        bound.units != 0 && bound.units == units && bound == *layout
     }
 }
 

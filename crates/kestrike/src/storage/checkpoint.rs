@@ -700,10 +700,10 @@ pub enum WriteRefused {
     /// `MAX_CHAIN` suffixes or a suffix would span more than the region's blocks, a reservation's record names no
     /// checkpoint, or no suffix is of the session a certification names.
     Chain,
-    /// The set's layout is not a layout the storage's attached volume writes its checkpoint units and suffix
-    /// blocks under (after a warm attach, the layout the load reads under, and after a cold attach, a layout of the
-    /// storage's metadata units), or it fails its floor ([`Layout::check_floor`]): it holds too few slots, its
-    /// slot width is not the width of its entry cap, or its prefix does not hold its slots.
+    /// The set's layout is not the layout the storage's attached volume writes its checkpoint units and suffix
+    /// blocks under (the layout its attach bound, equal in every field, over the storage's metadata units; a
+    /// volume whose attach bound none admits none), or it fails its floor ([`Layout::check_floor`]): it holds too
+    /// few slots, its slot width is not the width of its entry cap, or its prefix does not hold its slots.
     Layout,
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
     /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
