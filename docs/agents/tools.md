@@ -575,7 +575,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the answer that `reach-measure hold` writes on its status end: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM, the codes the script's own traps exit with where the tool gives no answer; behind a signal to the script, `reach-measure hold` writes that signal's code where the supervisor's exit is other than 125, and 125 where it is 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
-| `crates/kestrike-tools/src/tools/reach_measure/hold.rs` | `verification/reach/measure.sh` | The protocol of `reach-measure hold`: the stop end on descriptor 3 and the status end on descriptor 4, which the script's coprocess gives the tool as `3<&0 4>&1`, each a pipe end of its side, taken once in a process and only where the tool's words are those of its own command line; `--group` for the batch pool alone; the line feeds that the tool writes to an empty status end, each of which ends one `read` of the script's wait; the grant, the script's read of the first line feed, ahead of which a byte on the stop end, its close or a signal ends the tool with no command started; behind the grant a stop at a byte on the stop end or at its close, where a byte `H`, `I` or `T`, which the script's `HUP`, `INT` and `TERM` traps write, names the script's signal; the drain of the group behind the leader's end with `--group`; the answer, one line of decimal digits behind the reap of the tool's child: 125 first, 128 plus the named signal where a stop was asked and the command's status else, with a second answer for a signal named behind a command's own status; the script's wait in `builtin read` for the first line that is not empty, which it passes to `exit` as the tool wrote it where it is other than 0, and `measure.sh: reach-measure hold gave no status` with 125 where the status pipe ends with no such line and no signal came; the tool's exit at the close of the stop end, with 125 where a write of an answer failed. The cases of `crates/kestrike-tools/tests/reach_measure_hold.rs` start the built tool on two pipes of their own and hold the line feeds, the grant, the launch, the named signal, the stop signal and SIGCONT, the SIGKILL 60 seconds behind them, the drain of a group whose member outlives its leader, the two answers and the wait for the close. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read these through each start's outcome, and one of them fails where the script defines a function beside `clean`, `freeze` and `reap` or times a `read`; they run in no lane. |
+| `crates/kestrike-tools/src/tools/reach_measure/hold.rs` | `verification/reach/measure.sh` | The protocol of `reach-measure hold`: the stop end on descriptor 3 and the status end on descriptor 4, which the script's coprocess gives the tool as `3<&0 4>&1`, each a pipe end of its side, taken once in a process and only where the tool's words are those of its own command line; `--group` for the batch pool alone; the line feeds that the tool writes to an empty status end, each of which ends one `read` of the script's wait; the grant, the script's read of the first line feed, ahead of which a byte on the stop end, its close or a signal ends the tool with no command started; behind the grant a stop at a byte on the stop end or at its close, where a byte `H`, `I` or `T`, which the script's `HUP`, `INT` and `TERM` traps write, names the script's signal; the drain of the group behind the leader's end with `--group`; the answer, one line of decimal digits behind the reap of the tool's child: 125 first, 128 plus the named signal where a stop was asked and the command's status else, with a second answer for a signal named behind a command's own status; the script's wait in `builtin read` for the first line that is not empty, which it passes to `exit` as the tool wrote it where it is other than 0, and `measure.sh: reach-measure hold gave no status` with 125 where the status pipe ends with no such line and no signal came; the tool's exit at the close of the stop end, with 125 where a write of an answer failed. The cases of `crates/kestrike-tools/tests/reach_measure_hold.rs` start the built tool on two pipes of their own and hold the line feeds, the grant, the launch, the named signal, the stop signal and SIGCONT, the SIGKILL 60 seconds behind them, the drain of a group whose member outlives its leader, the two answers and the wait for the close. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read these through each start's outcome, and one of them fails where the script defines a function beside `clean` and `freeze` or times a `read`; they run in no lane. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/run.rs` | `scripts/tool.sh` | The files the launcher builds the tool from, which a run's `HEAD` check holds against `HEAD`: `JUDGING` in the Rust module lists `crates/kestrike-tools`, the root `Cargo.toml`, `.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, and the root `Cargo.lock`, from which the launcher's `cargo build --locked` resolves the tool's dependencies. |
@@ -2502,7 +2502,9 @@ supervisor, and the batch pool, as the command of `reach-measure hold` in a copr
 lines at each of its three starts and with no function: the coprocess gives the tool the read end of a stop pipe as descriptor 3 and the
 write end of a status pipe as descriptor 4, the script moves its own two ends to descriptors of its
 own, and it waits in `builtin read` on the status end, with `IFS` empty, for the tool's answer, the
-first line there that is not empty. The
+first line there that is not empty. The script sets `TMOUT` empty at its entry, so an inherited
+`TMOUT` ends no `read` of that wait, also where the tool's launcher takes longer than it to start
+the tool. The
 tool checks that both descriptors are pipe ends of the right side, refuses an `O_PATH` descriptor and
 the two ends of one pipe with exit 2, takes the two descriptors once in a process and only where its
 words are the words behind `TOP reach-measure hold` on its own process's command line, with exit 2
@@ -2517,9 +2519,15 @@ wait ends within 0.1 seconds, and Bash runs there a trap that it queued ahead of
 `read(2)`; the timing is the tool's, and the script times no `read`. The tool starts its
 command once the script has read the first line feed, which is the grant; a byte on the stop end,
 its close or a SIGHUP, SIGINT or SIGTERM to
-the tool ahead of the grant ends the tool with no command started. Behind the grant
+the tool ahead of the grant ends the tool with no command started. Behind the first line feed the
+tool takes one more poll of both ends with no wait and reads the signal record behind it; where
+that poll fails, or where a write of a line feed or a read of the status end's count failed ahead
+of the grant, the tool starts no command, writes 125 where the status end takes it, and closes the
+status end. Behind the grant
 a stop is a byte on the stop end, its close, or a SIGHUP,
-SIGINT or SIGTERM to the tool, and a byte `H`, `I` or `T` names the signal that the script took. The thread that starts the command reads, once and ahead of its fork,
+SIGINT or SIGTERM to the tool, and a byte `H`, `I` or `T` names the signal that the script took. The tool reads the stop end
+`PIPE_BUF` bytes at a time, so on a pipe in packet mode a byte that names a signal behind other
+bytes of one write still names it. The thread that starts the command reads, once and ahead of its fork,
 a flag that the tool sets behind its read of a stop: a stop whose flag that read finds starts no
 child, and a child that the thread forks before the flag is set takes the SIGKILL of a stop during the start. A stop during the start sends SIGKILL, through a process
 descriptor, to the child that reported its process ID from its last hook ahead of `execve`. With
@@ -2528,17 +2536,23 @@ thread that started it reaps a child whose `execve` failed, and the ID of a reap
 group of the tool's. A poll of that descriptor that fails
 leaves the answer to a `waitid` that keeps the child unreaped, and a `waitid` that reads no child or
 fails sends no SIGKILL at that look. The tool reaps that child once
-the start returns it, within 10 seconds of the first SIGKILL; with `--group` it first keeps the
-ended child unreaped until a scan of `/proc` finds no running member of its group, and writes 125
-where a member runs 10 seconds behind the group's SIGKILL. A process ID that
+the start returns it. One deadline, 10 seconds behind the first SIGKILL, bounds the wait for the
+child's end, with `--group` the scans of `/proc` for a running member of its group, which keep the
+ended child unreaped, and the reap, with a last scan at the deadline; past it the tool writes 125. A process ID that
 the tool read and could not open a descriptor on stays with it for the next try. Its answer is 128 plus
 the number of the signal that stopped the start, also where the child had ended
 ahead of that SIGKILL, and 125 where the start does not return within 10
-seconds or where a failed wait on the start, with no stop requested, cut it. At the first stop behind
+seconds or where a failed wait on the start, with no stop requested, cut it, whatever the child's
+status. Without `--group`, a child that reads as running when the start returns it has run
+`execve`, and where the SIGKILL that the tool then sends it ends it the answer is 125, as for the
+SIGKILL at 60 seconds below. At the first stop behind
 the start the tool sends the child one stop signal and SIGCONT, so a child that job control stopped
 takes the stop signal, and sends it SIGKILL through its descriptor, and with `--group` to its group,
 where it runs 60 seconds behind them; a child that stays unreaped 10 seconds behind that SIGKILL
-gets 125 and no reap. Without `--group`, a child that this SIGKILL ended reads 125 as well, since what it started, such as the supervisor's command in its own session, may run on. The stop
+gets 125 and no reap. Behind the end that the process descriptor reports, the tool reaps the child
+within 10 seconds and writes 125 where no status comes in that time, as where a tracer holds the
+child's end. A child that another SIGKILL ended behind a SIGKILL of the tool that failed reads 128
+plus the stop signal. Without `--group`, a child that this SIGKILL ended reads 125 as well, since what it started, such as the supervisor's command in its own session, may run on. The stop
 signal is the first of SIGTERM, SIGHUP and SIGINT that the tool did not inherit as ignored. With `--group`, which the pool's start passes, the
 command leads a process group of its own, which takes the stop signal and SIGCONT, and the group
 takes both again at the command's end, ahead of the reap. The tool keeps the ended leader unreaped
@@ -2546,9 +2560,15 @@ then, so the group's ID names that group alone, and scans `/proc` for a running 
 every 0.1 seconds: the group takes SIGKILL where a member runs 60 seconds behind that second stop
 signal, and the tool writes 125 where a member runs 10 seconds behind the SIGKILL, else its answer
 by the command's own status, so that answer comes behind the end of every member;
-`timeout --foreground` leaves each batch worker in that group. The two paths where the tool cannot
+`timeout --foreground` leaves each batch worker in that group. A scan counts only where the last
+entry at `/proc` of the tool's mount table is a procfs whose `hidepid` option, where it has one,
+reads `0` or `off`: a procfs mounted with another `hidepid` can leave a member out of its listing,
+so under it the drain gives the group its 60 seconds and its SIGKILL and writes 125. The two paths where the tool cannot
 hold the child by a process descriptor, or its wait on that descriptor fails, wait for the leader's
-end unreaped and drain its group the same way ahead of their 125. Each signal that the tool sends by ID goes to a child it holds unreaped or to the group that child leads: from the start's return the tool is that child's one waiter and reaps it behind its last signal, so neither ID names another process. Both keep the deadline of their SIGKILL at 60 seconds behind the stop signal, and the wait-error path keeps a SIGKILL that the failed wait had already sent and its 10-second reap bound. At the bound of the reap behind a SIGKILL the tool takes one more look at the process descriptor. Behind the reap the tool writes its answer and a line feed to the status end in one
+end unreaped and drain its group the same way ahead of their 125; a read of the child's state that
+fails there reads as no end, so they still send the SIGKILL at 60 seconds. Each read of a child's
+state is one `waitid` that the tool calls again where a signal interrupts it, 32 times at most; a
+read that 32 interrupts end reads as unknown. Each signal that the tool sends by ID goes to a child it holds unreaped or to the group that child leads: from the start's return the tool is that child's one waiter and reaps it behind its last signal, so neither ID names another process. Both keep the deadline of their SIGKILL at 60 seconds behind the stop signal, and the wait-error path keeps a SIGKILL that the failed wait had already sent and its 10-second reap bound. At the bound of the reap behind a SIGKILL the tool takes one more look at the process descriptor. Behind the reap the tool writes its answer and a line feed to the status end in one
 write that does not block. For a command that ended with no stop asked the answer is the command's
 status: its exit code, 128 plus the signal's number for a command that a signal ended and 125
 for an end the tool did not read. Where a stop was asked the answer is 125 for a status of 125, and
@@ -2576,7 +2596,8 @@ signal's code and the command's status are the tool's, and the script holds no r
 The script itself signals no process and waits for no process ID: the stop goes to the supervisor
 through the tool's process descriptor, and the script's wait ends at the tool's answer or
 at the end of the status pipe, which the script reads as 125 with
-`measure.sh: reach-measure hold gave no status` where no signal came. A holder that Bash reaped ahead of the move of its
+`measure.sh: reach-measure hold gave no status` where no signal came, also where standard error
+refuses that line. A holder that Bash reaped ahead of the move of its
 ends reads the same way: Bash unsets the coprocess's array and closes both of its descriptors when
 it reaps an ended coprocess, and the script then opens both of its names on the null device. So a SIGHUP, SIGINT or SIGTERM to the script alone
 stops a start, as one to the script's process group does, a terminal's interrupt among them, and the
@@ -2607,8 +2628,10 @@ for a command substitution it keeps a SIGINT in a flag of that wait, and a SIGIN
 its last read of the flag queues no trap, so the script goes on as if that signal had not come. The
 capture of `mktemp`'s answer is such a wait under the traps of the first start; the script builds
 the argument of `batches` ahead of its traps, with no command substitution. The fifth limit is the
-script's read of the tool's end: where the tool ended with no answer behind the start of its
-command, as a SIGKILL of the tool leaves it, a signal to the script ends the script with that
+script's read of the status pipe, whose write end is the tool's descriptor 4, which the tool
+marks close-on-exec and its command does not inherit: where the tool ended with no answer behind
+the start of its command, as a SIGKILL of the tool leaves it, the pipe ends with the tool, and a
+signal to the script ends the script with that
 signal's code, where 125 would say that the command may run; and a second signal that Bash reads
 ahead of the first trap's first command runs its own trap first, so the script ends with the tool's
 answer to that signal. The exit trap, which
