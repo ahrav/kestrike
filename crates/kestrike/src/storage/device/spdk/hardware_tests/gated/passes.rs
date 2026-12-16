@@ -45,7 +45,9 @@ pub(crate) const IDLE: &str = "idle";
 /// the pass's Publish committed: the checkpoint its returned read names, and where no hook of the lane read one,
 /// the checkpoint the owner's view names in `before`'s place once the duties count the Publish as committed. The
 /// duties count a Publish whose store write returned an error as abandoned, a write that committed all the same
-/// included: behind one the record names no `committed`, and the next pass let go takes what the view names.
+/// included: behind one the record names no `committed`, and a pass let go then takes what the view names. Where
+/// a settling Confirm later finds that Publish committed, the duties count it: from then on the record names the
+/// checkpoint the view names as `committed`, and the guard on the next ask for a pass applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Passing {

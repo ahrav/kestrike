@@ -170,8 +170,8 @@ fn admits(short: &str, values: &str) -> String {
 
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
-    /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults.
+    /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. The stream's variables are read beside
+    /// `streaming` alone: beside another instant or none they are not read, and the stream holds its defaults.
     ///
     /// # Errors
     ///
@@ -423,8 +423,10 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 /// number that a record already answers is not given again where the ask's entry is gone.
 ///
 /// One command asks a start at a time. `ask_for` takes no lock between its read and its publication: two
-/// commands that ask one start together can publish one number, and the later ask replaces the earlier; the owner
-/// then does only what the later ask wants.
+/// commands that ask one start together can publish one number, and the later ask replaces the earlier. The owner
+/// does what the ask it reads wants: the later one where its look follows both publications, and the earlier one
+/// where its look falls between them, since it then passes over the later ask as answered. In both orders one of
+/// the two commands reads a record that states its number for a want the owner did not do.
 ///
 /// The owner answers an ask for a pass once it let one go, which waits for the tenure's first Publish and, behind
 /// a released pass, for the idle pass; beside a pass let go and not released it answers at once and lets none go. A
@@ -685,8 +687,11 @@ pub(crate) struct Watching(std::marker::PhantomData<*const ()>);
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        WATCH.take();
+        // The hooks go ahead of the watch's drop, so an unwind from the drop of the watch's park closure leaves no
+        // hook on the thread.
+        let watch = WATCH.take();
         super::passes::unhooked();
+        drop(watch);
     }
 }
 

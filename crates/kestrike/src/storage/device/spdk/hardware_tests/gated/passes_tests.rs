@@ -897,6 +897,10 @@ fn the_pass_s_hook_frees_the_first_publish_holds_the_idle_pass_behind_it_and_one
         shown(Stage::Idle, 1),
         "the idle pass behind the first Publish"
     );
+    assert!(
+        !pass.turn(),
+        "a turn under the idle hold owes no record, and the count of turns restarts at the next stage"
+    );
     let (first, second) = (checkpoint(1).into(), checkpoint(2).into());
     assert!(
         !pass.wanted(Want::Pass, || None),
