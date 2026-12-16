@@ -3257,6 +3257,50 @@ fn the_build_s_first_program_starts_with_no_caller_variable() {
 }
 
 #[test]
+fn a_loader_variable_of_the_caller_s_reaches_the_binary_s_loader_alone() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let loader = tree.at("loader");
+    fs::create_dir(&loader).expect("the directory is made");
+    fs::write(
+        tree.at("startup.sh"),
+        format!(
+            "export LD_DEBUG=libs LD_DEBUG_OUTPUT='{}/record'\n",
+            loader.display()
+        ),
+    )
+    .expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &[("BASH_ENV", file.as_str())],
+        &["scan-weakened-tests"],
+    );
+    ran("a loader variable", &output, 1);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 1));
+    let written: Vec<String> = fs::read_dir(&loader)
+        .expect("the loader's directory lists")
+        .map(|entry| {
+            let path = entry.expect("an entry reads").path();
+            fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        })
+        .collect();
+    assert!(
+        written
+            .iter()
+            .any(|record| record.contains("initialize program: ")),
+        "the binary's programs wrote loader records: {written:?}"
+    );
+    assert!(
+        !written
+            .iter()
+            .any(|record| record.contains("initialize program: /usr/bin/env")),
+        "the bootstrap's loader wrote a record: {written:?}"
+    );
+}
+
+#[test]
 fn a_call_with_standard_error_closed_ends_as_with_it_open() {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let closed = |args: &[&str]| {
