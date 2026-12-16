@@ -837,23 +837,39 @@ fn a_caller_that_reads_as_an_unmapped_user_is_refused_as_no_owner() {
     assert_eq!(user(), Ok(own));
 }
 
-/// No case of this file can give a thread another user than its thread-group leader's, which takes a
-/// capability over a second mapped user. The source is held in a case's place: the loader reads its user
-/// once, as the owner of `/proc/thread-self`, and no code of it names an entry of `/proc/self`. The control
-/// is the same source with that read put to the leader's entry.
+/// How many lines of `source` hold `text` in their code, the part of a line ahead of a line comment.
+fn code_lines(source: &str, text: &str) -> usize {
+    let code = |line: &str| {
+        line.split("//")
+            .next()
+            .is_some_and(|code| code.contains(text))
+    };
+    source.lines().filter(|line| code(line)).count()
+}
+
+/// Two rules of the reader that no case of this file can hold on every host are held in its source. No case
+/// can give a thread another user than its thread-group leader's, which takes a capability over a second
+/// mapped user: the loader reads its user once, as the owner of `/proc/thread-self`, and no code of it names
+/// an entry of `/proc/self`. The lease's case holds nothing where a file system grants no lease: the loader
+/// sets `O_NONBLOCK` on one open, and no code of it opens a file with no flags of its own. Each control is
+/// the same source with one of the two put back.
 #[test]
-fn the_loader_reads_its_user_as_the_calling_thread_s_in_its_source() {
-    const READ: &str = r#"fs::metadata("/proc/thread-self")"#;
-    let reads = |source: &str| {
-        let code = |line: &str| line.split("//").next().unwrap_or(line).to_owned();
-        let code: Vec<String> = source.lines().map(code).collect();
-        let count = |text: &str| code.iter().filter(|line| line.contains(text)).count();
-        (count(READ), count("\"/proc/self"))
+fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_source() {
+    const USER: &str = r#"fs::metadata("/proc/thread-self")"#;
+    const FLAGS: &str = ".custom_flags(libc::O_NONBLOCK)";
+    let held = |source: &str| {
+        let lines = |text: &str| code_lines(source, text);
+        let user = (lines(USER), lines("\"/proc/self"));
+        (user, (lines(FLAGS), lines("File::open(")))
     };
     let source = include_str!("config.rs");
-    assert_eq!(reads(source), (1, 0));
-    let leader_s = source.replace(READ, r#"fs::metadata("/proc/self")"#);
-    assert_eq!(reads(&leader_s), (0, 1));
+    assert_eq!(held(source), ((1, 0), (1, 0)));
+    let leader_s = source.replace(USER, r#"fs::metadata("/proc/self")"#);
+    assert_eq!(held(&leader_s), ((0, 1), (1, 0)));
+    let waiting = source
+        .replace(FLAGS, "")
+        .replace(".open(held)", ";File::open(held)");
+    assert_eq!(held(&waiting), ((1, 0), (0, 1)));
 }
 
 /// The directories above a file decide which file its name leads to, so the file's parent passes the crate's
