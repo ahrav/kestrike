@@ -4726,6 +4726,11 @@ fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizin
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 }
 
+/// The role's bar stands at the connect and no earlier. The preparation reads another host as the owner and
+/// sizes none; between the tenure's two reads the records name this host owner, over a page cap the sizing
+/// refuses for an owner. The connect is barred, coded `role`, with no driver start. The fresh sequence the
+/// second read chose has persisted, enrolled and spent its bump by then, the bar's stated limit, so the record
+/// reads one attempt.
 #[test]
 fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_the_connect() {
     let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
@@ -4780,6 +4785,67 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_t
         (host, 1),
         "the bar stands at the connect, behind the fresh sequence's bump"
     );
+}
+
+/// The bar at the connect holds the records to the ones the sizing read. The preparation sizes this host as an
+/// owner over records its checks pass; between the tenure's two reads the shard record changes under the same
+/// owner to a page cap the sizing refuses. The role is unchanged, so the role's bar passes; the connect is
+/// barred all the same, coded `sizing`, with no driver start and no serve. The fresh sequence the second read
+/// ran has spent its bump by then, which is the bar's stated limit.
+#[test]
+fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect() {
+    let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
+    let cap = std::num::NonZeroU32::new(one_tenure as u32).unwrap();
+    let twin = owner_setup();
+    seeded_for(&twin, |record| record.page_cap = cap, true);
+    refused_with_no_driver(&twin, Run::of(1), "sizing-pages");
+    let shard_file = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR).join("shard-1");
+    let (changed, host) = (
+        std::fs::read(shard_file(&twin)).unwrap(),
+        shard_record(&twin).owner,
+    );
+
+    let setup = owner_setup();
+    seeded_for(&setup, |_| {}, true);
+    let sized = shard_record(&setup);
+    assert_eq!(
+        sized.owner, host,
+        "premise: this host is the owner at both reads"
+    );
+    assert_ne!(
+        sized.page_cap, cap,
+        "premise: the sizing passes the first read's record"
+    );
+    let ours = shard_file(&setup);
+    let rewrites = Rc::new(Cell::new(0_u32));
+    let rewritten = Rc::clone(&rewrites);
+    super::owner::PREPARED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(&ours, &changed).unwrap();
+            rewritten.set(rewritten.get() + 1);
+        }));
+    });
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
+        rewrites.get(),
+        1,
+        "premise: the record changed between the two reads"
+    );
+    assert_eq!(
+        (drivers.get(), rig.stops, rig.contained),
+        (0, 0, 0),
+        "driver starts, stops and containments over a record the sizing never read: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "sizing", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    let record = shard_record(&setup);
+    assert_eq!((record.owner, record.page_cap), (host, cap));
 }
 
 #[test]

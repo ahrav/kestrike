@@ -54,7 +54,7 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
-    Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
@@ -844,6 +844,8 @@ struct Prepared<S, L> {
     named: bool,
     seeded: Vec<String>,
     storage: Result<Storage<TestPlatform>, Ending>,
+    /// The shard record and the volume's layout the owner-only sizing checks read.
+    sized_on: (ShardRecord, Layout),
 }
 
 fn pooled(
@@ -988,7 +990,27 @@ fn prepared(
         named,
         seeded,
         storage,
+        sized_on: (record, recorded.layout),
     })
+}
+
+/// Whether the records stand at the connect as the owner-only sizing checks of `prepared` read them: the shard
+/// record's reach, page count and page cap, the volume record's layout, and coverage pages inside their cap.
+fn sized_still(
+    lock: &crate::bind::OwnerLock,
+    holder: &Holder,
+    (sized, layout): &(ShardRecord, Layout),
+) -> Result<(), Ending> {
+    let (mut client, (shard, ..)) =
+        crate::soak::gated_client(lock).map_err(Ending::named("store"))?;
+    let (_, recorded, record) = crate::host::survey(&mut client, shard, holder)
+        .map_err(|error| Ending::clean(store_code(&error)))?;
+    let read = (record.reach, record.pages, record.page_cap);
+    if read != (sized.reach, sized.pages, sized.page_cap) || recorded.layout != *layout {
+        let why = "the records the sizing read stand otherwise at the connect".to_owned();
+        return Err(Ending::named("sizing")(why));
+    }
+    pages_hold(&mut client, &record)
 }
 
 fn pages_hold<S: Store, L: WatermarkLog>(
@@ -1202,6 +1224,7 @@ where
         named,
         seeded,
         storage,
+        sized_on,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -1236,7 +1259,13 @@ where
     let principals = &crate::net::owner_tests::PRINCIPALS[..1];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
-    // `prepared` uses the role it reads to select sizing checks.
+    // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
+    // incarnation reads the role and the records again, so the connect is barred where the first read sized no
+    // owner (code `role`), and where the records the sizing read stand otherwise by the connect (code
+    // `sizing`): a record that changed under an unchanged owner role serves no tenure on checks of another
+    // record. The bar's limit: it stands at the connect, which a fresh sequence reaches behind its persist, its
+    // enrollment and its bump, so a fresh sequence the second read chose has spent its bump when the bar
+    // refuses.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
@@ -1247,7 +1276,7 @@ where
                 let why = "the role read ahead of the sizing named no owner".to_owned();
                 Some(Ending::named("role")(why))
             }
-            Ok(_) => None,
+            Ok(_) => sized_still(lock, &holder, &sized_on).err(),
         };
         if let Some(barring) = barring {
             *barred.borrow_mut() = Some(barring);
